@@ -1,8 +1,8 @@
 import { existsSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
+import { findScript } from './helpers/find-script'
 
 /** 严格索引访问下取一个必然存在的元素：失败就应该抛，而不是静默 undefined。 */
 function at<T>(list: T[], index: number): T {
@@ -19,13 +19,7 @@ function at<T>(list: T[], index: number): T {
  *   - 许可证查不到就丢 → 把维护者确认过的真题漏掉（真实数据：nodejs/node 没有 SPDX）。
  * 不测联网：采集本身由 `corpus` 命令在真实网络下验证，测试只锁纯函数。
  */
-const here = dirname(fileURLToPath(import.meta.url))
-const candidates = [
-  resolve(here, '..', '..', 'scripts', 'evolve-corpus.mjs'),
-  resolve(here, '..', '..', '..', 'scripts', 'evolve-corpus.mjs'),
-]
-const script = candidates.find((path) => existsSync(path))
-if (!script) throw new Error(`找不到 evolve-corpus.mjs，试过：${candidates.join(' | ')}`)
+const script = findScript('evolve-corpus.mjs')
 
 type Candidate = {
   id: string

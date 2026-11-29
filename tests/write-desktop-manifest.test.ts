@@ -2,9 +2,9 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { findScript } from './helpers/find-script'
 
 /**
  * 写清单那一步是「手机点发布」曾经必然失败的地方：deploy-desktop-release.ps1 要求
@@ -12,23 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest'
  * 又只能从打出来的安装包算。脚本必须在真实目录结构下自证，所以这里把脚本复制到
  * 一个临时仓库里跑（它按自身位置推导根目录，这是它「换个机器也能跑」的前提）。
  */
-const here = dirname(fileURLToPath(import.meta.url))
-const candidates = [
-  resolve(here, '..', '..', 'scripts', 'write-desktop-manifest.mjs'),
-  resolve(here, '..', '..', '..', 'scripts', 'write-desktop-manifest.mjs'),
-]
-// `find` 的返回值是 `string | undefined`；模块级的 `if (!script) throw` 不会窄化进
-// 下面各个函数体，所以这里直接落成 string（找不到时仍然是同一句报错）。
-const script =
-  candidates.find((path) => {
-    try {
-      readFileSync(path)
-      return true
-    } catch {
-      return false
-    }
-  }) ?? ''
-if (!script) throw new Error(`找不到 write-desktop-manifest.mjs，试过：${candidates.join(' | ')}`)
+const script = findScript('write-desktop-manifest.mjs')
 
 const created: string[] = []
 afterEach(() => {

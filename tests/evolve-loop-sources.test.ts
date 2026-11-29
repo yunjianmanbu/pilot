@@ -1,7 +1,6 @@
-import { existsSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { findScript } from './helpers/find-script'
 
 /** 严格索引访问下取一个必然存在的元素：失败就应该抛，而不是静默 undefined。 */
 function at<T>(list: T[], index: number): T {
@@ -18,13 +17,7 @@ function at<T>(list: T[], index: number): T {
  *   - 平手之后扩题的顺序、上限与停因，必须能区分「真的等价」与「预算不够」。
  * 不测题库本身：那要跑模型，属于 evolve-bench 的验收。
  */
-const here = dirname(fileURLToPath(import.meta.url))
-const candidates = [
-  resolve(here, '..', '..', 'scripts', 'evolve-loop.mjs'),
-  resolve(here, '..', '..', '..', 'scripts', 'evolve-loop.mjs'),
-]
-const script = candidates.find((path) => existsSync(path))
-if (!script) throw new Error(`找不到 evolve-loop.mjs，试过：${candidates.join(' | ')}`)
+const script = findScript('evolve-loop.mjs')
 
 type Mod = {
   buildSignals: (input?: Record<string, unknown>) => {

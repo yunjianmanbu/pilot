@@ -1,20 +1,15 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
+import { findScript } from './helpers/find-script'
 
 /**
  * 只测「换掉判据就等于换掉结论」的那一层：越权闸门与退出码。
  * 不测 bench/gate 本身——它们要跑模型和构建，属于 evolve-bench 的验收，不在单测里烧 token。
  */
-const here = dirname(fileURLToPath(import.meta.url))
-const candidates = [resolve(here, '..', '..', 'scripts', 'evolve-loop.mjs'), resolve(here, '..', '..', '..', 'scripts', 'evolve-loop.mjs')]
-const found = candidates.find((path) => existsSync(path))
-if (!found) throw new Error(`找不到 evolve-loop.mjs，试过：${candidates.join(' | ')}`)
-// 显式标注：顶层 throw 的收窄不会传递进下面的函数闭包，否则 spawnSync 收到 string | undefined。
-const script: string = found
+const script = findScript('evolve-loop.mjs')
 
 const workDir = mkdtempSync(join(tmpdir(), 'evolve-loop-test-'))
 afterAll(() => {

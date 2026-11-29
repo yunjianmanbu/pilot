@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
+import { findScript } from './helpers/find-script'
 
 /**
  * 只测「换掉判据就等于换掉结论」的那一层：--compare 的判决与退出码。
@@ -15,14 +15,7 @@ import { afterAll, describe, expect, it } from 'vitest'
  * 核心断言：repeat < 3 时，「有提升」必须降为 hold。单题是 0/1 硬判定，
  * repeat=1 的「提升」与模型抖动无法区分，据此发版等于把噪声当成果。
  */
-const here = dirname(fileURLToPath(import.meta.url))
-const candidates = [
-  resolve(here, '..', '..', 'scripts', 'evolve-bench.mjs'),
-  resolve(here, '..', '..', '..', 'scripts', 'evolve-bench.mjs'),
-]
-const found = candidates.find((path) => existsSync(path))
-if (!found) throw new Error(`找不到 evolve-bench.mjs，试过：${candidates.join(' | ')}`)
-const script: string = found
+const script = findScript('evolve-bench.mjs')
 
 const workDir = mkdtempSync(join(tmpdir(), 'evolve-bench-gate-'))
 afterAll(() => {

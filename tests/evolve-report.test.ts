@@ -1,9 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { existsSync } from 'node:fs'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { findScript } from './helpers/find-script'
 
 /**
  * 报告是给人看的那一层，所以这里只锁三件「看错就等于看假」的事：
@@ -11,10 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
  *   2. 发布前也要能说清「发出去长什么样」，不能只留一句「还没有版本号」；
  *   3. 报告里不能出现 `[object Object]` 这类把内部结构漏给读者的东西。
  */
-const here = dirname(fileURLToPath(import.meta.url))
-const candidates = [resolve(here, '..', '..', 'scripts', 'evolve-report.mjs'), resolve(here, '..', '..', '..', 'scripts', 'evolve-report.mjs')]
-const script = candidates.find((path) => existsSync(path))
-if (!script) throw new Error(`找不到 evolve-report.mjs，试过：${candidates.join(' | ')}`)
+const script = findScript('evolve-report.mjs')
 
 type Report = {
   version?: Record<string, unknown> | null

@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { findScriptsDir } from './helpers/find-script'
 
 /**
  * 候选树会丢（被 clean、被清理工具挪走、checkout 只下来一半），丢了以后
@@ -16,15 +17,7 @@ import { afterEach, describe, expect, it } from 'vitest'
  * 为什么把脚本复制进临时仓库：repoRoot 由脚本自身位置推导（`<root>/pilot/scripts` 上两级），
  * 只有这样才能在临时 git 仓库里建 worktree，而不碰真仓库。
  */
-const here = dirname(fileURLToPath(import.meta.url))
-const scriptsDir = [
-  resolve(here, '..', '..', 'scripts'),
-  resolve(here, '..', '..', '..', 'scripts'),
-].find((dir) => existsSync(join(dir, 'evolve-loop.mjs')))
-
-if (!scriptsDir) throw new Error('找不到 evolve-loop.mjs')
-// 顶层 throw 的收窄不会传递进闭包，显式标注成 string。
-const sourceScripts: string = scriptsDir
+const sourceScripts = findScriptsDir('evolve-loop.mjs')
 
 const workDirs: string[] = []
 afterEach(() => {

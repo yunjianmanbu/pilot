@@ -8,6 +8,11 @@ import {
   runsWithAnswer,
   toolStatusLabel,
 } from '../src/renderer/src/ui'
+import { setLocale } from '../src/renderer/src/i18n'
+
+// 界面文案有中文与英文两张表，默认值取系统语言（CI runner 是 en-US）。这个文件断言的是
+// 中文标签，先钉住语言，否则在本机绿、CI 红。
+setLocale('zh-CN')
 
 function plan(): Plan {
   return {

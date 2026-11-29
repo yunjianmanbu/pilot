@@ -1,7 +1,6 @@
-import { existsSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { findScript } from './helpers/find-script'
 
 /**
  * 规则层与代码层的分岔口。
@@ -10,13 +9,7 @@ import { describe, expect, it } from 'vitest'
  * 一旦「guarded 能直接到 reviewed」，代码层候选就能跳过题库与健康步骤被合并，
  * 循环的所有分数就不再代表能力。所以这里直接断言表本身。
  */
-const here = dirname(fileURLToPath(import.meta.url))
-const candidates = [
-  resolve(here, '..', '..', 'scripts', 'evolve-loop.mjs'),
-  resolve(here, '..', '..', '..', 'scripts', 'evolve-loop.mjs'),
-]
-const script = candidates.find((path) => existsSync(path))
-if (!script) throw new Error(`找不到 evolve-loop.mjs，试过：${candidates.join(' | ')}`)
+const script = findScript('evolve-loop.mjs')
 
 const mod = (await import(pathToFileURL(script).href)) as {
   TRANSITIONS: Record<string, string[]>

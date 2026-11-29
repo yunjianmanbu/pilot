@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { isLocaleSetting, normalizeLocaleTag, resolveLocale } from '../src/shared/i18n'
 import { applyLocaleSetting, getLocale, setLocale, t } from '../src/renderer/src/i18n'
 import { en } from '../src/renderer/src/locale-en'
+import { findScript } from './helpers/find-script'
 
 describe('locale resolution', () => {
   it('maps every Chinese tag to zh-CN and everything else to en', () => {
@@ -68,7 +68,7 @@ describe('renderer translation', () => {
   })
 })
 
-const SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'verify-i18n.mjs')
+const SCRIPT = findScript('verify-i18n.mjs')
 
 interface Coverage {
   literalKeys: number
