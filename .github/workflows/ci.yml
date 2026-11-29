@@ -39,6 +39,11 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
+      # 缺译/多余译文单独一步：一处 key 没补英文就红，不用等 vitest 跑完。
+      # 路径走 package.json（拆仓时 scripts/ 会被搬进新仓根，这里的相对路径会同步改写）。
+      - name: i18n coverage
+        run: pnpm i18n:check
+
       - name: Test
         run: pnpm test
 
