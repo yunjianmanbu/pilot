@@ -39,33 +39,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # 平台清单在这一个 job 里算出来再传给矩阵：job 级 `if` 不能引用 `matrix.*`
+  # （matrix 是 job 的输入而不是上下文变量，GitHub 会以
+  # "Unrecognized named-value: 'matrix'" 拒掉整条 workflow，dispatch 直接失败）。
+  # push tag 时 inputs 为空，走默认分支＝三平台齐发，与旧行为一致。
+  plan:
+    name: 选择构建平台
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - id: set
+        shell: bash
+        run: |
+          set -euo pipefail
+          mac='{"name":"macOS arm64 + x64","os":"macos-latest","flags":"--mac -c.electronVersion=43.8.7","artifact":"pilot-macos"}'
+          win='{"name":"Windows x64","os":"windows-latest","flags":"--win","artifact":"pilot-windows"}'
+          linux='{"name":"Linux x64 + arm64","os":"ubuntu-latest","flags":"--linux","artifact":"pilot-linux"}'
+          case "${{ inputs.target }}" in
+            windows) matrix="{\"include\":[$win]}" ;;
+            macos)   matrix="{\"include\":[$mac]}" ;;
+            linux)   matrix="{\"include\":[$linux]}" ;;
+            *)       matrix="{\"include\":[$mac,$win,$linux]}" ;;
+          esac
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
   package:
     name: ${{ matrix.name }}
+    needs: plan
     runs-on: ${{ matrix.os }}
-    # workflow_dispatch 选了单平台（target=windows 等）时，其余 job 直接跳过；
-    # push tag 与 target=all 时三个平台照旧并行。
-    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == matrix.target
-    # 三个平台并行；单个平台从装依赖、构建到出包约 20-40 分钟
+    # 单个平台从装依赖、构建到出包约 20-40 分钟；三平台并行
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: macOS arm64 + x64
-            os: macos-latest
-            target: macos
-            flags: '--mac -c.electronVersion=43.8.7'
-            artifact: pilot-macos
-          - name: Windows x64
-            os: windows-latest
-            target: windows
-            flags: '--win'
-            artifact: pilot-windows
-          - name: Linux x64 + arm64
-            os: ubuntu-latest
-            target: linux
-            flags: '--linux'
-            artifact: pilot-linux
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       # 仓库里没有 Apple Developer ID：置 false 让 electron-builder 不要去钥匙串
       # 找签名身份，改由 afterPack 钩子（scripts/after-pack-adhoc-sign.cjs）做
