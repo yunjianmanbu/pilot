@@ -61,6 +61,12 @@ extraResources:
     to: build/icon.ico
   - from: build/icon.png
     to: build/icon.png
+  # dev 版图标（右下角圆点是白色）也要随包发出：安装后的窗口/托盘图标从
+  # resources/build 读文件，没有这一份就会回退成产品版图标。
+  - from: build/icon-dev.ico
+    to: build/icon-dev.ico
+  - from: build/icon-dev.png
+    to: build/icon-dev.png
   - from: pnpm-workspace.yaml
     to: source/pnpm-workspace.yaml
   - from: tsconfig.node.json
@@ -71,6 +77,10 @@ extraResources:
     to: source/build/icon.ico
   - from: build/icon.png
     to: source/build/icon.png
+  - from: build/icon-dev.ico
+    to: source/build/icon-dev.ico
+  - from: build/icon-dev.png
+    to: source/build/icon-dev.png
   - from: build/installer.nsh
     to: source/build/installer.nsh
 

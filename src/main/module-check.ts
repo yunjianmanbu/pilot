@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { RunEvent } from '../shared/types'
 import type { AppLogEntry } from './app-log'
 import { runInBackground } from './background'
+import { evolutionEnabled } from './evolution-gate'
 import {
   DEFAULT_MODULE_CHECK_SETTINGS,
   MODULE_CHECK_HISTORY_LIMIT,
@@ -206,6 +207,9 @@ export class ModuleCheckService {
   }
 
   async updateSettings(input: Partial<ModuleCheckSettings>): Promise<ModuleCheckState> {
+    // 产品版没有进化：设置项既没有入口，后台也永远不扫（见 restart()）。写进去只会
+    // 留下一个「显示已开启、实际不会跑」的状态，所以直接拒绝，而不是静默忽略。
+    if (!evolutionEnabled()) throw new Error('产品版不提供模块自检设置')
     await this.load()
     const next = sanitizeModuleCheckState({
       ...this.state,
@@ -688,7 +692,10 @@ export class ModuleCheckService {
   private restart(): void {
     this.stop()
     const { enabled, intervalHours } = this.state.settings
-    if (!enabled) {
+    // 产品版没有进化入口：即使历史设置里开着、或手机端直接调 updateSettings 把它
+    // 打开，也不该在后台扫源码。闸门放在 restart() 而不是启动点，因为这里还有
+    // 一次扫描结束与改设置两条调用路径，它们不经过 start()。
+    if (!enabled || !evolutionEnabled()) {
       if (this.state.nextRunAt) {
         delete this.state.nextRunAt
         void this.persist().catch(() => undefined)

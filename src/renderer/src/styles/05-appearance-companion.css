@@ -904,6 +904,22 @@
   color: var(--muted);
 }
 
+/* 「开发版」徐标：装在本机自测的构建靠它和产品版一眼分开。 */
+.update-channel {
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: calc(10px * var(--font-scale));
+  line-height: 16px;
+  letter-spacing: 0.02em;
+}
+
+.update-channel.dev {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .update-version-arrow {
   color: var(--faint);
 }
@@ -1655,17 +1671,30 @@
 
 .companion-pair-grid {
   display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
+  /* 二维码 300px → 348px：载荷是 v16（81×81 模块），容器宽度直接决定每模块
+     的物理像素。360px 列宽减掉 12px 白底 padding 后是 348px，含 2 模块静区
+     的 85 格得到每模块约 4.1px，是手机在 30cm 外能稳定锁格子的下限。 */
+  grid-template-columns: 360px minmax(0, 1fr);
   gap: 18px;
   padding: 16px;
   align-items: start;
 }
 
 .companion-qr {
-  padding: 8px;
+  /* 白底兼做二维码静区：生成端只留 2 模块 margin，其余靠这 6px 白边补足。 */
+  padding: 6px;
   border-radius: 8px;
   background: #fff;
   box-shadow: var(--shadow-soft);
+}
+
+.companion-qr-button {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
 }
 
 .companion-qr img {
@@ -1673,6 +1702,47 @@
   width: 100%;
   height: auto;
   border-radius: 0;
+  /* 源图远大于显示尺寸：最近邻缩放保住模块边缘的硬边，插值会把模块糊成
+     灰边，手机扫码器锁格子失败。 */
+  image-rendering: pixelated;
+}
+
+.companion-qr-hint {
+  display: block;
+  margin-top: 6px;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  text-align: center;
+}
+
+/* 放大后的二维码：铺满屏幕可用高度，手机不必贴着显示器。点任意处关闭。 */
+.companion-qr-zoom {
+  position: fixed;
+  inset: 0;
+  z-index: 320;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 10px;
+  padding: 24px;
+  background: rgba(6, 10, 16, 0.84);
+  backdrop-filter: blur(3px);
+  cursor: zoom-out;
+}
+
+.companion-qr-zoom img {
+  width: min(74vmin, 620px);
+  height: auto;
+  padding: 12px;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.45);
+  image-rendering: pixelated;
+}
+
+.companion-qr-zoom span {
+  color: #e6edf5;
+  font-size: calc(12px * var(--font-scale));
 }
 
 .companion-pair-meta {
@@ -1871,7 +1941,7 @@
 
 @media (max-width: 720px) {
   .companion-pair-grid {
-    grid-template-columns: 170px minmax(0, 1fr);
+    grid-template-columns: 300px minmax(0, 1fr);
   }
 
   .companion-app-card {

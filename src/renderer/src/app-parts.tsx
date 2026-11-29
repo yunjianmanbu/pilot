@@ -42,6 +42,8 @@ export const LOADED_RUN_CACHE_SIZE = 8
 export const INITIAL_UPDATE: UpdateState = {
   status: 'idle',
   currentVersion: '',
+  // 真实通道由主进程随第一份状态回填；未拿到之前按产品化版显示，免得闪一下「开发版」。
+  channel: 'production',
   release: null,
   progress: 0,
   transferred: 0,

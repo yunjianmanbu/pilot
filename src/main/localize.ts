@@ -94,6 +94,8 @@ const en: Record<string, string> = {
   '更新清单不属于 Pilot。': 'This update manifest does not belong to Pilot.',
   '更新清单的版本号无效。': 'The update manifest has an invalid version.',
   '当前仅支持 stable 更新通道。': 'Only the stable update channel is supported.',
+  '这是开发版，不参与在线更新；要换版本请重新构建并安装。':
+    'This is a dev build. It does not update online — rebuild and install to change it.',
   '更新清单缺少安装包大小。': 'The update manifest is missing the installer size.',
   '更新清单的安装包大小超出允许范围。':
     'The installer size in the update manifest is out of range.',

@@ -1,6 +1,7 @@
 // 平台相关的窗口辅助：原生窗口配色、开始菜单根目录与 Windows 快捷方式自愈。
 import type { ThemeMode } from '../shared/types'
 import { appUserModelId, foreignShortcuts, ShortcutIdentity } from './win-identity'
+import { processBuildChannel } from './build-info'
 import { app, Menu, shell } from 'electron'
 import { existsSync, readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
@@ -48,8 +49,12 @@ function startMenuRoots(): string[] {
  * behind, or one from an install into an older directory) therefore wins over
  * the icon our window reports. Drop those before the first window is created.
  *
- * Guarded twice: packaged builds only, and never the shortcut that launches
- * this executable. An unreadable shortcut is left alone rather than guessed at.
+ * Guarded three times: packaged builds only, only the AUMID this build claims,
+ * and never the shortcut that launches this executable. The AUMID filter is
+ * what lets the product and the dev build live on the same machine: a dev
+ * instance owns `com.pilot.agent.dev`, so the product's `Pilot.lnk` under
+ * `com.pilot.agent` is not its business and must survive. An unreadable
+ * shortcut is left alone rather than guessed at.
  */
 export function healWindowsShortcuts(): void {
   if (process.platform !== 'win32' || !app.isPackaged) return
@@ -73,7 +78,8 @@ export function healWindowsShortcuts(): void {
       }
     }
   }
-  for (const stale of foreignShortcuts(records, process.execPath)) {
+  const ownId = appUserModelId(app.isPackaged, processBuildChannel())
+  for (const stale of foreignShortcuts(records, process.execPath, [ownId])) {
     try {
       unlinkSync(stale.path)
       console.warn(`[pilot] 已删除占用本应用 AppUserModelID 的陈旧快捷方式: ${stale.path}`)

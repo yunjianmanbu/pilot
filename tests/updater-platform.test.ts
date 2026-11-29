@@ -65,3 +65,59 @@ describe('platform gate', () => {
     expect(statusFor('linux')).toBe('disabled')
   })
 })
+
+describe('dev channel', () => {
+  function devState(platform: NodeJS.Platform = 'win32'): UpdateState {
+    return withPlatform(platform, () => {
+      const service = new UpdaterService({
+        currentVersion: '1.5.2-dev',
+        userDataDir: 'C:\\tmp\\pilot-update-test',
+        isPackaged: true,
+        channel: 'dev',
+        onState: () => undefined,
+      })
+      return service.stateSnapshot()
+    })
+  }
+
+  it('never offers an online update, even where the product build would', () => {
+    // 本机装的 dev 版被一份 stable 包顶掉，等于把正在改的代码连同自升级基线一起换掉。
+    const state = devState('win32')
+    expect(state.status).toBe('disabled')
+    expect(state.canInstall).toBe(false)
+    expect(state.channel).toBe('dev')
+    expect(state.message).toContain('开发版')
+  })
+
+  it('stays disabled on macOS too, where the product build updates', () => {
+    expect(devState('darwin').status).toBe('disabled')
+  })
+
+  it('keeps the product build on the normal path', () => {
+    const state = withPlatform('win32', () =>
+      new UpdaterService({
+        currentVersion: '1.5.2',
+        userDataDir: 'C:\\tmp\\pilot-update-test',
+        isPackaged: true,
+        channel: 'production',
+        onState: () => undefined,
+      }).stateSnapshot(),
+    )
+    expect(state.status).toBe('idle')
+    expect(state.channel).toBe('production')
+    expect(state.message).not.toContain('开发版')
+  })
+
+  it('checks nothing over the network when it is a dev build', async () => {
+    const service = new UpdaterService({
+      currentVersion: '1.5.2-dev',
+      userDataDir: 'C:\\tmp\\pilot-update-test',
+      isPackaged: true,
+      channel: 'dev',
+      onState: () => undefined,
+    })
+    // 网络在模块级就被 mock 成抛错：一旦 dev 版真的去查，这里会红。
+    const state = await service.check()
+    expect(state.status).toBe('disabled')
+  })
+})

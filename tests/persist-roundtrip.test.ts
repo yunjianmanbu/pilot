@@ -1,0 +1,601 @@
+/**
+ * 落库回环：写一次 → 读磁盘真实字节 → 换一个 Store 重新 load → 读回。
+ *
+ * 这个文件存在的理由是回归「只做了内存/界面、没真落盘」这类缺陷：
+ * 现有测试大多只断言同一个 Store 实例的读方法，即使 save() 被误删、
+ * 或某个字段被漏进 `writeSnapshot()` 的 core 白名单，它们仍然会绿。
+ * 所以这里每一步都两头下注：
+ *   1. 磁盘上的 JSON 里必须能 grep 到刚写的值（真的写进去了）；
+ *   2. 新 Store（模拟重启）必须原样读回来（真的能回显）。
+ */
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ReflectionReport } from '../src/shared/reflect'
+import type { SelfHealRecord } from '../src/shared/self-heal'
+
+let userDataDir = ''
+
+vi.mock('electron', () => ({
+  app: {
+    getPath: () => userDataDir,
+    getLocale: () => 'zh-CN',
+  },
+  safeStorage: {
+    isEncryptionAvailable: () => false,
+    encryptString: () => {
+      throw new Error('not available in tests')
+    },
+    decryptString: () => {
+      throw new Error('not available in tests')
+    },
+  },
+}))
+
+import { Store } from '../src/main/store'
+
+const cleanups: string[] = []
+let root = ''
+let workspacePath = ''
+
+/** 磁盘上真出现过的字节，用来证明「写进去了」而不只是「内存里有」。 */
+async function coreText(): Promise<string> {
+  return readFile(join(userDataDir, 'pilot-core.json'), 'utf8')
+}
+
+async function readDisk(relative: string): Promise<string> {
+  return readFile(join(userDataDir, relative), 'utf8')
+}
+
+/** 模拟一次重启：新实例、新 load、只靠磁盘。 */
+async function restart(): Promise<Store> {
+  const store = new Store()
+  await store.load()
+  return store
+}
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'pilot-persist-'))
+  cleanups.push(root)
+  userDataDir = join(root, 'user-data')
+  workspacePath = join(root, 'workspace')
+  await mkdir(workspacePath, { recursive: true })
+})
+
+afterEach(async () => {
+  while (cleanups.length) {
+    const dir = cleanups.pop()
+    if (dir) await rm(dir, { recursive: true, force: true })
+  }
+})
+
+async function open(): Promise<{ store: Store; sessionId: string }> {
+  const store = new Store()
+  await store.load()
+  const workspace = await store.addWorkspace(workspacePath)
+  const session = await store.createSession(workspace.path)
+  return { store, sessionId: session.id }
+}
+
+/**
+ * 读侧重算的字段：分片里写了，但 `sanitizeSession` 有意不照抄磁盘值。
+ * 只有「派生值」能进这个名单，必须写明为什么；字段名写错也不会有提示，
+ * 所以下面那条 `__probe` 自证同时保证这个比对器真的会报错。
+ */
+const RECOMPUTED_ON_READ = new Set([
+  // 由运行记录算出来（running / 上次状态），不是磁盘上的原值。
+  'canContinue',
+  // 分片里的 counts 是写盘那一刻的陈旧快照（新建会话后就再没被刷新过，实测磁盘上是 0），
+  // 读侧故意按 transcript / 队列 / 待办的真实长度重算，所以这三个不能照抄磁盘值。
+  'messageCount',
+  'queueCount',
+  'todoCount',
+])
+
+interface ShapeDiff {
+  /** 磁盘上有、读回来却没有的路径（字段被读侧丢掉，即「只写不读」）。 */
+  onlyDisk: string[]
+  /** 两边都有但值被读侧改写的路径（如漏掉 priority 后被归一成 normal）。 */
+  changed: string[]
+}
+
+/**
+ * 比对「磁盘分片」与「重启后读回的对象」。
+ *
+ * 只沿磁盘侧的键往下走：读回来多出来的键（派生字段）不参与判定，
+ * 缺键和值被改写都会记录下来。数组按下标对齐，路径写成 `queue[0].images`。
+ */
+function diffShape(disk: unknown, back: unknown, path = '', out?: ShapeDiff): ShapeDiff {
+  const acc = out ?? { onlyDisk: [], changed: [] }
+  if (disk === null || typeof disk !== 'object') return acc
+  if (Array.isArray(disk)) {
+    if (!Array.isArray(back)) {
+      acc.changed.push(`${path}[]`)
+      return acc
+    }
+    disk.forEach((item, index) => diffShape(item, back[index], `${path}[${index}]`, acc))
+    return acc
+  }
+  if (back === null || typeof back !== 'object' || Array.isArray(back)) {
+    acc.changed.push(path || '.')
+    return acc
+  }
+  const record = back as Record<string, unknown>
+  for (const [key, value] of Object.entries(disk as Record<string, unknown>)) {
+    const next = `${path}.${key}`
+    if (RECOMPUTED_ON_READ.has(key)) continue
+    if (!(key in record)) {
+      acc.onlyDisk.push(next)
+      continue
+    }
+    const other = record[key]
+    if (value && typeof value === 'object') {
+      diffShape(value, other, next, acc)
+      continue
+    }
+    if (JSON.stringify(value) !== JSON.stringify(other)) acc.changed.push(next)
+  }
+  return acc
+}
+
+describe('落库回环：磁盘字节 + 重启回显', () => {
+  it('会话与消息：jsonl 里有原文，重启后读回同一条', async () => {
+    const { store, sessionId } = await open()
+    await store.addMessage(sessionId, {
+      id: 'msg-1',
+      role: 'user',
+      content: '把登录页的按钮改成主色',
+      createdAt: new Date().toISOString(),
+    })
+    await store.addMessage(sessionId, {
+      id: 'msg-2',
+      role: 'assistant',
+      content: '已改完，改了 Button.tsx 的 variant',
+      createdAt: new Date().toISOString(),
+    })
+    await store.flush()
+
+    // 1) 磁盘：元数据分片 + 只追加的 transcript
+    const shard = await readDisk(join('sessions', `${sessionId}.json`))
+    expect(shard).toContain('把登录页的按钮改成主色')
+    const transcript = await readDisk(join('sessions', `${sessionId}.messages.jsonl`))
+    const lines = transcript.trim().split('\n')
+    expect(lines).toHaveLength(2)
+    expect(JSON.parse(lines[1]!)).toMatchObject({ id: 'msg-2', role: 'assistant' })
+
+    // 2) 重启回显
+    const after = await restart()
+    const session = after.session(sessionId)
+    expect(session?.messages.map((m) => m.id)).toEqual(['msg-1', 'msg-2'])
+    expect(session?.messages[0]?.content).toBe('把登录页的按钮改成主色')
+    // 首条用户消息成为标题，这条规则也要跨重启成立
+    expect(session?.title).toBe('把登录页的按钮改成主色')
+  })
+
+  it('待办：落进分片，重启后待办面板（allTodos）能按会话取到', async () => {
+    const { store, sessionId } = await open()
+    const todo = await store.addTodo(sessionId, '补一个深色主题的对比度检查', 'user', 'cli-1', 'high')
+    await store.flush()
+
+    expect(await readDisk(join('sessions', `${sessionId}.json`))).toContain('深色主题的对比度检查')
+
+    const after = await restart()
+    const groups = after.allTodos()
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.sessionId).toBe(sessionId)
+    expect(groups[0]!.todos[0]).toMatchObject({
+      id: todo.id,
+      text: '补一个深色主题的对比度检查',
+      priority: 'high',
+      status: 'pending',
+    })
+    // clientId 是手机端去重用的，丢了会重复插一条，同样要跨重启存活
+    expect(after.todo(sessionId, todo.id)?.clientId).toBe('cli-1')
+  })
+
+  it('待办改状态：sent 与 sentAt 同样落盘', async () => {
+    const { store } = await open()
+    const workspace = store.workspaces()[0]!
+    const session = await store.createSession(workspace.path)
+    const todo = await store.addTodo(session.id, '跑一遍 smoke 用例', 'agent')
+    await store.markTodoSent(session.id, todo.id, 'run-9')
+    await store.flush()
+
+    const after = await restart()
+    expect(after.todo(session.id, todo.id)).toMatchObject({
+      status: 'sent',
+      sentRunId: 'run-9',
+    })
+    expect(after.todo(session.id, todo.id)?.sentAt).toBeTruthy()
+  })
+
+  it('定时任务：cron 与 nextRunAt 落在 core，重启后调度器仍能看到它', async () => {
+    const { store, sessionId } = await open()
+    const task = await store.addScheduledTask(sessionId, {
+      content: '每天早上汇总一次失败运行',
+      kind: 'cron',
+      cron: '0 9 * * *',
+    })
+    await store.flush()
+
+    expect(await coreText()).toContain('每天早上汇总一次失败运行')
+
+    const after = await restart()
+    const persisted = after.scheduledTasks(sessionId)
+    expect(persisted).toHaveLength(1)
+    expect(persisted[0]).toMatchObject({
+      id: task.id,
+      kind: 'cron',
+      cron: '0 9 * * *',
+      enabled: true,
+      nextRunAt: task.nextRunAt,
+    })
+  })
+
+  it('快捷命令：写入后落 core，重启回显顺序与内容一致', async () => {
+    const { store } = await open()
+    await store.saveQuickCommands([{ content: '读一下最近的失败日志' }, { content: '列一下未提交改动' }])
+    await store.flush()
+
+    expect(await coreText()).toContain('列一下未提交改动')
+
+    const after = await restart()
+    expect(after.quickCommands()?.map((c) => c.content)).toEqual([
+      '读一下最近的失败日志',
+      '列一下未提交改动',
+    ])
+  })
+
+  it('设置：改过的每一项都进 core，重启后 settingsView 原样回显', async () => {
+    const { store } = await open()
+    await store.updateSettings({
+      autoEvolve: true,
+      maxSteps: 87,
+      defaultApprovalMode: 'auto',
+      testTargets: ['https://api.example.test/'],
+    })
+    await store.flush()
+
+    const disk = await coreText()
+    expect(disk).toContain('"maxSteps":87')
+    expect(disk).toContain('https://api.example.test')
+
+    const after = await restart()
+    const view = after.settingsView()
+    expect(view.autoEvolve).toBe(true)
+    expect(view.maxSteps).toBe(87)
+    expect(view.defaultApprovalMode).toBe('auto')
+    // 读侧会把结尾斜杠去掉，所以断言按规范化后的形式比
+    expect(view.testTargets).toContain('https://api.example.test')
+  })
+
+  it('工作区记忆：内容进 core 的工作区记录，重启后仍能被检索注入', async () => {
+    const { store } = await open()
+    const entry = await store.addMemory(
+      workspacePath,
+      '这个仓库的测试命令是 pnpm test，跑之前先 typecheck',
+      'reflection',
+    )
+    await store.flush()
+
+    expect(await coreText()).toContain('这个仓库的测试命令是 pnpm test')
+
+    const after = await restart()
+    expect(after.memory(workspacePath)).toHaveLength(1)
+    expect(after.memory(workspacePath)[0]).toMatchObject({
+      id: entry.id,
+      source: 'reflection',
+    })
+  })
+
+  it('反思报告：写进 core，重启后报告与「上次反思时间」锚点都在', async () => {
+    const { store } = await open()
+    const report: ReflectionReport = {
+      id: 'report-1',
+      createdAt: new Date().toISOString(),
+      trigger: 'manual',
+      model: 'test-model',
+      topics: ['storage-performance'],
+      skipped: [],
+      summary: '会话分片写盘偏慢',
+      findings: [
+        {
+          id: 'finding-1',
+          topic: 'storage-performance',
+          severity: 'medium',
+          observation: '每次保存都重写全部分片',
+          suggestion: '只写被改过的分片',
+        },
+      ],
+      evidence: 'evidence text',
+      durationMs: 1200,
+      email: null,
+    }
+    await store.addReflectionReport(report)
+    await store.flush()
+
+    expect(await coreText()).toContain('会话分片写盘偏慢')
+
+    const after = await restart()
+    expect(after.reflectionReports()).toHaveLength(1)
+    expect(after.reflectionReports()[0]?.findings[0]?.id).toBe('finding-1')
+    expect(after.reflectLastScheduledAt()).toBe(null)
+    expect(after.settings().reflectLastRunAt).toBe(report.createdAt)
+  })
+
+  it('反思结论处理状态：改成 done 后落盘，重启不再回到 open', async () => {
+    const { store } = await open()
+    await store.addReflectionReport({
+      id: 'report-2',
+      createdAt: new Date().toISOString(),
+      trigger: 'manual',
+      model: 'test-model',
+      topics: ['code-quality'],
+      skipped: [],
+      summary: 's',
+      findings: [
+        {
+          id: 'f-1',
+          topic: 'code-quality',
+          severity: 'low',
+          observation: 'o',
+          suggestion: 's',
+        },
+      ],
+      evidence: 'e',
+      durationMs: 1,
+      email: null,
+    })
+    await store.setReflectionFindingStatus('report-2', 'f-1', 'done')
+    await store.flush()
+
+    const after = await restart()
+    expect(after.reflectionReports()[0]?.findings[0]?.status).toBe('done')
+  })
+
+  it('自愈记录：落 core，重启后进化页仍能复盘（含计划与结果）', async () => {
+    const { store, sessionId } = await open()
+    const record: SelfHealRecord = {
+      id: 'heal-1',
+      at: new Date().toISOString(),
+      workspacePath,
+      workspace: workspacePath.split(/[\\/]/).pop() ?? 'workspace',
+      sessionId,
+      runId: 'run-1',
+      error: 'pnpm test 退出码 1',
+      kind: 'test',
+      diagnose: '断言里的期望值写反了',
+      plan: ['读失败的测试输出', '修正期望值'],
+      files: ['tests/foo.test.ts'],
+      status: 'pending',
+      attempts: 0,
+      evidence: ['run_check tests/foo.test.ts → exit 1'],
+      source: 'runner',
+    }
+    await store.addSelfHealRecord(record)
+    await store.updateSelfHealRecord('heal-1', { status: 'healed', outcome: '修好后 6/6 通过' })
+    await store.flush()
+
+    expect(await coreText()).toContain('断言里的期望值写反了')
+
+    const after = await restart()
+    const list = after.selfHealRecords()
+    expect(list).toHaveLength(1)
+    expect(list[0]).toMatchObject({
+      id: 'heal-1',
+      status: 'healed',
+      outcome: '修好后 6/6 通过',
+      kind: 'test',
+    })
+    expect(list[0]?.plan).toEqual(['读失败的测试输出', '修正期望值'])
+  })
+
+  it('运行记录与用户反馈：落 core，重启后进化证据（evidence）算得出来', async () => {
+    const { store, sessionId } = await open()
+    await store.startRun(workspacePath, {
+      id: 'run-1',
+      sessionId,
+      prompt: '修一下失败的测试',
+      status: 'running',
+      startedAt: new Date().toISOString(),
+      steps: 6,
+      promptTokens: 100,
+      completionTokens: 50,
+      totalTokens: 150,
+      toolCalls: 3,
+      toolErrors: 1,
+    })
+    await store.finishRun(workspacePath, 'run-1', {
+      status: 'completed',
+      finishedAt: new Date().toISOString(),
+      filesChanged: 2,
+      checked: true,
+    })
+    await store.setFeedback(workspacePath, 'run-1', {
+      rating: 'up',
+      note: '改得对',
+      at: new Date().toISOString(),
+    })
+    await store.flush()
+
+    const disk = await coreText()
+    expect(disk).toContain('修一下失败的测试')
+    expect(disk).toContain('"rating":"up"')
+
+    const after = await restart()
+    const run = after.run(workspacePath, 'run-1')
+    expect(run).toMatchObject({ status: 'completed', filesChanged: 2, checked: true })
+    expect(run?.feedback?.rating).toBe('up')
+    const evidence = after.evidence(workspacePath)
+    expect(evidence).toMatchObject({ runs: 1, positive: 1, verified: 1, failures: 0 })
+    expect(evidence.avgTokens).toBe(150)
+  })
+
+  it('派生搜索索引：重启后不靠重建也能搜到历史消息', async () => {
+    const { store, sessionId } = await open()
+    await store.addMessage(sessionId, {
+      id: 'msg-search',
+      role: 'user',
+      content: '把侧边栏的折叠动画改成 120ms',
+      createdAt: new Date().toISOString(),
+    })
+    await store.flush()
+
+    const indexFile = await readDisk(join('derived', 'search.index.json'))
+    expect(indexFile).toContain('侧边栏的折叠动画')
+
+    const after = await restart()
+    const hits = after.searchSessions('折叠动画', 10, { workspacePath })
+    expect(hits.length).toBeGreaterThan(0)
+    expect(hits[0]?.sessionId).toBe(sessionId)
+  })
+
+  it('删除会话：分片与 transcript 从磁盘消失，重启后不会「复活」', async () => {
+    const { store, sessionId } = await open()
+    await store.addMessage(sessionId, {
+      id: 'msg-drop',
+      role: 'user',
+      content: '这条应该被删掉',
+      createdAt: new Date().toISOString(),
+    })
+    await store.flush()
+    expect(await readDisk(join('sessions', `${sessionId}.json`))).toContain('这条应该被删掉')
+
+    await store.deleteSession(sessionId)
+    await store.flush()
+
+    // 磁盘上文件已经不在：用读取报错证明，而不是只看内存列表
+    await expect(readDisk(join('sessions', `${sessionId}.json`))).rejects.toThrow()
+
+    const after = await restart()
+    expect(after.session(sessionId)).toBe(null)
+    expect(after.sessions(workspacePath).map((s) => s.id)).not.toContain(sessionId)
+    expect(after.searchSessions('这条应该被删掉', 10, { workspacePath })).toHaveLength(0)
+  })
+
+  it('排队项与附件：图片和参照随队列一起落盘，重启后还挂在原项上', async () => {
+    const { store, sessionId } = await open()
+    const image = 'data:image/png;base64,iVBORw0KGgo='
+    await store.setQueue(sessionId, [
+      {
+        id: 'q-1',
+        content: '等这轮结束后看一下截图里的按钮',
+        createdAt: new Date().toISOString(),
+        images: [image],
+        references: ['src/renderer/src/components/Sidebar.tsx'],
+      },
+    ])
+    await store.flush()
+
+    const shard = await readDisk(join('sessions', `${sessionId}.json`))
+    expect(shard).toContain('iVBORw0KGgo=')
+    expect(shard).toContain('Sidebar.tsx')
+
+    const after = await restart()
+    const queue = after.session(sessionId)?.queue ?? []
+    expect(queue).toHaveLength(1)
+    expect(queue[0]).toMatchObject({
+      id: 'q-1',
+      content: '等这轮结束后看一下截图里的按钮',
+      images: [image],
+      references: ['src/renderer/src/components/Sidebar.tsx'],
+    })
+  })
+
+  /**
+   * 读侧白名单守卫：分片里写下的每一个字段，重启后都必须能按原值读回来。
+   *
+   * 手写的字段断言只能守住「已经记得要断言」的字段；`todos.priority` 与
+   * `queue[].images` 两次漏字段都发生在没人写断言的地方。这条测试不列字段名，
+   * 而是比对磁盘与读回对象的形状：以后给 Session 或消息新增可持久化字段，
+   * 忘了把它加进 `store-schema.ts` 的 `sanitizeSession`，这里就会红。
+   *
+   * 范围只有 session 分片（含消息 transcript），不含 `pilot-core.json`：
+   * settings 里有大量 `normalize*`/`clampNumber` 会主动改写值，机械比对只会
+   * 逼出一长串白名单，维护成本高过收益。
+   */
+  it('读侧白名单：分片与消息里的字段都能按原值读回，漏一个就红', async () => {
+    const { store, sessionId } = await open()
+    const image = 'data:image/png;base64,iVBORw0KGgo='
+    await store.addMessage(sessionId, {
+      id: 'msg-guard',
+      role: 'assistant',
+      content: '读侧白名单守卫',
+      createdAt: new Date().toISOString(),
+      reasoning: '先比对形状再收窄范围',
+      runId: 'run-guard',
+      durationMs: 1234,
+      interrupted: true,
+      name: 'read_file',
+      toolCallId: 'call-1',
+      toolCalls: [{ id: 'call-1', name: 'read_file', arguments: { path: 'a.ts' } }],
+      images: [image],
+      references: ['src/main/store-schema.ts'],
+      plan: {
+        goal: '守住读侧白名单',
+        items: [{ id: 'p-1', text: '比对字段', status: 'done' }],
+        updatedAt: new Date().toISOString(),
+      },
+    })
+    await store.addTodo(sessionId, '检查读侧白名单', 'user', 'cli-guard', 'high')
+    await store.setQueue(sessionId, [
+      {
+        id: 'q-guard',
+        content: '排队项也要守',
+        createdAt: new Date().toISOString(),
+        images: [image],
+        references: ['src/main/store.ts'],
+      },
+    ])
+    await store.updateSession(sessionId, { title: '白名单守卫', approvalMode: 'auto' })
+    await store.setPlan(sessionId, {
+      goal: '守住读侧白名单',
+      // 故意不留 in_progress：读盘时 `settleStalePlans` 会把它结算成 pending，
+      // 那是「重启后不留悬空步骤」的有意修复，会掩盖真正的丢字段。
+      items: [{ id: 'p-1', text: '比对字段', status: 'done' }],
+      updatedAt: new Date().toISOString(),
+    })
+    await store.setContextSummary(sessionId, '这一轮只做读侧白名单守卫')
+    await store.setPaused(sessionId, '先停一下，核对白名单')
+    await store.flush()
+
+    const shard = JSON.parse(await readDisk(join('sessions', `${sessionId}.json`))) as Record<
+      string,
+      unknown
+    >
+    const transcript = (await readDisk(join('sessions', `${sessionId}.messages.jsonl`)))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+
+    const after = await restart()
+    const back = after.session(sessionId)
+    expect(back).not.toBe(null)
+    const reloaded = back!
+
+    // 分片层：消息体不在分片里（它在 jsonl），所以只比元数据字段
+    const shardDiff = diffShape(shard, reloaded)
+    expect(shardDiff.onlyDisk).toEqual([])
+    expect(shardDiff.changed).toEqual([])
+
+    // 消息层：transcript 的每一行都要原样读回（durationMs、images 这类都曾漏过）
+    expect(reloaded.messages).toHaveLength(transcript.length)
+    transcript.forEach((raw, index) => {
+      const diff = diffShape(raw, reloaded.messages[index])
+      expect(diff.onlyDisk).toEqual([])
+      expect(diff.changed).toEqual([])
+    })
+
+    // 自证：比对器真的会报错，否则「零差异」可能只是它永远返回零。
+    const missingKey = diffShape({ ...shard, __probeMissing: 'x' }, reloaded)
+    expect(missingKey.onlyDisk).toEqual(['.__probeMissing'])
+    const rewrittenValue = diffShape({ ...shard, title: '被人改过的标题' }, reloaded)
+    expect(rewrittenValue.changed).toEqual(['.title'])
+    const missingNested = diffShape(
+      { ...shard, queue: [{ images: [image], references: ['a.ts'], extra: 1 }] },
+      reloaded,
+    )
+    expect(missingNested.onlyDisk).toContain('.queue[0].extra')
+  })
+})

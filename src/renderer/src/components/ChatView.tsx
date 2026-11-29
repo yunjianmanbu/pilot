@@ -98,6 +98,8 @@ export interface ChatViewProps {
   onRunSample: (text: string) => void
   onPickWorkspace: () => void
   onOpenSettings: () => void
+  /** 开发版 true：产品版隐藏空态里「自我进化」那条特性标签。 */
+  evolutionEnabled: boolean
   onAddTodo: (text: string, priority?: TodoPriority) => Promise<void>
   /** 选中正文后「添加待办」：与输入框加待办分开，因为这里要额外提示一次。 */
   onAddSelectedTodo: (text: string) => Promise<void>
@@ -169,6 +171,7 @@ export function ChatView({
   onRunSample,
   onPickWorkspace,
   onOpenSettings,
+  evolutionEnabled,
   onAddTodo,
   onAddSelectedTodo,
   onUpdateTodo,
@@ -675,6 +678,7 @@ export function ChatView({
               onOpenSettings={onOpenSettings}
               onQuickStart={onQuickStart}
               onRunSample={onRunSample}
+              evolutionEnabled={evolutionEnabled}
             />
           ) : null}
 
@@ -723,6 +727,7 @@ export function ChatView({
                 onFeedback={onFeedback}
                 onReflect={onReflect}
                 onRegenerate={onRegenerate}
+                evolutionEnabled={evolutionEnabled}
               />
             )
           })}

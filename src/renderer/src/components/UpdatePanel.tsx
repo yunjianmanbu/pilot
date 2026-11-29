@@ -104,6 +104,11 @@ export function UpdatePanel({
       <div className="update-panel-body">
         <div className="update-version-row">
           <span className="update-current">{t("当前 v")}{update.currentVersion}</span>
+          {update.channel === 'dev' ? (
+            <span className="update-channel dev" title={t("开发版：装在本机的自用构建，不参与在线更新")}>
+              {t("开发版")}
+            </span>
+          ) : null}
           {update.release &&
           (update.status === 'available' ||
             update.status === 'downloading' ||

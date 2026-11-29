@@ -531,6 +531,9 @@ export const en: Record<string, string> = {
   "开发模式下不会执行安装": "Install is skipped in development mode",
   "开发模式下只验证下载与校验流程，不执行安装。":
     "In development mode only download and verification run; nothing is installed.",
+  "开发版": "Dev build",
+  "开发版：装在本机的自用构建，不参与在线更新":
+    "Dev build: a local self-build that does not update online",
   "开启后 Pilot 会在本机启动配对服务。同一局域网可直接连接，跨网络需先配置自建中继器。":
     "Enabling starts the pairing service on this machine. The same LAN connects directly; cross-network needs a relay.",
   "开启后即可配对": "Enable to start pairing",
@@ -651,6 +654,12 @@ export const en: Record<string, string> = {
   "已超时，将自动拒绝": "Timed out; the request will be denied",
   "扫码下载安卓 App。安装后打开 App，用里面的「扫一扫」扫描下方配对二维码；也可以直接用浏览器打开网页版。":
     "Scan to download the Android app. After installing, use its scanner on the pairing QR code below, or open the web version in a browser.",
+  "配对二维码": "Pairing QR code",
+  "点击放大二维码": "Click to enlarge the QR code",
+  "放大配对二维码": "Enlarge the pairing QR code",
+  "扫不上？点二维码放大，或复制下面的链接发到手机":
+    "Camera struggling? Click the code to enlarge it, or copy the link below and send it to your phone.",
+  "点任意位置关闭": "Click anywhere to close",
   "把其他项目空间作为只读参照加入下一条消息，模型需要时会读取其中的文件。":
     "Add other projects as read-only references for the next message; the model reads their files when needed.",
   "把当前会话整理成「我的指令 → Pilot 回复」的轮次，支持检索并跳回原始消息。":

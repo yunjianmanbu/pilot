@@ -532,6 +532,8 @@ export class ServerUpdater {
     this.state = {
       status: 'idle',
       currentVersion: this.currentVersion,
+      // 服务器模式只会跑在服务端主机上，没有「本机开发版」这回事。
+      channel: 'production',
       release: null,
       progress: 0,
       transferred: 0,

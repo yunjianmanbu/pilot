@@ -23,6 +23,7 @@ import type {
 } from '../../shared/types'
 import type { HostCapabilities } from '../../shared/capabilities'
 import type { ModuleCheckSummary } from '../../shared/module-check'
+import { deviceIdForChannel } from '../../shared/build-channel'
 import { normalizeRelayUrl, splitRelayUrl } from '../../shared/relay'
 import { PluginHost } from '../plugins/runtime'
 import { DynamicToolRegistry } from '../agent/toolsmith'
@@ -301,10 +302,12 @@ export class CompanionServer {
         this.state = {
           version: STATE_VERSION,
           enabled: parsed.enabled === true,
-          deviceId:
+          deviceId: deviceIdForChannel(
             typeof parsed.deviceId === 'string' && parsed.deviceId
               ? parsed.deviceId
               : randomUUID(),
+            this.rawOptions.buildChannel ?? 'production',
+          ),
           port: clampInt(parsed.port, DEFAULT_PORT, 1024, 65_535),
           phones: parsed.phones,
         }

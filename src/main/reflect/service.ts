@@ -14,6 +14,7 @@ import {
 } from '../../shared/reflect'
 import { DeepSeekClient } from '../agent/model'
 import { redactSecrets, scrub } from '../agent/evolution/evidence'
+import { evolutionEnabled } from '../evolution-gate'
 import type { Store } from '../store'
 import {
   collectEvidence,
@@ -117,6 +118,9 @@ export class ReflectService {
   }
 
   start(): void {
+    // 产品版没有进化入口也没有面板：后台仍每分钟滴答、按历史设置跑模型反怉，
+    // 用户自己看不到也关不掉。闸门放在服务里，启动点就不必各自记一遍。
+    if (!evolutionEnabled()) return
     if (this.timer) return
     this.timer = setInterval(() => {
       void this.tick()

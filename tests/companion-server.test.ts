@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
+import QRCode from 'qrcode'
 
 vi.mock('electron', () => ({
   safeStorage: {
@@ -20,6 +21,7 @@ vi.mock('electron', () => ({
 
 import type { Store } from '../src/main/store'
 import { CompanionServer } from '../src/main/companion/server'
+import { PAIRING_QR_MARGIN, pairingQrScale } from '../src/main/companion/handlers/pairing'
 import { stopSharedPluginHosts } from '../src/main/plugins/shared'
 import { SERVER_CAPABILITIES, type HostCapabilities } from '../src/shared/capabilities'
 import type { CompanionPairRequest } from '../src/shared/types'
@@ -835,6 +837,18 @@ describe('CompanionServer pairing and relay', () => {
     expect(publicUrl.ok).toBe(true)
     // The second call replaced the first offer; only the newest QR works.
     const urlPairing = await server.createTransferPairing()
+    // 扫码失败的主因是每模块的物理尺寸，所以纠错级别定在 L（屏幕对屏幕扫码没有污损），
+    // 版本必须真的比 M 级更稀疏；再加一个上限，防止载荷膨胀把版本顶回高密度。
+    const target = QRCode.create(urlPairing.url, { errorCorrectionLevel: 'L' })
+    const denser = QRCode.create(urlPairing.url, { errorCorrectionLevel: 'M' })
+    expect(target.modules.size).toBeLessThan(denser.modules.size)
+    expect(target.version).toBeLessThanOrEqual(16)
+    // 生成分辨率必须是「模块数 × 整数倍」，否则 300px 显示时模块宽窄不一，
+    // 手机扫码器锁不准格子。静区与倍数都从生成端常量取，不在这里写死。
+    const png = Buffer.from(String(urlPairing.qrDataUrl).split(',')[1] ?? '', 'base64')
+    const expectedSide = (target.modules.size + PAIRING_QR_MARGIN * 2) * pairingQrScale(true)
+    expect(png.readUInt32BE(16)).toBe(expectedSide)
+    expect(png.readUInt32BE(20)).toBe(expectedSide)
     const payload = JSON.parse(
       Buffer.from(new URL(urlPairing.url).hash.slice(3), 'base64url').toString('utf8'),
     ) as PairPayload

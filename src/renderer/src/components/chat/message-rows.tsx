@@ -48,6 +48,7 @@ function AssistantMessage({
   onFeedback,
   onReflect,
   onRegenerate,
+  evolutionEnabled = true,
 }: {
   message: Extract<UIMessage, { kind: 'assistant' }>
   run?: RunRecord
@@ -60,6 +61,8 @@ function AssistantMessage({
   onFeedback: (runId: string, rating: 'up' | 'down') => void
   onReflect: (runId: string) => Promise<number>
   onRegenerate: () => void
+  /** 开发版 true：产品版不显示「复盘」——那条链路写的是进化库，产品版没有落点。 */
+  evolutionEnabled?: boolean
 }) {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const [reflecting, setReflecting] = useState(false)
@@ -164,16 +167,18 @@ function AssistantMessage({
               >
                 <ThumbDownIcon width={14} height={14} />
               </button>
-              <button
-                type="button"
-                className="icon-text-button reflect-button"
-                onClick={() => void reflect()}
-                disabled={reflecting}
-                title={t("让 Pilot 复盘这次运行，提炼可复用的经验")}
-              >
-                {reflecting ? <i className="spinner small" /> : <SparkIcon width={13} height={13} />}
-                {reflecting ? t("复盘中") : t("复盘")}
-              </button>
+              {evolutionEnabled ? (
+                <button
+                  type="button"
+                  className="icon-text-button reflect-button"
+                  onClick={() => void reflect()}
+                  disabled={reflecting}
+                  title={t("让 Pilot 复盘这次运行，提炼可复用的经验")}
+                >
+                  {reflecting ? <i className="spinner small" /> : <SparkIcon width={13} height={13} />}
+                  {reflecting ? t("复盘中") : t("复盘")}
+                </button>
+              ) : null}
               {run ? (
                 <span className="run-meta">
                   {run.steps} {t("步 ·")}{formatNumber(run.totalTokens)} tokens

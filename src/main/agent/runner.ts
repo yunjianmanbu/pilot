@@ -26,6 +26,7 @@ import type {
 } from '../../shared/types'
 import { browserAccountService } from '../browser/service'
 import type { CheckpointService } from '../checkpoints'
+import { evolutionEnabled } from '../evolution-gate'
 import {
   loadGlobalInstructions,
   loadProjectInstructions,
@@ -2815,7 +2816,7 @@ export class AgentRunner {
       if (!review && finalStatus !== 'cancelled' && finalStatus !== 'paused') {
         this.autoReflect(workspacePath, ctx.runId, prompt, produced)
       }
-      if (!review && settings.autoEvolve) {
+      if (!review && settings.autoEvolve && evolutionEnabled()) {
         // 自我进化是纯副线：它要读这个工作区的全部运行记录并生成草稿。
         // 抛出来的错只能记一条日志，不能变成未处理的 rejection 挂在收尾上。
         void this.maybeAutoEvolve(workspacePath).catch((error) => {
@@ -3513,6 +3514,9 @@ export class AgentRunner {
     produced: AgentMessage[],
   ): void {
     if (!this.store.settings().autoReflect) return
+    // 产品版没有进化入口：只隐藏界面、后台仍按历史勾选自动复盘，会让用户多出
+    // 自己看不到也关不掉的复盘会话。自动项一律按通道闸门短路。
+    if (!evolutionEnabled()) return
     const transcript = reflectionFromProduced(prompt, produced)
     void this.evolution
       .reflect(workspacePath, runId, false, transcript, formatToolFailures(produced))

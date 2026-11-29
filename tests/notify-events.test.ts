@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { defaults } from '../src/main/store-schema'
 import {
   DEFAULT_NOTIFY_EMAIL_EVENTS,
+  EVOLUTION_NOTIFY_EVENT_IDS,
   NOTIFY_EVENT_IDS,
   NOTIFY_EVENTS,
+  countSelectedEvents,
   normalizeNotifyEmailEvents,
   notifyEventHint,
   notifyEventLabel,
+  notifyEventsFor,
   withNotifyEvent,
 } from '../src/shared/notify-events'
 
@@ -73,6 +76,41 @@ describe('邮件通知事件目录', () => {
     expect(notifyEventHint('run.failed', true)).toMatch(/errors out/)
     expect(notifyEventLabel('nope' as never, false)).toBe('nope')
     expect(notifyEventHint('nope' as never, true)).toBe('')
+  })
+
+  it('产品版不列进化体系的发信事件，开发版一件不少', () => {
+    const product = notifyEventsFor(false).map((entry) => entry.id)
+    const dev = notifyEventsFor(true).map((entry) => entry.id)
+    // 开发版必须就是完整目录：漏掉的后果是用户以为某事件不该发信。
+    expect(dev).toEqual([...NOTIFY_EVENT_IDS])
+    // 产品版只是少列，未勾选记录与顺序都不动。
+    expect(product).toEqual(NOTIFY_EVENT_IDS.filter((id) => !EVOLUTION_NOTIFY_EVENT_IDS.includes(id)))
+    for (const id of EVOLUTION_NOTIFY_EVENT_IDS) expect(product).not.toContain(id)
+    // 日常运行 / 审批 / 定时 / 配对 / 升级这些跟通道无关的事件不能被一起拿掉。
+    for (const id of ['run.failed', 'approval.required', 'schedule.started', 'update.ready'] as const) {
+      expect(product).toContain(id)
+    }
+  })
+
+  it('「已选 N 类」只数列表里看得见的项，不会超过「共 N 类」', () => {
+    // 实测过的文案 bug：产品版列出 7 项却写着「已选 8 类」——草稿是跨通道共用的，
+    // 里面还留着进化类的勾选记录，直接取数组长度就会自相矛盾。
+    // 实测场景：草稿里 8 项被勾选，其中 1 项是进化类，产品版只列 7 项却写「已选 8 类」。
+    const draft = normalizeNotifyEmailEvents([...NOTIFY_EVENT_IDS])
+    const product = notifyEventsFor(false)
+    const dev = notifyEventsFor(true)
+    expect(countSelectedEvents(product, draft)).toBe(product.length)
+    expect(countSelectedEvents(dev, draft)).toBe(draft.length)
+    expect(countSelectedEvents(product, draft)).toBeLessThanOrEqual(product.length)
+    // 只勾了进化类时，产品版不会写出「已选 1 / 7」这种看不见的勾选。
+    expect(countSelectedEvents(product, [...EVOLUTION_NOTIFY_EVENT_IDS])).toBe(0)
+  })
+
+  it('进化事件标记与进化主题名单对得上', () => {
+    // 两边各写一份名单（渲染层事件目录 / 主进程通知主题），少一处就会“广播拦了、开关还列着”。
+    expect([...EVOLUTION_NOTIFY_EVENT_IDS].sort()).toEqual(
+      ['evolve.ready', 'module-check.completed', 'quality.better', 'reflect.failed', 'reflect.report', 'supervisor.applied'].sort(),
+    )
   })
 })
 

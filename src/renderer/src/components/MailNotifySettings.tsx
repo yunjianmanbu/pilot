@@ -8,9 +8,10 @@ import {
   type MailPreset,
 } from '../../../shared/mail-presets'
 import {
-  NOTIFY_EVENTS,
+  countSelectedEvents,
   notifyEventHint,
   notifyEventLabel,
+  notifyEventsFor,
   withNotifyEvent,
   type NotifyEventId,
 } from '../../../shared/notify-events'
@@ -34,12 +35,18 @@ export function MailNotifySettings({
   draft,
   onChange,
   hasSmtpPassword,
+  evolutionEnabled = true,
 }: {
   draft: MailSettingsDraft
   /** 逐字段回写草稿；宿主把它并入整份设置一起提交。 */
   onChange: (patch: Partial<MailSettingsDraft>) => void
   /** 已保存的授权码是否存在（设置里从不回显明文）。 */
   hasSmtpPassword: boolean
+  /**
+   * 产品版不跑自进化，反思 / 模块自检 / 自主优化 / 质量闸门 / 自升级这几类
+   * 永远不会有信，列表里不列它们；只影响展示，草稿里的勾选原样保留。
+   */
+  evolutionEnabled?: boolean
 }) {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
@@ -53,6 +60,12 @@ export function MailNotifySettings({
     })),
     { value: CUSTOM_MAIL_PRESET_ID, label: t("自定义") },
   ]
+
+  // 列表与「共 N 类」都用这一份：产品版少列的那几类不能出现“列出 7 项、写着 13 类”。
+  const notifyEvents = notifyEventsFor(evolutionEnabled)
+  // 「已选 N 类」也只数列表里看得见的那几类。草稿里的勾选是跨通道共用的，
+  // 产品版仍保留着进化类的勾选记录，直接取数组长度会写出“已选 8 类”而列表只有 7 项。
+  const selectedVisibleCount = countSelectedEvents(notifyEvents, draft.notifyEmailEvents)
 
   const applyMailPreset = (preset: MailPreset) => {
     onChange({
@@ -267,6 +280,7 @@ export function MailNotifySettings({
       {/*
         「通知配置」只答「哪些事发信」：总开关关掉就一封都不发，单个事件取消勾选
         只影响那一类。列表顺序就是 `NOTIFY_EVENTS` 的数组顺序（推荐优先级）。
+        产品版把进化体系那几类整个略过（见 `notifyEventsFor`）。
       */}
       <div className="settings-subhead">
         <strong>{t("通知配置")}</strong>
@@ -283,7 +297,7 @@ export function MailNotifySettings({
       </div>
 
       <div className="toggle-list">
-        {NOTIFY_EVENTS.map((entry, index) => {
+        {notifyEvents.map((entry, index) => {
           const on = draft.notifyEmailEvents.includes(entry.id)
           return (
             <Toggle
@@ -301,8 +315,8 @@ export function MailNotifySettings({
       </div>
       <p className="settings-note">
         {t("共 {v1} 类通知，已选 {v2} 类。未勾选的事件不会发信。", {
-          v1: String(NOTIFY_EVENTS.length),
-          v2: String(draft.notifyEmailEvents.length),
+          v1: String(notifyEvents.length),
+          v2: String(selectedVisibleCount),
         })}
       </p>
     </>

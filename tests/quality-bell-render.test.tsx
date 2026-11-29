@@ -106,6 +106,9 @@ describe('NotificationCenter badge', () => {
     expect(html).toContain('>3<')
     expect(html).toContain('3 条未读通知')
     expect(html).toContain('quality-bell-button alert')
+    // 铃铛挂在窗口标题栏图标组里；用回 topbar-icon 说明它又被放回会话导航栏了。
+    expect(html).toContain('titlebar-icon')
+    expect(html).not.toContain('topbar-icon')
     expect(html).not.toContain('notice-pop')
   })
 

@@ -7,6 +7,7 @@ import type { CompanionStatus, RunEvent } from '../../../shared/types'
 import { normalizeRelayUrl, splitRelayUrl } from '../../../shared/relay'
 import { DEFAULT_PORT, STATE_VERSION } from '../constants'
 import { publicPhone } from '../helpers'
+import { deviceIdForChannel } from '../../../shared/build-channel'
 import type { CompanionState } from '../types'
 import { currentCompanionScope, type CompanionRole } from '../scope'
 import type { CompanionServer } from '../server'
@@ -17,7 +18,7 @@ export function blankState(
   return {
     version: STATE_VERSION,
     enabled: false,
-    deviceId: randomUUID(),
+    deviceId: deviceIdForChannel(randomUUID(), host.rawOptions.buildChannel ?? 'production'),
     port: DEFAULT_PORT,
     phones: {},
   }

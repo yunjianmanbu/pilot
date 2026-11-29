@@ -13,6 +13,7 @@ import { cleanCron } from '../shared/cron'
 import { MODEL_TAG_MAX_LENGTH, modelTagLength, normalizeModelTag } from '../shared/model-label'
 import { isLocaleSetting, LocaleSetting } from '../shared/i18n'
 import { isFontSizePreference, isThemeMode } from '../shared/theme'
+import { normalizeTodoPriority } from '../shared/todos'
 import type { ApprovalMode, CheckpointScope, EvolutionCycle, EvolutionPolicy, EvolutionPolicyVersion, EvolutionStage, JudgeProviderInput, MemoryCategory, MemoryEntry, ModelResourceInput, PermissionRules, Plan, ProfileEvidence, ProfileExplanation, ProfileReview, ProfileVersion, QualityPublishTarget, QualityState, QuickCommand, ReviewEvidenceRef, ReviewFinding, ReviewReport, ReviewScope, ReviewScores, ReviewSessionScope, RunRecord, SandboxMode, ScheduleKind, ScheduledRunEntry, ScheduledTask, SelfSourceMode, Session, SessionKind, ShellInterpreter, StoredMessage, TestCaptchaMode, ThemeMode, FontSizePreference } from '../shared/types'
 import { DEFAULT_CONTEXT_TOKENS, DEFAULT_OUTPUT_TOKENS, SETTING_CONTEXT_MAX, SETTING_CONTEXT_MIN, SETTING_OUTPUT_MAX, SETTING_OUTPUT_MIN } from '../shared/modelLimits'
 import { normalizeRelayUrl } from '../shared/relay'
@@ -1285,8 +1286,28 @@ export function sanitizeSession(value: unknown): Session | null {
         id: typeof item['id'] === 'string' ? item['id'] : randomUUID(),
         content: typeof item['content'] === 'string' ? item['content'] : '',
         createdAt: typeof item['createdAt'] === 'string' ? item['createdAt'] : now(),
+        // 排队项的附件必须原样读回来：`QueuedTask` 的注释写着「附件随队列项一起存」，
+        // 只写不读等于用户排完队重启一次，截图和参照全没了。与消息的 images 同一套
+        // 白名单（只认 data:image/），免得这一段读侧把任意字符串当图片塞回界面。
+        ...(Array.isArray(item['images']) && item['images'].length > 0
+          ? {
+              images: item['images']
+                .filter(
+                  (entry): entry is string =>
+                    typeof entry === 'string' && /^data:image\//i.test(entry),
+                )
+                .slice(0, 3),
+            }
+          : {}),
+        ...(Array.isArray(item['references']) && item['references'].length > 0
+          ? {
+              references: item['references']
+                .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+                .slice(0, 8),
+            }
+          : {}),
       }))
-      .filter((item) => item.content)
+      .filter((item) => item.content || (item.images?.length ?? 0) > 0)
       .slice(0, 20),
     todos: rawTodos
       .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
@@ -1295,6 +1316,9 @@ export function sanitizeSession(value: unknown): Session | null {
         sessionId: typeof record['id'] === 'string' ? record['id'] : '',
         text: typeof item['text'] === 'string' ? item['text'].slice(0, 4_000) : '',
         status: item['status'] === 'sent' ? ('sent' as const) : ('pending' as const),
+        // 优先级是落盘字段：`addTodo` 写入并参与排序，读侧漏掉它会让重启后
+        // 所有高优先级待办静默变回 normal。老数据没这个字段时按 normal 处理。
+        priority: normalizeTodoPriority(item['priority']),
         source:
           item['source'] === 'phone'
             ? ('phone' as const)

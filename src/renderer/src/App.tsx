@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import type {
   ApprovalMode,
   ApprovalRequest,
@@ -26,48 +26,62 @@ import type {
   UpdateState,
   WorkspaceDetail,
   WorkspaceSummary,
-} from '../../shared/types'
-import { modelOptionLabel, modelResourceName, normalizeModelTag } from '../../shared/model-label'
-import { bellCount } from '../../shared/quality'
-import type { HostKind } from '../../shared/capabilities'
-import { matchAppShortcut } from './app-shortcuts'
-import { copyText } from './clipboard'
-import { ChangeReviewPanel } from './components/ChangeReviewPanel'
-import { BrowserAccountsPanel } from './components/BrowserAccountsPanel'
-import { SessionAccountBar } from './components/SessionAccountBar'
-import { ChatView } from './components/ChatView'
-import { CheckpointDialog } from './components/CheckpointDialog'
-import { CommandPalette, type PaletteCommand } from './components/CommandPalette'
-import { CompanionDialog } from './components/CompanionDialog'
-import { PairRequestDialog } from './components/PairRequestDialog'
-import { evolutionWorkspaceTabs } from './components/EvolutionWorkspace'
-import { SessionResourcesPanel } from './components/SessionResourcesPanel'
-import { prefetchAccountsSnapshot, prefetchSessionResources } from './session-resources-load'
-import { NotificationCenter } from './components/NotificationCenter'
-import { QualityDialog } from './components/QualityDialog'
-import { ResourceMeters } from './components/ResourceMeters'
-import { RunningPill } from './components/RunningPill'
-import { SystemResourceDialog } from './components/SystemResourceDialog'
-import { SystemToolsPanel } from './components/SystemToolsPanel'
-import { AllTodosPanel } from './components/AllTodosPanel'
-import { AllScheduledPanel } from './components/AllScheduledPanel'
-import { GlobalLibraryPanel } from './components/GlobalLibraryPanel'
-import { KnowledgePanel } from './components/KnowledgePanel'
-import { MemoryPanel } from './components/MemoryPanel'
-import { UserProfilePanel } from './components/UserProfilePanel'
-import { ModelPanel } from './components/ModelPanel'
-import { PreferencesPanel } from './components/PreferencesPanel'
-import { PluginsPanel } from './components/PluginsPanel'
-import { ReviewDialog } from './components/ReviewDialog'
-import { ReviewReportDialog } from './components/ReviewReportDialog'
-import { RunTrailDialog } from './components/RunTrailDialog'
-import { SessionReportDialog } from './components/SessionReportDialog'
-import { SelfHealDialog } from './components/SelfHealDialog'
-import { SelectMenu } from './components/SelectMenu'
-import type { ResourceTab } from './session-resources'
-import { FeedbackDialog } from './components/FeedbackDialog'
-import { SettingsDialog, type SettingsFocus } from './components/SettingsDialog'
-import { OnboardingGuide } from './components/OnboardingGuide'
+} from "../../shared/types";
+import {
+  modelOptionLabel,
+  modelResourceName,
+  normalizeModelTag,
+} from "../../shared/model-label";
+import { bellCount } from "../../shared/quality";
+import { isEvolutionNoticeTopic } from "../../shared/evolution";
+import type { HostKind } from "../../shared/capabilities";
+import { matchAppShortcut } from "./app-shortcuts";
+import { copyText } from "./clipboard";
+import { ChangeReviewPanel } from "./components/ChangeReviewPanel";
+import { BrowserAccountsPanel } from "./components/BrowserAccountsPanel";
+import { SessionAccountBar } from "./components/SessionAccountBar";
+import { ChatView } from "./components/ChatView";
+import { CheckpointDialog } from "./components/CheckpointDialog";
+import {
+  CommandPalette,
+  type PaletteCommand,
+} from "./components/CommandPalette";
+import { CompanionDialog } from "./components/CompanionDialog";
+import { PairRequestDialog } from "./components/PairRequestDialog";
+import { evolutionWorkspaceTabs } from "./components/EvolutionWorkspace";
+import { SessionResourcesPanel } from "./components/SessionResourcesPanel";
+import {
+  prefetchAccountsSnapshot,
+  prefetchSessionResources,
+} from "./session-resources-load";
+import { NotificationCenter } from "./components/NotificationCenter";
+import { QualityDialog } from "./components/QualityDialog";
+import { ResourceMeters } from "./components/ResourceMeters";
+import { RunningPill } from "./components/RunningPill";
+import { SystemResourceDialog } from "./components/SystemResourceDialog";
+import { SystemToolsPanel } from "./components/SystemToolsPanel";
+import { AllTodosPanel } from "./components/AllTodosPanel";
+import { AllScheduledPanel } from "./components/AllScheduledPanel";
+import { GlobalLibraryPanel } from "./components/GlobalLibraryPanel";
+import { KnowledgePanel } from "./components/KnowledgePanel";
+import { MemoryPanel } from "./components/MemoryPanel";
+import { UserProfilePanel } from "./components/UserProfilePanel";
+import { ModelPanel } from "./components/ModelPanel";
+import { PreferencesPanel } from "./components/PreferencesPanel";
+import { PluginsPanel } from "./components/PluginsPanel";
+import { ReviewDialog } from "./components/ReviewDialog";
+import { ReviewReportDialog } from "./components/ReviewReportDialog";
+import { RunTrailDialog } from "./components/RunTrailDialog";
+import { SessionReportDialog } from "./components/SessionReportDialog";
+import { SelfHealDialog } from "./components/SelfHealDialog";
+import { SelectMenu } from "./components/SelectMenu";
+import type { ResourceTab } from "./session-resources";
+import { FeedbackDialog } from "./components/FeedbackDialog";
+import {
+  SettingsDialog,
+  type SettingsFocus,
+} from "./components/SettingsDialog";
+import { OnboardingGuide } from "./components/OnboardingGuide";
 import {
   ONBOARDING_SAMPLE_APPROVAL_MODE,
   ONBOARDING_SAMPLE_TASK,
@@ -75,12 +89,12 @@ import {
   onboardingVisible,
   readOnboardingSkipped,
   writeOnboardingSkipped,
-} from '../../shared/onboarding'
-import { READONLY_SAMPLE_APPROVAL_MODE } from '../../shared/readonly-samples'
-import { Sidebar } from './components/Sidebar'
-import { applyTrailEvent, type RunTrail } from './run-trail'
-import { sessionSwapView } from './session-swap'
-import { mergeWorkspaceSessions } from './workspace-switch'
+} from "../../shared/onboarding";
+import { READONLY_SAMPLE_APPROVAL_MODE } from "../../shared/readonly-samples";
+import { Sidebar } from "./components/Sidebar";
+import { applyTrailEvent, type RunTrail } from "./run-trail";
+import { sessionSwapView } from "./session-swap";
+import { mergeWorkspaceSessions } from "./workspace-switch";
 import {
   markAllRead as markAllNoticesReadIn,
   markNoticeRead,
@@ -90,10 +104,10 @@ import {
   type NoticeLevel,
   type NoticeSource,
   type NoticeTarget,
-} from './notifications'
-import { TopbarMenu, type TopbarMenuItem } from './components/TopbarMenu'
-import { WorkspaceDialog } from './components/WorkspaceDialog'
-import { WorkspacePackDialog } from './components/WorkspacePackDialog'
+} from "./notifications";
+import { TopbarMenu, type TopbarMenuItem } from "./components/TopbarMenu";
+import { WorkspaceDialog } from "./components/WorkspaceDialog";
+import { WorkspacePackDialog } from "./components/WorkspacePackDialog";
 import {
   CopyIcon,
   ClockIcon,
@@ -124,8 +138,8 @@ import {
   SunIcon,
   UpdateIcon,
   XIcon,
-} from './icons'
-import { transcriptUsage } from './tokens'
+} from "./icons";
+import { transcriptUsage } from "./tokens";
 import {
   applyLiveDelta,
   createToolView,
@@ -144,8 +158,8 @@ import {
   type LiveRun,
   type MainView,
   type ProcessPart,
-} from './ui'
-import { applyLocaleSetting, t } from './i18n'
+} from "./ui";
+import { applyLocaleSetting, t } from "./i18n";
 
 // App 顶部常量、纯函数与小组件在 app-parts.tsx：这里按需取用，调用方签名不变。
 import {
@@ -160,133 +174,154 @@ import {
   updateLive,
   SessionTitleEditor,
   ReviewBanner,
-} from './app-parts'
-
+} from "./app-parts";
 
 export function App() {
-  const [settings, setSettings] = useState<SettingsView | null>(null)
-  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([])
-  const [activeWorkspace, setActiveWorkspace] = useState<string | null>(null)
-  const [sessions, setSessions] = useState<SessionSummary[]>([])
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
-  const [session, setSession] = useState<Session | null>(null)
-  const [detail, setDetail] = useState<WorkspaceDetail | null>(null)
+  const [settings, setSettings] = useState<SettingsView | null>(null);
+  /**
+   * 本机是开发版还是产品版。由 bootstrap 下发（主进程按构建通道派生），
+   * 产品版关闭整套自进化：设置里的进化分节、进化类通知全部不出现。
+   */
+  const [evolutionEnabled, setEvolutionEnabled] = useState(true);
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [activeWorkspace, setActiveWorkspace] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [session, setSession] = useState<Session | null>(null);
+  const [detail, setDetail] = useState<WorkspaceDetail | null>(null);
   /** 质量闸门正在评估/打包：质量弹窗里的按钮在此期间不能重入。 */
-  const [qualityBusy, setQualityBusy] = useState(false)
-  const [liveRuns, setLiveRuns] = useState<Record<string, LiveRun>>({})
+  const [qualityBusy, setQualityBusy] = useState(false);
+  const [liveRuns, setLiveRuns] = useState<Record<string, LiveRun>>({});
   /**
    * 每个会话最近一次运行的「卡点轨迹」。由 handleEvent 归约，面板只负责画。
    * 只按非流式事件更新：`message.delta` 一秒几十条，进这里会把渲染打到掉帧。
    */
-  const [trails, setTrails] = useState<Record<string, RunTrail>>({})
-  const [trailOpen, setTrailOpen] = useState(false)
-  const [reportOpen, setReportOpen] = useState(false)
-  const [activeRuns, setActiveRuns] = useState<Record<string, boolean>>({})
-  const [approvals, setApprovals] = useState<ApprovalRequest[]>([])
-  const [runErrors, setRunErrors] = useState<Record<string, string>>({})
-  const [notices, setNotices] = useState<NoticeEntry[]>([])
-  const [noticesOpen, setNoticesOpen] = useState(false)
+  const [trails, setTrails] = useState<Record<string, RunTrail>>({});
+  const [trailOpen, setTrailOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [activeRuns, setActiveRuns] = useState<Record<string, boolean>>({});
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [runErrors, setRunErrors] = useState<Record<string, string>>({});
+  const [notices, setNotices] = useState<NoticeEntry[]>([]);
+  const [noticesOpen, setNoticesOpen] = useState(false);
   /** 「产出质量」裁决面板：入口在顶栏三个点菜单里，不再是通知中心的页签。 */
-  const [qualityOpen, setQualityOpen] = useState(false)
-  const [view, setView] = useState<MainView>('chat')
+  const [qualityOpen, setQualityOpen] = useState(false);
+  const [view, setView] = useState<MainView>("chat");
   /**
    * 左下角「全局知识」页里选中的会话。与当前打开的会话分开：在这里选会话只是
    * 缩小检索范围，不应真的把主视图切走。
    */
-  const [librarySessionId, setLibrarySessionId] = useState<string | null>(null)
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [librarySessionId, setLibrarySessionId] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   /** Ctrl+K 命令面板。打开时它自己接管键盘，Esc 由 useEscapeClose 的栈负责。 */
-  const [commandOpen, setCommandOpen] = useState(false)
+  const [commandOpen, setCommandOpen] = useState(false);
   /**
    * 首启引导的「不再提示」标记。初值直接读本地存储，所以配好 Key 之前就跳过的
    * 机器，下次启动不会再弹一次。
    */
-  const [onboardingSkipped, setOnboardingSkipped] = useState(() => readOnboardingSkipped())
+  const [onboardingSkipped, setOnboardingSkipped] = useState(() =>
+    readOnboardingSkipped(),
+  );
   /**
    * 本窗口第一次拿到设置时的 `hasKey` 快照。引导是否出现只认这个值：
    * 用户在第一步配好 Key 之后它仍然是 false，第 2、3 步才留得住。
    */
-  const onboardingKeyAtStartRef = useRef<boolean | null>(null)
-  const [onboardingKeyAtStart, setOnboardingKeyAtStart] = useState<boolean | null>(null)
-  const [onboardingRunning, setOnboardingRunning] = useState(false)
-  const [feedbackOpen, setFeedbackOpen] = useState(false)
-  const [settingsFocus, setSettingsFocus] = useState<SettingsFocus>(null)
-  const [updateOpen, setUpdateOpen] = useState(false)
-  const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false)
+  const onboardingKeyAtStartRef = useRef<boolean | null>(null);
+  const [onboardingKeyAtStart, setOnboardingKeyAtStart] = useState<
+    boolean | null
+  >(null);
+  const [onboardingRunning, setOnboardingRunning] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [settingsFocus, setSettingsFocus] = useState<SettingsFocus>(null);
+  const [updateOpen, setUpdateOpen] = useState(false);
+  const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false);
   /**
    * 工作区导出/导入对话框：null 表示关闭。带着要导出的那个工作区，
    * 因为可以从列表里任意一行导出，不只是当前打开的那个。
    */
   const [packDialog, setPackDialog] = useState<{
-    mode: 'export' | 'import'
-    workspacePath: string | null
-    workspaceName: string | null
-  } | null>(null)
+    mode: "export" | "import";
+    workspacePath: string | null;
+    workspaceName: string | null;
+  } | null>(null);
   /**
    * 会话资源抽屉：null 表示关闭，否则是当前分类。工作区文件、相关链接、可用
    * 工具、会话知识库和本次产出的文件共用这一个抽屉，切换分类不用另开面板。
    */
-  const [resourcesTab, setResourcesTab] = useState<ResourceTab | null>(null)
+  const [resourcesTab, setResourcesTab] = useState<ResourceTab | null>(null);
   /** File the抽屉 should preview right away, set by an answer's change bar. */
-  const [artifactSeed, setArtifactSeed] = useState<{ path: string; key: number } | null>(null)
-  const artifactSeedKey = useRef(0)
-  const [checkpointsOpen, setCheckpointsOpen] = useState(false)
+  const [artifactSeed, setArtifactSeed] = useState<{
+    path: string;
+    key: number;
+  } | null>(null);
+  const artifactSeedKey = useRef(0);
+  const [checkpointsOpen, setCheckpointsOpen] = useState(false);
   /** 顶栏资源条点开的详情弹框。 */
-  const [resourceDialogOpen, setResourceDialogOpen] = useState(false)
-  const [scheduleRevision, setScheduleRevision] = useState(0)
+  const [resourceDialogOpen, setResourceDialogOpen] = useState(false);
+  const [scheduleRevision, setScheduleRevision] = useState(0);
   /** 全量待办视图的刷新信号：任何会话的待办变化都会自增。 */
-  const [todosRevision, setTodosRevision] = useState(0)
+  const [todosRevision, setTodosRevision] = useState(0);
   /** 用户画像的刷新信号：运行中模型主动补充条目后，面板要立刻看见。 */
-  const [userProfileRevision, setUserProfileRevision] = useState(0)
+  const [userProfileRevision, setUserProfileRevision] = useState(0);
   /** 左下角「定时」角标：所有会话里启用中的定时任务数。 */
-  const [scheduledCount, setScheduledCount] = useState(0)
-  const [scheduleSeed, setScheduleSeed] = useState<{ content: string; todoId?: string } | null>(
-    null,
-  )
-  const [composerSeed, setComposerSeed] = useState<{ key: number; text: string } | null>(null)
-  const [sessionHasMore, setSessionHasMore] = useState(false)
+  const [scheduledCount, setScheduledCount] = useState(0);
+  const [scheduleSeed, setScheduleSeed] = useState<{
+    content: string;
+    todoId?: string;
+  } | null>(null);
+  const [composerSeed, setComposerSeed] = useState<{
+    key: number;
+    text: string;
+  } | null>(null);
+  const [sessionHasMore, setSessionHasMore] = useState(false);
   /** Runs whose steps a dialogue page left out; each loads when its box opens. */
-  const [pendingProcesses, setPendingProcesses] = useState<SessionProcessSummary[]>([])
-  const [loadingEarlier, setLoadingEarlier] = useState(false)
-  const [continuing, setContinuing] = useState(false)
-  const [companionOpen, setCompanionOpen] = useState(false)
+  const [pendingProcesses, setPendingProcesses] = useState<
+    SessionProcessSummary[]
+  >([]);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [continuing, setContinuing] = useState(false);
+  const [companionOpen, setCompanionOpen] = useState(false);
   /** A phone waiting for this window to allow or reject the connection. */
-  const [pairRequest, setPairRequest] = useState<CompanionPairRequest | null>(null)
-  const [booted, setBooted] = useState(false)
-  const [sessionLoading, setSessionLoading] = useState(false)
-  const [fatal, setFatal] = useState<string | null>(null)
-  const [version, setVersion] = useState('')
-  const [platform, setPlatform] = useState('')
+  const [pairRequest, setPairRequest] = useState<CompanionPairRequest | null>(
+    null,
+  );
+  const [booted, setBooted] = useState(false);
+  const [sessionLoading, setSessionLoading] = useState(false);
+  const [fatal, setFatal] = useState<string | null>(null);
+  const [version, setVersion] = useState("");
+  const [platform, setPlatform] = useState("");
   /**
    * 同一个面板跑在两个宿主里：桌面端有自己的窗口（含右上角最小化/最大化/关闭），
    * `pilot serve` 只是在浏览器标签页里。顶栏要为原生按钮留的空白、以及全屏
    * 要走哪条路，都得按这个标识决定，不能按平台名猜。
    */
-  const [host, setHost] = useState<HostKind>('desktop')
+  const [host, setHost] = useState<HostKind>("desktop");
   /** 浏览器的全屏状态。桌面端没有这条入口，所以永远保持 false。 */
-  const [fullscreen, setFullscreen] = useState(false)
-  const [update, setUpdate] = useState<UpdateState>(INITIAL_UPDATE)
-  const [projectInstructions, setProjectInstructions] = useState<ProjectInstructionFile[]>([])
-  const [focusMessageId, setFocusMessageId] = useState<string | null>(null)
-  const [changesOpen, setChangesOpen] = useState(false)
-  const [reviewOpen, setReviewOpen] = useState(false)
-  const [reviewReportOpen, setReviewReportOpen] = useState(false)
-  const [handingOff, setHandingOff] = useState(false)
+  const [fullscreen, setFullscreen] = useState(false);
+  const [update, setUpdate] = useState<UpdateState>(INITIAL_UPDATE);
+  const [projectInstructions, setProjectInstructions] = useState<
+    ProjectInstructionFile[]
+  >([]);
+  const [focusMessageId, setFocusMessageId] = useState<string | null>(null);
+  const [changesOpen, setChangesOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewReportOpen, setReviewReportOpen] = useState(false);
+  const [handingOff, setHandingOff] = useState(false);
   /**
    * 待确认的自愈提案。主进程在失败收尾时先诊断再推过来，这里只负责弹框；
    * 关掉弹框不算拒绝，进化 → 自愈记录里仍能随时确认。
    */
-  const [healProposal, setHealProposal] = useState<SelfHealRecord | null>(null)
+  const [healProposal, setHealProposal] = useState<SelfHealRecord | null>(null);
 
-  const activeSessionRef = useRef<string | null>(null)
-  const activeWorkspaceRef = useRef<string | null>(null)
+  const activeSessionRef = useRef<string | null>(null);
+  const activeWorkspaceRef = useRef<string | null>(null);
   /** 每个工作区每次启动只预览一次快照覆盖范围，不重复走目录。 */
-  const previewedWorkspacesRef = useRef<Set<string>>(new Set())
-  const composerSeedKeyRef = useRef(0)
-  const sessionRef = useRef<Session | null>(null)
+  const previewedWorkspacesRef = useRef<Set<string>>(new Set());
+  const composerSeedKeyRef = useRef(0);
+  const sessionRef = useRef<Session | null>(null);
   /** 上一份已加载完的会话：切换期间继续显示它，避免整块闪成「载入会话…」。 */
-  const lastSessionRef = useRef<Session | null>(null)
-  const pendingProcessesRef = useRef<SessionProcessSummary[]>([])
+  const lastSessionRef = useRef<Session | null>(null);
+  const pendingProcessesRef = useRef<SessionProcessSummary[]>([]);
   /**
    * Steps the reader already opened, per session and per run, with the dialogue
    * message each run follows. Reopening a conversation restores the boxes that
@@ -294,38 +329,41 @@ export function App() {
    * anchor decides where they go, so a run whose question is no longer on
    * screen stays in the earlier history rather than piling up above the window.
    */
-  const loadedRuns = useRef(new Map<string, Map<string, CachedRun>>())
-  const sessionHasMoreRef = useRef(false)
-  const sessionSeq = useRef<Record<string, number>>({})
-  const detailSeq = useRef(0)
-  const sessionsSeq = useRef<Record<string, number>>({})
-  const noticeSeq = useRef(0)
-  const memoryNoticeAt = useRef(0)
-  const profileNoticeAt = useRef(0)
-  const userProfileNoticeAt = useRef(0)
+  const loadedRuns = useRef(new Map<string, Map<string, CachedRun>>());
+  const sessionHasMoreRef = useRef(false);
+  const sessionSeq = useRef<Record<string, number>>({});
+  const detailSeq = useRef(0);
+  const sessionsSeq = useRef<Record<string, number>>({});
+  const noticeSeq = useRef(0);
+  const memoryNoticeAt = useRef(0);
+  const profileNoticeAt = useRef(0);
+  const userProfileNoticeAt = useRef(0);
   // Streaming deltas arrive per token. Buffering them into one state update per
   // animation frame avoids re-rendering the whole transcript for every token.
   const pendingDeltas = useRef(
-    new Map<string, { sessionId: string; runId: string; text: string; reasoning: string }>(),
-  )
-  const deltaFrame = useRef<number | null>(null)
+    new Map<
+      string,
+      { sessionId: string; runId: string; text: string; reasoning: string }
+    >(),
+  );
+  const deltaFrame = useRef<number | null>(null);
 
   useEffect(() => {
-    sessionRef.current = session
-  }, [session])
+    sessionRef.current = session;
+  }, [session]);
 
   useEffect(() => {
-    if (session) lastSessionRef.current = session
-  }, [session])
+    if (session) lastSessionRef.current = session;
+  }, [session]);
 
   useEffect(() => {
-    pendingProcessesRef.current = pendingProcesses
-  }, [pendingProcesses])
+    pendingProcessesRef.current = pendingProcesses;
+  }, [pendingProcesses]);
 
   const setSessionHasMoreBoth = useCallback((value: boolean) => {
-    sessionHasMoreRef.current = value
-    setSessionHasMore(value)
-  }, [])
+    sessionHasMoreRef.current = value;
+    setSessionHasMore(value);
+  }, []);
 
   /**
    * 界面上唯一的提示出口：只写铃铛历史，不弹任何浮层。
@@ -338,8 +376,8 @@ export function App() {
   const notify = useCallback(
     (
       message: string,
-      level: NoticeLevel = 'info',
-      source: NoticeSource = 'app',
+      level: NoticeLevel = "info",
+      source: NoticeSource = "app",
       target?: NoticeTarget,
     ) => {
       setNotices((previous) =>
@@ -352,65 +390,66 @@ export function App() {
           read: false,
           ...(target ? { target } : {}),
         }),
-      )
+      );
     },
     [],
-  )
+  );
 
   const markAllNoticesRead = useCallback(
     () => setNotices((previous) => markAllNoticesReadIn(previous)),
     [],
-  )
+  );
 
-  const clearNotices = useCallback(() => setNotices([]), [])
+  const clearNotices = useCallback(() => setNotices([]), []);
 
   const showError = useCallback(
-    (message: string) => notify(stripIpcWrapper(message), 'error'),
+    (message: string) => notify(stripIpcWrapper(message), "error"),
     [notify],
-  )
+  );
 
   /**
    * An answer's change bar opened the files area. A row also names the file it
    * stands for, so the drawer jumps straight to that preview.
    */
   const openArtifacts = useCallback(() => {
-    setArtifactSeed(null)
-    setResourcesTab('artifacts')
-  }, [])
+    setArtifactSeed(null);
+    setResourcesTab("artifacts");
+  }, []);
 
   const openArtifact = useCallback((artifact: SessionArtifact) => {
-    artifactSeedKey.current += 1
-    setArtifactSeed({ path: artifact.path, key: artifactSeedKey.current })
-    setResourcesTab('artifacts')
-  }, [])
+    artifactSeedKey.current += 1;
+    setArtifactSeed({ path: artifact.path, key: artifactSeedKey.current });
+    setResourcesTab("artifacts");
+  }, []);
 
   /** 顶栏与侧栏是同一个入口：再点一次收起，和其他抽屉的手感一致。 */
   const toggleResources = useCallback((tab: ResourceTab) => {
-    setResourcesTab((current) => (current === tab ? null : tab))
-  }, [])
+    setResourcesTab((current) => (current === tab ? null : tab));
+  }, []);
 
   /**
    * 左下角的「定时」角标要算所有会话，所以在定时任务变化时重新汇总一次：
    * 事件里只带一个 sessionId，阔不出其他会话的条数。
    */
   useEffect(() => {
-    let cancelled = false
+    let cancelled = false;
     void window.pilot
       .allScheduledTasks()
       .then((groups) => {
-        if (cancelled) return
+        if (cancelled) return;
         setScheduledCount(
           groups.reduce(
-            (sum, group) => sum + group.tasks.filter((task) => task.enabled).length,
+            (sum, group) =>
+              sum + group.tasks.filter((task) => task.enabled).length,
             0,
           ),
-        )
+        );
       })
-      .catch(() => {})
+      .catch(() => {});
     return () => {
-      cancelled = true
-    }
-  }, [scheduleRevision])
+      cancelled = true;
+    };
+  }, [scheduleRevision]);
 
   /**
    * Answer the pending phone request. The dialog closes right away and the
@@ -418,26 +457,26 @@ export function App() {
    * out while the prompt was on screen).
    */
   const decidePairing = useCallback(
-    (requestId: string, approved: boolean, role?: 'host' | 'client') => {
+    (requestId: string, approved: boolean, role?: "host" | "client") => {
       setPairRequest((current) =>
         current && current.requestId === requestId ? null : current,
-      )
+      );
       void window.pilot
         .companionPairDecision(requestId, approved, role)
         .then((answered) => {
-          if (answered) return
-          notify(t('这个配对请求已失效，请让手机重新扫码。'), 'warn')
+          if (answered) return;
+          notify(t("这个配对请求已失效，请让手机重新扫码。"), "warn");
         })
-        .catch((error: unknown) => showError(errorMessage(error)))
+        .catch((error: unknown) => showError(errorMessage(error)));
     },
     [notify, showError],
-  )
+  );
 
   const openSettings = useCallback((focus: SettingsFocus = null) => {
-    setUpdateOpen(false)
-    setSettingsFocus(focus)
-    setSettingsOpen(true)
-  }, [])
+    setUpdateOpen(false);
+    setSettingsFocus(focus);
+    setSettingsOpen(true);
+  }, []);
 
   /**
    * 浏览器里没有原生窗口按钮，全屏只能走 Fullscreen API。必须由用户手势触发
@@ -446,129 +485,150 @@ export function App() {
    * 「展开/收拢」这类面板开关，真正的开关留在会话资源抽屉头部。
    */
   const toggleFullscreen = useCallback(() => {
-    const enter = document.fullscreenElement === null
+    const enter = document.fullscreenElement === null;
     const action = enter
       ? document.documentElement.requestFullscreen()
-      : document.exitFullscreen()
-    void action.catch((caught: unknown) => showError(errorMessage(caught)))
-  }, [showError])
+      : document.exitFullscreen();
+    void action.catch((caught: unknown) => showError(errorMessage(caught)));
+  }, [showError]);
 
   const checkForUpdates = useCallback(() => {
     window.pilot.updates
       .check()
       .then((next) => setUpdate(next))
-      .catch((error) => showError(t("检查更新失败：{v1}", { v1: errorMessage(error) })))
-  }, [showError])
+      .catch((error) =>
+        showError(t("检查更新失败：{v1}", { v1: errorMessage(error) })),
+      );
+  }, [showError]);
 
   const openUpdates = useCallback(() => {
-    setSettingsOpen(false)
-    setUpdateOpen(true)
-    checkForUpdates()
-  }, [checkForUpdates])
+    setSettingsOpen(false);
+    setUpdateOpen(true);
+    checkForUpdates();
+  }, [checkForUpdates]);
 
-  const closeUpdates = useCallback(() => setUpdateOpen(false), [])
+  const closeUpdates = useCallback(() => setUpdateOpen(false), []);
 
   const downloadUpdate = useCallback(() => {
     window.pilot.updates
       .download()
       .then((next) => setUpdate(next))
-      .catch((error) => showError(t("下载更新失败：{v1}", { v1: errorMessage(error) })))
-  }, [showError])
+      .catch((error) =>
+        showError(t("下载更新失败：{v1}", { v1: errorMessage(error) })),
+      );
+  }, [showError]);
 
   const installUpdate = useCallback(() => {
     window.pilot.updates
       .install()
-      .catch((error) => showError(t("安装更新失败：{v1}", { v1: errorMessage(error) })))
-  }, [showError])
+      .catch((error) =>
+        showError(t("安装更新失败：{v1}", { v1: errorMessage(error) })),
+      );
+  }, [showError]);
 
-  const isLightTheme = settings?.theme === 'light'
+  const isLightTheme = settings?.theme === "light";
 
   const toggleTheme = useCallback(async () => {
-    if (!settings) return
-    const previous = settings.theme
-    const next = previous === 'dark' ? 'light' : 'dark'
-    setSettings((current) => (current ? { ...current, theme: next } : current))
+    if (!settings) return;
+    const previous = settings.theme;
+    const next = previous === "dark" ? "light" : "dark";
+    setSettings((current) => (current ? { ...current, theme: next } : current));
     try {
-      await window.pilot.setTheme(next)
+      await window.pilot.setTheme(next);
     } catch (caught) {
-      setSettings((current) => (current ? { ...current, theme: previous } : current))
-      showError(caught instanceof Error ? caught.message : String(caught))
+      setSettings((current) =>
+        current ? { ...current, theme: previous } : current,
+      );
+      showError(caught instanceof Error ? caught.message : String(caught));
     }
-  }, [settings, showError])
+  }, [settings, showError]);
 
   const loadSession = useCallback(
     async (sessionId: string): Promise<Session | null> => {
-      const seq = (sessionSeq.current[sessionId] ?? 0) + 1
-      sessionSeq.current[sessionId] = seq
+      const seq = (sessionSeq.current[sessionId] ?? 0) + 1;
+      sessionSeq.current[sessionId] = seq;
       try {
         const page = await window.pilot.getSessionPage(
           sessionId,
           undefined,
           SESSION_PAGE_SIZE,
-        )
-        const next = page?.session ?? null
-        if (sessionSeq.current[sessionId] !== seq) return next
+        );
+        const next = page?.session ?? null;
+        if (sessionSeq.current[sessionId] !== seq) return next;
         if (activeSessionRef.current === sessionId) {
-          const previous = sessionRef.current
-          const sameSession = Boolean(next && previous && previous.id === next.id)
-          let messages = next?.messages ?? []
+          const previous = sessionRef.current;
+          const sameSession = Boolean(
+            next && previous && previous.id === next.id,
+          );
+          let messages = next?.messages ?? [];
           if (next && sameSession && previous) {
             // Keep messages the user has already paged in, then apply the
             // refreshed newest page. Map preserves the older-first order.
-            const merged = new Map(previous.messages.map((message) => [message.id, message]))
-            for (const message of next.messages) merged.set(message.id, message)
-            messages = [...merged.values()]
+            const merged = new Map(
+              previous.messages.map((message) => [message.id, message]),
+            );
+            for (const message of next.messages)
+              merged.set(message.id, message);
+            messages = [...merged.values()];
           }
           // Put the steps the reader already opened back in place, so returning
           // to a conversation shows the same execution boxes it showed when
           // they left. Only runs whose question is still in the window come
           // back; earlier ones stay in the history behind "load earlier".
-          const cachedRuns = next ? loadedRuns.current.get(sessionId) : undefined
+          const cachedRuns = next
+            ? loadedRuns.current.get(sessionId)
+            : undefined;
           if (cachedRuns && cachedRuns.size > 0) {
-            messages = restoreCachedRuns(messages, cachedRuns)
+            messages = restoreCachedRuns(messages, cachedRuns);
           }
           if (next) {
-            setSession({ ...next, messages })
-            if (!sameSession) setSessionHasMoreBoth(page?.hasMore ?? false)
+            setSession({ ...next, messages });
+            if (!sameSession) setSessionHasMoreBoth(page?.hasMore ?? false);
           } else {
-            setSession(null)
-            setSessionHasMoreBoth(page?.hasMore ?? false)
+            setSession(null);
+            setSessionHasMoreBoth(page?.hasMore ?? false);
           }
           // A run that stopped without an answer keeps a collapsed placeholder
           // where its own question is, so the box is the only thing left to
           // open. Runs that finished keep nothing: their answer is the result,
           // and one placeholder per turn is what buried the dialogue. A
           // different session must not inherit the previous one's placeholders.
-          const loadedRunIds = runsWithSteps(messages)
-          const reported = processPlaceholders(page?.processes ?? [], messages)
+          const loadedRunIds = runsWithSteps(messages);
+          const reported = processPlaceholders(page?.processes ?? [], messages);
           setPendingProcesses((current) =>
-            mergePendingProcesses(sameSession ? current : [], reported, loadedRunIds),
-          )
-          setSessionLoading(false)
+            mergePendingProcesses(
+              sameSession ? current : [],
+              reported,
+              loadedRunIds,
+            ),
+          );
+          setSessionLoading(false);
         }
         if (next) {
           setSessions((previous) => {
-            const summary = summaryOf(next)
+            const summary = summaryOf(next);
             return previous.some((entry) => entry.id === next.id)
-              ? previous.map((entry) => (entry.id === next.id ? summary : entry))
-              : [summary, ...previous]
-          })
+              ? previous.map((entry) =>
+                  entry.id === next.id ? summary : entry,
+                )
+              : [summary, ...previous];
+          });
         }
-        return next
+        return next;
       } catch {
-        if (activeSessionRef.current === sessionId) setSessionLoading(false)
-        return null
+        if (activeSessionRef.current === sessionId) setSessionLoading(false);
+        return null;
       }
     },
     [setSessionHasMoreBoth],
-  )
+  );
 
   const loadEarlier = useCallback(async (): Promise<boolean> => {
-    const current = sessionRef.current
-    if (!current || loadingEarlier || !sessionHasMoreRef.current) return false
-    const first = current.messages[0]
-    if (!first) return false
-    setLoadingEarlier(true)
+    const current = sessionRef.current;
+    if (!current || loadingEarlier || !sessionHasMoreRef.current) return false;
+    const first = current.messages[0];
+    if (!first) return false;
+    setLoadingEarlier(true);
     try {
       // Dialogue only: execution steps are huge and rarely why someone scrolls
       // back. Each skipped run comes back as a summary the box can expand into,
@@ -580,121 +640,158 @@ export function App() {
         first.id,
         EARLIER_DIALOGUE_LIMIT,
         { dialogue: true },
-      )
-      if (!page) return false
-      const current_ = sessionRef.current
-      if (!current_ || current_.id !== current.id) return false
-      const cachedRuns = loadedRuns.current.get(current.id)
-      const existing = new Set(current_.messages.map((message) => message.id))
-      const older = page.session.messages.filter((message) => !existing.has(message.id))
-      const merged = [...older, ...current_.messages]
+      );
+      if (!page) return false;
+      const current_ = sessionRef.current;
+      if (!current_ || current_.id !== current.id) return false;
+      const cachedRuns = loadedRuns.current.get(current.id);
+      const existing = new Set(current_.messages.map((message) => message.id));
+      const older = page.session.messages.filter(
+        (message) => !existing.has(message.id),
+      );
+      const merged = [...older, ...current_.messages];
       // A run the reader opened before scrolling this far comes back as its
       // steps, not as another placeholder to click again.
-      const restored = cachedRuns && cachedRuns.size > 0 ? restoreCachedRuns(merged, cachedRuns) : merged
-      setSession({ ...current_, messages: restored })
+      const restored =
+        cachedRuns && cachedRuns.size > 0
+          ? restoreCachedRuns(merged, cachedRuns)
+          : merged;
+      setSession({ ...current_, messages: restored });
       // Only runs whose steps are still missing - and that never produced an
       // answer - get a placeholder, so scrolling back never shows a box twice
       // and never stacks one grey box per turn above the reader's question.
-      const loadedRunIds = runsWithSteps(restored)
+      const loadedRunIds = runsWithSteps(restored);
       setPendingProcesses((previous) =>
-        mergePendingProcesses(previous, processPlaceholders(page.processes ?? [], restored), loadedRunIds),
-      )
-      setSessionHasMoreBoth(page.hasMore)
-      return page.session.messages.length > 0
+        mergePendingProcesses(
+          previous,
+          processPlaceholders(page.processes ?? [], restored),
+          loadedRunIds,
+        ),
+      );
+      setSessionHasMoreBoth(page.hasMore);
+      return page.session.messages.length > 0;
     } catch (caught) {
-      notify(errorMessage(caught), 'error')
-      return false
+      notify(errorMessage(caught), "error");
+      return false;
     } finally {
-      setLoadingEarlier(false)
+      setLoadingEarlier(false);
     }
-  }, [loadingEarlier, notify, setSessionHasMoreBoth])
+  }, [loadingEarlier, notify, setSessionHasMoreBoth]);
 
   /** Load one run's execution steps when its placeholder expands. */
   const loadProcess = useCallback(
     async (runId: string): Promise<boolean> => {
-      const current = sessionRef.current
-      if (!current) return false
+      const current = sessionRef.current;
+      if (!current) return false;
       try {
-        const messages = await window.pilot.getSessionProcess(current.id, runId)
-        if (sessionRef.current?.id !== current.id) return false
+        const messages = await window.pilot.getSessionProcess(
+          current.id,
+          runId,
+        );
+        if (sessionRef.current?.id !== current.id) return false;
         if (messages.length === 0) {
-          notify(t('这一轮的执行过程已经不在会话记录里了。'), 'warn')
-          return false
+          notify(t("这一轮的执行过程已经不在会话记录里了。"), "warn");
+          return false;
         }
         // Remember the steps so switching away and back does not turn this box
         // into "not loaded" again. Oldest runs fall off once a session keeps
         // more than the cap, so the cache cannot grow without bound.
-        const afterId = pendingProcessesRef.current.find((entry) => entry.runId === runId)?.afterId
-        const perSession = loadedRuns.current.get(current.id) ?? new Map<string, CachedRun>()
-        perSession.delete(runId)
-        perSession.set(runId, { ...(afterId ? { afterId } : {}), messages })
+        const afterId = pendingProcessesRef.current.find(
+          (entry) => entry.runId === runId,
+        )?.afterId;
+        const perSession =
+          loadedRuns.current.get(current.id) ?? new Map<string, CachedRun>();
+        perSession.delete(runId);
+        perSession.set(runId, { ...(afterId ? { afterId } : {}), messages });
         while (perSession.size > LOADED_RUN_CACHE_SIZE) {
-          const oldest = perSession.keys().next().value
-          if (!oldest) break
-          perSession.delete(oldest)
+          const oldest = perSession.keys().next().value;
+          if (!oldest) break;
+          perSession.delete(oldest);
         }
-        loadedRuns.current.set(current.id, perSession)
+        loadedRuns.current.set(current.id, perSession);
         setSession((previous) =>
           previous && previous.id === current.id
             ? {
                 ...previous,
-                messages: insertProcessMessages(previous.messages, messages, afterId),
+                messages: insertProcessMessages(
+                  previous.messages,
+                  messages,
+                  afterId,
+                ),
               }
             : previous,
-        )
-        setPendingProcesses((previous) => previous.filter((entry) => entry.runId !== runId))
-        return true
+        );
+        setPendingProcesses((previous) =>
+          previous.filter((entry) => entry.runId !== runId),
+        );
+        return true;
       } catch (caught) {
-        notify(errorMessage(caught), 'error')
-        return false
+        notify(errorMessage(caught), "error");
+        return false;
       }
     },
     [notify],
-  )
+  );
 
-  const loadDetail = useCallback(async (workspacePath: string): Promise<void> => {
-    const seq = ++detailSeq.current
-    try {
-      const next = await window.pilot.getWorkspaceDetail(workspacePath)
-      if (detailSeq.current !== seq) return
-      if (activeWorkspaceRef.current !== workspacePath) return
-      setDetail(next)
-      setWorkspaces((previous) => {
-        if (previous.some((workspace) => workspace.path === next.workspace.path)) {
-          return previous.map((workspace) =>
-            workspace.path === next.workspace.path ? next.workspace : workspace,
-          )
-        }
-        return [next.workspace, ...previous]
-      })
-    } catch {
-      // The detail panel is best-effort; the conversation remains usable.
-      // 切到别的工作区后旧详情不能留在面板里，失败的这一份直接清空。
-      if (detailSeq.current === seq && activeWorkspaceRef.current === workspacePath) setDetail(null)
-    }
-  }, [])
+  const loadDetail = useCallback(
+    async (workspacePath: string): Promise<void> => {
+      const seq = ++detailSeq.current;
+      try {
+        const next = await window.pilot.getWorkspaceDetail(workspacePath);
+        if (detailSeq.current !== seq) return;
+        if (activeWorkspaceRef.current !== workspacePath) return;
+        setDetail(next);
+        setWorkspaces((previous) => {
+          if (
+            previous.some((workspace) => workspace.path === next.workspace.path)
+          ) {
+            return previous.map((workspace) =>
+              workspace.path === next.workspace.path
+                ? next.workspace
+                : workspace,
+            );
+          }
+          return [next.workspace, ...previous];
+        });
+      } catch {
+        // The detail panel is best-effort; the conversation remains usable.
+        // 切到别的工作区后旧详情不能留在面板里，失败的这一份直接清空。
+        if (
+          detailSeq.current === seq &&
+          activeWorkspaceRef.current === workspacePath
+        )
+          setDetail(null);
+      }
+    },
+    [],
+  );
 
-  const refreshSessions = useCallback(async (workspacePath: string): Promise<void> => {
-    const seq = (sessionsSeq.current[workspacePath] ?? 0) + 1
-    sessionsSeq.current[workspacePath] = seq
-    try {
-      const list = await window.pilot.listSessions(workspacePath)
-      if (sessionsSeq.current[workspacePath] !== seq) return
-      setSessions((previous) => [
-        ...previous.filter((entry) => entry.workspacePath !== workspacePath),
-        ...list,
-      ])
-    } catch {
-      // Sidebar refresh is best-effort.
-    }
-  }, [])
+  const refreshSessions = useCallback(
+    async (workspacePath: string): Promise<void> => {
+      const seq = (sessionsSeq.current[workspacePath] ?? 0) + 1;
+      sessionsSeq.current[workspacePath] = seq;
+      try {
+        const list = await window.pilot.listSessions(workspacePath);
+        if (sessionsSeq.current[workspacePath] !== seq) return;
+        setSessions((previous) => [
+          ...previous.filter((entry) => entry.workspacePath !== workspacePath),
+          ...list,
+        ]);
+      } catch {
+        // Sidebar refresh is best-effort.
+      }
+    },
+    [],
+  );
 
   const refreshAllSessions = useCallback(
     async (list: WorkspaceSummary[]): Promise<void> => {
-      await Promise.all(list.map((workspace) => refreshSessions(workspace.path)))
+      await Promise.all(
+        list.map((workspace) => refreshSessions(workspace.path)),
+      );
     },
     [refreshSessions],
-  )
+  );
 
   /**
    * 回退能救回什么，取决于快照实际覆盖到哪些文件；而单次快照的大小预算会把大
@@ -703,14 +800,14 @@ export function App() {
    */
   const previewWorkspaceCoverage = useCallback(
     (workspacePath: string) => {
-      if (previewedWorkspacesRef.current.has(workspacePath)) return
-      previewedWorkspacesRef.current.add(workspacePath)
+      if (previewedWorkspacesRef.current.has(workspacePath)) return;
+      previewedWorkspacesRef.current.add(workspacePath);
       window.setTimeout(() => {
         window.pilot
           .previewCheckpoints(workspacePath)
           .then((preview) => {
-            if (preview.omittedDirs.length === 0) return
-            const names = preview.omittedDirs.map((dir) => dir.path).join('、')
+            if (preview.omittedDirs.length === 0) return;
+            const names = preview.omittedDirs.map((dir) => dir.path).join("、");
             notify(
               preview.truncated
                 ? t(
@@ -721,14 +818,14 @@ export function App() {
                     "工作区里有 {v1} 个目录不会进入回退点：{v2}。回退时不会恢复它们，可在回退点面板里跳过。",
                     { v1: String(preview.omittedDirs.length), v2: names },
                   ),
-              'warn',
-            )
+              "warn",
+            );
           })
-          .catch(() => undefined)
-      }, 1500)
+          .catch(() => undefined);
+      }, 1500);
     },
     [notify],
-  )
+  );
 
   const applyBootstrap = useCallback(
     (data: BootstrapData) => {
@@ -741,39 +838,40 @@ export function App() {
         // First boot after a language change (or an OS change while following
         // the system): re-import modules so module-level labels use the new
         // language. The chosen locale is cached, so this reload happens once.
-        window.location.reload()
-        return
+        window.location.reload();
+        return;
       }
-      setSettings(data.settings)
+      setSettings(data.settings);
+      setEvolutionEnabled(data.evolution);
       if (onboardingKeyAtStartRef.current === null) {
         // 只记第一次：之后切工作区、重跑 bootstrap 都不该重置这个快照。
-        onboardingKeyAtStartRef.current = data.settings.hasKey
-        setOnboardingKeyAtStart(data.settings.hasKey)
+        onboardingKeyAtStartRef.current = data.settings.hasKey;
+        setOnboardingKeyAtStart(data.settings.hasKey);
       }
-      setWorkspaces(data.workspaces)
-      setSessions(data.sessions)
-      setActiveWorkspace(data.activeWorkspace)
-      setActiveSessionId(data.activeSession)
-      activeWorkspaceRef.current = data.activeWorkspace
-      activeSessionRef.current = data.activeSession
-      setSession(null)
-      setSessionHasMoreBoth(false)
-      setDetail(null)
-      setLiveRuns({})
-      setActiveRuns({})
-      setApprovals([])
-      setRunErrors({})
-      setSessionLoading(Boolean(data.activeSession))
-      setFocusMessageId(null)
-      setChangesOpen(false)
-      setVersion(data.version)
-      setPlatform(data.platform)
-      setHost(data.host)
-      if (data.activeWorkspace) void loadDetail(data.activeWorkspace)
-      if (data.activeSession) void loadSession(data.activeSession)
-      else setSessionLoading(false)
-      if (data.workspaces.length > 0) void refreshAllSessions(data.workspaces)
-      if (data.activeWorkspace) previewWorkspaceCoverage(data.activeWorkspace)
+      setWorkspaces(data.workspaces);
+      setSessions(data.sessions);
+      setActiveWorkspace(data.activeWorkspace);
+      setActiveSessionId(data.activeSession);
+      activeWorkspaceRef.current = data.activeWorkspace;
+      activeSessionRef.current = data.activeSession;
+      setSession(null);
+      setSessionHasMoreBoth(false);
+      setDetail(null);
+      setLiveRuns({});
+      setActiveRuns({});
+      setApprovals([]);
+      setRunErrors({});
+      setSessionLoading(Boolean(data.activeSession));
+      setFocusMessageId(null);
+      setChangesOpen(false);
+      setVersion(data.version);
+      setPlatform(data.platform);
+      setHost(data.host);
+      if (data.activeWorkspace) void loadDetail(data.activeWorkspace);
+      if (data.activeSession) void loadSession(data.activeSession);
+      else setSessionLoading(false);
+      if (data.workspaces.length > 0) void refreshAllSessions(data.workspaces);
+      if (data.activeWorkspace) previewWorkspaceCoverage(data.activeWorkspace);
     },
     [
       loadDetail,
@@ -782,157 +880,173 @@ export function App() {
       refreshAllSessions,
       setSessionHasMoreBoth,
     ],
-  )
+  );
 
   useEffect(() => {
-    let cancelled = false
+    let cancelled = false;
     window.pilot
       .bootstrap()
       .then((data) => {
-        if (cancelled) return
-        applyBootstrap(data)
-        setBooted(true)
+        if (cancelled) return;
+        applyBootstrap(data);
+        setBooted(true);
       })
       .catch((error) => {
-        if (cancelled) return
-        setFatal(errorMessage(error))
-        setBooted(true)
-      })
+        if (cancelled) return;
+        setFatal(errorMessage(error));
+        setBooted(true);
+      });
     return () => {
-      cancelled = true
-    }
-  }, [applyBootstrap])
+      cancelled = true;
+    };
+  }, [applyBootstrap]);
 
   useEffect(() => {
-    let cancelled = false
+    let cancelled = false;
     const unsubscribe = window.pilot.updates.onState((next) => {
-      if (!cancelled) setUpdate(next)
-    })
+      if (!cancelled) setUpdate(next);
+    });
     window.pilot.updates
       .state()
       .then((next) => {
-        if (!cancelled) setUpdate(next)
+        if (!cancelled) setUpdate(next);
       })
       .catch(() => {
-        if (cancelled) return
+        if (cancelled) return;
         setUpdate((previous) => ({
           ...previous,
-          status: 'error',
+          status: "error",
           message: t("无法读取更新状态，请稍后重试。"),
-        }))
-      })
+        }));
+      });
 
     const timer = window.setTimeout(() => {
       window.pilot.updates
         .check()
         .then((next) => {
-          if (cancelled) return
-          setUpdate(next)
-          if (next.status === 'available' && next.release) {
+          if (cancelled) return;
+          setUpdate(next);
+          if (next.status === "available" && next.release) {
             notify(
               t("发现新版本 v{v1}，点这里查看。", { v1: next.release.version }),
-              'info',
-              'update',
-              { kind: 'update' },
-            )
+              "info",
+              "update",
+              { kind: "update" },
+            );
           }
         })
-        .catch(() => undefined)
-    }, 2500)
+        .catch(() => undefined);
+    }, 2500);
 
     return () => {
-      cancelled = true
-      window.clearTimeout(timer)
-      unsubscribe()
-    }
-  }, [notify])
+      cancelled = true;
+      window.clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [notify]);
 
   // Only two themes exist, so the stored value is painted as-is.
   useEffect(() => {
-    document.documentElement.dataset['theme'] = settings?.theme ?? 'dark'
-  }, [settings?.theme])
+    document.documentElement.dataset["theme"] = settings?.theme ?? "dark";
+  }, [settings?.theme]);
 
   useEffect(() => {
-    document.documentElement.dataset['fontSize'] = settings?.fontSize ?? 'standard'
-  }, [settings?.fontSize])
+    document.documentElement.dataset["fontSize"] =
+      settings?.fontSize ?? "standard";
+  }, [settings?.fontSize]);
 
   useEffect(() => {
-    document.documentElement.dataset['platform'] = platform
-  }, [platform])
+    document.documentElement.dataset["platform"] = platform;
+  }, [platform]);
 
   // 浏览器全屏是标签页级的：按 Esc、F11 或用户用浏览器菜单进出时不会走我们的
   // 双击处理，只能监听 `fullscreenchange` 才知道当前是不是全屏态。
   useEffect(() => {
-    const sync = (): void => setFullscreen(Boolean(document.fullscreenElement))
-    sync()
-    document.addEventListener('fullscreenchange', sync)
-    return () => document.removeEventListener('fullscreenchange', sync)
-  }, [])
+    const sync = (): void => setFullscreen(Boolean(document.fullscreenElement));
+    sync();
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, []);
 
   const flushPendingDeltas = useCallback(() => {
     if (deltaFrame.current !== null) {
-      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(deltaFrame.current)
-      deltaFrame.current = null
+      if (typeof cancelAnimationFrame === "function")
+        cancelAnimationFrame(deltaFrame.current);
+      deltaFrame.current = null;
     }
-    const pending = pendingDeltas.current
-    if (pending.size === 0) return
-    const batch = [...pending.values()]
-    pending.clear()
+    const pending = pendingDeltas.current;
+    if (pending.size === 0) return;
+    const batch = [...pending.values()];
+    pending.clear();
     // Functional updates from the same tick run in enqueue order, so a flush
     // triggered by a following tool/step event still lands before that event.
     setLiveRuns((previous) => {
-      let next = previous
+      let next = previous;
       for (const delta of batch) {
         next = updateLive(next, delta.sessionId, delta.runId, (live) =>
           applyLiveDelta(live, delta),
-        )
+        );
       }
-      return next
-    })
-  }, [])
+      return next;
+    });
+  }, []);
 
   const queueDelta = useCallback(
-    (sessionId: string, runId: string, kind: 'text' | 'reasoning', text: string) => {
-      const key = `${sessionId}\u0000${runId}`
-      const pending = pendingDeltas.current
-      const entry = pending.get(key) ?? { sessionId, runId, text: '', reasoning: '' }
-      if (kind === 'text') entry.text += text
-      else entry.reasoning += text
-      pending.set(key, entry)
+    (
+      sessionId: string,
+      runId: string,
+      kind: "text" | "reasoning",
+      text: string,
+    ) => {
+      const key = `${sessionId}\u0000${runId}`;
+      const pending = pendingDeltas.current;
+      const entry = pending.get(key) ?? {
+        sessionId,
+        runId,
+        text: "",
+        reasoning: "",
+      };
+      if (kind === "text") entry.text += text;
+      else entry.reasoning += text;
+      pending.set(key, entry);
       if (deltaFrame.current === null) {
         deltaFrame.current =
-          typeof requestAnimationFrame === 'function'
+          typeof requestAnimationFrame === "function"
             ? requestAnimationFrame(() => flushPendingDeltas())
-            : window.setTimeout(() => flushPendingDeltas(), 16)
+            : window.setTimeout(() => flushPendingDeltas(), 16);
       }
     },
     [flushPendingDeltas],
-  )
+  );
 
   const handleEvent = useCallback(
     (event: RunEvent) => {
       // Any non-delta event (a tool call, the next step, run end) must observe
       // the streamed text that preceded it, so flush synchronously first.
-      if (event.type !== 'message.delta' && event.type !== 'reasoning.delta') {
-        flushPendingDeltas()
+      if (event.type !== "message.delta" && event.type !== "reasoning.delta") {
+        flushPendingDeltas();
       }
       // 卡点轨迹：正文增量不参与归约（一秒几十条），其余事件按会话累积一条。
       // 推理增量例外：它第一次到达时把阶段从「等模型」切成「模型推理中」，
       // 之后 increments 由 run-trail 自己判掉，不会每条都触发重画。
-      if (event.type !== 'message.delta') {
-        const sessionId = 'sessionId' in event ? event.sessionId : ''
+      if (event.type !== "message.delta") {
+        const sessionId = "sessionId" in event ? event.sessionId : "";
         if (sessionId) {
           setTrails((previous) => {
-            const updated = applyTrailEvent(previous[sessionId], event, Date.now())
-            return updated ? { ...previous, [sessionId]: updated } : previous
-          })
+            const updated = applyTrailEvent(
+              previous[sessionId],
+              event,
+              Date.now(),
+            );
+            return updated ? { ...previous, [sessionId]: updated } : previous;
+          });
         }
       }
       switch (event.type) {
-        case 'run.started': {
-          const sessionId = event.sessionId
-          setActiveRuns((previous) => ({ ...previous, [sessionId]: true }))
-          setRunErrors((previous) => omit(previous, sessionId))
+        case "run.started": {
+          const sessionId = event.sessionId;
+          setActiveRuns((previous) => ({ ...previous, [sessionId]: true }));
+          setRunErrors((previous) => omit(previous, sessionId));
           setLiveRuns((previous) => ({
             ...previous,
             [sessionId]: {
@@ -940,17 +1054,17 @@ export function App() {
               runId: event.runId,
               startedAt: Date.now(),
             },
-          }))
+          }));
           setSessions((previous) =>
             previous.map((entry) =>
               entry.id === sessionId ? { ...entry, running: true } : entry,
             ),
-          )
-          void loadSession(sessionId)
-          return
+          );
+          void loadSession(sessionId);
+          return;
         }
-        case 'step.started': {
-          const sessionId = event.sessionId
+        case "step.started": {
+          const sessionId = event.sessionId;
           setLiveRuns((previous) =>
             previous[sessionId]
               ? {
@@ -958,11 +1072,11 @@ export function App() {
                   [sessionId]: { ...previous[sessionId]!, step: event.step },
                 }
               : previous,
-          )
-          return
+          );
+          return;
         }
-        case 'message.started': {
-          const sessionId = event.sessionId
+        case "message.started": {
+          const sessionId = event.sessionId;
           setLiveRuns((previous) =>
             updateLive(previous, sessionId, event.runId, (live) => {
               // A message that starts after the answer was delivered is more work,
@@ -971,76 +1085,103 @@ export function App() {
               // message with its own prefix, and freezing now would strand the
               // continuation in the step box while the answer stayed cut short.
               const settled = live.answer
-                ? settleLiveAnswer(live, `n-msg-${live.runId}-${live.step}`, { freeze: false })
-                : live
-              return { ...settled, content: '', reasoning: '', status: 'running' }
+                ? settleLiveAnswer(live, `n-msg-${live.runId}-${live.step}`, {
+                    freeze: false,
+                  })
+                : live;
+              return {
+                ...settled,
+                content: "",
+                reasoning: "",
+                status: "running",
+              };
             }),
-          )
-          return
+          );
+          return;
         }
-        case 'message.delta': {
-          queueDelta(event.sessionId, event.runId, 'text', event.text)
-          return
+        case "message.delta": {
+          queueDelta(event.sessionId, event.runId, "text", event.text);
+          return;
         }
-        case 'reasoning.delta': {
-          queueDelta(event.sessionId, event.runId, 'reasoning', event.text)
-          return
+        case "reasoning.delta": {
+          queueDelta(event.sessionId, event.runId, "reasoning", event.text);
+          return;
         }
-        case 'tool.call': {
-          const sessionId = event.sessionId
+        case "tool.call": {
+          const sessionId = event.sessionId;
           setLiveRuns((previous) =>
             updateLive(previous, sessionId, event.runId, (live) => {
-              if (live.tools.some((tool) => tool.id === event.call.id)) return live
-              const tool = createToolView(event.call, event.risk)
-              const reasoning = live.reasoning.trim() ? live.reasoning : ''
+              if (live.tools.some((tool) => tool.id === event.call.id))
+                return live;
+              const tool = createToolView(event.call, event.risk);
+              const reasoning = live.reasoning.trim() ? live.reasoning : "";
               // The message that wrote this text is over. Settle it before the
               // step box grows: a report stays the answer, and a recap written
               // after it is carried into the process instead of replacing it.
-              const settled = settleLiveAnswer(live, `n-${tool.id}`)
+              const settled = settleLiveAnswer(live, `n-${tool.id}`);
               // 思考在增量到达时就已经是步骤里的一步（appendLiveReasoning），
               // 这里只在异常路径没留下记录时补一条，否则同一步会渲染两行思考。
-              const parts: ProcessPart[] = [...(settled.parts ?? [])]
+              const parts: ProcessPart[] = [...(settled.parts ?? [])];
               if (
                 reasoning &&
-                !parts.some((part) => part.kind === 'reasoning' && part.key === `r-${live.step}`)
+                !parts.some(
+                  (part) =>
+                    part.kind === "reasoning" && part.key === `r-${live.step}`,
+                )
               ) {
-                parts.push({ kind: 'reasoning', key: `r-${live.step}`, text: reasoning, at: tool.at })
+                parts.push({
+                  kind: "reasoning",
+                  key: `r-${live.step}`,
+                  text: reasoning,
+                  at: tool.at,
+                });
               }
-              parts.push({ kind: 'tool' as const, key: tool.id, toolId: tool.id })
+              parts.push({
+                kind: "tool" as const,
+                key: tool.id,
+                toolId: tool.id,
+              });
               return {
                 ...settled,
-                reasoning: '',
+                reasoning: "",
                 processReasoning: reasoning
                   ? [...settled.processReasoning, reasoning]
                   : settled.processReasoning,
                 tools: [...settled.tools, tool],
                 parts,
-              }
+              };
             }),
-          )
-          return
+          );
+          return;
         }
-        case 'tool.approval_required': {
-          const sessionId = event.sessionId
+        case "tool.approval_required": {
+          const sessionId = event.sessionId;
           setLiveRuns((previous) =>
             updateLive(previous, sessionId, event.runId, (live) => {
-              const exists = live.tools.some((tool) => tool.id === event.call.id)
+              const exists = live.tools.some(
+                (tool) => tool.id === event.call.id,
+              );
               if (exists) {
                 return {
                   ...live,
                   tools: live.tools.map((tool) =>
-                    tool.id === event.call.id ? { ...tool, status: 'waiting' } : tool,
+                    tool.id === event.call.id
+                      ? { ...tool, status: "waiting" }
+                      : tool,
                   ),
-                }
+                };
               }
-              const tool = { ...createToolView(event.call, event.risk), status: 'waiting' as const }
+              const tool = {
+                ...createToolView(event.call, event.risk),
+                status: "waiting" as const,
+              };
               const parts: ProcessPart[] = [
                 ...(live.parts ?? []),
-                { kind: 'tool', key: tool.id, toolId: tool.id },
-              ]
-              return { ...live, tools: [...live.tools, tool], parts }
+                { kind: "tool", key: tool.id, toolId: tool.id },
+              ];
+              return { ...live, tools: [...live.tools, tool], parts };
             }),
-          )
+          );
           setApprovals((previous) =>
             previous.some((entry) => entry.callId === event.call.id)
               ? previous
@@ -1056,14 +1197,14 @@ export function App() {
                     ...(event.expiresAt ? { expiresAt: event.expiresAt } : {}),
                   },
                 ],
-          )
-          return
+          );
+          return;
         }
-        case 'tool.approval_resolved': {
-          const sessionId = event.sessionId
+        case "tool.approval_resolved": {
+          const sessionId = event.sessionId;
           setApprovals((previous) =>
             previous.filter((entry) => entry.callId !== event.callId),
-          )
+          );
           setLiveRuns((previous) =>
             updateLive(previous, sessionId, event.runId, (live) => ({
               ...live,
@@ -1071,276 +1212,341 @@ export function App() {
                 tool.id === event.callId
                   ? {
                       ...tool,
-                      status: event.approved ? 'running' : 'denied',
+                      status: event.approved ? "running" : "denied",
                       ...(event.reason ? { approvalReason: event.reason } : {}),
                     }
                   : tool,
               ),
             })),
-          )
-          return
+          );
+          return;
         }
-        case 'tool.result': {
-          const sessionId = event.sessionId
+        case "tool.result": {
+          const sessionId = event.sessionId;
           setLiveRuns((previous) =>
             updateLive(previous, sessionId, event.runId, (live) => {
-              const existing = live.tools.find((tool) => tool.id === event.callId)
+              const existing = live.tools.find(
+                (tool) => tool.id === event.callId,
+              );
               const updated = {
                 ...(existing ?? {
                   id: event.callId,
                   name: event.name,
                   args: {},
                   risk: event.result.risk ?? inferRisk(event.name),
-                  status: 'running' as const,
+                  status: "running" as const,
                   at: new Date().toISOString(),
                 }),
-                status: event.result.ok ? ('ok' as const) : ('error' as const),
+                status: event.result.ok ? ("ok" as const) : ("error" as const),
                 result: event.result,
                 durationMs: event.result.durationMs,
-              }
+              };
               return {
                 ...live,
                 tools: existing
-                  ? live.tools.map((tool) => (tool.id === event.callId ? updated : tool))
+                  ? live.tools.map((tool) =>
+                      tool.id === event.callId ? updated : tool,
+                    )
                   : [...live.tools, updated],
                 ...(existing
                   ? {}
                   : {
                       parts: [
                         ...(live.parts ?? []),
-                        { kind: 'tool' as const, key: updated.id, toolId: updated.id },
+                        {
+                          kind: "tool" as const,
+                          key: updated.id,
+                          toolId: updated.id,
+                        },
                       ],
                     }),
-              }
+              };
             }),
-          )
-          return
+          );
+          return;
         }
-        case 'context.compacted': {
-          const sessionId = event.sessionId
+        case "context.compacted": {
+          const sessionId = event.sessionId;
           setLiveRuns((previous) =>
             updateLive(previous, sessionId, event.runId, (live) => ({
               ...live,
-              compacted: t("上下文已压缩：整理 {v1} 条旧工具输出，移除 {v2} 条早期消息（约 {v3} tokens）。", { v1: event.compactedResults, v2: event.droppedMessages, v3: event.estimatedTokens.toLocaleString() }),
+              compacted: t(
+                "上下文已压缩：整理 {v1} 条旧工具输出，移除 {v2} 条早期消息（约 {v3} tokens）。",
+                {
+                  v1: event.compactedResults,
+                  v2: event.droppedMessages,
+                  v3: event.estimatedTokens.toLocaleString(),
+                },
+              ),
             })),
-          )
-          return
+          );
+          return;
         }
-        case 'run.completed': {
-          const sessionId = event.sessionId
-          setActiveRuns((previous) => omit(previous, sessionId))
-          setApprovals((previous) => previous.filter((entry) => entry.sessionId !== sessionId))
+        case "run.completed": {
+          const sessionId = event.sessionId;
+          setActiveRuns((previous) => omit(previous, sessionId));
+          setApprovals((previous) =>
+            previous.filter((entry) => entry.sessionId !== sessionId),
+          );
           setSessions((previous) =>
             previous.map((entry) =>
               entry.id === sessionId ? { ...entry, running: false } : entry,
             ),
-          )
-          if (event.status !== 'completed') {
+          );
+          if (event.status !== "completed") {
             notify(
-              event.status === 'paused'
+              event.status === "paused"
                 ? t("任务已暂停，可随时从断点继续。")
-                : event.status === 'cancelled'
+                : event.status === "cancelled"
                   ? t("任务已停止。")
-                  : event.status === 'max_steps'
+                  : event.status === "max_steps"
                     ? t("达到步数上限，任务已暂停。")
                     : t("Token 预算已用尽，任务已停止。"),
-              event.status === 'paused' ? 'info' : 'warn',
-              'session',
-              { kind: 'session', sessionId },
-            )
+              event.status === "paused" ? "info" : "warn",
+              "session",
+              { kind: "session", sessionId },
+            );
           }
           void (async () => {
-            const next = await loadSession(sessionId)
-            setLiveRuns((previous) => omit(previous, sessionId))
-            setRunErrors((previous) => omit(previous, sessionId))
-            const workspacePath = next?.workspacePath ?? activeWorkspaceRef.current
+            const next = await loadSession(sessionId);
+            setLiveRuns((previous) => omit(previous, sessionId));
+            setRunErrors((previous) => omit(previous, sessionId));
+            const workspacePath =
+              next?.workspacePath ?? activeWorkspaceRef.current;
             if (workspacePath) {
-              void loadDetail(workspacePath)
-              void refreshSessions(workspacePath)
+              void loadDetail(workspacePath);
+              void refreshSessions(workspacePath);
             }
-          })()
-          return
+          })();
+          return;
         }
-        case 'run.failed': {
-          const sessionId = event.sessionId
-          notify(event.message, 'error', 'session', { kind: 'session', sessionId })
-          setRunErrors((previous) => ({ ...previous, [sessionId]: event.message }))
-          setActiveRuns((previous) => omit(previous, sessionId))
-          setApprovals((previous) => previous.filter((entry) => entry.sessionId !== sessionId))
+        case "run.failed": {
+          const sessionId = event.sessionId;
+          notify(event.message, "error", "session", {
+            kind: "session",
+            sessionId,
+          });
+          setRunErrors((previous) => ({
+            ...previous,
+            [sessionId]: event.message,
+          }));
+          setActiveRuns((previous) => omit(previous, sessionId));
+          setApprovals((previous) =>
+            previous.filter((entry) => entry.sessionId !== sessionId),
+          );
           setSessions((previous) =>
             previous.map((entry) =>
               entry.id === sessionId ? { ...entry, running: false } : entry,
             ),
-          )
+          );
           void (async () => {
-            const next = await loadSession(sessionId)
-            setLiveRuns((previous) => omit(previous, sessionId))
-            const workspacePath = next?.workspacePath ?? activeWorkspaceRef.current
+            const next = await loadSession(sessionId);
+            setLiveRuns((previous) => omit(previous, sessionId));
+            const workspacePath =
+              next?.workspacePath ?? activeWorkspaceRef.current;
             if (workspacePath) {
-              void loadDetail(workspacePath)
-              void refreshSessions(workspacePath)
+              void loadDetail(workspacePath);
+              void refreshSessions(workspacePath);
             }
-          })()
-          return
+          })();
+          return;
         }
-        case 'queue.changed': {
-          const sessionId = event.sessionId
+        case "queue.changed": {
+          const sessionId = event.sessionId;
           setSessions((previous) =>
             previous.map((entry) =>
-              entry.id === sessionId ? { ...entry, queueCount: event.queue.length } : entry,
+              entry.id === sessionId
+                ? { ...entry, queueCount: event.queue.length }
+                : entry,
             ),
-          )
+          );
           if (activeSessionRef.current === sessionId) {
             setSession((previous) =>
-              previous ? { ...previous, queue: event.queue, queueCount: event.queue.length } : previous,
-            )
+              previous
+                ? {
+                    ...previous,
+                    queue: event.queue,
+                    queueCount: event.queue.length,
+                  }
+                : previous,
+            );
           }
-          return
+          return;
         }
-        case 'todos.changed': {
-          const sessionId = event.sessionId
-          const todoCount = event.todos.filter((todo) => todo.status === 'pending').length
-          setTodosRevision((value) => value + 1)
+        case "todos.changed": {
+          const sessionId = event.sessionId;
+          const todoCount = event.todos.filter(
+            (todo) => todo.status === "pending",
+          ).length;
+          setTodosRevision((value) => value + 1);
           setSessions((previous) =>
             previous.map((entry) =>
               entry.id === sessionId ? { ...entry, todoCount } : entry,
             ),
-          )
+          );
           if (activeSessionRef.current === sessionId) {
             setSession((previous) =>
-              previous ? { ...previous, todos: event.todos, todoCount } : previous,
-            )
+              previous
+                ? { ...previous, todos: event.todos, todoCount }
+                : previous,
+            );
           }
-          return
+          return;
         }
-        case 'scheduled.changed': {
+        case "scheduled.changed": {
           // 定时任务可能属于别的会话：角标与全站视图都要跟着刷新，
           // 所以这里不再限定「当前会话」才自增。
-          setScheduleRevision((value) => value + 1)
-          return
+          setScheduleRevision((value) => value + 1);
+          return;
         }
-        case 'session.changed': {
-          const sessionId = event.sessionId
+        case "session.changed": {
+          const sessionId = event.sessionId;
           // Apply the plan from the event immediately instead of waiting for
           // the full session reload, so the panel cannot flicker or vanish
           // while a run keeps updating it.
           if (event.plan !== undefined) {
-            const plan = event.plan
+            const plan = event.plan;
             setSessions((previous) =>
               previous.map((entry) =>
                 entry.id === sessionId ? { ...entry, plan } : entry,
               ),
-            )
+            );
             if (activeSessionRef.current === sessionId) {
-              setSession((previous) => (previous ? { ...previous, plan } : previous))
+              setSession((previous) =>
+                previous ? { ...previous, plan } : previous,
+              );
             }
           }
           void loadSession(sessionId).then((next) => {
-            const workspacePath = next?.workspacePath ?? activeWorkspaceRef.current
-            if (workspacePath) void refreshSessions(workspacePath)
-          })
-          return
+            const workspacePath =
+              next?.workspacePath ?? activeWorkspaceRef.current;
+            if (workspacePath) void refreshSessions(workspacePath);
+          });
+          return;
         }
-        case 'workspace.changed': {
+        case "workspace.changed": {
           // 手机端新建了工作区：只刷新工作区列表，不切换电脑端当前目录。
           void window.pilot
             .bootstrap()
             .then((data) => setWorkspaces(data.workspaces))
-            .catch(() => undefined)
-          return
+            .catch(() => undefined);
+          return;
         }
-        case 'memory.changed': {
-          if (activeWorkspaceRef.current !== event.workspacePath) return
-          void loadDetail(event.workspacePath)
-          const now = Date.now()
+        case "memory.changed": {
+          if (activeWorkspaceRef.current !== event.workspacePath) return;
+          void loadDetail(event.workspacePath);
+          const now = Date.now();
           if (now - memoryNoticeAt.current > 4000) {
-            memoryNoticeAt.current = now
-            notify(t("项目记忆已更新。"), 'info', 'app', { kind: 'memory' })
+            memoryNoticeAt.current = now;
+            notify(t("项目记忆已更新。"), "info", "app", { kind: "memory" });
           }
-          return
+          return;
         }
-        case 'user-profile.changed': {
+        case "user-profile.changed": {
           // 画像条目只在两处变：用户自己改，或运行中模型认为某句话属于「这个人」
           // 而主动补充。后者发生在会话里，所以这里自增刷新信号并给一条可点的
           // 提醒；不弹浮层，设置入口不能被遮住。
-          setUserProfileRevision((value) => value + 1)
-          const now = Date.now()
+          setUserProfileRevision((value) => value + 1);
+          const now = Date.now();
           if (now - userProfileNoticeAt.current > 4000) {
-            userProfileNoticeAt.current = now
-            notify(t("用户画像已更新。"), 'info', 'app', { kind: 'user-profile' })
+            userProfileNoticeAt.current = now;
+            notify(t("用户画像已更新。"), "info", "app", {
+              kind: "user-profile",
+            });
           }
-          return
+          return;
         }
-        case 'profile.changed': {
-          if (activeWorkspaceRef.current !== event.workspacePath) return
-          void loadDetail(event.workspacePath)
-          const now = Date.now()
+        case "profile.changed": {
+          if (activeWorkspaceRef.current !== event.workspacePath) return;
+          // 产品版没有进化页：画像变化不刷新详情，也不推「自我进化版本已更新」。
+          if (!evolutionEnabled) return;
+          void loadDetail(event.workspacePath);
+          const now = Date.now();
           if (now - profileNoticeAt.current > 4000) {
-            profileNoticeAt.current = now
-            notify(t("自我进化版本已更新。"), 'info', 'app', { kind: 'settings' })
+            profileNoticeAt.current = now;
+            notify(t("自我进化版本已更新。"), "info", "app", {
+              kind: "settings",
+            });
           }
-          return
+          return;
         }
-        case 'evolution.changed': {
-          if (activeWorkspaceRef.current !== event.workspacePath) return
-          void loadDetail(event.workspacePath)
-          return
+        case "evolution.changed": {
+          if (activeWorkspaceRef.current !== event.workspacePath) return;
+          // 产品版没有进化页：这条推送没有人会看，也不该触发一次工作区详情重读。
+          if (!evolutionEnabled) return;
+          void loadDetail(event.workspacePath);
+          return;
         }
-        case 'settings.changed': {
-          setSettings(event.settings)
-          return
+        case "settings.changed": {
+          setSettings(event.settings);
+          return;
         }
-        case 'notice': {
+        case "notice": {
           // 后台任务的提示大多说到事、也说得出去哪看：定时任务→定时任务页，产出
           // 质量→裁决面板，进化/自检/自主优化→设置面板。映射写在数据层，那里
           // 只认 topic，不认识路由。
+          // 产品版没有进化入口：进化类主题即使漏过主进程也不入铃铛。
+          if (!evolutionEnabled && isEvolutionNoticeTopic(event.topic)) return;
           notify(
             event.message,
             event.level,
-            'notice',
+            "notice",
             noticeTargetForTopic(event.topic),
-          )
-          return
+          );
+          return;
         }
-        case 'companion.pair_request': {
-          setPairRequest(event.request)
-          return
+        case "companion.pair_request": {
+          setPairRequest(event.request);
+          return;
         }
-        case 'self-heal.proposed': {
+        case "self-heal.proposed": {
           // 失败已经处理完了（侧栏与提示都发过了），这里只把提案摆到人面前：
-          // 点「开始修复」才动代码，关掉也不等于拒绝。
-          setHealProposal(event.record)
+          // 点「开始修复」才动代码，关掉也不等于拒绝。产品版不给自愈入口，
+          // 就不弹这个框。
+          if (!evolutionEnabled) return;
+          setHealProposal(event.record);
           notify(
             t("这一轮失败了，Pilot 已给出修复方案，等你确认。"),
-            'warn',
-            'notice',
-            { kind: 'settings' },
-          )
-          return
+            "warn",
+            "notice",
+            { kind: "settings" },
+          );
+          return;
         }
-        case 'self-heal.changed': {
+        case "self-heal.changed": {
           // 正在看的提案被其他入口（手机端/进化页）处理掉了：跟着收起来，
           // 否则弹框里那两个按钮按下去只会返回已变更的记录。
           setHealProposal((current) =>
-            current && current.id === event.record.id && event.record.status !== 'pending'
+            current &&
+            current.id === event.record.id &&
+            event.record.status !== "pending"
               ? null
               : current,
-          )
-          return
+          );
+          return;
         }
-        case 'companion.pair_resolved': {
+        case "companion.pair_resolved": {
           setPairRequest((current) =>
             current && current.requestId === event.requestId ? null : current,
-          )
-          if (!event.approved && event.reason) notify(event.reason, 'warn', 'session')
-          return
+          );
+          if (!event.approved && event.reason)
+            notify(event.reason, "warn", "session");
+          return;
         }
       }
     },
-    [flushPendingDeltas, loadDetail, loadSession, notify, queueDelta, refreshSessions],
-  )
+    [
+      evolutionEnabled,
+      flushPendingDeltas,
+      loadDetail,
+      loadSession,
+      notify,
+      queueDelta,
+      refreshSessions,
+    ],
+  );
 
-  useEffect(() => window.pilot.onEvent(handleEvent), [handleEvent])
+  useEffect(() => window.pilot.onEvent(handleEvent), [handleEvent]);
 
   /**
    * 质量闸门的三个动作都回传整份 QualityState，直接写回 detail，
@@ -1348,117 +1554,126 @@ export function App() {
    */
   const runQualityAction = useCallback(
     async (action: () => Promise<QualityState>): Promise<void> => {
-      setQualityBusy(true)
+      setQualityBusy(true);
       try {
-        const next = await action()
-        setDetail((previous) => (previous ? { ...previous, quality: next } : previous))
+        const next = await action();
+        setDetail((previous) =>
+          previous ? { ...previous, quality: next } : previous,
+        );
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       } finally {
-        setQualityBusy(false)
+        setQualityBusy(false);
       }
     },
     [notify],
-  )
+  );
 
   const onQualityEvaluate = useCallback(() => {
-    const workspacePath = activeWorkspaceRef.current
-    if (!workspacePath) return
-    void runQualityAction(() => window.pilot.qualityEvaluate(workspacePath))
-  }, [runQualityAction])
+    const workspacePath = activeWorkspaceRef.current;
+    if (!workspacePath) return;
+    void runQualityAction(() => window.pilot.qualityEvaluate(workspacePath));
+  }, [runQualityAction]);
 
   const onQualityDecide = useCallback(
-    (candidateId: string, decision: 'approve' | 'reject') => {
-      const workspacePath = activeWorkspaceRef.current
-      if (!workspacePath) return
-      void runQualityAction(() => window.pilot.qualityDecide(workspacePath, candidateId, decision))
+    (candidateId: string, decision: "approve" | "reject") => {
+      const workspacePath = activeWorkspaceRef.current;
+      if (!workspacePath) return;
+      void runQualityAction(() =>
+        window.pilot.qualityDecide(workspacePath, candidateId, decision),
+      );
     },
     [runQualityAction],
-  )
+  );
 
   const onQualityPublish = useCallback(
     (candidateId: string) => {
-      const workspacePath = activeWorkspaceRef.current
-      if (!workspacePath) return
-      void runQualityAction(() => window.pilot.qualityPublish(workspacePath, candidateId))
+      const workspacePath = activeWorkspaceRef.current;
+      if (!workspacePath) return;
+      void runQualityAction(() =>
+        window.pilot.qualityPublish(workspacePath, candidateId),
+      );
     },
     [runQualityAction],
-  )
+  );
 
   const onQualityTune = useCallback(() => {
-    const workspacePath = activeWorkspaceRef.current
-    if (!workspacePath) return
-    void runQualityAction(() => window.pilot.qualityTune(workspacePath))
-  }, [runQualityAction])
+    const workspacePath = activeWorkspaceRef.current;
+    if (!workspacePath) return;
+    void runQualityAction(() => window.pilot.qualityTune(workspacePath));
+  }, [runQualityAction]);
 
   // 点桌面通知直接打开质量裁决面板。
   useEffect(
     () =>
       window.pilot.onFocusQuality((workspacePath) => {
         if (workspacePath && activeWorkspaceRef.current !== workspacePath) {
-          setActiveWorkspace(workspacePath)
-          void loadDetail(workspacePath)
+          setActiveWorkspace(workspacePath);
+          void loadDetail(workspacePath);
         }
-        setQualityOpen(true)
+        setQualityOpen(true);
       }),
     [loadDetail],
-  )
+  );
 
   useEffect(
     () => () => {
-      if (deltaFrame.current !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(deltaFrame.current)
+      if (
+        deltaFrame.current !== null &&
+        typeof cancelAnimationFrame === "function"
+      ) {
+        cancelAnimationFrame(deltaFrame.current);
       }
     },
     [],
-  )
+  );
 
   useEffect(() => {
     if (!activeWorkspace) {
-      setProjectInstructions([])
-      return
+      setProjectInstructions([]);
+      return;
     }
-    let cancelled = false
+    let cancelled = false;
     void window.pilot
       .projectInstructions(activeWorkspace)
       .then((list) => {
-        if (!cancelled) setProjectInstructions(list)
+        if (!cancelled) setProjectInstructions(list);
       })
       .catch(() => {
-        if (!cancelled) setProjectInstructions([])
-      })
+        if (!cancelled) setProjectInstructions([]);
+      });
     return () => {
-      cancelled = true
-    }
-  }, [activeWorkspace])
+      cancelled = true;
+    };
+  }, [activeWorkspace]);
 
   const openModuleCheckSession = useCallback(
     async (sessionId: string): Promise<void> => {
       try {
-        const created = await window.pilot.getSession(sessionId)
+        const created = await window.pilot.getSession(sessionId);
         if (!created) {
-          notify(t("自检生成的会话已不存在，请重新自检。"), 'warn')
-          return
+          notify(t("自检生成的会话已不存在，请重新自检。"), "warn");
+          return;
         }
-        activeSessionRef.current = created.id
-        setActiveSessionId(created.id)
-        setSession(created)
-        setSessionHasMoreBoth(false)
-        setSessionLoading(false)
-        setPendingProcesses([])
+        activeSessionRef.current = created.id;
+        setActiveSessionId(created.id);
+        setSession(created);
+        setSessionHasMoreBoth(false);
+        setSessionLoading(false);
+        setPendingProcesses([]);
         setSessions((previous) => [
           summaryOf(created),
           ...previous.filter((entry) => entry.id !== created.id),
-        ])
-        setView('chat')
-        void refreshSessions(created.workspacePath)
-        void loadDetail(created.workspacePath)
+        ]);
+        setView("chat");
+        void refreshSessions(created.workspacePath);
+        void loadDetail(created.workspacePath);
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [loadDetail, notify, refreshSessions, setSessionHasMoreBoth],
-  )
+  );
 
   /**
    * 复盘评估页签里的历史列表：进化是它唯一入口，所以列表从会话里筛出 kind=review 的项，
@@ -1467,59 +1682,66 @@ export function App() {
   const reviewSessionEntries = useMemo(
     () =>
       sessions
-        .filter((entry) => entry.kind === 'review')
+        .filter((entry) => entry.kind === "review")
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
         .map((entry) => ({ id: entry.id, title: entry.title })),
     [sessions],
-  )
+  );
 
   const openReview = useCallback(() => {
     if (!activeWorkspaceRef.current) {
-      setWorkspaceDialogOpen(true)
-      notify(t("先选择一个工作区，再新建复盘评估。"), 'warn')
-      return
+      setWorkspaceDialogOpen(true);
+      notify(t("先选择一个工作区，再新建复盘评估。"), "warn");
+      return;
     }
-    setReviewOpen(true)
-  }, [notify])
+    setReviewOpen(true);
+  }, [notify]);
 
   const reviewCreated = useCallback(
     async (created: Session) => {
-      setReviewOpen(false)
-      setReviewReportOpen(false)
-      activeSessionRef.current = created.id
-      setActiveSessionId(created.id)
-      setSession(created)
-      setSessionHasMoreBoth(false)
-      setSessionLoading(false)
+      setReviewOpen(false);
+      setReviewReportOpen(false);
+      activeSessionRef.current = created.id;
+      setActiveSessionId(created.id);
+      setSession(created);
+      setSessionHasMoreBoth(false);
+      setSessionLoading(false);
       setSessions((previous) => [
         summaryOf(created),
         ...previous.filter((entry) => entry.id !== created.id),
-      ])
-      setView('chat')
-      notify(t("复盘会话已创建：只读读取源码和会话，不写入、不执行命令。"), 'info', 'session', {
-        kind: 'session',
-        sessionId: created.id,
-      })
-      void refreshSessions(created.workspacePath)
-      void loadDetail(created.workspacePath)
+      ]);
+      setView("chat");
+      notify(
+        t("复盘会话已创建：只读读取源码和会话，不写入、不执行命令。"),
+        "info",
+        "session",
+        {
+          kind: "session",
+          sessionId: created.id,
+        },
+      );
+      void refreshSessions(created.workspacePath);
+      void loadDetail(created.workspacePath);
       if (!settings?.hasKey) {
-        notify(t("配置 API Key 后发送任意消息即可开始评估。"), 'warn', 'app', {
-          kind: 'settings',
-        })
-        return
+        notify(t("配置 API Key 后发送任意消息即可开始评估。"), "warn", "app", {
+          kind: "settings",
+        });
+        return;
       }
       try {
         const result = await window.pilot.sendMessage(
           created.id,
-          t("请开始复盘评估。先核对可读目录与会话证据，再按报告协议输出结构化结论。"),
-          'queue',
-        )
+          t(
+            "请开始复盘评估。先核对可读目录与会话证据，再按报告协议输出结构化结论。",
+          ),
+          "queue",
+        );
         if (!result.queued) {
-          setActiveRuns((previous) => ({ ...previous, [created.id]: true }))
+          setActiveRuns((previous) => ({ ...previous, [created.id]: true }));
         }
-        await loadSession(created.id)
+        await loadSession(created.id);
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [
@@ -1530,38 +1752,38 @@ export function App() {
       setSessionHasMoreBoth,
       settings?.hasKey,
     ],
-  )
+  );
 
   const handoffReview = useCallback(async () => {
-    const current = sessionRef.current
-    if (!current || current.kind !== 'review' || handingOff) return
+    const current = sessionRef.current;
+    if (!current || current.kind !== "review" || handingOff) return;
     if (!current.reviewReport) {
-      notify(t("复盘还没有生成结构化报告，先完成评估再交接修复。"), 'warn')
-      return
+      notify(t("复盘还没有生成结构化报告，先完成评估再交接修复。"), "warn");
+      return;
     }
-    setHandingOff(true)
+    setHandingOff(true);
     try {
-      const created = await window.pilot.handoffReview(current.id)
-      activeSessionRef.current = created.id
-      setActiveSessionId(created.id)
-      setSession(created)
-      setSessionHasMoreBoth(false)
-      setSessionLoading(false)
+      const created = await window.pilot.handoffReview(current.id);
+      activeSessionRef.current = created.id;
+      setActiveSessionId(created.id);
+      setSession(created);
+      setSessionHasMoreBoth(false);
+      setSessionLoading(false);
       setSessions((previous) => [
         summaryOf(created),
         ...previous.filter((entry) => entry.id !== created.id),
-      ])
-      setReviewReportOpen(false)
-      setActiveRuns((previous) => ({ ...previous, [created.id]: true }))
-      setView('chat')
-      notify(t("已创建普通编码会话，会先复核每条问题再修改。"), 'info')
-      await loadSession(created.id)
-      void refreshSessions(created.workspacePath)
-      void loadDetail(created.workspacePath)
+      ]);
+      setReviewReportOpen(false);
+      setActiveRuns((previous) => ({ ...previous, [created.id]: true }));
+      setView("chat");
+      notify(t("已创建普通编码会话，会先复核每条问题再修改。"), "info");
+      await loadSession(created.id);
+      void refreshSessions(created.workspacePath);
+      void loadDetail(created.workspacePath);
     } catch (error) {
-      notify(errorMessage(error), 'error')
+      notify(errorMessage(error), "error");
     } finally {
-      setHandingOff(false)
+      setHandingOff(false);
     }
   }, [
     handingOff,
@@ -1570,62 +1792,71 @@ export function App() {
     notify,
     refreshSessions,
     setSessionHasMoreBoth,
-  ])
+  ]);
 
   const sendMessage = useCallback(
-    async (text: string, delivery: MessageDelivery, options?: MessageOptions): Promise<boolean> => {
-      const workspacePath = activeWorkspaceRef.current
+    async (
+      text: string,
+      delivery: MessageDelivery,
+      options?: MessageOptions,
+    ): Promise<boolean> => {
+      const workspacePath = activeWorkspaceRef.current;
       if (!workspacePath) {
-        setWorkspaceDialogOpen(true)
-        notify(t("先选择一个工作区。"), 'warn')
-        return false
+        setWorkspaceDialogOpen(true);
+        notify(t("先选择一个工作区。"), "warn");
+        return false;
       }
-      let sessionId = activeSessionRef.current
+      let sessionId = activeSessionRef.current;
       try {
         if (!sessionId) {
-          const created = await window.pilot.createSession(workspacePath)
-          sessionId = created.id
-          activeSessionRef.current = created.id
-          setActiveSessionId(created.id)
-          setSession(created)
-          setSessionHasMoreBoth(false)
+          const created = await window.pilot.createSession(workspacePath);
+          sessionId = created.id;
+          activeSessionRef.current = created.id;
+          setActiveSessionId(created.id);
+          setSession(created);
+          setSessionHasMoreBoth(false);
           // A fresh session has no history, so hold on to no placeholder from
           // the conversation that was open before.
-          setPendingProcesses([])
+          setPendingProcesses([]);
           setSessions((previous) => [
             summaryOf(created),
             ...previous.filter((entry) => entry.id !== created.id),
-          ])
-          void refreshSessions(workspacePath)
+          ]);
+          void refreshSessions(workspacePath);
         }
-        setView('chat')
-        setRunErrors((previous) => omit(previous, sessionId!))
-        const result = await window.pilot.sendMessage(sessionId, text, delivery, options)
+        setView("chat");
+        setRunErrors((previous) => omit(previous, sessionId!));
+        const result = await window.pilot.sendMessage(
+          sessionId,
+          text,
+          delivery,
+          options,
+        );
         if (result.queued) {
-          notify(t("已加入队列，当前任务结束后自动开始。"), 'info')
+          notify(t("已加入队列，当前任务结束后自动开始。"), "info");
         } else {
-          setActiveRuns((previous) => ({ ...previous, [sessionId!]: true }))
+          setActiveRuns((previous) => ({ ...previous, [sessionId!]: true }));
         }
-        await loadSession(sessionId)
-        return true
+        await loadSession(sessionId);
+        return true;
       } catch (error) {
-        notify(errorMessage(error), 'error')
-        return false
+        notify(errorMessage(error), "error");
+        return false;
       }
     },
     [loadSession, notify, refreshSessions],
-  )
+  );
 
   const quickStart = useCallback(
     (text: string) => {
       if (!settings?.hasKey) {
-        openSettings()
-        return
+        openSettings();
+        return;
       }
-      void sendMessage(text, 'queue')
+      void sendMessage(text, "queue");
     },
     [sendMessage, settings?.hasKey],
-  )
+  );
 
   /**
    * 空态的只读示例：点一下就开跑。
@@ -1640,58 +1871,61 @@ export function App() {
   const runReadonlySample = useCallback(
     async (prompt: string) => {
       if (!settings?.hasKey) {
-        openSettings()
-        return
+        openSettings();
+        return;
       }
-      const workspacePath = activeWorkspaceRef.current
+      const workspacePath = activeWorkspaceRef.current;
       if (!workspacePath) {
-        setWorkspaceDialogOpen(true)
-        return
+        setWorkspaceDialogOpen(true);
+        return;
       }
       try {
         // 空态点示例时顺手建一个空会话已无必要：sendMessage 会自己建，
         // 但那里建出来的会话用全局默认档位，所以这里先把会话拿到手再设档位。
-        let sessionId = activeSessionRef.current
+        let sessionId = activeSessionRef.current;
         if (!sessionId) {
-          const created = await window.pilot.createSession(workspacePath)
-          sessionId = created.id
-          activeSessionRef.current = created.id
-          setActiveSessionId(created.id)
-          setSession(created)
-          setSessionHasMoreBoth(false)
-          setPendingProcesses([])
+          const created = await window.pilot.createSession(workspacePath);
+          sessionId = created.id;
+          activeSessionRef.current = created.id;
+          setActiveSessionId(created.id);
+          setSession(created);
+          setSessionHasMoreBoth(false);
+          setPendingProcesses([]);
           setSessions((previous) => [
             summaryOf(created),
             ...previous.filter((entry) => entry.id !== created.id),
-          ])
-          void refreshSessions(workspacePath)
+          ]);
+          void refreshSessions(workspacePath);
         }
         const updated = await window.pilot.updateSession(sessionId, {
           approvalMode: READONLY_SAMPLE_APPROVAL_MODE,
-        })
+        });
         setSessions((previous) =>
           previous.map((entry) => (entry.id === sessionId ? updated : entry)),
-        )
+        );
         setSession((previous) =>
           previous && previous.id === sessionId
             ? { ...previous, approvalMode: updated.approvalMode }
             : previous,
-        )
-        notify(t("示例会话处在只读档位，可以之后在会话栏改回常用模式。"), 'info')
+        );
+        notify(
+          t("示例会话处在只读档位，可以之后在会话栏改回常用模式。"),
+          "info",
+        );
       } catch (error) {
-        notify(errorMessage(error), 'error')
-        return
+        notify(errorMessage(error), "error");
+        return;
       }
-      void sendMessage(prompt, 'queue')
+      void sendMessage(prompt, "queue");
     },
     [openSettings, notify, refreshSessions, sendMessage, settings?.hasKey],
-  )
+  );
 
   /** 引导结束（跳过了，或第三步已经发出去）：本窗口立即隐藏，并记住不再提示。 */
   const finishOnboarding = useCallback(() => {
-    writeOnboardingSkipped(true)
-    setOnboardingSkipped(true)
-  }, [])
+    writeOnboardingSkipped(true);
+    setOnboardingSkipped(true);
+  }, []);
 
   /**
    * 第三步：建一个只读示例会话。
@@ -1708,54 +1942,62 @@ export function App() {
   const runOnboardingSample = useCallback(async () => {
     if (!settings?.hasKey) {
       // 与第一步同一个落点：密钥输入框在「模型」页。
-      setSettingsOpen(false)
-      setView('models')
-      return
+      setSettingsOpen(false);
+      setView("models");
+      return;
     }
-    const workspacePath = activeWorkspaceRef.current
+    const workspacePath = activeWorkspaceRef.current;
     if (!workspacePath) {
-      setWorkspaceDialogOpen(true)
-      return
+      setWorkspaceDialogOpen(true);
+      return;
     }
-    setOnboardingRunning(true)
+    setOnboardingRunning(true);
     try {
-      const created = await window.pilot.createSession(workspacePath)
+      const created = await window.pilot.createSession(workspacePath);
       // updateSession 回的是 SessionSummary（主进程已把档位归一化过），所以只取它的
       // approvalMode 叠到刚建好的完整会话上：本地状态与落盘值必须一致。
-      const saved: SessionSummary = await window.pilot.updateSession(created.id, {
-        approvalMode: ONBOARDING_SAMPLE_APPROVAL_MODE,
-      })
-      const sampleSession: Session = { ...created, approvalMode: saved.approvalMode }
-      activeSessionRef.current = sampleSession.id
-      setActiveSessionId(sampleSession.id)
-      setSession(sampleSession)
-      setSessionHasMoreBoth(false)
+      const saved: SessionSummary = await window.pilot.updateSession(
+        created.id,
+        {
+          approvalMode: ONBOARDING_SAMPLE_APPROVAL_MODE,
+        },
+      );
+      const sampleSession: Session = {
+        ...created,
+        approvalMode: saved.approvalMode,
+      };
+      activeSessionRef.current = sampleSession.id;
+      setActiveSessionId(sampleSession.id);
+      setSession(sampleSession);
+      setSessionHasMoreBoth(false);
       setSessions((previous) => [
         summaryOf(sampleSession),
         ...previous.filter((entry) => entry.id !== sampleSession.id),
-      ])
-      setView('chat')
-      if (await sendMessage(ONBOARDING_SAMPLE_TASK, 'queue')) {
-        notify(t("示例会话处在只读档位，可以之后在会话栏改回常用模式。"), 'info')
-        finishOnboarding()
+      ]);
+      setView("chat");
+      if (await sendMessage(ONBOARDING_SAMPLE_TASK, "queue")) {
+        notify(
+          t("示例会话处在只读档位，可以之后在会话栏改回常用模式。"),
+          "info",
+        );
+        finishOnboarding();
       }
     } catch (error) {
-      notify(errorMessage(error), 'error')
+      notify(errorMessage(error), "error");
     } finally {
-      setOnboardingRunning(false)
+      setOnboardingRunning(false);
     }
-  }, [finishOnboarding, notify, sendMessage, settings?.hasKey])
+  }, [finishOnboarding, notify, sendMessage, settings?.hasKey]);
 
   const showOnboarding = onboardingVisible({
     booted,
     keyAtStart: onboardingKeyAtStart,
     skipped: onboardingSkipped,
-  })
+  });
   const onboardingStepNow = onboardingStep({
     hasKey: settings?.hasKey ?? false,
     hasWorkspace: Boolean(activeWorkspace),
-  })
-
+  });
 
   /**
    * 切到另一个工作区：只替换这个工作区的会话清单，不重跑整份 bootstrap。
@@ -1768,119 +2010,134 @@ export function App() {
       sessionId?: string,
       options: { loadFirstSession?: boolean } = {},
     ): Promise<void> => {
-      const opened = await window.pilot.openWorkspace(workspacePath)
-      const openedPath = opened.workspace.path
-      activeWorkspaceRef.current = openedPath
-      setActiveWorkspace(openedPath)
+      const opened = await window.pilot.openWorkspace(workspacePath);
+      const openedPath = opened.workspace.path;
+      activeWorkspaceRef.current = openedPath;
+      setActiveWorkspace(openedPath);
       // 工作区摘要（顶栏名字、会话数）立刻对齐，不等 loadDetail 回来。
       setWorkspaces((previous) =>
         previous.some((entry) => entry.path === openedPath)
-          ? previous.map((entry) => (entry.path === openedPath ? opened.workspace : entry))
+          ? previous.map((entry) =>
+              entry.path === openedPath ? opened.workspace : entry,
+            )
           : [opened.workspace, ...previous],
-      )
+      );
       // 只换这一个工作区的会话，并把它们放回原来的位置：其它分组不重排，
       // 列表高度与行顺序稳定，滚动位置就不会被浏览器夹回顶部。
-      setSessions((previous) => mergeWorkspaceSessions(previous, openedPath, opened.sessions))
+      setSessions((previous) =>
+        mergeWorkspaceSessions(previous, openedPath, opened.sessions),
+      );
       // 详情在加载完成前沿用旧内容（此时会话区轻微变淡且不可交互），抽屉不闪空。
-      void loadDetail(openedPath)
+      void loadDetail(openedPath);
       const targetId =
-        sessionId ?? (options.loadFirstSession === false ? null : opened.sessions[0]?.id ?? null)
-      activeSessionRef.current = targetId
-      setActiveSessionId(targetId)
-      setSession(null)
-      setSessionHasMoreBoth(false)
+        sessionId ??
+        (options.loadFirstSession === false
+          ? null
+          : (opened.sessions[0]?.id ?? null));
+      activeSessionRef.current = targetId;
+      setActiveSessionId(targetId);
+      setSession(null);
+      setSessionHasMoreBoth(false);
       // 没有可打开的会话（例如切过来只为新建任务）就不能停在载入态，
       // 否则会话区会一直显示「载入会话…」。
-      setSessionLoading(Boolean(targetId))
+      setSessionLoading(Boolean(targetId));
       if (targetId) {
-        void loadSession(targetId)
+        void loadSession(targetId);
         // 主进程记的「当前会话」跟着走，否则重启后回到的是这个工作区的第一个会话。
-        void window.pilot.activateSession(targetId).catch(() => undefined)
+        void window.pilot.activateSession(targetId).catch(() => undefined);
       }
       // 回退能救回什么取决于快照覆盖到哪里，而快照预算会把大目录整块排除。
-      previewWorkspaceCoverage(openedPath)
+      previewWorkspaceCoverage(openedPath);
     },
     [loadDetail, loadSession, previewWorkspaceCoverage, setSessionHasMoreBoth],
-  )
+  );
 
   const newSession = useCallback(
     async (workspacePath?: string) => {
-      const target = workspacePath ?? activeWorkspaceRef.current
+      const target = workspacePath ?? activeWorkspaceRef.current;
       if (!target) {
-        setWorkspaceDialogOpen(true)
-        return
+        setWorkspaceDialogOpen(true);
+        return;
       }
       try {
         if (activeWorkspaceRef.current !== target) {
           // 在另一个工作区新建：只换这一个工作区的会话，不重跑整份 bootstrap，
           // 否则侧边栏其它分组会整体重排、滚动位置被夹回顶部。
-          await activateWorkspace(target, undefined, { loadFirstSession: false })
+          await activateWorkspace(target, undefined, {
+            loadFirstSession: false,
+          });
         }
-        const created = await window.pilot.createSession(target)
-        activeSessionRef.current = created.id
-        setActiveSessionId(created.id)
-        setSession(created)
-        setSessionHasMoreBoth(false)
-        setSessionLoading(false)
+        const created = await window.pilot.createSession(target);
+        activeSessionRef.current = created.id;
+        setActiveSessionId(created.id);
+        setSession(created);
+        setSessionHasMoreBoth(false);
+        setSessionLoading(false);
         // 新会话没有历史：上一个会话的占位框必须就地丢掉。它们带着旧会话的
         // runId，留在状态里既会在新会话顶部挤出成排执行框，点开也只会得到
         // 「这一轮的执行过程已经不在会话记录里」，因为按新会话 id 查不到。
-        setPendingProcesses([])
+        setPendingProcesses([]);
         setSessions((previous) => [
           summaryOf(created),
           ...previous.filter((entry) => entry.id !== created.id),
-        ])
-        setView('chat')
-        void refreshSessions(target)
-        void loadDetail(target)
+        ]);
+        setView("chat");
+        void refreshSessions(target);
+        void loadDetail(target);
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
-    [activateWorkspace, loadDetail, notify, refreshSessions, setSessionHasMoreBoth],
-  )
+    [
+      activateWorkspace,
+      loadDetail,
+      notify,
+      refreshSessions,
+      setSessionHasMoreBoth,
+    ],
+  );
 
   const selectSession = useCallback(
     (target: SessionSummary) => {
-      const sessionId = target.id
-      setView('chat')
-      setReviewReportOpen(false)
-      setFocusMessageId(null)
+      const sessionId = target.id;
+      setView("chat");
+      setReviewReportOpen(false);
+      setFocusMessageId(null);
       if (
         activeSessionRef.current === sessionId &&
         activeWorkspaceRef.current === target.workspacePath
       ) {
-        return
+        return;
       }
       if (activeWorkspaceRef.current !== target.workspacePath) {
         void activateWorkspace(target.workspacePath, sessionId).catch((error) =>
-          notify(errorMessage(error), 'error'),
-        )
-        return
+          notify(errorMessage(error), "error"),
+        );
+        return;
       }
-      activeSessionRef.current = sessionId
-      setActiveSessionId(sessionId)
-      setSession(null)
-      setSessionHasMoreBoth(false)
-      setSessionLoading(true)
-      void loadSession(sessionId)
-      void window.pilot.activateSession(sessionId).catch(() => undefined)
+      activeSessionRef.current = sessionId;
+      setActiveSessionId(sessionId);
+      setSession(null);
+      setSessionHasMoreBoth(false);
+      setSessionLoading(true);
+      void loadSession(sessionId);
+      void window.pilot.activateSession(sessionId).catch(() => undefined);
     },
     [activateWorkspace, loadSession, notify, setSessionHasMoreBoth],
-  )
+  );
 
   /** 全量待办里点会话标题：按 id 找到列表里的会话再切过去。 */
   const openSessionById = useCallback(
     (sessionId: string) => {
-      const target = sessions.find((entry) => entry.id === sessionId)
+      const target = sessions.find((entry) => entry.id === sessionId);
       if (!target) {
-        notify(t("这个会话已不在列表里，可能被删除了。"), 'warn')
-        return
+        notify(t("这个会话已不在列表里，可能被删除了。"), "warn");
+        return;
       }
-      selectSession(target)
+      selectSession(target);
     },
     [notify, selectSession, sessions],
-  )
+  );
 
   /**
    * 点了铃铛里「N 个工具调用等待审批」：关面板，跳到最早那条调用所在的会话。
@@ -1890,11 +2147,11 @@ export function App() {
    * 让人卡在另一条上重复等待。
    */
   const openFirstApproval = useCallback(() => {
-    setNoticesOpen(false)
-    const pending = approvals[0]
-    if (!pending) return
-    openSessionById(pending.sessionId)
-  }, [approvals, openSessionById])
+    setNoticesOpen(false);
+    const pending = approvals[0];
+    if (!pending) return;
+    openSessionById(pending.sessionId);
+  }, [approvals, openSessionById]);
 
   /**
    * 点了铃铛里带目标的那一条：标已读、关面板，再跳到对应页面。
@@ -1904,94 +2161,99 @@ export function App() {
    */
   const openNoticeTarget = useCallback(
     (entry: NoticeEntry) => {
-      setNotices((previous) => markNoticeRead(previous, entry.id))
-      setNoticesOpen(false)
-      const target = entry.target
-      if (!target) return
+      setNotices((previous) => markNoticeRead(previous, entry.id));
+      setNoticesOpen(false);
+      const target = entry.target;
+      if (!target) return;
       switch (target.kind) {
-        case 'session':
-          openSessionById(target.sessionId)
-          return
-        case 'schedules':
-          setView('scheduled')
-          return
-        case 'todos':
-          setView('todos')
-          return
-        case 'memory':
-          setView('memory')
-          return
-        case 'user-profile':
-          setView('user-profile')
-          return
-        case 'accounts':
-          setView('accounts')
-          return
-        case 'quality':
-          setView('chat')
-          setQualityOpen(true)
-          return
-        case 'update':
-          setView('chat')
-          setUpdateOpen(true)
-          return
-        case 'settings':
-          setUpdateOpen(false)
-          openSettings()
-          return
+        case "session":
+          openSessionById(target.sessionId);
+          return;
+        case "schedules":
+          setView("scheduled");
+          return;
+        case "todos":
+          setView("todos");
+          return;
+        case "memory":
+          setView("memory");
+          return;
+        case "user-profile":
+          setView("user-profile");
+          return;
+        case "accounts":
+          setView("accounts");
+          return;
+        case "quality":
+          setView("chat");
+          setQualityOpen(true);
+          return;
+        case "update":
+          setView("chat");
+          setUpdateOpen(true);
+          return;
+        case "settings":
+          setUpdateOpen(false);
+          openSettings();
+          return;
       }
     },
     [openSessionById, openSettings],
-  )
+  );
 
   const deleteSession = useCallback(
     async (target: SessionSummary) => {
       if (
         !window.confirm(
-          t("删除会话「{v1}」？\n\n聊天记录会从本机删除，项目记忆和进化版本不受影响。", { v1: target.title }),
+          t(
+            "删除会话「{v1}」？\n\n聊天记录会从本机删除，项目记忆和进化版本不受影响。",
+            { v1: target.title },
+          ),
         )
       ) {
-        return
+        return;
       }
       try {
-        await window.pilot.deleteSession(target.id)
-        loadedRuns.current.delete(target.id)
-        const list = await window.pilot.listSessions(target.workspacePath)
+        await window.pilot.deleteSession(target.id);
+        loadedRuns.current.delete(target.id);
+        const list = await window.pilot.listSessions(target.workspacePath);
         setSessions((previous) => [
-          ...previous.filter((entry) => entry.workspacePath !== target.workspacePath),
+          ...previous.filter(
+            (entry) => entry.workspacePath !== target.workspacePath,
+          ),
           ...list,
-        ])
+        ]);
         if (
           activeWorkspaceRef.current === target.workspacePath &&
           activeSessionRef.current === target.id
         ) {
-          const next = list[0]?.id ?? null
-          activeSessionRef.current = next
-          setActiveSessionId(next)
-          setSession(null)
-          setSessionHasMoreBoth(false)
+          const next = list[0]?.id ?? null;
+          activeSessionRef.current = next;
+          setActiveSessionId(next);
+          setSession(null);
+          setSessionHasMoreBoth(false);
           if (next) {
-            setSessionLoading(true)
-            void loadSession(next)
+            setSessionLoading(true);
+            void loadSession(next);
           } else {
-            setSessionLoading(false)
+            setSessionLoading(false);
           }
         }
-        notify(t("会话已删除。"), 'info')
+        notify(t("会话已删除。"), "info");
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [loadSession, notify],
-  )
+  );
 
   const renameSession = useCallback(
     async (sessionId: string, title: string) => {
       try {
-        const updated = await window.pilot.updateSession(sessionId, { title })
+        const updated = await window.pilot.updateSession(sessionId, { title });
         setSessions((previous) =>
           previous.map((entry) => (entry.id === sessionId ? updated : entry)),
-        )
+        );
         setSession((previous) =>
           previous && previous.id === sessionId
             ? {
@@ -2001,44 +2263,46 @@ export function App() {
                 approvalMode: updated.approvalMode,
               }
             : previous,
-        )
+        );
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [notify],
-  )
+  );
 
   const changeApprovalMode = useCallback(
     async (mode: ApprovalMode) => {
-      const sessionId = activeSessionRef.current
-      if (!sessionId) return
+      const sessionId = activeSessionRef.current;
+      if (!sessionId) return;
       try {
-        const updated = await window.pilot.updateSession(sessionId, { approvalMode: mode })
+        const updated = await window.pilot.updateSession(sessionId, {
+          approvalMode: mode,
+        });
         setSessions((previous) =>
           previous.map((entry) => (entry.id === sessionId ? updated : entry)),
-        )
+        );
         setSession((previous) =>
           previous && previous.id === sessionId
             ? { ...previous, approvalMode: updated.approvalMode }
             : previous,
-        )
+        );
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [notify],
-  )
+  );
 
   const changeSessionModel = useCallback(
     async (modelId: string) => {
-      const sessionId = activeSessionRef.current
-      if (!sessionId) return
+      const sessionId = activeSessionRef.current;
+      if (!sessionId) return;
       try {
-        const updated = await window.pilot.setSessionModel(sessionId, modelId)
+        const updated = await window.pilot.setSessionModel(sessionId, modelId);
         setSessions((previous) =>
           previous.map((entry) => (entry.id === sessionId ? updated : entry)),
-        )
+        );
         setSession((previous) =>
           previous && previous.id === sessionId
             ? {
@@ -2047,174 +2311,184 @@ export function App() {
                 updatedAt: updated.updatedAt,
               }
             : previous,
-        )
-        const resource = settings?.modelResources.find((item) => item.id === modelId)
+        );
+        const resource = settings?.modelResources.find(
+          (item) => item.id === modelId,
+        );
         const label = resource
           ? modelOptionLabel(
               modelResourceName(resource) || t("未命名模型"),
               resource.tag,
             )
-          : ''
+          : "";
         notify(
           modelId
             ? t("这个任务将使用「{v1}」", { v1: label })
             : t("这个任务已跟随全局会话模型"),
-          'info',
-        )
+          "info",
+        );
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [notify, settings],
-  )
+  );
 
   const stopRun = useCallback(async () => {
-    const sessionId = activeSessionRef.current
-    if (!sessionId) return
-    if (!window.confirm(t("停止当前任务？停止后不会自动继续，需要重新发送。"))) return
+    const sessionId = activeSessionRef.current;
+    if (!sessionId) return;
+    if (!window.confirm(t("停止当前任务？停止后不会自动继续，需要重新发送。")))
+      return;
     try {
-      await window.pilot.cancelRun(sessionId)
+      await window.pilot.cancelRun(sessionId);
     } catch (error) {
-      notify(errorMessage(error), 'error')
+      notify(errorMessage(error), "error");
     }
-  }, [notify])
+  }, [notify]);
 
   const pauseRun = useCallback(async () => {
-    const sessionId = activeSessionRef.current
-    if (!sessionId) return
-    if (!window.confirm(t("暂停当前任务？暂停后可随时点「继续」接着执行。"))) return
+    const sessionId = activeSessionRef.current;
+    if (!sessionId) return;
+    if (!window.confirm(t("暂停当前任务？暂停后可随时点「继续」接着执行。")))
+      return;
     try {
-      await window.pilot.pauseRun(sessionId)
+      await window.pilot.pauseRun(sessionId);
     } catch (error) {
-      notify(errorMessage(error), 'error')
+      notify(errorMessage(error), "error");
     }
-  }, [notify])
+  }, [notify]);
 
   const continueRun = useCallback(async () => {
-    const sessionId = activeSessionRef.current
-    if (!sessionId || continuing) return
-    setContinuing(true)
+    const sessionId = activeSessionRef.current;
+    if (!sessionId || continuing) return;
+    setContinuing(true);
     try {
-      await window.pilot.continueRun(sessionId)
-      setActiveRuns((previous) => ({ ...previous, [sessionId]: true }))
-      await loadSession(sessionId)
+      await window.pilot.continueRun(sessionId);
+      setActiveRuns((previous) => ({ ...previous, [sessionId]: true }));
+      await loadSession(sessionId);
     } catch (error) {
-      notify(errorMessage(error), 'error')
+      notify(errorMessage(error), "error");
     } finally {
-      setContinuing(false)
+      setContinuing(false);
     }
-  }, [continuing, loadSession, notify])
+  }, [continuing, loadSession, notify]);
 
   const editMessage = useCallback(
     async (messageId: string, content: string) => {
-      const sessionId = activeSessionRef.current
-      if (!sessionId) return
+      const sessionId = activeSessionRef.current;
+      if (!sessionId) return;
       try {
-        await window.pilot.editMessage(sessionId, messageId, content)
-        setFocusMessageId(null)
-        setRunErrors((previous) => omit(previous, sessionId))
-        setActiveRuns((previous) => ({ ...previous, [sessionId]: true }))
+        await window.pilot.editMessage(sessionId, messageId, content);
+        setFocusMessageId(null);
+        setRunErrors((previous) => omit(previous, sessionId));
+        setActiveRuns((previous) => ({ ...previous, [sessionId]: true }));
         // Old messages after the edit were dropped by the main process; clear
         // the cached transcript so loadSession does not merge them back in.
-        sessionRef.current = null
-        setSession(null)
-        await loadSession(sessionId)
+        sessionRef.current = null;
+        setSession(null);
+        await loadSession(sessionId);
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [loadSession, notify],
-  )
+  );
 
   const deleteMessage = useCallback(
     async (messageId: string) => {
-      const sessionId = activeSessionRef.current
-      if (!sessionId) return
+      const sessionId = activeSessionRef.current;
+      if (!sessionId) return;
       try {
-        await window.pilot.deleteMessage(sessionId, messageId)
-        setFocusMessageId(null)
+        await window.pilot.deleteMessage(sessionId, messageId);
+        setFocusMessageId(null);
         // The main process rewrote the transcript; drop the cached copy so
         // loadSession reads the shortened one instead of merging the old one.
-        sessionRef.current = null
-        setSession(null)
-        await loadSession(sessionId)
-        notify(t("指令已删除。"), 'info')
+        sessionRef.current = null;
+        setSession(null);
+        await loadSession(sessionId);
+        notify(t("指令已删除。"), "info");
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [loadSession, notify],
-  )
+  );
 
   const regenerate = useCallback(async () => {
-    const sessionId = activeSessionRef.current
-    if (!sessionId) return
+    const sessionId = activeSessionRef.current;
+    if (!sessionId) return;
     try {
-      await window.pilot.regenerate(sessionId)
-      setFocusMessageId(null)
-      setRunErrors((previous) => omit(previous, sessionId))
-      setActiveRuns((previous) => ({ ...previous, [sessionId]: true }))
-      sessionRef.current = null
-      setSession(null)
-      await loadSession(sessionId)
+      await window.pilot.regenerate(sessionId);
+      setFocusMessageId(null);
+      setRunErrors((previous) => omit(previous, sessionId));
+      setActiveRuns((previous) => ({ ...previous, [sessionId]: true }));
+      sessionRef.current = null;
+      setSession(null);
+      await loadSession(sessionId);
     } catch (error) {
-      notify(errorMessage(error), 'error')
+      notify(errorMessage(error), "error");
     }
-  }, [loadSession, notify])
+  }, [loadSession, notify]);
 
   const retryRun = useCallback(async () => {
-    const sessionId = activeSessionRef.current
-    if (!sessionId) return
+    const sessionId = activeSessionRef.current;
+    if (!sessionId) return;
     try {
-      await window.pilot.retryRun(sessionId)
-      setRunErrors((previous) => omit(previous, sessionId))
-      setActiveRuns((previous) => ({ ...previous, [sessionId]: true }))
-      sessionRef.current = null
-      setSession(null)
-      await loadSession(sessionId)
+      await window.pilot.retryRun(sessionId);
+      setRunErrors((previous) => omit(previous, sessionId));
+      setActiveRuns((previous) => ({ ...previous, [sessionId]: true }));
+      sessionRef.current = null;
+      setSession(null);
+      await loadSession(sessionId);
     } catch (error) {
-      notify(errorMessage(error), 'error')
+      notify(errorMessage(error), "error");
     }
-  }, [loadSession, notify])
+  }, [loadSession, notify]);
 
   const revealSession = useCallback(
     async (target: Session, messageId?: string): Promise<void> => {
-      setView('chat')
-      setReviewReportOpen(false)
+      setView("chat");
+      setReviewReportOpen(false);
       if (activeWorkspaceRef.current !== target.workspacePath) {
-        const opened = await window.pilot.openWorkspace(target.workspacePath)
-        activeWorkspaceRef.current = target.workspacePath
-        setActiveWorkspace(target.workspacePath)
+        const opened = await window.pilot.openWorkspace(target.workspacePath);
+        activeWorkspaceRef.current = target.workspacePath;
+        setActiveWorkspace(target.workspacePath);
         setWorkspaces((previous) =>
           previous.some((workspace) => workspace.path === target.workspacePath)
             ? previous.map((workspace) =>
-                workspace.path === target.workspacePath ? opened.workspace : workspace,
+                workspace.path === target.workspacePath
+                  ? opened.workspace
+                  : workspace,
               )
             : [opened.workspace, ...previous],
-        )
+        );
         setSessions((previous) => [
-          ...previous.filter((entry) => entry.workspacePath !== target.workspacePath),
+          ...previous.filter(
+            (entry) => entry.workspacePath !== target.workspacePath,
+          ),
           ...opened.sessions,
-        ])
-        void loadDetail(target.workspacePath)
+        ]);
+        void loadDetail(target.workspacePath);
       }
-      activeSessionRef.current = target.id
-      setActiveSessionId(target.id)
-      setSessionLoading(true)
-      setFocusMessageId(messageId ?? null)
+      activeSessionRef.current = target.id;
+      setActiveSessionId(target.id);
+      setSessionLoading(true);
+      setFocusMessageId(messageId ?? null);
       // Search hits and notifications may point outside the newest page, so
       // load the full transcript before scrolling to the target message.
-      setSession(target)
-      setSessionHasMoreBoth(false)
-      setSessionLoading(false)
+      setSession(target);
+      setSessionHasMoreBoth(false);
+      setSessionLoading(false);
       setSessions((previous) =>
         previous.some((entry) => entry.id === target.id)
-          ? previous.map((entry) => (entry.id === target.id ? summaryOf(target) : entry))
+          ? previous.map((entry) =>
+              entry.id === target.id ? summaryOf(target) : entry,
+            )
           : [summaryOf(target), ...previous],
-      )
+      );
     },
     [loadDetail, setSessionHasMoreBoth],
-  )
+  );
 
   useEffect(
     () =>
@@ -2224,101 +2498,104 @@ export function App() {
             const target =
               sessionRef.current?.id === sessionId
                 ? sessionRef.current
-                : await window.pilot.getSession(sessionId)
-            if (target) await revealSession(target)
+                : await window.pilot.getSession(sessionId);
+            if (target) await revealSession(target);
           } catch (error) {
-            notify(errorMessage(error), 'error')
+            notify(errorMessage(error), "error");
           }
-        })()
+        })();
       }),
     [notify, revealSession],
-  )
+  );
 
   const openMessage = useCallback(
     (sessionId: string, messageId: string) => {
       void (async () => {
         try {
-          const current = sessionRef.current
+          const current = sessionRef.current;
           const target =
             current?.id === sessionId &&
             current.messages.some((message) => message.id === messageId)
               ? current
-              : await window.pilot.getSession(sessionId)
-          if (!target) throw new Error(t("会话不存在，可能已被删除"))
-          await revealSession(target, messageId)
+              : await window.pilot.getSession(sessionId);
+          if (!target) throw new Error(t("会话不存在，可能已被删除"));
+          await revealSession(target, messageId);
         } catch (error) {
-          notify(errorMessage(error), 'error')
+          notify(errorMessage(error), "error");
         }
-      })()
+      })();
     },
     [notify, revealSession],
-  )
+  );
 
   const openSearchHit = useCallback(
     (hit: MessageSearchHit) => openMessage(hit.sessionId, hit.messageId),
     [openMessage],
-  )
+  );
 
   const forkSession = useCallback(async () => {
-    const sessionId = activeSessionRef.current
-    if (!sessionId) return
+    const sessionId = activeSessionRef.current;
+    if (!sessionId) return;
     try {
-      const fork = await window.pilot.forkSession(sessionId)
-      activeSessionRef.current = fork.id
-      setActiveSessionId(fork.id)
-      setSession(fork)
-      setSessionHasMoreBoth(false)
-      setSessionLoading(false)
-      setLiveRuns((previous) => omit(previous, sessionId))
+      const fork = await window.pilot.forkSession(sessionId);
+      activeSessionRef.current = fork.id;
+      setActiveSessionId(fork.id);
+      setSession(fork);
+      setSessionHasMoreBoth(false);
+      setSessionLoading(false);
+      setLiveRuns((previous) => omit(previous, sessionId));
       setSessions((previous) => [
         summaryOf(fork),
         ...previous.filter((entry) => entry.id !== fork.id),
-      ])
-      setView('chat')
-      notify(t("已创建副本，可以从这里分叉尝试别的做法。"), 'info', 'session', {
-        kind: 'session',
+      ]);
+      setView("chat");
+      notify(t("已创建副本，可以从这里分叉尝试别的做法。"), "info", "session", {
+        kind: "session",
         sessionId: fork.id,
-      })
-      void refreshSessions(fork.workspacePath)
+      });
+      void refreshSessions(fork.workspacePath);
     } catch (error) {
-      notify(errorMessage(error), 'error')
+      notify(errorMessage(error), "error");
     }
-  }, [notify, refreshSessions])
+  }, [notify, refreshSessions]);
 
   const copyTranscript = useCallback(async () => {
-    if (!session) return
+    if (!session) return;
     try {
       // The UI may only hold one page; the main process has the full transcript.
-      const text = await window.pilot.getSessionTranscript(session.id)
+      const text = await window.pilot.getSessionTranscript(session.id);
       if (!text.trim()) {
-        notify(t("当前会话还没有可复制的内容。"), 'warn')
-        return
+        notify(t("当前会话还没有可复制的内容。"), "warn");
+        return;
       }
       if (!(await copyText(text))) {
-        notify(t("复制失败，请稍后重试。"), 'error')
-        return
+        notify(t("复制失败，请稍后重试。"), "error");
+        return;
       }
       // 复制入口现在收在「更多操作」菜单里，菜单会随即关闭，所以用铃铛回执。
-      notify(t("已复制对话"))
+      notify(t("已复制对话"));
     } catch {
-      notify(t("复制失败，请稍后重试。"), 'error')
+      notify(t("复制失败，请稍后重试。"), "error");
     }
-  }, [notify, session])
+  }, [notify, session]);
 
-  const todoSession = useCallback((): string | null => activeSessionRef.current, [])
+  const todoSession = useCallback(
+    (): string | null => activeSessionRef.current,
+    [],
+  );
 
   const addTodo = useCallback(
-    async (text: string, priority: TodoPriority = 'normal') => {
-      const sessionId = todoSession()
-      if (!sessionId) return
+    async (text: string, priority: TodoPriority = "normal") => {
+      const sessionId = todoSession();
+      if (!sessionId) return;
       try {
-        await window.pilot.addTodo(sessionId, text, undefined, priority)
+        await window.pilot.addTodo(sessionId, text, undefined, priority);
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [notify, todoSession],
-  )
+  );
 
   /**
    * 正文里滑选一段话后「添加待办」。
@@ -2328,234 +2605,256 @@ export function App() {
    */
   const addSelectedTodo = useCallback(
     async (text: string) => {
-      const trimmed = text.trim()
-      if (!trimmed) return
+      const trimmed = text.trim();
+      if (!trimmed) return;
       try {
-        let sessionId = activeSessionRef.current
+        let sessionId = activeSessionRef.current;
         if (!sessionId) {
-          const workspacePath = activeWorkspaceRef.current
+          const workspacePath = activeWorkspaceRef.current;
           if (!workspacePath) {
-            setWorkspaceDialogOpen(true)
-            notify(t("先选择一个工作区。"), 'warn')
-            return
+            setWorkspaceDialogOpen(true);
+            notify(t("先选择一个工作区。"), "warn");
+            return;
           }
-          const created = await window.pilot.createSession(workspacePath)
-          sessionId = created.id
-          activeSessionRef.current = created.id
-          setActiveSessionId(created.id)
-          setSession(created)
-          setSessionHasMoreBoth(false)
-          setPendingProcesses([])
+          const created = await window.pilot.createSession(workspacePath);
+          sessionId = created.id;
+          activeSessionRef.current = created.id;
+          setActiveSessionId(created.id);
+          setSession(created);
+          setSessionHasMoreBoth(false);
+          setPendingProcesses([]);
           setSessions((previous) => [
             summaryOf(created),
             ...previous.filter((entry) => entry.id !== created.id),
-          ])
-          void refreshSessions(workspacePath)
+          ]);
+          void refreshSessions(workspacePath);
         }
-        await window.pilot.addTodo(sessionId, trimmed)
-        await loadSession(sessionId)
-        notify(t("已把选中内容加入待办。"), 'info', 'app', { kind: 'todos' })
+        await window.pilot.addTodo(sessionId, trimmed);
+        await loadSession(sessionId);
+        notify(t("已把选中内容加入待办。"), "info", "app", { kind: "todos" });
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [loadSession, notify, refreshSessions, setSessionHasMoreBoth],
-  )
+  );
 
   const updateTodo = useCallback(
     async (todoId: string, text: string) => {
-      const sessionId = todoSession()
-      if (!sessionId) return
+      const sessionId = todoSession();
+      if (!sessionId) return;
       try {
-        await window.pilot.updateTodo(sessionId, todoId, text)
+        await window.pilot.updateTodo(sessionId, todoId, text);
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [notify, todoSession],
-  )
+  );
 
   const removeTodo = useCallback(
     async (todoId: string) => {
-      const sessionId = todoSession()
-      if (!sessionId) return
+      const sessionId = todoSession();
+      if (!sessionId) return;
       try {
-        await window.pilot.removeTodo(sessionId, todoId)
+        await window.pilot.removeTodo(sessionId, todoId);
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [notify, todoSession],
-  )
+  );
 
   const setTodoPriority = useCallback(
     async (todoId: string, priority: TodoPriority) => {
-      const sessionId = todoSession()
-      if (!sessionId) return
+      const sessionId = todoSession();
+      if (!sessionId) return;
       try {
-        await window.pilot.setTodoPriority(sessionId, todoId, priority)
+        await window.pilot.setTodoPriority(sessionId, todoId, priority);
         // 优先级会改变列表顺序，重新拉一次会话以便面板立刻重排。
-        await loadSession(sessionId)
+        await loadSession(sessionId);
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [loadSession, notify, todoSession],
-  )
+  );
 
   const sendTodo = useCallback(
     async (todoId: string) => {
-      const sessionId = todoSession()
-      if (!sessionId) return
+      const sessionId = todoSession();
+      if (!sessionId) return;
       try {
-        const result = await window.pilot.sendTodo(sessionId, todoId)
+        const result = await window.pilot.sendTodo(sessionId, todoId);
         notify(
-          result.queued ? t("待办已加入队列，当前任务结束后自动开始。") : t("待办已发送。"),
-          'info',
-        )
-        await loadSession(sessionId)
+          result.queued
+            ? t("待办已加入队列，当前任务结束后自动开始。")
+            : t("待办已发送。"),
+          "info",
+        );
+        await loadSession(sessionId);
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [loadSession, notify, todoSession],
-  )
+  );
 
   const sendAllTodos = useCallback(async () => {
-    const sessionId = todoSession()
-    if (!sessionId) return
+    const sessionId = todoSession();
+    if (!sessionId) return;
     try {
-      const result = await window.pilot.sendAllTodos(sessionId)
+      const result = await window.pilot.sendAllTodos(sessionId);
       notify(
         result.failed > 0
-          ? t("已发送 {v1} 项，{v2} 项失败。", { v1: result.sent, v2: result.failed })
+          ? t("已发送 {v1} 项，{v2} 项失败。", {
+              v1: result.sent,
+              v2: result.failed,
+            })
           : t("已发送 {v1} 项待办。", { v1: result.sent }),
-        result.failed > 0 ? 'warn' : 'info',
-      )
-      await loadSession(sessionId)
+        result.failed > 0 ? "warn" : "info",
+      );
+      await loadSession(sessionId);
     } catch (error) {
-      notify(errorMessage(error), 'error')
+      notify(errorMessage(error), "error");
     }
-  }, [loadSession, notify, todoSession])
+  }, [loadSession, notify, todoSession]);
 
   const clearSentTodos = useCallback(async () => {
-    const sessionId = todoSession()
-    if (!sessionId) return
+    const sessionId = todoSession();
+    if (!sessionId) return;
     try {
-      await window.pilot.clearSentTodos(sessionId)
+      await window.pilot.clearSentTodos(sessionId);
     } catch (error) {
-      notify(errorMessage(error), 'error')
+      notify(errorMessage(error), "error");
     }
-  }, [notify, todoSession])
+  }, [notify, todoSession]);
 
   const decideApproval = useCallback(
     async (callId: string, approved: boolean, remember = false) => {
       try {
-        await window.pilot.decideApproval(callId, approved, undefined, remember)
+        await window.pilot.decideApproval(
+          callId,
+          approved,
+          undefined,
+          remember,
+        );
       } catch (error) {
-        notify(errorMessage(error), 'error')
-        setApprovals((previous) => previous.filter((entry) => entry.callId !== callId))
+        notify(errorMessage(error), "error");
+        setApprovals((previous) =>
+          previous.filter((entry) => entry.callId !== callId),
+        );
       }
     },
     [notify],
-  )
+  );
 
   const removeQueueItem = useCallback(
     async (taskId: string) => {
-      const sessionId = activeSessionRef.current
-      if (!sessionId) return
+      const sessionId = activeSessionRef.current;
+      if (!sessionId) return;
       try {
-        await window.pilot.removeQueueItem(sessionId, taskId)
+        await window.pilot.removeQueueItem(sessionId, taskId);
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [notify],
-  )
+  );
 
   const insertQueueItem = useCallback(
     async (taskId: string) => {
-      const sessionId = activeSessionRef.current
-      if (!sessionId) return
+      const sessionId = activeSessionRef.current;
+      if (!sessionId) return;
       try {
-        await window.pilot.insertQueueItem(sessionId, taskId)
+        await window.pilot.insertQueueItem(sessionId, taskId);
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [notify],
-  )
+  );
 
   const updateQueueItem = useCallback(
     async (taskId: string, content: string) => {
-      const sessionId = activeSessionRef.current
-      if (!sessionId) return
+      const sessionId = activeSessionRef.current;
+      if (!sessionId) return;
       try {
-        await window.pilot.updateQueueItem(sessionId, taskId, content)
+        await window.pilot.updateQueueItem(sessionId, taskId, content);
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [notify],
-  )
+  );
 
   const convertQueueItemToTodo = useCallback(
     async (taskId: string) => {
-      const sessionId = activeSessionRef.current
-      if (!sessionId) return
+      const sessionId = activeSessionRef.current;
+      if (!sessionId) return;
       try {
-        const todo = await window.pilot.convertQueueItemToTodo(sessionId, taskId)
-        if (todo) notify(t("已把排队任务转为待办。"), 'info', 'app', { kind: 'todos' })
-        await loadSession(sessionId)
+        const todo = await window.pilot.convertQueueItemToTodo(
+          sessionId,
+          taskId,
+        );
+        if (todo)
+          notify(t("已把排队任务转为待办。"), "info", "app", { kind: "todos" });
+        await loadSession(sessionId);
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [loadSession, notify],
-  )
+  );
 
   /** 待办上的时钟按钮：把内容带进会话内的定时面板，由面板自己展开表单。 */
   const scheduleTodo = useCallback((todo: TodoItem) => {
-    setScheduleSeed({ content: todo.text, todoId: todo.id })
-  }, [])
+    setScheduleSeed({ content: todo.text, todoId: todo.id });
+  }, []);
 
   const convertScheduledTaskToTodo = useCallback(
     async (taskId: string) => {
-      const sessionId = activeSessionRef.current
-      if (!sessionId) return
+      const sessionId = activeSessionRef.current;
+      if (!sessionId) return;
       try {
-        await window.pilot.convertScheduledTaskToTodo(sessionId, taskId)
-        setScheduleRevision((value) => value + 1)
-        notify(t("已把定时任务转为待办。"), 'info', 'app', { kind: 'todos' })
+        await window.pilot.convertScheduledTaskToTodo(sessionId, taskId);
+        setScheduleRevision((value) => value + 1);
+        notify(t("已把定时任务转为待办。"), "info", "app", { kind: "todos" });
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [notify],
-  )
+  );
 
   const convertTodoToSchedule = useCallback(
     async (todoId: string, input: ScheduledTaskInput) => {
-      const sessionId = activeSessionRef.current
-      if (!sessionId) return null
+      const sessionId = activeSessionRef.current;
+      if (!sessionId) return null;
       try {
-        const task = await window.pilot.convertTodoToSchedule(sessionId, todoId, input)
-        setScheduleRevision((value) => value + 1)
-        notify(t("已把待办转为定时任务。"), 'info', 'app', { kind: 'schedules' })
-        return task
+        const task = await window.pilot.convertTodoToSchedule(
+          sessionId,
+          todoId,
+          input,
+        );
+        setScheduleRevision((value) => value + 1);
+        notify(t("已把待办转为定时任务。"), "info", "app", {
+          kind: "schedules",
+        });
+        return task;
       } catch (error) {
-        notify(errorMessage(error), 'error')
-        return null
+        notify(errorMessage(error), "error");
+        return null;
       }
     },
     [notify],
-  )
+  );
 
   const setFeedback = useCallback(
-    (runId: string, rating: 'up' | 'down') => {
-      const sessionId = activeSessionRef.current
-      const workspacePath = activeWorkspaceRef.current
-      if (!sessionId) return
+    (runId: string, rating: "up" | "down") => {
+      const sessionId = activeSessionRef.current;
+      const workspacePath = activeWorkspaceRef.current;
+      if (!sessionId) return;
       setDetail((previous) =>
         previous
           ? {
@@ -2570,368 +2869,448 @@ export function App() {
               ),
             }
           : previous,
-      )
+      );
       void window.pilot
         .setFeedback(sessionId, runId, rating)
         .then(() => {
-          notify(rating === 'up' ? t("已记录正反馈。") : t("已记录负反馈，Pilot 会复盘这次运行。"), 'info')
-          if (workspacePath) void loadDetail(workspacePath)
+          notify(
+            rating === "up"
+              ? t("已记录正反馈。")
+              : t("已记录负反馈，Pilot 会复盘这次运行。"),
+            "info",
+          );
+          if (workspacePath) void loadDetail(workspacePath);
         })
         .catch((error) => {
-          notify(errorMessage(error), 'error')
-          if (workspacePath) void loadDetail(workspacePath)
-        })
+          notify(errorMessage(error), "error");
+          if (workspacePath) void loadDetail(workspacePath);
+        });
     },
     [loadDetail, notify],
-  )
+  );
 
   const reflectRun = useCallback(
     async (runId: string): Promise<number> => {
-      const sessionId = activeSessionRef.current
-      const workspacePath = activeWorkspaceRef.current
-      if (!sessionId) return 0
+      // 产品版没有进化库：复盘写入的经验没有落点，直接短路（按钮也已隐藏，
+      // 这里守住键盘/未来调用方）。
+      if (!evolutionEnabled) return 0;
+      const sessionId = activeSessionRef.current;
+      const workspacePath = activeWorkspaceRef.current;
+      if (!sessionId) return 0;
       try {
-        const entries = await window.pilot.reflectRun(sessionId, runId)
-        if (workspacePath) void loadDetail(workspacePath)
+        const entries = await window.pilot.reflectRun(sessionId, runId);
+        if (workspacePath) void loadDetail(workspacePath);
         notify(
           entries.length > 0
             ? t("复盘完成，新增 {v1} 条项目记忆。", { v1: entries.length })
             : t("复盘完成，没有新的可复用经验。"),
-          'info',
-        )
-        return entries.length
+          "info",
+        );
+        return entries.length;
       } catch (error) {
-        notify(errorMessage(error), 'error')
-        return 0
+        notify(errorMessage(error), "error");
+        return 0;
       }
     },
-    [loadDetail, notify],
-  )
+    [evolutionEnabled, loadDetail, notify],
+  );
 
   const addMemory = useCallback(
     async (content: string) => {
-      const workspacePath = activeWorkspaceRef.current
-      if (!workspacePath) return
+      const workspacePath = activeWorkspaceRef.current;
+      if (!workspacePath) return;
       try {
-        await window.pilot.addMemory(workspacePath, content)
-        await loadDetail(workspacePath)
+        await window.pilot.addMemory(workspacePath, content);
+        await loadDetail(workspacePath);
       } catch (error) {
-        notify(errorMessage(error), 'error')
-        throw error
+        notify(errorMessage(error), "error");
+        throw error;
       }
     },
     [loadDetail, notify],
-  )
+  );
 
   const deleteMemory = useCallback(
     async (memoryId: string) => {
-      const workspacePath = activeWorkspaceRef.current
-      if (!workspacePath) return
+      const workspacePath = activeWorkspaceRef.current;
+      if (!workspacePath) return;
       try {
-        await window.pilot.deleteMemory(workspacePath, memoryId)
-        await loadDetail(workspacePath)
+        await window.pilot.deleteMemory(workspacePath, memoryId);
+        await loadDetail(workspacePath);
       } catch (error) {
-        notify(errorMessage(error), 'error')
-        throw error
+        notify(errorMessage(error), "error");
+        throw error;
       }
     },
     [loadDetail, notify],
-  )
+  );
 
   const proposeEvolution = useCallback(async () => {
-    const workspacePath = activeWorkspaceRef.current
-    if (!workspacePath) throw new Error('No active workspace')
-    const profile = await window.pilot.proposeEvolution(workspacePath)
-    await loadDetail(workspacePath)
-    notify(t("已生成候选版本 v{v1}，请进行独立评审。", { v1: profile.version }), 'info', 'app', {
-      kind: 'settings',
-    })
-  }, [loadDetail, notify])
+    const workspacePath = activeWorkspaceRef.current;
+    if (!workspacePath) throw new Error("No active workspace");
+    const profile = await window.pilot.proposeEvolution(workspacePath);
+    await loadDetail(workspacePath);
+    notify(
+      t("已生成候选版本 v{v1}，请进行独立评审。", { v1: profile.version }),
+      "info",
+      "app",
+      {
+        kind: "settings",
+      },
+    );
+  }, [loadDetail, notify]);
 
   const runSystemEvolution = useCallback(async () => {
-    const workspacePath = activeWorkspaceRef.current
-    if (!workspacePath) throw new Error('No active workspace')
-    const cycle = await window.pilot.runSystemEvolution(workspacePath)
-    await loadDetail(workspacePath)
-    notify(cycle.summary, cycle.status === 'failed' ? 'warn' : 'info', 'notice', {
-      kind: 'settings',
-    })
-    return cycle
-  }, [loadDetail, notify])
+    const workspacePath = activeWorkspaceRef.current;
+    if (!workspacePath) throw new Error("No active workspace");
+    const cycle = await window.pilot.runSystemEvolution(workspacePath);
+    await loadDetail(workspacePath);
+    notify(
+      cycle.summary,
+      cycle.status === "failed" ? "warn" : "info",
+      "notice",
+      {
+        kind: "settings",
+      },
+    );
+    return cycle;
+  }, [loadDetail, notify]);
 
   const improveEvolutionFlow = useCallback(async () => {
-    const version = await window.pilot.improveEvolutionFlow()
-    const workspacePath = activeWorkspaceRef.current
-    if (workspacePath) await loadDetail(workspacePath)
+    const version = await window.pilot.improveEvolutionFlow();
+    const workspacePath = activeWorkspaceRef.current;
+    if (workspacePath) await loadDetail(workspacePath);
     notify(
       version
         ? t("进化机制已更新到 v{v1}。", { v1: version.version })
         : t("当前进化机制无需调整。"),
-      'info',
-    )
-    return version
-  }, [loadDetail, notify])
+      "info",
+    );
+    return version;
+  }, [loadDetail, notify]);
 
   const rollbackEvolutionPolicy = useCallback(async () => {
-    const version = await window.pilot.rollbackEvolutionPolicy()
-    const workspacePath = activeWorkspaceRef.current
-    if (workspacePath) await loadDetail(workspacePath)
+    const version = await window.pilot.rollbackEvolutionPolicy();
+    const workspacePath = activeWorkspaceRef.current;
+    if (workspacePath) await loadDetail(workspacePath);
     notify(
       version
         ? t("已回滚到进化机制 v{v1}。", { v1: version.version })
         : t("没有可回滚的进化机制版本。"),
-      'info',
-      'app',
-      { kind: 'settings' },
-    )
-    return version
-  }, [loadDetail, notify])
+      "info",
+      "app",
+      { kind: "settings" },
+    );
+    return version;
+  }, [loadDetail, notify]);
 
   /**
    * 进化记录不再自动裁剪，只有用户主动点「清理」才删。当前生效的策略版本
    * 会被保留：删掉它等于默默回退到内置默认值，不是「清理历史」的语义。
    */
   const clearEvolutionHistory = useCallback(async () => {
-    await window.pilot.clearEvolutionHistory()
-    const workspacePath = activeWorkspaceRef.current
-    if (workspacePath) await loadDetail(workspacePath)
-    notify(t("已清理进化记录，当前生效的机制保留不变。"), 'info', 'app', {
-      kind: 'settings',
-    })
-  }, [loadDetail, notify])
+    await window.pilot.clearEvolutionHistory();
+    const workspacePath = activeWorkspaceRef.current;
+    if (workspacePath) await loadDetail(workspacePath);
+    notify(t("已清理进化记录，当前生效的机制保留不变。"), "info", "app", {
+      kind: "settings",
+    });
+  }, [loadDetail, notify]);
 
   const toggleAutoEvolve = useCallback(
     async (value: boolean) => {
-      const next = await window.pilot.updateSettings({ autoEvolve: value })
-      setSettings(next)
+      const next = await window.pilot.updateSettings({ autoEvolve: value });
+      setSettings(next);
       notify(
         value ? t("已开启系统级自动进化。") : t("已关闭系统级自动进化。"),
-        'info',
-        'app',
-        { kind: 'settings' },
-      )
+        "info",
+        "app",
+        { kind: "settings" },
+      );
     },
     [notify],
-  )
+  );
 
   const reviewProfile = useCallback(
     async (profileId: string) => {
-      const workspacePath = activeWorkspaceRef.current
-      if (!workspacePath) throw new Error('No active workspace')
-      const result = await window.pilot.reviewProfile(workspacePath, profileId)
-      await loadDetail(workspacePath)
-      return result
+      const workspacePath = activeWorkspaceRef.current;
+      if (!workspacePath) throw new Error("No active workspace");
+      const result = await window.pilot.reviewProfile(workspacePath, profileId);
+      await loadDetail(workspacePath);
+      return result;
     },
     [loadDetail],
-  )
+  );
 
   const benchmarkProfile = useCallback(
     async (profileId: string) => {
-      const workspacePath = activeWorkspaceRef.current
-      if (!workspacePath) throw new Error('No active workspace')
-      const report = await window.pilot.benchmarkProfile(workspacePath, profileId)
-      await loadDetail(workspacePath)
-      return report
+      const workspacePath = activeWorkspaceRef.current;
+      if (!workspacePath) throw new Error("No active workspace");
+      const report = await window.pilot.benchmarkProfile(
+        workspacePath,
+        profileId,
+      );
+      await loadDetail(workspacePath);
+      return report;
     },
     [loadDetail],
-  )
+  );
 
   const activateProfile = useCallback(
     async (profileId: string, force?: boolean) => {
-      const workspacePath = activeWorkspaceRef.current
-      if (!workspacePath) throw new Error('No active workspace')
-      const profile = await window.pilot.activateProfile(workspacePath, profileId, force)
-      await loadDetail(workspacePath)
-      notify(t("版本 v{v1} 已启用。", { v1: profile.version }), 'info', 'app', {
-        kind: 'settings',
-      })
+      const workspacePath = activeWorkspaceRef.current;
+      if (!workspacePath) throw new Error("No active workspace");
+      const profile = await window.pilot.activateProfile(
+        workspacePath,
+        profileId,
+        force,
+      );
+      await loadDetail(workspacePath);
+      notify(t("版本 v{v1} 已启用。", { v1: profile.version }), "info", "app", {
+        kind: "settings",
+      });
     },
     [loadDetail, notify],
-  )
+  );
 
   const rollbackProfile = useCallback(async () => {
-    const workspacePath = activeWorkspaceRef.current
-    if (!workspacePath) throw new Error('No active workspace')
-    const profile = await window.pilot.rollbackProfile(workspacePath)
-    await loadDetail(workspacePath)
+    const workspacePath = activeWorkspaceRef.current;
+    if (!workspacePath) throw new Error("No active workspace");
+    const profile = await window.pilot.rollbackProfile(workspacePath);
+    await loadDetail(workspacePath);
     notify(
-      profile ? t("已回滚到版本 v{v1}。", { v1: profile.version }) : t("没有可回滚的历史版本。"),
-      'info',
-      'app',
-      { kind: 'settings' },
-    )
-  }, [loadDetail, notify])
+      profile
+        ? t("已回滚到版本 v{v1}。", { v1: profile.version })
+        : t("没有可回滚的历史版本。"),
+      "info",
+      "app",
+      { kind: "settings" },
+    );
+  }, [loadDetail, notify]);
 
   const deleteProfile = useCallback(
     async (profileId: string) => {
-      const workspacePath = activeWorkspaceRef.current
-      if (!workspacePath) throw new Error('No active workspace')
-      await window.pilot.deleteProfile(workspacePath, profileId)
-      await loadDetail(workspacePath)
-      notify(t("候选版本已删除。"), 'info', 'app', { kind: 'settings' })
+      const workspacePath = activeWorkspaceRef.current;
+      if (!workspacePath) throw new Error("No active workspace");
+      await window.pilot.deleteProfile(workspacePath, profileId);
+      await loadDetail(workspacePath);
+      notify(t("候选版本已删除。"), "info", "app", { kind: "settings" });
     },
     [loadDetail, notify],
-  )
+  );
 
   const promoteProfile = useCallback(
     async (profileId: string) => {
-      const workspacePath = activeWorkspaceRef.current
-      if (!workspacePath) throw new Error('No active workspace')
-      const profile = await window.pilot.promoteProfile(workspacePath, profileId)
-      await loadDetail(workspacePath)
-      notify(t("已生成全局候选 v{v1}，请独立评审后手动启用。", { v1: profile.version }), 'info', 'app', {
-        kind: 'settings',
-      })
-      return profile
+      const workspacePath = activeWorkspaceRef.current;
+      if (!workspacePath) throw new Error("No active workspace");
+      const profile = await window.pilot.promoteProfile(
+        workspacePath,
+        profileId,
+      );
+      await loadDetail(workspacePath);
+      notify(
+        t("已生成全局候选 v{v1}，请独立评审后手动启用。", {
+          v1: profile.version,
+        }),
+        "info",
+        "app",
+        {
+          kind: "settings",
+        },
+      );
+      return profile;
     },
     [loadDetail, notify],
-  )
+  );
 
   const localizeProfile = useCallback(
-    async (profileId: string, scope: 'workspace' | 'global') => {
-      const workspacePath = activeWorkspaceRef.current
-      if (!workspacePath) throw new Error('No active workspace')
-      const profile = await window.pilot.localizeProfile(scope, workspacePath, profileId)
-      await loadDetail(workspacePath)
-      notify(t("已生成中文版本 v{v1}，请评审后再启用。", { v1: profile.version }), 'info', 'app', {
-        kind: 'settings',
-      })
-      return profile
+    async (profileId: string, scope: "workspace" | "global") => {
+      const workspacePath = activeWorkspaceRef.current;
+      if (!workspacePath) throw new Error("No active workspace");
+      const profile = await window.pilot.localizeProfile(
+        scope,
+        workspacePath,
+        profileId,
+      );
+      await loadDetail(workspacePath);
+      notify(
+        t("已生成中文版本 v{v1}，请评审后再启用。", { v1: profile.version }),
+        "info",
+        "app",
+        {
+          kind: "settings",
+        },
+      );
+      return profile;
     },
     [loadDetail, notify],
-  )
+  );
 
   const explainProfile = useCallback(
-    async (profileId: string, scope: 'workspace' | 'global') => {
-      const workspacePath = activeWorkspaceRef.current
-      if (!workspacePath) throw new Error('No active workspace')
-      const profile = await window.pilot.explainProfile(scope, workspacePath, profileId)
-      await loadDetail(workspacePath)
-      notify(t('已用日常说法说明 v{v1}。', { v1: profile.version }), 'info', 'app', {
-        kind: 'settings',
-      })
-      return profile
+    async (profileId: string, scope: "workspace" | "global") => {
+      const workspacePath = activeWorkspaceRef.current;
+      if (!workspacePath) throw new Error("No active workspace");
+      const profile = await window.pilot.explainProfile(
+        scope,
+        workspacePath,
+        profileId,
+      );
+      await loadDetail(workspacePath);
+      notify(
+        t("已用日常说法说明 v{v1}。", { v1: profile.version }),
+        "info",
+        "app",
+        {
+          kind: "settings",
+        },
+      );
+      return profile;
     },
     [loadDetail, notify],
-  )
+  );
 
   const benchmarkGlobalProfile = useCallback(
     async (profileId: string) => {
-      const workspacePath = activeWorkspaceRef.current
-      if (!workspacePath) throw new Error('No active workspace')
-      const report = await window.pilot.benchmarkGlobalProfile(profileId)
-      await loadDetail(workspacePath)
-      return report
+      const workspacePath = activeWorkspaceRef.current;
+      if (!workspacePath) throw new Error("No active workspace");
+      const report = await window.pilot.benchmarkGlobalProfile(profileId);
+      await loadDetail(workspacePath);
+      return report;
     },
     [loadDetail],
-  )
+  );
 
   const reviewGlobalProfile = useCallback(
     async (profileId: string) => {
-      const workspacePath = activeWorkspaceRef.current
-      if (!workspacePath) throw new Error('No active workspace')
-      const result = await window.pilot.reviewGlobalProfile(profileId)
-      await loadDetail(workspacePath)
-      return result
+      const workspacePath = activeWorkspaceRef.current;
+      if (!workspacePath) throw new Error("No active workspace");
+      const result = await window.pilot.reviewGlobalProfile(profileId);
+      await loadDetail(workspacePath);
+      return result;
     },
     [loadDetail],
-  )
+  );
 
   const activateGlobalProfile = useCallback(
     async (profileId: string, force?: boolean) => {
-      const workspacePath = activeWorkspaceRef.current
-      if (!workspacePath) throw new Error('No active workspace')
-      const profile = await window.pilot.activateGlobalProfile(profileId, force)
-      await loadDetail(workspacePath)
-      notify(t("全局画像 v{v1} 已启用。", { v1: profile.version }), 'info', 'app', {
-        kind: 'settings',
-      })
+      const workspacePath = activeWorkspaceRef.current;
+      if (!workspacePath) throw new Error("No active workspace");
+      const profile = await window.pilot.activateGlobalProfile(
+        profileId,
+        force,
+      );
+      await loadDetail(workspacePath);
+      notify(
+        t("全局画像 v{v1} 已启用。", { v1: profile.version }),
+        "info",
+        "app",
+        {
+          kind: "settings",
+        },
+      );
     },
     [loadDetail, notify],
-  )
+  );
 
   const rollbackGlobalProfile = useCallback(async () => {
-    const workspacePath = activeWorkspaceRef.current
-    if (!workspacePath) throw new Error('No active workspace')
-    const profile = await window.pilot.rollbackGlobalProfile()
-    await loadDetail(workspacePath)
+    const workspacePath = activeWorkspaceRef.current;
+    if (!workspacePath) throw new Error("No active workspace");
+    const profile = await window.pilot.rollbackGlobalProfile();
+    await loadDetail(workspacePath);
     notify(
-      profile ? t("已回滚到全局画像 v{v1}。", { v1: profile.version }) : t("没有可回滚的历史全局版本。"),
-      'info',
-    )
-  }, [loadDetail, notify])
+      profile
+        ? t("已回滚到全局画像 v{v1}。", { v1: profile.version })
+        : t("没有可回滚的历史全局版本。"),
+      "info",
+    );
+  }, [loadDetail, notify]);
 
   const deleteGlobalProfile = useCallback(
     async (profileId: string) => {
-      const workspacePath = activeWorkspaceRef.current
-      if (!workspacePath) throw new Error('No active workspace')
-      await window.pilot.deleteGlobalProfile(profileId)
-      await loadDetail(workspacePath)
-      notify(t("全局候选版本已删除。"), 'info')
+      const workspacePath = activeWorkspaceRef.current;
+      if (!workspacePath) throw new Error("No active workspace");
+      await window.pilot.deleteGlobalProfile(profileId);
+      await loadDetail(workspacePath);
+      notify(t("全局候选版本已删除。"), "info");
     },
     [loadDetail, notify],
-  )
+  );
 
   const switchWorkspace = useCallback(
     async (path: string) => {
-      await activateWorkspace(path)
+      await activateWorkspace(path);
     },
     [activateWorkspace],
-  )
+  );
 
   const openSelfSource = useCallback(async () => {
-    const result = await window.pilot.prepareSelfSource()
-    await switchWorkspace(result.path)
-    setView('chat')
+    const result = await window.pilot.prepareSelfSource();
+    await switchWorkspace(result.path);
+    setView("chat");
     notify(
       result.copied
         ? t("已准备好自身源码工作区，可以开始修改 Pilot。")
         : t("已打开自身源码工作区。"),
-      'info',
-    )
-  }, [switchWorkspace, notify])
+      "info",
+    );
+  }, [switchWorkspace, notify]);
 
   const chatSelfSource = useCallback(async () => {
-    const result = await window.pilot.prepareSelfSource()
+    const result = await window.pilot.prepareSelfSource();
     // 源码目录就是一个普通工作区：新建对话后把开场白放进输入框，
     // 用户可以改成自己的说法，再由 Pilot 读 SELF.md、修改、跑门禁并构建。
-    await newSession(result.path)
-    composerSeedKeyRef.current += 1
+    await newSession(result.path);
+    composerSeedKeyRef.current += 1;
     setComposerSeed({
       key: composerSeedKeyRef.current,
       text: t(
         "我想改造自己的 Pilot。请先读 SELF.md，了解源码结构和构建方式，然后用简短的话说明可以定制哪些地方，并问我最想改什么。先不要改代码，等我确认。",
       ),
-    })
+    });
     notify(
       result.copied
         ? t("已准备好自身源码工作区，可以开始告诉 Pilot 你想改什么。")
         : t("已打开自身源码工作区，可以开始告诉 Pilot 你想改什么。"),
-      'info',
-    )
-  }, [newSession, notify])
+      "info",
+    );
+  }, [newSession, notify]);
 
-  const loadPersonal = useCallback(() => window.pilot.personalEvolution(), [])
+  const loadPersonal = useCallback(() => window.pilot.personalEvolution(), []);
   const savePersonalVersion = useCallback(
-    (input: { name: string; note?: string }) => window.pilot.savePersonalVersion(input),
+    (input: { name: string; note?: string }) =>
+      window.pilot.savePersonalVersion(input),
     [],
-  )
+  );
   const restorePersonalVersion = useCallback(
     (versionId: string) => window.pilot.restorePersonalVersion(versionId),
     [],
-  )
+  );
   const submitPersonalVersion = useCallback(
-    (versionId: string, note: string) => window.pilot.submitPersonalVersion(versionId, note),
+    (versionId: string, note: string) =>
+      window.pilot.submitPersonalVersion(versionId, note),
     [],
-  )
+  );
   const revealPersonalContribution = useCallback(
-    (contributionId: string) => window.pilot.revealPersonalContribution(contributionId),
+    (contributionId: string) =>
+      window.pilot.revealPersonalContribution(contributionId),
     [],
-  )
-  const preparePersonalUpgrade = useCallback(() => window.pilot.preparePersonalUpgrade(), [])
-  const applyPersonalUpgrade = useCallback(() => window.pilot.applyPersonalUpgrade(), [])
-  const validatePersonalUpgrade = useCallback(() => window.pilot.validatePersonalUpgrade(), [])
-  const rollbackPersonalUpgrade = useCallback(() => window.pilot.rollbackPersonalUpgrade(), [])
+  );
+  const preparePersonalUpgrade = useCallback(
+    () => window.pilot.preparePersonalUpgrade(),
+    [],
+  );
+  const applyPersonalUpgrade = useCallback(
+    () => window.pilot.applyPersonalUpgrade(),
+    [],
+  );
+  const validatePersonalUpgrade = useCallback(
+    () => window.pilot.validatePersonalUpgrade(),
+    [],
+  );
+  const rollbackPersonalUpgrade = useCallback(
+    () => window.pilot.rollbackPersonalUpgrade(),
+    [],
+  );
   const askResolveUpgrade = useCallback(
     async (
       sourcePath: string,
@@ -2939,8 +3318,9 @@ export function App() {
       toVersion: string,
       officialCopyPath?: string,
     ) => {
-      if (activeWorkspaceRef.current !== sourcePath) await switchWorkspace(sourcePath)
-      composerSeedKeyRef.current += 1
+      if (activeWorkspaceRef.current !== sourcePath)
+        await switchWorkspace(sourcePath);
+      composerSeedKeyRef.current += 1;
       setComposerSeed({
         key: composerSeedKeyRef.current,
         text: officialCopyPath
@@ -2950,72 +3330,78 @@ export function App() {
             )
           : t(
               "官方已经合并到 v{v1}，以下文件还留着冲突标记（<<<<<<< 我的版本 / >>>>>>> 官方 v{v1}）：\n{v2}\n\n请逐个解决冲突，既保留我的意图也吸收官方更新，并检查跨文件调用是否同步（例如方法、类型或参数变了，所有调用方都要一起改）。然后运行 pnpm typecheck 和 pnpm test，全部通过后运行 node scripts/self-build.mjs 构建个人版，并告诉我改了什么。",
-              { v1: toVersion, v2: conflicts.join('\n') },
+              { v1: toVersion, v2: conflicts.join("\n") },
             ),
-      })
-      setView('chat')
+      });
+      setView("chat");
     },
     [switchWorkspace],
-  )
+  );
   const askFixUpgrade = useCallback(
     async (sourcePath: string, details: string, toVersion: string) => {
-      if (activeWorkspaceRef.current !== sourcePath) await switchWorkspace(sourcePath)
-      composerSeedKeyRef.current += 1
+      if (activeWorkspaceRef.current !== sourcePath)
+        await switchWorkspace(sourcePath);
+      composerSeedKeyRef.current += 1;
       setComposerSeed({
         key: composerSeedKeyRef.current,
         text: t(
           "我把官方 v{v1} 合并进了个人源码，但检查没有通过：\n\n{v2}\n\n请定位并修复。重点检查跨文件调用是否一致：官方可能改了方法、类型或参数，而我的改动仍按旧接口调用。修好后运行 pnpm typecheck、pnpm test 和 node scripts/self-build.mjs，最后说明改了什么。",
           { v1: toVersion, v2: details.slice(0, 4_000) },
         ),
-      })
-      setView('chat')
+      });
+      setView("chat");
     },
     [switchWorkspace],
-  )
+  );
   const askPilotToBuild = useCallback(
     async (sourcePath: string) => {
-      if (activeWorkspaceRef.current !== sourcePath) await switchWorkspace(sourcePath)
-      composerSeedKeyRef.current += 1
+      if (activeWorkspaceRef.current !== sourcePath)
+        await switchWorkspace(sourcePath);
+      composerSeedKeyRef.current += 1;
       setComposerSeed({
         key: composerSeedKeyRef.current,
         text: t(
           "请按 SELF.md 的流程构建我的个人版：先检查当前改动，特别确认官方更新和我的改动在跨文件调用上是否一致（例如某个方法、类型或参数被改后，所有调用方是否同步），然后运行 pnpm typecheck、pnpm test 和 node scripts/self-build.mjs；失败就修到通过，最后告诉我实验版目录和改了什么。",
         ),
-      })
-      setView('chat')
+      });
+      setView("chat");
     },
     [switchWorkspace],
-  )
+  );
 
   const pickWorkspace = useCallback(async () => {
     try {
-      const path = await window.pilot.pickFolder()
-      if (!path) return
-      await switchWorkspace(path)
-      setWorkspaceDialogOpen(false)
+      const path = await window.pilot.pickFolder();
+      if (!path) return;
+      await switchWorkspace(path);
+      setWorkspaceDialogOpen(false);
     } catch (error) {
-      notify(errorMessage(error), 'error')
+      notify(errorMessage(error), "error");
     }
-  }, [notify, switchWorkspace])
+  }, [notify, switchWorkspace]);
 
   const removeWorkspace = useCallback(
     async (path: string) => {
-      await window.pilot.removeWorkspace(path)
-      const data = await window.pilot.bootstrap()
-      applyBootstrap(data)
-      notify(t("工作区已移除。"), 'info')
+      await window.pilot.removeWorkspace(path);
+      const data = await window.pilot.bootstrap();
+      applyBootstrap(data);
+      notify(t("工作区已移除。"), "info");
     },
     [applyBootstrap, notify],
-  )
+  );
 
   /** 从工作区列表打开导出：先关列表弹窗，让勾选范围的对话框独占屏幕。 */
   const openPackExport = useCallback((workspace: WorkspaceSummary) => {
-    setPackDialog({ mode: 'export', workspacePath: workspace.path, workspaceName: workspace.name })
-  }, [])
+    setPackDialog({
+      mode: "export",
+      workspacePath: workspace.path,
+      workspaceName: workspace.name,
+    });
+  }, []);
 
   const openPackImport = useCallback(() => {
-    setPackDialog({ mode: 'import', workspacePath: null, workspaceName: null })
-  }, [])
+    setPackDialog({ mode: "import", workspacePath: null, workspaceName: null });
+  }, []);
 
   /**
    * 导入完成后先重读 bootstrap（包里可能带了设置），再打开这个新工作区。
@@ -3023,25 +3409,25 @@ export function App() {
    */
   const finishPackImport = useCallback(
     async (path: string) => {
-      const data = await window.pilot.bootstrap()
-      applyBootstrap(data)
-      await switchWorkspace(path)
-      setView('chat')
-      notify(t("工作区已导入。"), 'info')
+      const data = await window.pilot.bootstrap();
+      applyBootstrap(data);
+      await switchWorkspace(path);
+      setView("chat");
+      notify(t("工作区已导入。"), "info");
     },
     [applyBootstrap, notify, switchWorkspace],
-  )
+  );
 
   const revealWorkspace = useCallback(
     async (path: string) => {
       try {
-        await window.pilot.openWorkspaceFolder(path)
+        await window.pilot.openWorkspaceFolder(path);
       } catch (error) {
-        notify(errorMessage(error), 'error')
+        notify(errorMessage(error), "error");
       }
     },
     [notify],
-  )
+  );
 
   /**
    * 应用级快捷键。渲染层监听的收益是「任何页面、任何弹框开着都生效」，
@@ -3055,30 +3441,30 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       // 判定规则（含 Alt / 长按 / 输入法组合这些否定条件）在 app-shortcuts.ts 里，有单测。
-      const shortcut = matchAppShortcut(event)
-      if (!shortcut) return
-      event.preventDefault()
-      if (shortcut === 'new-session') {
-        setCommandOpen(false)
-        void newSession()
-      } else if (shortcut === 'command-palette') {
-        setCommandOpen((value) => !value)
+      const shortcut = matchAppShortcut(event);
+      if (!shortcut) return;
+      event.preventDefault();
+      if (shortcut === "new-session") {
+        setCommandOpen(false);
+        void newSession();
+      } else if (shortcut === "command-palette") {
+        setCommandOpen((value) => !value);
       } else {
         // 面板开着时先收面板：否则设置页和面板两层遮罩叠在一起，
         // 关设置还得再按一次 Esc 才能回到会话。与 Ctrl+N 的收法保持一致。
-        setCommandOpen(false)
-        setUpdateOpen(false)
-        setSettingsOpen((value) => !value)
+        setCommandOpen(false);
+        setUpdateOpen(false);
+        setSettingsOpen((value) => !value);
       }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [newSession])
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [newSession]);
 
   const workspace = useMemo(
     () => workspaces.find((entry) => entry.path === activeWorkspace) ?? null,
     [activeWorkspace, workspaces],
-  )
+  );
 
   // 会话资源抽屉是挂载 / 卸载的，但分类上的数量要在**打开那一刻**就有：会话切好
   // 之后在空闲时把链接、工具、知识库、产出文件先预取进缓存
@@ -3088,26 +3474,27 @@ export function App() {
   // 所以只靠它自己的 30 秒快照窗口摊成本，与会话版本无关。
   // 运行中的会话跳过：它每存一条消息 `updatedAt` 就变一次，预取只会反复作废重拉，
   // 等这一轮结束再补。
-  const resourceSessionId = session?.id ?? ''
-  const resourceSessionVersion = session && !session.running ? session.updatedAt : ''
-  const resourceWorkspacePath = session?.workspacePath ?? ''
+  const resourceSessionId = session?.id ?? "";
+  const resourceSessionVersion =
+    session && !session.running ? session.updatedAt : "";
+  const resourceWorkspacePath = session?.workspacePath ?? "";
   useEffect(() => {
-    if (!resourceSessionId || !resourceSessionVersion) return undefined
+    if (!resourceSessionId || !resourceSessionVersion) return undefined;
     const prefetch = (): void => {
       prefetchSessionResources({
         sessionId: resourceSessionId,
         resourceVersion: resourceSessionVersion,
         workspacePath: resourceWorkspacePath || null,
-      })
-      prefetchAccountsSnapshot()
+      });
+      prefetchAccountsSnapshot();
+    };
+    if (typeof window.requestIdleCallback !== "function") {
+      const timer = window.setTimeout(prefetch, 150);
+      return () => window.clearTimeout(timer);
     }
-    if (typeof window.requestIdleCallback !== 'function') {
-      const timer = window.setTimeout(prefetch, 150)
-      return () => window.clearTimeout(timer)
-    }
-    const handle = window.requestIdleCallback(prefetch, { timeout: 2000 })
-    return () => window.cancelIdleCallback(handle)
-  }, [resourceSessionId, resourceSessionVersion, resourceWorkspacePath])
+    const handle = window.requestIdleCallback(prefetch, { timeout: 2000 });
+    return () => window.cancelIdleCallback(handle);
+  }, [resourceSessionId, resourceSessionVersion, resourceWorkspacePath]);
 
   /**
    * Ctrl+K 面板的条目。顺序即默认顺序：最常用的几个操作在前，视图切换在后。
@@ -3116,8 +3503,8 @@ export function App() {
    * 快捷键能用而侧栏不能用（或者反过来）就成了新的不一致来源。
    */
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
-    const act = t("操作")
-    const look = t("视图")
+    const act = t("操作");
+    const look = t("视图");
     const viewCommand = (
       id: string,
       title: string,
@@ -3131,153 +3518,178 @@ export function App() {
       keywords,
       icon,
       run: () => setView(view),
-    })
+    });
     return [
       {
-        id: 'new-session',
+        id: "new-session",
         title: t("新建任务"),
         group: act,
-        keywords: ['new', 'task', 'session', 'chat'],
+        keywords: ["new", "task", "session", "chat"],
         icon: <PlusIcon width={16} height={16} />,
-        shortcut: 'Ctrl+N',
+        shortcut: "Ctrl+N",
         run: () => void newSession(),
       },
       {
-        id: 'open-settings',
+        id: "open-settings",
         title: t("打开设置"),
         group: act,
-        keywords: ['settings', 'preferences', 'config'],
+        keywords: ["settings", "preferences", "config"],
         icon: <SettingsIcon width={16} height={16} />,
-        shortcut: 'Ctrl+,',
+        shortcut: "Ctrl+,",
         run: () => openSettings(),
       },
       {
-        id: 'add-workspace',
+        id: "add-workspace",
         title: t("添加工作区"),
         group: act,
-        keywords: ['workspace', 'folder', 'open', 'add'],
+        keywords: ["workspace", "folder", "open", "add"],
         icon: <FolderIcon width={16} height={16} />,
         run: () => void pickWorkspace(),
       },
       {
-        id: 'manage-workspaces',
+        id: "manage-workspaces",
         title: t("管理工作区"),
         group: act,
-        keywords: ['workspace', 'list', 'manage'],
+        keywords: ["workspace", "list", "manage"],
         icon: <LayersIcon width={16} height={16} />,
         run: () => setWorkspaceDialogOpen(true),
       },
       {
-        id: 'phone-connect',
+        id: "phone-connect",
         title: t("手机连接"),
         group: act,
-        keywords: ['phone', 'pair', 'companion'],
+        keywords: ["phone", "pair", "companion"],
         icon: <PhoneIcon width={16} height={16} />,
         run: () => setCompanionOpen(true),
       },
       {
-        id: 'toggle-theme',
+        id: "toggle-theme",
         title: t("切换主题"),
         group: act,
-        keywords: ['theme', 'dark', 'light', 'appearance'],
+        keywords: ["theme", "dark", "light", "appearance"],
         icon: <MoonIcon width={16} height={16} />,
         run: () => void toggleTheme(),
       },
       {
-        id: 'check-updates',
+        id: "check-updates",
         title: t("检查更新"),
         group: act,
-        keywords: ['update', 'upgrade', 'version'],
+        keywords: ["update", "upgrade", "version"],
         icon: <UpdateIcon width={16} height={16} />,
         run: () => openUpdates(),
       },
       {
-        id: 'feedback',
+        id: "feedback",
         title: t("问题反馈"),
         group: act,
-        keywords: ['feedback', 'bug', 'issue'],
+        keywords: ["feedback", "bug", "issue"],
         icon: <FeedbackIcon width={16} height={16} />,
         run: () => setFeedbackOpen(true),
       },
       {
-        id: 'export-pack',
+        id: "export-pack",
         title: t("导出工作区包"),
         group: act,
-        keywords: ['pack', 'export', 'zip', 'workspace'],
+        keywords: ["pack", "export", "zip", "workspace"],
         icon: <DownloadIcon width={16} height={16} />,
         disabled: !workspace,
         run: () => {
-          if (workspace) openPackExport(workspace)
+          if (workspace) openPackExport(workspace);
         },
       },
       {
-        id: 'import-pack',
+        id: "import-pack",
         title: t("导入工作区包"),
         group: act,
-        keywords: ['pack', 'import', 'zip', 'workspace'],
+        keywords: ["pack", "import", "zip", "workspace"],
         icon: <DownloadIcon width={16} height={16} />,
         run: () => openPackImport(),
       },
-      viewCommand('view-chat', t("会话"), 'chat', <ChatIcon width={16} height={16} />, [
-        'chat',
-        'session',
-        'conversation',
-      ]),
-      viewCommand('view-todos', t("待办"), 'todos', <TodoIcon width={16} height={16} />, [
-        'todo',
-        'task',
-      ]),
-      viewCommand('view-knowledge', t("知识"), 'knowledge', <BookOpenIcon width={16} height={16} />, [
-        'knowledge',
-        'search',
-        'library',
-      ]),
-      viewCommand('view-links', t("链接"), 'links', <LinkIcon width={16} height={16} />, [
-        'link',
-        'url',
-      ]),
-      viewCommand('view-documents', t("文档"), 'documents', <FilesIcon width={16} height={16} />, [
-        'document',
-        'office',
-        'file',
-      ]),
-      viewCommand('view-memory', t("记忆"), 'memory', <BookmarkIcon width={16} height={16} />, [
-        'memory',
-        'note',
-      ]),
       viewCommand(
-        'view-user-profile',
+        "view-chat",
+        t("会话"),
+        "chat",
+        <ChatIcon width={16} height={16} />,
+        ["chat", "session", "conversation"],
+      ),
+      viewCommand(
+        "view-todos",
+        t("待办"),
+        "todos",
+        <TodoIcon width={16} height={16} />,
+        ["todo", "task"],
+      ),
+      viewCommand(
+        "view-knowledge",
+        t("知识"),
+        "knowledge",
+        <BookOpenIcon width={16} height={16} />,
+        ["knowledge", "search", "library"],
+      ),
+      viewCommand(
+        "view-links",
+        t("链接"),
+        "links",
+        <LinkIcon width={16} height={16} />,
+        ["link", "url"],
+      ),
+      viewCommand(
+        "view-documents",
+        t("文档"),
+        "documents",
+        <FilesIcon width={16} height={16} />,
+        ["document", "office", "file"],
+      ),
+      viewCommand(
+        "view-memory",
+        t("记忆"),
+        "memory",
+        <BookmarkIcon width={16} height={16} />,
+        ["memory", "note"],
+      ),
+      viewCommand(
+        "view-user-profile",
         t("画像"),
-        'user-profile',
+        "user-profile",
         <ProfileIcon width={16} height={16} />,
-        ['profile', 'preference', 'habit', '画像', '偏好'],
+        ["profile", "preference", "habit", "画像", "偏好"],
       ),
-      viewCommand('view-tools', t("工具"), 'tools', <WrenchIcon width={16} height={16} />, [
-        'tool',
-        'skill',
-      ]),
-      viewCommand('view-scheduled', t("定时"), 'scheduled', <ClockIcon width={16} height={16} />, [
-        'schedule',
-        'timer',
-        'cron',
-      ]),
-      viewCommand('view-plugins', t("插件"), 'plugins', <PlugIcon width={16} height={16} />, [
-        'plugin',
-        'market',
-      ]),
-      viewCommand('view-models', t("模型"), 'models', <BrainIcon width={16} height={16} />, [
-        'model',
-        'endpoint',
-        'cost',
-      ]),
       viewCommand(
-        'view-preferences',
-        t("偏好"),
-        'preferences',
-        <SettingsIcon width={16} height={16} />,
-        ['preferences', 'appearance', 'language', 'locale'],
+        "view-tools",
+        t("工具"),
+        "tools",
+        <WrenchIcon width={16} height={16} />,
+        ["tool", "skill"],
       ),
-    ]
+      viewCommand(
+        "view-scheduled",
+        t("定时"),
+        "scheduled",
+        <ClockIcon width={16} height={16} />,
+        ["schedule", "timer", "cron"],
+      ),
+      viewCommand(
+        "view-plugins",
+        t("插件"),
+        "plugins",
+        <PlugIcon width={16} height={16} />,
+        ["plugin", "market"],
+      ),
+      viewCommand(
+        "view-models",
+        t("模型"),
+        "models",
+        <BrainIcon width={16} height={16} />,
+        ["model", "endpoint", "cost"],
+      ),
+      viewCommand(
+        "view-preferences",
+        t("偏好"),
+        "preferences",
+        <SettingsIcon width={16} height={16} />,
+        ["preferences", "appearance", "language", "locale"],
+      ),
+    ];
   }, [
     newSession,
     openPackExport,
@@ -3287,25 +3699,28 @@ export function App() {
     pickWorkspace,
     toggleTheme,
     workspace,
-  ])
+  ]);
 
   // 任务级模型：只在任务会话里选。空值表示跟随全局会话模型。
   // 触发器只放名称（顶栏很窄），模型名和标签只在展开的列表里出现。
   const sessionModelOptions = useMemo(() => {
-    const resources = settings?.modelResources ?? []
+    const resources = settings?.modelResources ?? [];
     const nameFor = (resource: (typeof resources)[number]): string =>
-      modelResourceName(resource) || t("未命名模型")
+      modelResourceName(resource) || t("未命名模型");
     const inherited =
-      resources.find((item) => item.id === settings?.sessionModelId) ?? resources[0]
+      resources.find((item) => item.id === settings?.sessionModelId) ??
+      resources[0];
     return [
       {
-        value: '',
+        value: "",
         label: inherited
           ? t("跟随全局（{v1}）", { v1: nameFor(inherited) })
           : t("跟随全局会话模型"),
         triggerLabel: t("跟随全局"),
         detail: inherited?.model.trim() || undefined,
-        note: inherited ? normalizeModelTag(inherited.tag) || undefined : undefined,
+        note: inherited
+          ? normalizeModelTag(inherited.tag) || undefined
+          : undefined,
       },
       ...resources.map((resource) => ({
         value: resource.id,
@@ -3313,49 +3728,60 @@ export function App() {
         detail: resource.model.trim() || undefined,
         note: normalizeModelTag(resource.tag) || undefined,
       })),
-    ]
-  }, [settings])
+    ];
+  }, [settings]);
 
   const sessionModelValue =
     session?.sessionModelId &&
-    (settings?.modelResources ?? []).some((item) => item.id === session.sessionModelId)
+    (settings?.modelResources ?? []).some(
+      (item) => item.id === session.sessionModelId,
+    )
       ? session.sessionModelId
-      : ''
+      : "";
   // 切换对话时先清空 session 再加载；加载期间继续显示上一份内容（轻微变淡且不可交互），
   // 就绪后淡入。直接换成「载入会话…」会白屏闪一下，切得越快越明显。
   const { staged: stagedSession, swapping: sessionSwapping } = sessionSwapView({
     session,
     loading: sessionLoading,
     previous: lastSessionRef.current,
-  })
+  });
   // 新对话挂上去的那一瞬单独给一次淡入：内容硬替换才是「突兀」的主因，
   // 光靠加载期间压暗挡不住。只动 opacity / transform，不重排布局。
-  const stagedId = stagedSession?.id ?? null
-  const [enteringSessionId, setEnteringSessionId] = useState<string | null>(null)
-  const enteredIdRef = useRef<string | null>(null)
+  const stagedId = stagedSession?.id ?? null;
+  const [enteringSessionId, setEnteringSessionId] = useState<string | null>(
+    null,
+  );
+  const enteredIdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!stagedId || sessionSwapping || enteredIdRef.current === stagedId) return
-    enteredIdRef.current = stagedId
-    setEnteringSessionId(stagedId)
-    const timer = window.setTimeout(() => setEnteringSessionId(null), 200)
-    return () => window.clearTimeout(timer)
-  }, [stagedId, sessionSwapping])
-  const live = activeSessionId ? liveRuns[activeSessionId] : undefined
+    if (!stagedId || sessionSwapping || enteredIdRef.current === stagedId)
+      return;
+    enteredIdRef.current = stagedId;
+    setEnteringSessionId(stagedId);
+    const timer = window.setTimeout(() => setEnteringSessionId(null), 200);
+    return () => window.clearTimeout(timer);
+  }, [stagedId, sessionSwapping]);
+  const live = activeSessionId ? liveRuns[activeSessionId] : undefined;
   const running = Boolean(
     activeSessionId && (activeRuns[activeSessionId] || session?.running),
-  )
+  );
   const runningSince =
     live?.startedAt ??
-    (session?.runStartedAt ? Date.parse(session.runStartedAt) : undefined)
+    (session?.runStartedAt ? Date.parse(session.runStartedAt) : undefined);
   const activeApprovals = approvals.filter(
     (entry) => entry.sessionId === activeSessionId,
-  )
-  const activeRunError = activeSessionId ? runErrors[activeSessionId] : undefined
-  const draftProfileCount = detail?.profiles.filter((profile) => profile.status === 'draft').length ?? 0
+  );
+  const activeRunError = activeSessionId
+    ? runErrors[activeSessionId]
+    : undefined;
+  // 产品版没有进化入口：草稿徽标不该在齿轮上冒出来，即使库里还留着旧草稿。
+  const draftProfileCount = evolutionEnabled
+    ? (detail?.profiles.filter((profile) => profile.status === "draft")
+        .length ?? 0)
+    : 0;
   // 左下角入口打开的每一页（待办 / 定时 / 记忆 / 工具 / 插件 / 模型 / 偏好，以及知识 /
   // 链接 / 文档三个全局资源页）都占用右侧整块区域：标题、统计与筛选在页面自己身上，
   // 会话顶栏在这里只剩和这一页无关的控件，所以整条不渲染（见 hidesSessionTopbar）。
-  const fullBleed = hidesSessionTopbar(view)
+  const fullBleed = hidesSessionTopbar(view);
 
   // Context usage is estimated locally from the transcript (and the answer
   // currently streaming), so the readout never costs a model request and never
@@ -3365,76 +3791,79 @@ export function App() {
       session
         ? transcriptUsage(
             session.messages,
-            `${liveAnswerText(live)}${live?.answer ? live.content : ''}`,
+            `${liveAnswerText(live)}${live?.answer ? live.content : ""}`,
           )
         : null,
     [session, live?.answer, live?.content],
-  )
+  );
 
   // 会话级操作原来平铺成七个图标，现在收进一个「更多操作」菜单：
   // 顶栏少占约 230px，标题不再被挤成两三个字，面板打开状态改用勾选表达。
-  const sessionMenuItems: TopbarMenuItem[] = []
+  const sessionMenuItems: TopbarMenuItem[] = [];
   if (session) {
     sessionMenuItems.push({
-      key: 'copy-transcript',
+      key: "copy-transcript",
       label: t("复制对话"),
       icon: <CopyIcon width={15} height={15} />,
       onSelect: () => void copyTranscript(),
-    })
+    });
     sessionMenuItems.push({
-      key: 'session-report',
+      key: "session-report",
       label: t("会话报告"),
       hint: t("这一轮做了什么、改了什么、验证过没有"),
       icon: <FileIcon width={15} height={15} />,
       active: reportOpen,
       onSelect: () => setReportOpen(true),
-    })
+    });
     // 「会话资源」只保留导航栏右侧那一个图标，避免两个入口互相抢焦点。
-    if (session.kind !== 'review') {
+    if (session.kind !== "review") {
       sessionMenuItems.push({
-        key: 'fork',
+        key: "fork",
         label: t("创建副本"),
         hint: t("基于当前会话新建一个副本"),
         icon: <LayersIcon width={15} height={15} />,
         onSelect: () => void forkSession(),
-      })
+      });
       sessionMenuItems.push({
-        key: 'checkpoints',
+        key: "checkpoints",
         label: t("回退点"),
         hint: t("回退点：恢复文件或对话"),
         icon: <HistoryIcon width={15} height={15} />,
         active: checkpointsOpen,
         onSelect: () => setCheckpointsOpen(true),
-      })
+      });
       sessionMenuItems.push({
-        key: 'trail',
+        key: "trail",
         label: t("对话卡点"),
         hint: t("看这次运行停在哪一步、停了多久"),
         icon: <ClockIcon width={15} height={15} />,
         active: trailOpen,
         onSelect: () => setTrailOpen(true),
-      })
+      });
       sessionMenuItems.push({
-        key: 'changes',
+        key: "changes",
         label: t("变更审阅"),
         hint: t("变更审阅：比较并撤销本次会话修改的文件"),
         icon: <DiffIcon width={15} height={15} />,
         active: changesOpen,
         onSelect: () => setChangesOpen(true),
-      })
+      });
       // 定时任务不再是弹框：入口在输入框上方的待办列表下面，与移动端一致。
     }
-    // 产出质量是工作区级的，不跟会话类型走：评审会话也要能裁决上一份产出。
-    sessionMenuItems.push({
-      key: 'quality',
-      label: t("产出质量"),
-      hint: t("看评估分数、裁决候选版本：超过基线才会生成候选"),
-      icon: <SparkIcon width={15} height={15} />,
-      dividerBefore: true,
-      active: qualityOpen,
-      badge: detail?.quality ? bellCount(detail.quality) : 0,
-      onSelect: () => setQualityOpen(true),
-    })
+    // 产出质量属于进化闸门（评估、候选版本、裁决），产品版不提供。
+    if (evolutionEnabled) {
+      // 产出质量是工作区级的，不跟会话类型走：评审会话也要能裁决上一份产出。
+      sessionMenuItems.push({
+        key: "quality",
+        label: t("产出质量"),
+        hint: t("看评估分数、裁决候选版本：超过基线才会生成候选"),
+        icon: <SparkIcon width={15} height={15} />,
+        dividerBefore: true,
+        active: qualityOpen,
+        badge: detail?.quality ? bellCount(detail.quality) : 0,
+        onSelect: () => setQualityOpen(true),
+      });
+    }
   }
 
   if (!booted) {
@@ -3444,7 +3873,7 @@ export function App() {
         <span className="splash-brand">PILOT</span>
         <i className="spinner" />
       </div>
-    )
+    );
   }
 
   if (fatal) {
@@ -3453,57 +3882,112 @@ export function App() {
         <PilotLogo width={46} height={46} />
         <h1>{t("Pilot 无法启动")}</h1>
         <p>{fatal}</p>
-        <button type="button" className="button primary" onClick={() => window.location.reload()}>
-          {t("重试")}</button>
+        <button
+          type="button"
+          className="button primary"
+          onClick={() => window.location.reload()}
+        >
+          {t("重试")}
+        </button>
       </div>
-    )
+    );
   }
 
   return (
     <div className="app" data-platform={platform} data-host={host}>
       <div
         className="titlebar"
-        data-fullscreen={fullscreen ? 'true' : undefined}
-        title={host === 'server' ? t("双击顶栏切换全屏") : undefined}
+        data-fullscreen={fullscreen ? "true" : undefined}
+        title={host === "server" ? t("双击顶栏切换全屏") : undefined}
         onDoubleClick={(event) => {
           // 网页端双击顶栏空白处切换全屏。按钮、链接、资源条上的双击留给它们自己。
-          if (host !== 'server') return
-          const target = event.target as HTMLElement
-          if (target.closest('button, a, input, select, textarea, [role="button"], .resource-meters')) return
-          toggleFullscreen()
+          if (host !== "server") return;
+          const target = event.target as HTMLElement;
+          if (
+            target.closest(
+              'button, a, input, select, textarea, [role="button"], .resource-meters',
+            )
+          )
+            return;
+          toggleFullscreen();
         }}
       >
         <div className="titlebar-brand">
           <PilotLogo width={18} height={18} />
           <span>PILOT</span>
           <span className="titlebar-tag">
-            LOCAL AGENT{version ? ` · v${version}` : ''}
+            LOCAL AGENT{version ? ` · v${version}` : ""}
           </span>
         </div>
-        <div className="titlebar-path">{workspace?.path ?? ''}</div>
+        <div className="titlebar-path">{workspace?.path ?? ""}</div>
         {/* 本机负载常驻在窗口最上边这条栏：切到任何视图都能看；点击看详情。 */}
         <ResourceMeters
           workspacePath={detail?.workspace.path ?? activeWorkspace ?? undefined}
           onOpen={() => setResourceDialogOpen(true)}
         />
-        {/* 设置放在资源条后面：它属于「这台机器」这一组，不跟会话操作混在一起。
-            「进化」收进设置后，待确认草稿数改成这颗齿轮上的徽标：进化入口只此一个。 */}
-        <button
-          type="button"
-          className={`titlebar-icon${settingsOpen ? ' is-active' : ''}`}
-          title={
-            draftProfileCount > 0
-              ? t("设置（{v1} 项进化草稿待确认）", { v1: draftProfileCount })
-              : t("设置")
-          }
-          aria-label={t("设置")}
-          onClick={() => openSettings()}
-        >
-          <SettingsIcon width={15} height={15} />
-          {draftProfileCount > 0 ? (
-            <span className="titlebar-icon-badge">{draftProfileCount}</span>
-          ) : null}
-        </button>
+        {/* 铃铛、深浅模式、手机连接属于「整个窗口」，所以跟着窗口标题栏走：
+            切到任何视图（包括隐藏会话顶栏的整宽页面）都在同一个位置，
+            也不会随会话切换而左右跳动。设置与它们同组，仍在最右侧。 */}
+        <div className="titlebar-actions">
+          {/* 小铃铛：所有提示的唯一历史 + 待审批汇总。带目标的条目可点，
+              直接跳到会话 / 定时任务 / 记忆 / 设置 / 更新页；产出质量的裁决
+              入口在会话顶栏的三个点菜单里。 */}
+          <NotificationCenter
+            open={noticesOpen}
+            notices={notices}
+            pendingApprovals={approvals.length}
+            onOpenChange={setNoticesOpen}
+            onMarkAllRead={markAllNoticesRead}
+            onClear={clearNotices}
+            onOpenTarget={openNoticeTarget}
+            onOpenApprovals={openFirstApproval}
+          />
+
+          <button
+            type="button"
+            className="titlebar-icon titlebar-theme"
+            onClick={() => void toggleTheme()}
+            title={isLightTheme ? t("切换到深色模式") : t("切换到浅色模式")}
+            aria-label={
+              isLightTheme ? t("切换到深色模式") : t("切换到浅色模式")
+            }
+          >
+            {isLightTheme ? (
+              <MoonIcon width={15} height={15} />
+            ) : (
+              <SunIcon width={15} height={15} />
+            )}
+          </button>
+
+          <button
+            type="button"
+            className={`titlebar-icon${companionOpen ? " is-active" : ""}`}
+            onClick={() => setCompanionOpen(true)}
+            title={t("手机连接")}
+            aria-label={t("手机连接")}
+          >
+            <PhoneIcon width={15} height={15} />
+          </button>
+
+          {/* 设置放在最后：它属于「这台机器」这一组，也不跟会话操作混在一起。
+              「进化」收进设置后，待确认草稿数改成这颗齿轮上的徽标：进化入口只此一个。 */}
+          <button
+            type="button"
+            className={`titlebar-icon${settingsOpen ? " is-active" : ""}`}
+            title={
+              draftProfileCount > 0
+                ? t("设置（{v1} 项进化草稿待确认）", { v1: draftProfileCount })
+                : t("设置")
+            }
+            aria-label={t("设置")}
+            onClick={() => openSettings()}
+          >
+            <SettingsIcon width={15} height={15} />
+            {draftProfileCount > 0 ? (
+              <span className="titlebar-icon-badge">{draftProfileCount}</span>
+            ) : null}
+          </button>
+        </div>
       </div>
 
       <div className="app-shell">
@@ -3532,7 +4016,7 @@ export function App() {
           onDownloadUpdate={downloadUpdate}
           onInstallUpdate={installUpdate}
           onRevealWorkspace={() => {
-            if (activeWorkspace) void revealWorkspace(activeWorkspace)
+            if (activeWorkspace) void revealWorkspace(activeWorkspace);
           }}
           memoryCount={detail?.memory.length ?? 0}
         />
@@ -3545,43 +4029,48 @@ export function App() {
                   type="button"
                   className="topbar-workspace"
                   onClick={() => setWorkspaceDialogOpen(true)}
-                  title={t("{v1} · 点击管理工作区", { v1: workspace?.path ?? t("未选择工作区") })}
+                  title={t("{v1} · 点击管理工作区", {
+                    v1: workspace?.path ?? t("未选择工作区"),
+                  })}
                 >
                   <FolderIcon width={14} height={14} />
                   {workspace?.name ?? t("未选择工作区")}
                 </button>
                 <span className="topbar-divider" />
-                {view === 'chat' ? (
-                  <SessionTitleEditor session={session} onRename={(id, title) => void renameSession(id, title)} />
+                {view === "chat" ? (
+                  <SessionTitleEditor
+                    session={session}
+                    onRename={(id, title) => void renameSession(id, title)}
+                  />
                 ) : (
                   <span className="header-title static">
-                    {view === 'memory'
+                    {view === "memory"
                       ? t("项目记忆")
-                      : view === 'user-profile'
+                      : view === "user-profile"
                         ? t("用户画像")
-                        : view === 'tools'
-                        ? t("系统工具")
-                        : view === 'todos'
-                          ? t("全部待办")
-                          : view === 'scheduled'
-                            ? t("全部定时任务")
-                            : view === 'knowledge'
-                              ? t("全局知识")
-                              : view === 'links'
-                                ? t("全局链接")
-                                : view === 'documents'
-                                  ? t("全局文档")
-                                  : view === 'plugins'
-                                    ? t("插件")
-                                    : view === 'models'
-                                      ? t("模型")
-                                      : t("偏好")}
+                        : view === "tools"
+                          ? t("系统工具")
+                          : view === "todos"
+                            ? t("全部待办")
+                            : view === "scheduled"
+                              ? t("全部定时任务")
+                              : view === "knowledge"
+                                ? t("全局知识")
+                                : view === "links"
+                                  ? t("全局链接")
+                                  : view === "documents"
+                                    ? t("全局文档")
+                                    : view === "plugins"
+                                      ? t("插件")
+                                      : view === "models"
+                                        ? t("模型")
+                                        : t("偏好")}
                   </span>
                 )}
               </div>
 
               <div className="topbar-right">
-                {view === 'chat' && session && session.kind !== 'review' ? (
+                {view === "chat" && session && session.kind !== "review" ? (
                   <SelectMenu
                     className="approval-menu session-model-menu"
                     value={sessionModelValue}
@@ -3605,54 +4094,60 @@ export function App() {
                       : t("尚未配置 API Key · 点击打开设置")
                   }
                 >
-                  <span className={`key-dot${settings?.hasKey ? ' ok' : ''}`} />
+                  <span className={`key-dot${settings?.hasKey ? " ok" : ""}`} />
                   <span className="topbar-model-state">
                     {settings?.hasKey ? t("已连接") : t("未连接")}
                   </span>
                 </button>
 
-                {update.status === 'available' ||
-                update.status === 'downloading' ||
-                update.status === 'ready' ? (
+                {update.status === "available" ||
+                update.status === "downloading" ||
+                update.status === "ready" ? (
                   <button
                     type="button"
                     className={`topbar-update ${update.status}`}
                     onClick={() => setUpdateOpen(true)}
                     title={
-                      update.status === 'available'
-                        ? t("发现新版本 v{v1}，点击查看", { v1: update.release?.version ?? '' })
-                        : update.status === 'downloading'
-                          ? t("正在后台下载更新 {v1}%，不影响当前会话", { v1: Math.round(update.progress * 100) })
+                      update.status === "available"
+                        ? t("发现新版本 v{v1}，点击查看", {
+                            v1: update.release?.version ?? "",
+                          })
+                        : update.status === "downloading"
+                          ? t("正在后台下载更新 {v1}%，不影响当前会话", {
+                              v1: Math.round(update.progress * 100),
+                            })
                           : t("更新已下载，点击查看安装")
                     }
                   >
-                    {update.status === 'downloading' ? (
+                    {update.status === "downloading" ? (
                       <DownloadIcon width={14} height={14} />
                     ) : (
                       <UpdateIcon width={14} height={14} />
                     )}
                     <span>
-                      {update.status === 'available'
-                        ? `v${update.release?.version ?? ''}`
-                        : update.status === 'downloading'
+                      {update.status === "available"
+                        ? `v${update.release?.version ?? ""}`
+                        : update.status === "downloading"
                           ? `${Math.round(update.progress * 100)}%`
                           : t("待安装")}
                     </span>
                   </button>
                 ) : null}
 
-                {view === 'chat' && session && session.kind !== 'review' ? (
+                {view === "chat" && session && session.kind !== "review" ? (
                   <SelectMenu
                     className="approval-menu"
                     value={session.approvalMode}
                     options={APPROVAL_MODES}
-                    onChange={(value) => void changeApprovalMode(value as ApprovalMode)}
+                    onChange={(value) =>
+                      void changeApprovalMode(value as ApprovalMode)
+                    }
                     ariaLabel={t("当前会话的执行模式")}
                     align="end"
                   />
                 ) : null}
 
-                {view === 'chat' && session ? (
+                {view === "chat" && session ? (
                   <TopbarMenu
                     items={sessionMenuItems}
                     label={t("会话操作")}
@@ -3664,50 +4159,10 @@ export function App() {
                   <RunningPill startedAt={runningSince} step={live?.step} />
                 ) : null}
 
-                {/* 分隔线把「当前会话的模式与操作」与「全局的铃铛/模型/主题/连接」分开。 */}
-                {view === 'chat' && session ? <span className="topbar-split" /> : null}
-
-                {/* 小铃铛：所有提示的唯一历史 + 待审批汇总。带目标的条目可点，
-                    直接跳到会话 / 定时任务 / 记忆 / 设置 / 更新页；产出质量的裁决
-                    入口在三个点菜单里。 */}
-                <NotificationCenter
-                  open={noticesOpen}
-                  notices={notices}
-                  pendingApprovals={approvals.length}
-                  onOpenChange={setNoticesOpen}
-                  onMarkAllRead={markAllNoticesRead}
-                  onClear={clearNotices}
-                  onOpenTarget={openNoticeTarget}
-                  onOpenApprovals={openFirstApproval}
-                />
-
                 <button
                   type="button"
-                  className="topbar-icon topbar-theme"
-                  onClick={() => void toggleTheme()}
-                  title={isLightTheme ? t("切换到深色模式") : t("切换到浅色模式")}
-                  aria-label={isLightTheme ? t("切换到深色模式") : t("切换到浅色模式")}
-                >
-                  {isLightTheme ? (
-                    <MoonIcon width={16} height={16} />
-                  ) : (
-                    <SunIcon width={16} height={16} />
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  className={`topbar-icon${companionOpen ? ' is-active' : ''}`}
-                  onClick={() => setCompanionOpen(true)}
-                  title={t("手机连接")}
-                  aria-label={t("手机连接")}
-                >
-                  <PhoneIcon width={16} height={16} />
-                </button>
-                <button
-                  type="button"
-                  className={`topbar-icon${resourcesTab ? ' is-active' : ''}`}
-                  onClick={() => toggleResources(resourcesTab ?? 'files')}
+                  className={`topbar-icon${resourcesTab ? " is-active" : ""}`}
+                  onClick={() => toggleResources(resourcesTab ?? "files")}
                   title={t("会话资源")}
                   aria-label={t("会话资源")}
                 >
@@ -3717,7 +4172,7 @@ export function App() {
             </header>
           )}
 
-          {view === 'chat' ? (
+          {view === "chat" ? (
             sessionLoading && !stagedSession ? (
               <div className="session-loading-view">
                 <i className="spinner" />
@@ -3725,11 +4180,11 @@ export function App() {
               </div>
             ) : (
               <div
-                className={`chat-stage${sessionSwapping ? ' is-switching' : ''}${
-                  enteringSessionId ? ' is-entering' : ''
+                className={`chat-stage${sessionSwapping ? " is-switching" : ""}${
+                  enteringSessionId ? " is-entering" : ""
                 }`}
               >
-                {stagedSession?.kind === 'review' ? (
+                {stagedSession?.kind === "review" ? (
                   <ReviewBanner
                     session={stagedSession}
                     handingOff={handingOff}
@@ -3740,89 +4195,92 @@ export function App() {
                 <SessionAccountBar
                   {...(stagedId ? { sessionId: stagedId } : {})}
                   active={running}
-                  onOpenAccounts={() => setView('accounts')}
-                  onNotice={(message) => notify(message, 'info', 'session')}
+                  onOpenAccounts={() => setView("accounts")}
+                  onNotice={(message) => notify(message, "info", "session")}
                   onError={showError}
                 />
                 <ChatView
-                workspace={workspace}
-                workspaces={workspaces}
-                session={stagedSession}
-                live={live}
-                runs={detail?.runs ?? []}
-                approvals={activeApprovals}
-                runError={activeRunError}
-                hasKey={settings?.hasKey ?? false}
-                onboarding={
-                  showOnboarding ? (
-                    <OnboardingGuide
-                      step={onboardingStepNow}
-                      running={onboardingRunning}
-                      // 密钥输入框在「模型」页（ModelPanel），不在设置弹框的运行参数里：
-                      // 先指到设置弹框会让用户落在没有密钥输入框的页上。
-                      onConfigureKey={() => {
-                        setSettingsOpen(false)
-                        setView('models')
-                      }}
-                      onPickWorkspace={() => void pickWorkspace()}
-                      onRunSample={() => void runOnboardingSample()}
-                      onSkip={finishOnboarding}
-                    />
-                  ) : undefined
-                }
-                running={running}
-                hasEarlier={sessionHasMore}
-                loadingEarlier={loadingEarlier}
-                contextUsage={contextUsage}
-                projectInstructions={projectInstructions}
-                focusMessageId={focusMessageId}
-                composerSeed={composerSeed}
-                onLoadEarlier={loadEarlier}
-                pendingProcesses={pendingProcesses}
-                onLoadProcess={loadProcess}
-                onSend={sendMessage}
-                onStop={() => void stopRun()}
-                onPause={() => void pauseRun()}
-                onContinue={() => void continueRun()}
-                onEditMessage={editMessage}
-                onDeleteMessage={deleteMessage}
-                onRegenerate={regenerate}
-                onRetry={() => void retryRun()}
-                continuing={continuing}
-                onDecideApproval={(callId, approved, remember) =>
-                  void decideApproval(callId, approved, remember)
-                }
-                onChangeApprovalMode={(mode) => void changeApprovalMode(mode)}
-                onRemoveQueue={(taskId) => void removeQueueItem(taskId)}
-                onInsertQueue={(taskId) => void insertQueueItem(taskId)}
-                onUpdateQueue={updateQueueItem}
-                onConvertQueue={(taskId) => void convertQueueItemToTodo(taskId)}
-                onFeedback={setFeedback}
-                onReflect={reflectRun}
-                onQuickStart={quickStart}
-                onRunSample={runReadonlySample}
-                onPickWorkspace={() => void pickWorkspace()}
-                onOpenSettings={openSettings}
-                onAddTodo={addTodo}
-                onAddSelectedTodo={addSelectedTodo}
-                onUpdateTodo={updateTodo}
-                onRemoveTodo={removeTodo}
-                onSendTodo={sendTodo}
-                onSendAllTodos={sendAllTodos}
-                onClearSentTodos={clearSentTodos}
-                onScheduleTodo={scheduleTodo}
-                onSetTodoPriority={setTodoPriority}
-                scheduleSeed={scheduleSeed}
-                onScheduleSeedUsed={() => setScheduleSeed(null)}
-                onConvertTodoToSchedule={convertTodoToSchedule}
-                onConvertScheduleToTodo={convertScheduledTaskToTodo}
-                onNotice={(message) => notify(message, 'info', 'session')}
-                onOpenArtifact={openArtifact}
-                onOpenArtifacts={openArtifacts}
+                  workspace={workspace}
+                  workspaces={workspaces}
+                  session={stagedSession}
+                  live={live}
+                  runs={detail?.runs ?? []}
+                  approvals={activeApprovals}
+                  runError={activeRunError}
+                  hasKey={settings?.hasKey ?? false}
+                  onboarding={
+                    showOnboarding ? (
+                      <OnboardingGuide
+                        step={onboardingStepNow}
+                        running={onboardingRunning}
+                        // 密钥输入框在「模型」页（ModelPanel），不在设置弹框的运行参数里：
+                        // 先指到设置弹框会让用户落在没有密钥输入框的页上。
+                        onConfigureKey={() => {
+                          setSettingsOpen(false);
+                          setView("models");
+                        }}
+                        onPickWorkspace={() => void pickWorkspace()}
+                        onRunSample={() => void runOnboardingSample()}
+                        onSkip={finishOnboarding}
+                      />
+                    ) : undefined
+                  }
+                  running={running}
+                  hasEarlier={sessionHasMore}
+                  loadingEarlier={loadingEarlier}
+                  contextUsage={contextUsage}
+                  projectInstructions={projectInstructions}
+                  focusMessageId={focusMessageId}
+                  composerSeed={composerSeed}
+                  onLoadEarlier={loadEarlier}
+                  pendingProcesses={pendingProcesses}
+                  onLoadProcess={loadProcess}
+                  onSend={sendMessage}
+                  onStop={() => void stopRun()}
+                  onPause={() => void pauseRun()}
+                  onContinue={() => void continueRun()}
+                  onEditMessage={editMessage}
+                  onDeleteMessage={deleteMessage}
+                  onRegenerate={regenerate}
+                  onRetry={() => void retryRun()}
+                  continuing={continuing}
+                  onDecideApproval={(callId, approved, remember) =>
+                    void decideApproval(callId, approved, remember)
+                  }
+                  onChangeApprovalMode={(mode) => void changeApprovalMode(mode)}
+                  onRemoveQueue={(taskId) => void removeQueueItem(taskId)}
+                  onInsertQueue={(taskId) => void insertQueueItem(taskId)}
+                  onUpdateQueue={updateQueueItem}
+                  onConvertQueue={(taskId) =>
+                    void convertQueueItemToTodo(taskId)
+                  }
+                  onFeedback={setFeedback}
+                  onReflect={reflectRun}
+                  onQuickStart={quickStart}
+                  onRunSample={runReadonlySample}
+                  onPickWorkspace={() => void pickWorkspace()}
+                  onOpenSettings={openSettings}
+                  evolutionEnabled={evolutionEnabled}
+                  onAddTodo={addTodo}
+                  onAddSelectedTodo={addSelectedTodo}
+                  onUpdateTodo={updateTodo}
+                  onRemoveTodo={removeTodo}
+                  onSendTodo={sendTodo}
+                  onSendAllTodos={sendAllTodos}
+                  onClearSentTodos={clearSentTodos}
+                  onScheduleTodo={scheduleTodo}
+                  onSetTodoPriority={setTodoPriority}
+                  scheduleSeed={scheduleSeed}
+                  onScheduleSeedUsed={() => setScheduleSeed(null)}
+                  onConvertTodoToSchedule={convertTodoToSchedule}
+                  onConvertScheduleToTodo={convertScheduledTaskToTodo}
+                  onNotice={(message) => notify(message, "info", "session")}
+                  onOpenArtifact={openArtifact}
+                  onOpenArtifacts={openArtifacts}
                 />
               </div>
             )
-          ) : view === 'knowledge' ? (
+          ) : view === "knowledge" ? (
             <KnowledgePanel
               workspaces={workspaces}
               sessions={sessions}
@@ -3838,65 +4296,65 @@ export function App() {
               onOpenSession={(target) => openSessionById(target.id)}
               onError={showError}
             />
-          ) : view === 'links' || view === 'documents' ? (
+          ) : view === "links" || view === "documents" ? (
             <GlobalLibraryPanel
-              mode={view === 'links' ? 'links' : 'documents'}
+              mode={view === "links" ? "links" : "documents"}
               workspaces={workspaces}
               onOpenSession={openSessionById}
               onError={showError}
             />
-          ) : view === 'memory' ? (
+          ) : view === "memory" ? (
             <MemoryPanel
               workspace={workspace}
               detail={detail}
               onAdd={async (content) => {
-                await addMemory(content)
+                await addMemory(content);
               }}
               onDelete={async (memoryId) => {
-                await deleteMemory(memoryId)
+                await deleteMemory(memoryId);
               }}
             />
-          ) : view === 'user-profile' ? (
+          ) : view === "user-profile" ? (
             <UserProfilePanel revision={userProfileRevision} />
-          ) : view === 'todos' ? (
+          ) : view === "todos" ? (
             <AllTodosPanel
               revision={todosRevision}
               onOpenSession={openSessionById}
               onError={showError}
-              onNotice={(message) => notify(message, 'info')}
+              onNotice={(message) => notify(message, "info")}
             />
-          ) : view === 'tools' ? (
+          ) : view === "tools" ? (
             <SystemToolsPanel workspace={workspace} onError={showError} />
-          ) : view === 'scheduled' ? (
+          ) : view === "scheduled" ? (
             <AllScheduledPanel
               revision={scheduleRevision}
               onOpenSession={openSessionById}
               onError={showError}
             />
-          ) : view === 'plugins' ? (
+          ) : view === "plugins" ? (
             <PluginsPanel workspace={workspace} />
-          ) : view === 'models' ? (
+          ) : view === "models" ? (
             settings ? (
               <ModelPanel
                 settings={settings}
                 onSaved={(next) => setSettings(next)}
-                onNotice={(message) => notify(message, 'info')}
+                onNotice={(message) => notify(message, "info")}
                 onError={showError}
               />
             ) : null
-          ) : view === 'accounts' ? (
+          ) : view === "accounts" ? (
             <BrowserAccountsPanel
               {...(activeSessionId ? { sessionId: activeSessionId } : {})}
               {...(session?.title ? { sessionTitle: session.title } : {})}
-              onNotice={(message) => notify(message, 'info')}
+              onNotice={(message) => notify(message, "info")}
               onError={showError}
             />
-          ) : view === 'preferences' ? (
+          ) : view === "preferences" ? (
             settings ? (
               <PreferencesPanel
                 settings={settings}
                 onSaved={(next) => setSettings(next)}
-                onNotice={(message) => notify(message, 'info')}
+                onNotice={(message) => notify(message, "info")}
                 onError={showError}
               />
             ) : null
@@ -3906,10 +4364,14 @@ export function App() {
 
       {/* 第一步的落点不在会话里（密钥输入框在「模型」页），引导卡会随 ChatView
           一起不渲染。这条浮标把引导接回会话，否则用户配完 Key 就看不到第 2、3 步。 */}
-      {showOnboarding && view !== 'chat' ? (
+      {showOnboarding && view !== "chat" ? (
         <div className="onboarding-return" role="status">
           <span>{t("首启引导还没走完")}</span>
-          <button type="button" className="button small" onClick={() => setView('chat')}>
+          <button
+            type="button"
+            className="button small"
+            onClick={() => setView("chat")}
+          >
             {t("回到引导")}
           </button>
         </div>
@@ -3926,35 +4388,35 @@ export function App() {
           onAddMemory={addMemory}
           onDeleteMemory={deleteMemory}
           onOpenMemoryPanel={() => {
-            setResourcesTab(null)
-            setArtifactSeed(null)
-            setView('memory')
+            setResourcesTab(null);
+            setArtifactSeed(null);
+            setView("memory");
           }}
           onOpenMessage={openMessage}
           onOpenAccounts={() => {
             // 先收起抽屉再跳账号页：留着抽屉会盖住刚打开的页面。
-            setResourcesTab(null)
-            setArtifactSeed(null)
-            setView('accounts')
+            setResourcesTab(null);
+            setArtifactSeed(null);
+            setView("accounts");
           }}
           onOpenChanges={() => {
-            setResourcesTab(null)
-            setArtifactSeed(null)
-            setChangesOpen(true)
+            setResourcesTab(null);
+            setArtifactSeed(null);
+            setChangesOpen(true);
           }}
           onClose={() => {
-            setResourcesTab(null)
-            setArtifactSeed(null)
+            setResourcesTab(null);
+            setArtifactSeed(null);
           }}
           onError={showError}
-          onNotice={(message) => notify(message, 'info')}
+          onNotice={(message) => notify(message, "info")}
         />
       ) : null}
 
       {qualityOpen ? (
         <QualityDialog
           state={detail?.quality ?? null}
-          publishTarget={settings?.qualityPublishTarget ?? 'none'}
+          publishTarget={settings?.qualityPublishTarget ?? "none"}
           workspacePath={detail?.workspace.path ?? activeWorkspace}
           busy={qualityBusy}
           onClose={() => setQualityOpen(false)}
@@ -3970,10 +4432,10 @@ export function App() {
           session={session}
           onClose={() => setChangesOpen(false)}
           onReverted={() => {
-            void loadSession(session.id)
-            void refreshSessions(session.workspacePath)
+            void loadSession(session.id);
+            void refreshSessions(session.workspacePath);
           }}
-          onNotice={(message) => notify(message, 'info')}
+          onNotice={(message) => notify(message, "info")}
           onError={showError}
         />
       ) : null}
@@ -3983,24 +4445,26 @@ export function App() {
           session={session}
           settings={settings}
           onSettingsSaved={(next) => {
-            setSettings(next)
-            notify(t("设置已保存。"), 'info')
+            setSettings(next);
+            notify(t("设置已保存。"), "info");
           }}
           onClose={() => setCheckpointsOpen(false)}
           onRestored={(restored, safetyCheckpointId) => {
-            setSession(restored)
+            setSession(restored);
             setSessions((previous) =>
               previous.map((entry) =>
                 entry.id === restored.id ? summaryOf(restored) : entry,
               ),
-            )
-            setView('chat')
+            );
+            setView("chat");
             notify(
               safetyCheckpointId
-                ? t("已回退。回退前的工作区已存为「回退前」快照，可再回退一次撤销。")
+                ? t(
+                    "已回退。回退前的工作区已存为「回退前」快照，可再回退一次撤销。",
+                  )
                 : t("已回退。检查工作区状态后继续任务。"),
-              'info',
-            )
+              "info",
+            );
           }}
           onError={showError}
         />
@@ -4027,74 +4491,77 @@ export function App() {
           settings={settings}
           workspacePath={workspace?.path ?? null}
           focusSection={settingsFocus}
+          evolutionEnabled={evolutionEnabled}
           onClose={() => setSettingsOpen(false)}
           onSaved={(next) => {
-            setSettings(next)
-            notify(t("设置已保存。"), 'info')
+            setSettings(next);
+            notify(t("设置已保存。"), "info");
           }}
           onError={showError}
-          onWarn={(message) => notify(message, 'warn')}
+          onWarn={(message) => notify(message, "warn")}
           evolutionTabs={(helpers) =>
-            evolutionWorkspaceTabs({
-              settings,
-              onOpenSession: openSessionById,
-              onOpenModuleCheckSession: (sessionId) => {
-                void openModuleCheckSession(sessionId)
-              },
-              onSettingsSaved: (next) => setSettings(next),
-              onOpenNotifySettings: helpers.openNotify,
-              workspace,
-              detail,
-              hasKey: settings.hasKey,
-              autoEvolve: settings.autoEvolve,
-              onToggleAutoEvolve: toggleAutoEvolve,
-              onRunEvolution: runSystemEvolution,
-              onImproveEvolution: improveEvolutionFlow,
-              onRollbackEvolutionPolicy: rollbackEvolutionPolicy,
-              onClearHistory: clearEvolutionHistory,
-              onPropose: proposeEvolution,
-              onReview: reviewProfile,
-              onBenchmark: benchmarkProfile,
-              onActivate: activateProfile,
-              onRollback: rollbackProfile,
-              onDelete: deleteProfile,
-              onPromote: promoteProfile,
-              onLocalize: localizeProfile,
-              onExplainProfile: explainProfile,
-              onOpenSettings: () => {
-                setSettingsOpen(false)
-                setView('models')
-              },
-              onBenchmarkGlobal: benchmarkGlobalProfile,
-              onReviewGlobal: reviewGlobalProfile,
-              onActivateGlobal: activateGlobalProfile,
-              onRollbackGlobal: rollbackGlobalProfile,
-              onDeleteGlobal: deleteGlobalProfile,
-              onOpenSelfSource: openSelfSource,
-              onChatSelfSource: chatSelfSource,
-              onLoadPersonal: loadPersonal,
-              onSavePersonalVersion: savePersonalVersion,
-              onRestorePersonalVersion: restorePersonalVersion,
-              onSubmitPersonalVersion: submitPersonalVersion,
-              onRevealPersonalContribution: revealPersonalContribution,
-              onAskBuild: askPilotToBuild,
-              onPreparePersonalUpgrade: preparePersonalUpgrade,
-              onApplyPersonalUpgrade: applyPersonalUpgrade,
-              onValidatePersonalUpgrade: validatePersonalUpgrade,
-              onRollbackPersonalUpgrade: rollbackPersonalUpgrade,
-              onAskResolveUpgrade: askResolveUpgrade,
-              onAskFixUpgrade: askFixUpgrade,
-              onError: showError,
-            })
+            evolutionEnabled
+              ? evolutionWorkspaceTabs({
+                  settings,
+                  onOpenSession: openSessionById,
+                  onOpenModuleCheckSession: (sessionId) => {
+                    void openModuleCheckSession(sessionId);
+                  },
+                  onSettingsSaved: (next) => setSettings(next),
+                  onOpenNotifySettings: helpers.openNotify,
+                  workspace,
+                  detail,
+                  hasKey: settings.hasKey,
+                  autoEvolve: settings.autoEvolve,
+                  onToggleAutoEvolve: toggleAutoEvolve,
+                  onRunEvolution: runSystemEvolution,
+                  onImproveEvolution: improveEvolutionFlow,
+                  onRollbackEvolutionPolicy: rollbackEvolutionPolicy,
+                  onClearHistory: clearEvolutionHistory,
+                  onPropose: proposeEvolution,
+                  onReview: reviewProfile,
+                  onBenchmark: benchmarkProfile,
+                  onActivate: activateProfile,
+                  onRollback: rollbackProfile,
+                  onDelete: deleteProfile,
+                  onPromote: promoteProfile,
+                  onLocalize: localizeProfile,
+                  onExplainProfile: explainProfile,
+                  onOpenSettings: () => {
+                    setSettingsOpen(false);
+                    setView("models");
+                  },
+                  onBenchmarkGlobal: benchmarkGlobalProfile,
+                  onReviewGlobal: reviewGlobalProfile,
+                  onActivateGlobal: activateGlobalProfile,
+                  onRollbackGlobal: rollbackGlobalProfile,
+                  onDeleteGlobal: deleteGlobalProfile,
+                  onOpenSelfSource: openSelfSource,
+                  onChatSelfSource: chatSelfSource,
+                  onLoadPersonal: loadPersonal,
+                  onSavePersonalVersion: savePersonalVersion,
+                  onRestorePersonalVersion: restorePersonalVersion,
+                  onSubmitPersonalVersion: submitPersonalVersion,
+                  onRevealPersonalContribution: revealPersonalContribution,
+                  onAskBuild: askPilotToBuild,
+                  onPreparePersonalUpgrade: preparePersonalUpgrade,
+                  onApplyPersonalUpgrade: applyPersonalUpgrade,
+                  onValidatePersonalUpgrade: validatePersonalUpgrade,
+                  onRollbackPersonalUpgrade: rollbackPersonalUpgrade,
+                  onAskResolveUpgrade: askResolveUpgrade,
+                  onAskFixUpgrade: askFixUpgrade,
+                  onError: showError,
+                })
+              : []
           }
           onOpenReview={() => {
-            setSettingsOpen(false)
-            openReview()
+            setSettingsOpen(false);
+            openReview();
           }}
           reviewSessions={reviewSessionEntries}
           onOpenReviewSession={(sessionId) => {
-            setSettingsOpen(false)
-            openSessionById(sessionId)
+            setSettingsOpen(false);
+            openSessionById(sessionId);
           }}
           onOpenSession={(sessionId) => openSessionById(sessionId)}
         />
@@ -4110,7 +4577,9 @@ export function App() {
         />
       ) : null}
 
-      {reviewReportOpen && session?.kind === 'review' && session.reviewReport ? (
+      {reviewReportOpen &&
+      session?.kind === "review" &&
+      session.reviewReport ? (
         <ReviewReportDialog
           session={session}
           report={session.reviewReport}
@@ -4119,11 +4588,11 @@ export function App() {
           onHandoff={() => void handoffReview()}
           onAddTodo={async (text) => {
             try {
-              await window.pilot.addTodo(session.id, text)
-              notify(t("建议已加入待办。"), 'info')
+              await window.pilot.addTodo(session.id, text);
+              notify(t("建议已加入待办。"), "info");
             } catch (error) {
-              notify(errorMessage(error), 'error')
-              throw error
+              notify(errorMessage(error), "error");
+              throw error;
             }
           }}
         />
@@ -4135,29 +4604,31 @@ export function App() {
           onClose={() => setHealProposal(null)}
           onConfirm={async () => {
             try {
-              const record = await window.pilot.confirmSelfHeal(healProposal.id)
-              setHealProposal(null)
-              if (record?.status === 'skipped') {
-                notify(record.outcome ?? t("现在没能开修复会话。"), 'warn')
-                return
+              const record = await window.pilot.confirmSelfHeal(
+                healProposal.id,
+              );
+              setHealProposal(null);
+              if (record?.status === "skipped") {
+                notify(record.outcome ?? t("现在没能开修复会话。"), "warn");
+                return;
               }
               if (record?.healSessionId) {
-                notify(t("已开一个修复会话，修完会回写到自愈记录。"), 'info')
-                openSessionById(record.healSessionId)
+                notify(t("已开一个修复会话，修完会回写到自愈记录。"), "info");
+                openSessionById(record.healSessionId);
               }
             } catch (error) {
-              notify(errorMessage(error), 'error')
-              throw error
+              notify(errorMessage(error), "error");
+              throw error;
             }
           }}
           onDecline={async () => {
             try {
-              await window.pilot.declineSelfHeal(healProposal.id)
-              setHealProposal(null)
-              notify(t("已忽略这条，10 分钟内不再提同一句错误。"), 'info')
+              await window.pilot.declineSelfHeal(healProposal.id);
+              setHealProposal(null);
+              notify(t("已忽略这条，10 分钟内不再提同一句错误。"), "info");
             } catch (error) {
-              notify(errorMessage(error), 'error')
-              throw error
+              notify(errorMessage(error), "error");
+              throw error;
             }
           }}
         />
@@ -4187,7 +4658,6 @@ export function App() {
       />
 
       <PairRequestDialog request={pairRequest} onDecide={decidePairing} />
-
 
       {workspaceDialogOpen ? (
         <WorkspaceDialog
@@ -4224,5 +4694,5 @@ export function App() {
 
       {/* 提示不再浮在界面上：全部经 notify 进顶栏铃铛，那里可回看、可跳页。 */}
     </div>
-  )
+  );
 }

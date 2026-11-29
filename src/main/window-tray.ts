@@ -1,7 +1,9 @@
 // 窗口与托盘：主窗口创建、主题应用、显示置前与托盘菜单。
 import { appState } from './app-state'
 import type { RunEvent, ThemeMode, UpdateState } from '../shared/types'
+import { titleForChannel } from '../shared/build-channel'
 import { appIconPath } from './app-icon'
+import { processBuildChannel, processProductName } from './build-info'
 import { localizeUpdateState } from './localize'
 import { instructionTitle } from './notify/instruction-title'
 import { sendToRenderers } from './renderer-sink'
@@ -139,7 +141,7 @@ export function createWindow(): void {
     minHeight: 640,
     show: false,
     backgroundColor: palette.color,
-    title: 'Pilot',
+    title: processProductName(),
     // Windows takes the icon from the window (WM_GETICON); the installed
     // build also keeps a shortcut icon, but only one of the two is reliable
     // across themes, so both are set.
@@ -158,6 +160,17 @@ export function createWindow(): void {
       spellcheck: true,
     },
   })
+
+  // 页面自带的 <title>Pilot</title> 会覆盖上面设的窗口标题，而标题是同机两套
+  // 版本在任务栏、Alt+Tab 里唯一能分辨的地方：dev 版把它换成「Pilot Dev」。
+  // 产品化版不注册这个监听，行为一字未改。
+  const channel = processBuildChannel()
+  if (channel === 'dev') {
+    appState.mainWindow.webContents.on('page-title-updated', (event, pageTitle) => {
+      event.preventDefault()
+      appState.mainWindow?.setTitle(titleForChannel(pageTitle, channel))
+    })
+  }
 
   // ready-to-show 与 did-finish-load 都会调到这里，以 isVisible 为准做幂等和有限重试。
   let showAttempts = 0
@@ -346,7 +359,7 @@ export function createTray(): void {
   const image = nativeImage.createFromPath(iconPath)
   if (image.isEmpty()) return
   appState.tray = new Tray(process.platform === 'win32' ? image : image.resize({ width: 22, height: 22 }))
-  appState.tray.setToolTip('Pilot')
+  appState.tray.setToolTip(processProductName())
   refreshTrayMenu()
   // Windows 上双击会连发一次 click，两个回调都收敛到同一条幂等的「显示并置前」，
   // 所以双击不会再先隐藏再显示。

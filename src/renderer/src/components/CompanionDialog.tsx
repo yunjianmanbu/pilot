@@ -58,6 +58,9 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
   const [cloudDomain, setCloudDomain] = useState('')
   const [cloudEmail, setCloudEmail] = useState('')
   const [copiedCommand, setCopiedCommand] = useState(false)
+  // 二维码放大的浮层：屏幕反光、系统缩放或手机镜头太远时，204px 的码常常扫不上，
+  // 点一下就能放到接近屏幕宽度，不用先去调窗口大小。
+  const [qrZoom, setQrZoom] = useState(false)
   const [roots, setRoots] = useState<string[]>([])
   const [rootBusy, setRootBusy] = useState(false)
   const pairingRef = useRef<HTMLElement | null>(null)
@@ -128,6 +131,7 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
     if (!open) {
       setPairing(null)
       setCopied(false)
+      setQrZoom(false)
       relayInitialized.current = false
       setRelaySaved(false)
       setRelayError('')
@@ -175,6 +179,21 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
       setPairingLoading(false)
     }
   }, [onError, refresh])
+
+  // 自动出码：手机连接已开启时，打开对话框就直接显示配对二维码，省掉「先点
+  // 生成」这一步。扫码本来就容易失败，不该再让用户先找一个按钮。每次打开只
+  // 自动生成一次：手动「重新生成」与过期后的重建仍由用户决定，不会被这里抢。
+  const autoPairedRef = useRef(false)
+  useEffect(() => {
+    if (!open) {
+      autoPairedRef.current = false
+      return
+    }
+    if (autoPairedRef.current || pairing || pairingLoading) return
+    if (!status?.enabled) return
+    autoPairedRef.current = true
+    void createPairing()
+  }, [open, status?.enabled, pairing, pairingLoading, createPairing])
 
   const revoke = useCallback(
     async (phoneId: string) => {
@@ -603,7 +622,17 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
                 {pairing ? (
                   <div className="companion-pair-grid">
                     <div className="companion-qr">
-                      <img src={pairing.qrDataUrl} alt={t("Pilot 手机连接配对二维码")} />
+                      <button
+                        type="button"
+                        className="companion-qr-button"
+                        onClick={() => setQrZoom(true)}
+                        title={t("点击放大二维码")}
+                        aria-label={t("放大配对二维码")}
+                      >
+                        <img src={pairing.qrDataUrl} alt={t("Pilot 手机连接配对二维码")} />
+                      </button>
+                      <small className="companion-qr-hint">
+                        {t("扫不上？点二维码放大，或复制下面的链接发到手机")}</small>
                     </div>
                     <div className="companion-pair-meta">
                       <span className="companion-expiry">{expiresIn}</span>
@@ -694,6 +723,21 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
             {t("完成")}</button>
         </div>
       </div>
+
+      {pairing && qrZoom ? (
+        <div
+          className="companion-qr-zoom"
+          role="dialog"
+          aria-label={t("配对二维码")}
+          onMouseDown={(event) => {
+            event.stopPropagation()
+            setQrZoom(false)
+          }}
+        >
+          <img src={pairing.qrDataUrl} alt={t("Pilot 手机连接配对二维码")} />
+          <span>{t("点任意位置关闭")}</span>
+        </div>
+      ) : null}
     </div>
   )
 }

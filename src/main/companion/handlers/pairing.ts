@@ -23,6 +23,20 @@ export async function createPairing(
   return server.buildPairingOffer(false)
 }
 
+/**
+ * 配对二维码的静区宽度（模块数）。
+ *
+ * 规范要求 4 模块，但屏幕对屏幕扫码没有纸张边缘，二维码四周的白底卡片本身
+ * （`.companion-qr` 的 padding + 背景）就补足了静区；省下的两圈全部让给模块
+ * 尺寸，同样显示宽度下每个模块大 5%。
+ */
+export const PAIRING_QR_MARGIN = 2
+
+/** 源图像素：每个模块多少像素。转给另一台手机的那张显示更大，多给一档。 */
+export function pairingQrScale(autoApprove: boolean): number {
+  return autoApprove ? 16 : 12
+}
+
 export async function createTransferPairing(
   server: CompanionServer,
 ): Promise<CompanionPairing> {
@@ -98,16 +112,23 @@ export async function buildPairingOffer(
   }
   const url = new URL(baseUrl)
   url.hash = `p=${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}`
-  const qrDataUrl = await QRCode.toDataURL(url.toString(), {
-    errorCorrectionLevel: 'M',
-    // Four modules of quiet zone are required for reliable scanning. The
-    // pairing payload is large (v15, 77 modules), so a 1-module margin left
-    // the finder patterns flush against the edge.
-    margin: 4,
-    // The transfer QR is shown on a high-DPI phone and scanned by another
-    // phone's camera, so keep more source pixels than the desktop dialog.
-    width: autoApprove ? 720 : 480,
-    color: { dark: '#0b1118', light: '#ffffff' },
+  // 扫码失败的主因是「每模块太小」，不是容错级别：载荷约 530 字符，L 级仍要
+  // v16（81×81 模块），容器 300px 时每模块只剩约 3.2 个像素，浏览器再按比例
+  // 缩小一次就把模块边缘插值成灰边，手机扫码器很难锁格子。三条一起改：
+  //  - 容器加宽到 348px（见 .companion-pair-grid）；
+  //  - 静区从 4 模块降到 2：容器本身是白底 + padding，屏幕对屏幕扫码没有
+  //    纸张边缘，真实静区由卡片补足，省下的两圈全部让给模块尺寸；
+  //  - 源图按 12 倍模块生成，CSS 侧用 image-rendering: pixelated 最近邻缩放，
+  //    边缘不再被插值模糊（同样使用像素取整，不出现宽窄不一的模块）。
+  // 每模块折合约 4.1px，比原来的 3.2px 大 28%，且边缘锐利。
+  const qrText = url.toString()
+  const errorCorrectionLevel = 'L' as const
+  const qrDataUrl = await QRCode.toDataURL(qrText, {
+    errorCorrectionLevel,
+    margin: PAIRING_QR_MARGIN,
+    // 转交给另一台手机扫的那张在手机上显示，多给一档源像素。
+    scale: pairingQrScale(autoApprove),
+    color: { dark: '#000000', light: '#ffffff' },
   })
   server.emitStatus()
   return {

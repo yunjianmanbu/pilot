@@ -128,7 +128,7 @@ export function NotificationCenter({
     <div className="quality-bell notice-center" ref={rootRef}>
       <button
         type="button"
-        className={`topbar-icon quality-bell-button${badge > 0 ? ' alert' : ''}`}
+        className={`titlebar-icon quality-bell-button${badge > 0 ? ' alert' : ''}`}
         onClick={() => onOpenChange(!open)}
         title={
           badge > 0

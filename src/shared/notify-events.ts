@@ -29,6 +29,11 @@ export interface NotifyEventDef {
   priority: number
   /** 出厂默认是否勾选：只把「不知道会出事」的事件默认打开。 */
   defaultOn: boolean
+  /**
+   * 属于自进化体系（反思 / 模块自检 / 自主优化 / 质量闸门 / 自升级）。
+   * 产品版不跑这些流程，通知配置里也就不该列出永远不会有信的事件。
+   */
+  evolution?: boolean
   zh: string
   en: string
   zhHint: string
@@ -76,6 +81,7 @@ export const NOTIFY_EVENTS: readonly NotifyEventDef[] = [
     id: 'reflect.report',
     priority: 5,
     defaultOn: true,
+    evolution: true,
     zh: '反思报告',
     en: 'Reflection report',
     zhHint: '每次反思完成后把摘要与发现发到邮箱，等价于原来的「发送反思邮件」。',
@@ -85,6 +91,7 @@ export const NOTIFY_EVENTS: readonly NotifyEventDef[] = [
     id: 'reflect.failed',
     priority: 6,
     defaultOn: true,
+    evolution: true,
     zh: '反思失败',
     en: 'Reflection failed',
     zhHint: '反思这一轮没有跑完时发信，报告本身不会生成。',
@@ -121,6 +128,7 @@ export const NOTIFY_EVENTS: readonly NotifyEventDef[] = [
     id: 'module-check.completed',
     priority: 10,
     defaultOn: false,
+    evolution: true,
     zh: '模块自检完成',
     en: 'Module check finished',
     zhHint: '一轮模块自检扫描结束时发信，含风险点数量与得分。',
@@ -130,6 +138,7 @@ export const NOTIFY_EVENTS: readonly NotifyEventDef[] = [
     id: 'supervisor.applied',
     priority: 11,
     defaultOn: false,
+    evolution: true,
     zh: '自主优化开跑',
     en: 'Self-optimization started',
     zhHint: '自主优化决定动手并开了一轮会话时发信。',
@@ -139,6 +148,7 @@ export const NOTIFY_EVENTS: readonly NotifyEventDef[] = [
     id: 'quality.better',
     priority: 12,
     defaultOn: false,
+    evolution: true,
     zh: '发现更优版本',
     en: 'Better candidate found',
     zhHint: '质量闸门产出更优候选、需要你决定是否采用时发信。',
@@ -148,6 +158,7 @@ export const NOTIFY_EVENTS: readonly NotifyEventDef[] = [
     id: 'evolve.ready',
     priority: 13,
     defaultOn: true,
+    evolution: true,
     zh: '自升级候选待定',
     en: 'Self-upgrade candidate ready',
     zhHint: '点「开始」后的自升级循环跑完、候选已落在分支上等你发布或取消时发信。',
@@ -162,6 +173,26 @@ export const NOTIFY_EVENT_IDS: readonly NotifyEventId[] = NOTIFY_EVENTS.map((ent
 export const DEFAULT_NOTIFY_EMAIL_EVENTS: NotifyEventId[] = NOTIFY_EVENTS.filter(
   (entry) => entry.defaultOn,
 ).map((entry) => entry.id)
+
+/**
+ * 属于自进化体系的事件 id。产品版既不跑这些流程，也不该把它们的开关摆出来。
+ * 名单只由 {@link NotifyEventDef.evolution} 派生，避免正文与标记两处各写一遍。
+ */
+export const EVOLUTION_NOTIFY_EVENT_IDS: readonly NotifyEventId[] = NOTIFY_EVENTS.filter(
+  (entry) => entry.evolution === true,
+).map((entry) => entry.id)
+
+/**
+ * 某个构建通道下「通知配置」该列哪些事件。
+ *
+ * 只影响展示：已勾选的事件仍原样保留在设置里，产品版关掉进化不会顺手删掉
+ * 用户的勾选记录——换回开发版时那份配置还在。
+ */
+export function notifyEventsFor(evolution: boolean): NotifyEventDef[] {
+  return NOTIFY_EVENTS.filter((entry) => evolution || entry.evolution !== true).map(
+    (entry) => ({ ...entry }),
+  )
+}
 
 const KNOWN_IDS = new Set<string>(NOTIFY_EVENT_IDS)
 
@@ -199,4 +230,17 @@ export function notifyEventHint(id: NotifyEventId, english: boolean): string {
   const entry = NOTIFY_EVENTS.find((candidate) => candidate.id === id)
   if (!entry) return ''
   return english ? entry.enHint : entry.zhHint
+}
+
+/**
+ * 列表里看得见的事件中有多少处于勾选状态。
+ *
+ * 「已选 N 类」必须按可见项交集来数：草稿是跨通道共用的，产品版仍留着进化类
+ * 的勾选记录，直接取数组长度会写出「列出 7 项、已选 8 类」这种自相矛盾的文案。
+ */
+export function countSelectedEvents(
+  events: readonly NotifyEventDef[],
+  selected: readonly NotifyEventId[],
+): number {
+  return events.filter((entry) => selected.includes(entry.id)).length
 }

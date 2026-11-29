@@ -14,7 +14,9 @@
 import { BrowserWindow, shell } from 'electron'
 import { basename, join } from 'node:path'
 import type { ThemeMode } from '../shared/types'
+import { titleForChannel } from '../shared/build-channel'
 import { windowIconOption } from './app-icon'
+import { processBuildChannel } from './build-info'
 
 /** Enough for a comparison of a few files, small enough to stay bounded. */
 const MAX_DOCUMENT_WINDOWS = 8
@@ -102,6 +104,15 @@ export function openDocumentWindow(options: OpenDocumentWindowOptions): void {
   })
 
   const record: DocumentRecord = { window: created, contentsId: created.webContents.id }
+  // `doc.tsx` 自己写 `Pilot · 文件名` 的页面标题，会覆盖上面传的 `title`，dev 版
+  // 得把这层前缀换成「Pilot Dev」才能和产品版区分。
+  const channel = processBuildChannel()
+  if (channel === 'dev') {
+    created.webContents.on('page-title-updated', (event, pageTitle) => {
+      event.preventDefault()
+      created.setTitle(titleForChannel(pageTitle, channel))
+    })
+  }
   documents.push(record)
   created.on('closed', () => {
     const index = documents.indexOf(record)

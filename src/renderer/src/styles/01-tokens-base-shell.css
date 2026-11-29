@@ -656,6 +656,7 @@ a:hover {
 .titlebar-icon {
   display: grid;
   place-items: center;
+  position: relative;
   width: 26px;
   height: 26px;
   flex: none;
@@ -696,8 +697,37 @@ a:hover {
   pointer-events: none;
 }
 
-.titlebar-icon {
-  position: relative;
+/* 标题栏右侧的图标组：铃铛 / 深浅模式 / 手机连接 / 设置。
+   它们原来在会话顶栏右侧，切到整宽页面（顶栏不渲染）时会一起消失；
+   移到窗口标题栏后任何视图都在原位，所以固定成一小组紧凑图标。 */
+.titlebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  margin-left: 2px;
+  /* 标题栏本身是拖拽区，整组退成 no-drag 才收得到点击。 */
+  -webkit-app-region: no-drag;
+}
+
+.titlebar-actions .titlebar-icon {
+  margin-right: 0;
+}
+
+/* 深浅模式切换：悬停时图标微微一转，提示这是一颗可点的开关。
+   它只属于窗口标题栏，所以样式留在这一组里，不再借用会话顶栏的选择器。 */
+.titlebar-theme svg {
+  transition: transform 0.2s ease;
+}
+
+.titlebar-theme:hover svg {
+  transform: rotate(-14deg);
+}
+
+/* 通知弹层长在标题栏里，但标题栏是 drag 区：弹层内部要能点击、能滚动，
+   必须显式退成 no-drag，否则按钮全被拖拽吞掉。 */
+.titlebar .notice-pop {
+  -webkit-app-region: no-drag;
 }
 
 .titlebar-path {

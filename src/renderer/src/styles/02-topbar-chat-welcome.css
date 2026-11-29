@@ -125,14 +125,8 @@ button.header-title:hover {
   flex: none;
 }
 
-/* 会话作用域与全局作用域之间的细竖线，比纯靠间距更容易扫读。 */
-.topbar-split {
-  width: 1px;
-  height: 16px;
-  margin: 0 3px;
-  background: var(--line);
-  flex: none;
-}
+/* 会话作用域与全局作用域的分隔线随铃铛 / 主题 / 手机连接一起从顶栏
+   移到了窗口标题栏（.titlebar-actions），这里不再需要那条竖线。 */
 
 /* ── 标题栏资源条 ─────────────────────────────────────────────────────────
    三条迷你进度条（CPU / 内存 / 磁盘）常驻 Electron 窗口最上边那条 titlebar，
@@ -369,14 +363,6 @@ button.header-title:hover {
 .topbar-icon.alert:hover {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 18%, transparent);
-}
-
-.topbar-theme svg {
-  transition: transform 0.2s ease;
-}
-
-.topbar-theme:hover svg {
-  transform: rotate(-14deg);
 }
 
 .topbar-update {

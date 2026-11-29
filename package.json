@@ -1,6 +1,6 @@
 {
   "name": "pilot-agent",
-  "version": "1.5.2",
+  "version": "1.5.3",
   "private": true,
   "license": "Apache-2.0",
   "description": "Pilot — a local-first self-improving coding agent",
@@ -39,6 +39,8 @@
     "package:win": "pnpm prepare:self-source && pnpm build:all && electron-builder --win",
     "package:mac": "pnpm prepare:self-source && pnpm build:all && electron-builder --mac -c.electronVersion=43.8.7",
     "package:linux": "pnpm prepare:self-source && pnpm build:all && electron-builder --linux",
+    "package:dev": "node scripts/package-dev.mjs",
+    "package:dev:dir": "node scripts/package-dev.mjs --dir",
     "package:source": "node ./scripts/pack-source.mjs",
     "builtin:pack": "node ./scripts/pack-builtin-tools.mjs --from ../../.pilot/tools",
     "contribution:review": "node ./scripts/contribution-review.mjs",

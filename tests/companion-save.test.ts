@@ -17,6 +17,7 @@ vi.mock('electron', () => ({
 }))
 
 import type { Store } from '../src/main/store'
+import type { BuildChannel } from '../src/shared/build-channel'
 import { CompanionServer } from '../src/main/companion/server'
 import type { CompanionState } from '../src/main/companion/types'
 
@@ -41,10 +42,10 @@ const storeStub = () =>
     todos: () => [],
   }) as unknown as Store
 
-async function createServer(dataDir?: string): Promise<{
-  server: CompanionServer
-  dataDir: string
-}> {
+async function createServer(
+  dataDir?: string,
+  buildChannel?: BuildChannel,
+): Promise<{ server: CompanionServer; dataDir: string }> {
   const dir = dataDir ?? (await mkdtemp(join(tmpdir(), 'pilot-companion-save-')))
   const ownsDir = !dataDir
   const server = new CompanionServer({
@@ -54,6 +55,7 @@ async function createServer(dataDir?: string): Promise<{
     assetsDir: fileURLToPath(new URL('../companion', import.meta.url)),
     deviceName: 'Test Desktop',
     appVersion: '0.1.0-test',
+    ...(buildChannel ? { buildChannel } : {}),
     billing: { report: () => Promise.reject(new Error('billing is not stubbed in this test')) },
     relayUrl: '',
     appUrl: '',
@@ -144,5 +146,26 @@ describe('companion.json save', () => {
     expect(server.lastError).toBeNull()
     expect(server.status().error).toBeNull()
     expect(await tempLeftovers(dataDir)).toEqual([])
+  })
+})
+
+describe('companion deviceId by build channel', () => {
+  it('marks the dev install so the phone keeps two computers apart', async () => {
+    const { server, dataDir } = await createServer(undefined, 'dev')
+    const id = server.state.deviceId
+    expect(id.endsWith('-dev')).toBe(true)
+
+    // 派生值落盘、重启后回显同一个值：手机端按它做 storage key，重启换个
+    // 标识等于把已有的配对全部作废。
+    await server.saveNow()
+    expect((await readState(dataDir)).deviceId).toBe(id)
+    const rebooted = await createServer(dataDir, 'dev')
+    expect(rebooted.server.state.deviceId).toBe(id)
+  })
+
+  it('leaves the product build id exactly as stored', async () => {
+    const { server } = await createServer(undefined, 'production')
+    expect(server.state.deviceId).toMatch(/^[0-9a-f-]{36}$/)
+    expect(server.state.deviceId.endsWith('-dev')).toBe(false)
   })
 })

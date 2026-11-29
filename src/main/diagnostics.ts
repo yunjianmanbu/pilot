@@ -14,6 +14,7 @@ import { DynamicToolRegistry } from './agent/toolsmith'
 import { approvalAuditEntry, crashEntry, toolAuditEntry, toolFailureEntry } from './app-audit'
 import type { AppLogEntry } from './app-log'
 import { onRunFinished, onRunSettled } from './checkpoint-maintenance'
+import { evolutionEnabled, isEvolutionNoticeTopic } from './evolution-gate'
 import { sendToRenderers } from './renderer-sink'
 import { pluginOverview } from './plugins/studio'
 import { sandboxStatus } from './sandbox'
@@ -78,6 +79,11 @@ export function installCrashLogging(): void {
 }
 
 export function broadcast(event: RunEvent): void {
+  // 产品化版整套关闭自进化：这些主题的 notice 一个都不出去（桌面铃铛、系统
+  // 通知、邮件、手机面板都从这里分发）。其余事件（含普通运行提示）照常。
+  if (event.type === 'notice' && !evolutionEnabled() && isEvolutionNoticeTopic(event.topic)) {
+    return
+  }
   sendToRenderers('pilot:event', event)
   auditEvent(event)
   if (event.type === 'run.completed' || event.type === 'run.failed') onRunFinished()

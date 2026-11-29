@@ -56,6 +56,7 @@ export function Welcome({
   onOpenSettings,
   onQuickStart,
   onRunSample,
+  evolutionEnabled = true,
 }: {
   workspace: WorkspaceSummary | null
   hasKey: boolean
@@ -67,6 +68,11 @@ export function Welcome({
   onQuickStart: (text: string) => void
   /** 空态的只读示例：点一下就跑到只读档位，不碰工作区。 */
   onRunSample: (prompt: string) => void
+  /**
+   * 开发版 true：产品版把「自我进化」这条特性标签也收起来。
+   * 特性区其余三项（项目记忆 / 本地文件 / 无需登录）与通道无关，照常显示。
+   */
+  evolutionEnabled?: boolean
 }) {
   const [manageOpen, setManageOpen] = useState(false)
   const prompts: QuickCommand[] =
@@ -194,9 +200,11 @@ export function Welcome({
         <span>
           <BookmarkIcon width={13} height={13} />
           {t("项目记忆")}</span>
-        <span>
-          <SparkIcon width={13} height={13} />
-          {t("自我进化")}</span>
+        {evolutionEnabled ? (
+          <span>
+            <SparkIcon width={13} height={13} />
+            {t("自我进化")}</span>
+        ) : null}
         <span>
           <FolderIcon width={13} height={13} />
           {t("本地文件")}</span>

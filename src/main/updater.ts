@@ -8,6 +8,7 @@ import { basename, dirname, join } from 'node:path'
 import { finished } from 'node:stream/promises'
 import { gunzipSync } from 'node:zlib'
 import type { UpdateRelease, UpdateState } from '../shared/types'
+import { isDevChannel, productNameOf, type BuildChannel } from '../shared/build-channel'
 import {
   MAX_BLOCKMAP_BLOCK_BYTES,
   type BlockMap,
@@ -58,6 +59,11 @@ export interface UpdaterOptions {
   currentVersion: string
   userDataDir: string
   isPackaged: boolean
+  /**
+   * 产品化版还是开发版。开发版一律不检查在线更新：它装在本机是为了自测，被一份
+   * stable 安装包顶掉就白改代码了。缺省按产品化版（历史调用点与测试）。
+   */
+  channel?: BuildChannel
   onState: (state: UpdateState) => void
   /**
    * Overrides the platform gate for tests. Production keeps the default: the
@@ -157,11 +163,15 @@ export function installedForAllUsers(
 
 const PRODUCT_DIR_NAME = 'Pilot'
 
-/** electron-builder's per-user default: %LOCALAPPDATA%\Programs\Pilot. */
-function perUserProgramDir(): string | null {
+/**
+ * electron-builder's per-user default: %LOCALAPPDATA%\Programs\<product name>.
+ * The dev build installs beside the product one, so the name follows the
+ * channel instead of being hard-coded.
+ */
+function perUserProgramDir(channel: BuildChannel = 'production'): string | null {
   if (process.platform !== 'win32') return null
   const base = process.env['LOCALAPPDATA']?.trim()
-  return base ? join(base, 'Programs', PRODUCT_DIR_NAME) : null
+  return base ? join(base, 'Programs', productNameOf(channel) || PRODUCT_DIR_NAME) : null
 }
 
 function sameDirectory(left: string, right: string): boolean {
@@ -178,6 +188,7 @@ function formatBytes(bytes: number): string {
 
 export class UpdaterService {
   private readonly currentVersion: string
+  private readonly channel: BuildChannel
   private readonly isPackaged: boolean
   private readonly onState: (state: UpdateState) => void
   private readonly updateDir: string
@@ -192,6 +203,7 @@ export class UpdaterService {
 
   constructor(options: UpdaterOptions) {
     this.currentVersion = options.currentVersion
+    this.channel = options.channel ?? 'production'
     this.isPackaged = options.isPackaged
     this.onState = options.onState
     this.updateDir = join(options.userDataDir, 'updates')
@@ -206,9 +218,12 @@ export class UpdaterService {
     }
     this.allowedHosts = hosts
 
-    const disabled = !this.supported || process.env['PILOT_DISABLE_UPDATER'] === '1'
+    // 开发版不联网检查：它装的是一份本机自测包，被 stable 安装包顶掉就等于把正在
+    // 改的代码删了；直接把状态置为「不可用」并说清原因，而不是让它去查一次再报错。
+    const devBuild = isDevChannel(this.channel)
+    const disabled = devBuild || !this.supported || process.env['PILOT_DISABLE_UPDATER'] === '1'
     const elevationRequired = this.isPackaged && installNeedsElevation()
-    const perUserDir = perUserProgramDir()
+    const perUserDir = perUserProgramDir(this.channel)
     // A protected install (typically C:\Program Files) can be updated into the
     // per-user folder with `/currentuser`, which needs no UAC prompt. The old
     // copy stays on disk until the user uninstalls it; settings and sessions
@@ -224,17 +239,20 @@ export class UpdaterService {
     this.state = {
       status: disabled ? 'disabled' : 'idle',
       currentVersion: this.currentVersion,
+      channel: this.channel,
       release: null,
       progress: 0,
       transferred: 0,
       total: 0,
-      message: !this.supported
-        ? '当前平台暂不支持应用内更新。'
-        : disabled
-          ? '在线更新已被禁用。'
-          : '尚未检查更新。',
+      message: devBuild
+        ? '这是开发版，不参与在线更新；要换版本请重新构建并安装。'
+        : !this.supported
+          ? '当前平台暂不支持应用内更新。'
+          : disabled
+            ? '在线更新已被禁用。'
+            : '尚未检查更新。',
       checkedAt: null,
-      canInstall: this.supported && this.isPackaged,
+      canInstall: this.supported && this.isPackaged && !devBuild,
       elevationRequired,
       relocatingToUserDir: this.relocatingToUserDir,
     }

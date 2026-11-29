@@ -12,17 +12,21 @@ import {
   shell,
   Tray,
   type IpcMainInvokeEvent,
-} from 'electron'
-import { existsSync, readdirSync, unlinkSync } from 'node:fs'
-import { mkdir, stat } from 'node:fs/promises'
-import { hostname, release } from 'node:os'
-import { basename, isAbsolute, join, resolve } from 'node:path'
-import { appIconPath } from './app-icon'
-import { applyLoginItemEnabled } from './login-item'
-import { stopSharedPluginHosts } from './plugins/shared'
-import { createStartupFallback } from './startup-fallback'
-import { appUserModelId, foreignShortcuts, type ShortcutIdentity } from './win-identity'
-import { trayClickAction } from './window-action'
+} from "electron";
+import { existsSync, readdirSync, unlinkSync } from "node:fs";
+import { mkdir, stat } from "node:fs/promises";
+import { hostname, release } from "node:os";
+import { basename, isAbsolute, join, resolve } from "node:path";
+import { appIconPath } from "./app-icon";
+import { applyLoginItemEnabled } from "./login-item";
+import { stopSharedPluginHosts } from "./plugins/shared";
+import { createStartupFallback } from "./startup-fallback";
+import {
+  appUserModelId,
+  foreignShortcuts,
+  type ShortcutIdentity,
+} from "./win-identity";
+import { trayClickAction } from "./window-action";
 import type {
   ApprovalMode,
   CheckpointRestoreMode,
@@ -51,21 +55,21 @@ import type {
   ThemeMode,
   TodoPriority,
   UpdateState,
-} from '../shared/types'
-import { normalizeEnvFields, type FeedbackDraft } from '../shared/feedback'
-import type { ModuleCheckSettings } from '../shared/module-check'
-import { AgentRunner } from './agent/runner'
-import { dialoguePage, runMessages } from './session-page'
-import { filterLearningTools, pilotTools, RUN_SHELL } from './agent/tools'
-import { resolveLearningPolicy } from './agent/learning'
-import { buildToolCatalog, countToolCalls } from '../shared/tools-catalog'
-import { collectSessionLinks } from '../shared/session-links'
-import { MAX_IMAGE_DATA_URL_CHARS, sanitizeImages } from './agent/attachments'
-import { DynamicToolRegistry } from './agent/toolsmith'
-import { collectSessionArtifacts } from './agent/artifacts'
-import { testDeepSeekConnection } from './agent/model'
-import { loadMcpConfig } from './agent/mcp'
-import { BillingService, fetchBalance } from './billing'
+} from "../shared/types";
+import { normalizeEnvFields, type FeedbackDraft } from "../shared/feedback";
+import type { ModuleCheckSettings } from "../shared/module-check";
+import { AgentRunner } from "./agent/runner";
+import { dialoguePage, runMessages } from "./session-page";
+import { filterLearningTools, pilotTools, RUN_SHELL } from "./agent/tools";
+import { resolveLearningPolicy } from "./agent/learning";
+import { buildToolCatalog, countToolCalls } from "../shared/tools-catalog";
+import { collectSessionLinks } from "../shared/session-links";
+import { MAX_IMAGE_DATA_URL_CHARS, sanitizeImages } from "./agent/attachments";
+import { DynamicToolRegistry } from "./agent/toolsmith";
+import { collectSessionArtifacts } from "./agent/artifacts";
+import { testDeepSeekConnection } from "./agent/model";
+import { loadMcpConfig } from "./agent/mcp";
+import { BillingService, fetchBalance } from "./billing";
 import {
   createPlugin,
   installMarketPlugin,
@@ -77,59 +81,85 @@ import {
   signInstalledPlugin,
   trustPublicKey,
   untrustPublicKey,
-} from './plugins/studio'
-import type { BenchmarkRun } from './agent/profile-benchmark'
-import { listSessionChanges, revertSessionFile } from './changes'
-import { changesBridge, checkpointBridge, createEngine, createGuestEngine } from '../core/engine'
-import { createEvolutionControls } from '../core/evolution'
-import { createEvolveControls, findEvolveRoot, primaryWorktree } from '../core/evolve'
-import { evolveRepoPath, prepareEvolveRepo } from './evolve-repo'
-import { assertActivatable } from '../core/profile-gate'
-import { DESKTOP_CAPABILITIES } from '../shared/capabilities'
-import { CheckpointService } from './checkpoints'
-import { FeedbackBox } from './feedback'
-import { CompanionServer } from './companion/server'
-import { bridgeEmit } from './companion/handlers/bridge'
-import { createCompanionModeControl } from './companion/mode-control'
-import { createReflectControls } from './companion/handlers/reflect'
-import { invokeDesktopBridge } from './ipc-context'
-import { setRendererSink } from './renderer-sink'
-import { ensureGlobalInstructions, loadProjectInstructions } from './instructions'
-import { sandboxStatus } from './sandbox'
-import { runSelfCheck } from './self-check'
-import { systemInfo, feedbackEnvironment } from './system-info'
-import { resourceUsage } from './resource-usage'
+} from "./plugins/studio";
+import type { BenchmarkRun } from "./agent/profile-benchmark";
+import { listSessionChanges, revertSessionFile } from "./changes";
+import {
+  changesBridge,
+  checkpointBridge,
+  createEngine,
+  createGuestEngine,
+} from "../core/engine";
+import { createEvolutionControls } from "../core/evolution";
+import {
+  createEvolveControls,
+  findEvolveRoot,
+  primaryWorktree,
+} from "../core/evolve";
+import { evolveRepoPath, prepareEvolveRepo } from "./evolve-repo";
+import { assertActivatable } from "../core/profile-gate";
+import { DESKTOP_CAPABILITIES } from "../shared/capabilities";
+import { CheckpointService } from "./checkpoints";
+import { FeedbackBox } from "./feedback";
+import { CompanionServer } from "./companion/server";
+import { bridgeEmit } from "./companion/handlers/bridge";
+import { createCompanionModeControl } from "./companion/mode-control";
+import { createReflectControls } from "./companion/handlers/reflect";
+import { invokeDesktopBridge } from "./ipc-context";
+import { setRendererSink } from "./renderer-sink";
+import {
+  ensureGlobalInstructions,
+  loadProjectInstructions,
+} from "./instructions";
+import { sandboxStatus } from "./sandbox";
+import { runSelfCheck } from "./self-check";
+import { systemInfo, feedbackEnvironment } from "./system-info";
+import { resourceUsage } from "./resource-usage";
 import {
   configureFingerprintCache,
   forgetSourceFingerprint,
   prepareGitBase,
   PersonalEvolutionService,
-} from './personal'
+} from "./personal";
 import {
   normalizeSelfSourceSettings,
   resolveSelfSource,
   syncSelfSource,
   type SelfSourceContext,
   type SelfSourceSettings,
-} from './self-source-git'
-import { prepareSelfSource } from './self-source'
-import { localizeChanges, localizeMain, localizeUpdateState } from './localize'
-import { knowledgePairsFor } from './search'
-import { AgentScheduler } from './scheduler'
-import { ModuleCheckService } from './module-check'
-import { codeFactsFromModuleCheck } from './reflect/evidence'
-import { SupervisorService } from './supervisor'
-import { SuperPilot } from './super-pilot'
-import { sendToSuperWindow, closeSuperWindow, openSuperWindow } from './super-window'
-import { registerSuperIpc } from './ipc/super'
-import type { SupervisorReflectionSample, SupervisorRunSample } from '../shared/supervisor'
-import { healSamples } from '../shared/supervisor'
-import { REFLECTION_TOPICS } from '../shared/reflect'
-import { createAppLog, type AppLogEntry } from './app-log'
-import { approvalAuditEntry, crashEntry, runSettledEntry, toolAuditEntry, toolFailureEntry } from './app-audit'
-import { Store } from './store'
-import { warmShellProfile } from './shell'
-import { UpdaterService } from './updater'
+} from "./self-source-git";
+import { prepareSelfSource } from "./self-source";
+import { localizeChanges, localizeMain, localizeUpdateState } from "./localize";
+import { knowledgePairsFor } from "./search";
+import { AgentScheduler } from "./scheduler";
+import { ModuleCheckService } from "./module-check";
+import { codeFactsFromModuleCheck } from "./reflect/evidence";
+import { SupervisorService } from "./supervisor";
+import { SuperPilot } from "./super-pilot";
+import {
+  sendToSuperWindow,
+  closeSuperWindow,
+  openSuperWindow,
+} from "./super-window";
+import { registerSuperIpc } from "./ipc/super";
+import type {
+  SupervisorReflectionSample,
+  SupervisorRunSample,
+} from "../shared/supervisor";
+import { healSamples } from "../shared/supervisor";
+import { REFLECTION_TOPICS } from "../shared/reflect";
+import { deviceNameForChannel } from "../shared/build-channel";
+import { createAppLog, type AppLogEntry } from "./app-log";
+import {
+  approvalAuditEntry,
+  crashEntry,
+  runSettledEntry,
+  toolAuditEntry,
+  toolFailureEntry,
+} from "./app-audit";
+import { Store } from "./store";
+import { warmShellProfile } from "./shell";
+import { UpdaterService } from "./updater";
 import {
   importWorkspaceBytes,
   importWorkspaceFile,
@@ -138,51 +168,117 @@ import {
   previewFile,
   resolveExisting,
   workspaceRoot,
-} from './workspace'
-import { installMediaProtocol, openLink, registerMediaScheme } from './preview'
-import { isDocumentWindowContents, openDocumentWindow } from './document-window'
-import { parseUploadBatch, UPLOAD_DIRECTORY, type UploadBatch } from '../shared/uploads'
-import { registerAllIpc } from './ipc'
-import { safeUrl, windowPalette, healWindowsShortcuts } from './window-platform'
-import { pathKey, resolveReviewRoots, transcriptText, sessionPage, sessionPageAround } from './session-view'
-import { encodeMessageImage, uploadBytes, importUploadBatch } from './media-upload'
-import { appState } from './app-state'
-import { BackgroundScheduler } from './background'
-import { LagMonitor } from './runtime-health'
-import { scheduleCheckpointMaintenance } from './checkpoint-maintenance'
-import { personalService, contributionEvidence, selfSourceOptions, selfSourcePath, startPersonalChat } from './personal-branch'
-import { log, installCrashLogging, broadcast, collectSelfCheck } from './diagnostics'
-import { MailNotifier } from './notify/mail-notify'
-import { SelfHealService } from './self-heal'
-import { instructionOf } from './notify/instruction-title'
-import { focusMainWindow, notifyEvent, broadcastUpdate, createWindow, revealMainWindow, createTray } from './window-tray'
+} from "./workspace";
+import { installMediaProtocol, openLink, registerMediaScheme } from "./preview";
+import {
+  isDocumentWindowContents,
+  openDocumentWindow,
+} from "./document-window";
+import {
+  parseUploadBatch,
+  UPLOAD_DIRECTORY,
+  type UploadBatch,
+} from "../shared/uploads";
+import { registerAllIpc } from "./ipc";
+import {
+  safeUrl,
+  windowPalette,
+  healWindowsShortcuts,
+} from "./window-platform";
+import {
+  pathKey,
+  resolveReviewRoots,
+  transcriptText,
+  sessionPage,
+  sessionPageAround,
+} from "./session-view";
+import {
+  encodeMessageImage,
+  uploadBytes,
+  importUploadBatch,
+} from "./media-upload";
+import { appState } from "./app-state";
+import {
+  processBuildChannel,
+  processEvolutionEnabled,
+  processProductName,
+} from "./build-info";
+import { setEvolutionEnabled } from "./evolution-gate";
+import { BackgroundScheduler } from "./background";
+import { LagMonitor } from "./runtime-health";
+import { scheduleCheckpointMaintenance } from "./checkpoint-maintenance";
+import {
+  personalService,
+  contributionEvidence,
+  selfSourceOptions,
+  selfSourcePath,
+  startPersonalChat,
+} from "./personal-branch";
+import {
+  log,
+  installCrashLogging,
+  broadcast,
+  collectSelfCheck,
+} from "./diagnostics";
+import { MailNotifier } from "./notify/mail-notify";
+import { SelfHealService } from "./self-heal";
+import { instructionOf } from "./notify/instruction-title";
+import {
+  focusMainWindow,
+  notifyEvent,
+  broadcastUpdate,
+  createWindow,
+  revealMainWindow,
+  createTray,
+} from "./window-tray";
 
-process.env['ELECTRON_DISABLE_SECURITY_WARNINGS'] = 'true'
+process.env["ELECTRON_DISABLE_SECURITY_WARNINGS"] = "true";
 
 // Custom schemes must be declared before the app is ready.
-registerMediaScheme()
+registerMediaScheme();
 
 for (const stream of [process.stdout, process.stderr]) {
-  stream?.on('error', () => undefined)
+  stream?.on("error", () => undefined);
 }
 
-const userDataOverride = process.env['PILOT_USER_DATA_DIR']
+const userDataOverride = process.env["PILOT_USER_DATA_DIR"];
+
+/**
+ * 开发版给自己起个与产品化版不同的名字：已打包的 dev 版本身由 electron-builder
+ * 的 productName 决定，这里只是把「从源码跑起来」的那条路径也对齐，窗口标题、
+ * 托盘提示和 `app.getPath('userData')` 才会落在 `Pilot Dev`（而不是 `pilot-agent`）。
+ * 产品化版不调用：它的默认名就是 Pilot，任何显式设置都是多余的风险。
+ */
+const buildChannel = processBuildChannel();
+if (buildChannel === "dev") app.setName(processProductName());
+
+/**
+ * 自进化只在开发版开放。产品化版从这里开始就把闸门关上：设置里的进化页、
+ * 标题栏徽标、后台自主优化采样、自动复盘/自动进化、手机端进化面板与
+ * 进化类通知全部受限（见 `evolution-gate`）。
+ */
+const evolution = processEvolutionEnabled();
+setEvolutionEnabled(evolution);
+
 if (userDataOverride) {
-  app.setPath('userData', isAbsolute(userDataOverride) ? userDataOverride : resolve(userDataOverride))
+  app.setPath(
+    "userData",
+    isAbsolute(userDataOverride) ? userDataOverride : resolve(userDataOverride),
+  );
 }
 
-const gotLock = app.requestSingleInstanceLock()
+const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
-  app.quit()
+  app.quit();
 }
 
-installCrashLogging()
+installCrashLogging();
 
 /** 自主优化采样：每个工作区取最近多少条运行，合起来再截到上限。 */
-const SUPERVISOR_RUN_SAMPLE_PER_WORKSPACE = 20
-const SUPERVISOR_RUN_SAMPLE_LIMIT = 40
+const SUPERVISOR_RUN_SAMPLE_PER_WORKSPACE = 20;
+const SUPERVISOR_RUN_SAMPLE_LIMIT = 40;
 /** 最近几份反思报告进闭环；保鲜期由 shared 层按 createdAt 判定。 */
-const SUPERVISOR_REFLECTION_REPORT_LIMIT = 5
+const SUPERVISOR_REFLECTION_REPORT_LIMIT = 5;
 
 /**
  * 自修改/自优化会话的唯一创建入口。
@@ -195,26 +291,30 @@ async function startSelfModifySession(
   workspacePath: string,
   prompt: string,
 ): Promise<{ sessionId: string; queued: boolean }> {
-  const created = await appState.store.createSession(workspacePath)
+  const created = await appState.store.createSession(workspacePath);
   try {
-    await appState.runner.sendMessage(created.id, prompt, 'queue')
-    return { sessionId: created.id, queued: false }
+    await appState.runner.sendMessage(created.id, prompt, "queue");
+    return { sessionId: created.id, queued: false };
   } catch (error) {
-    const message = error instanceof Error ? error.message : ''
-    if (!/API key/i.test(message)) throw error
-    const current = appState.store.session(created.id)
+    const message = error instanceof Error ? error.message : "";
+    if (!/API key/i.test(message)) throw error;
+    const current = appState.store.session(created.id);
     await appState.store.setQueue(created.id, [
       ...(current?.queue ?? []),
-      { id: `self_${Date.now()}`, content: prompt, createdAt: new Date().toISOString() },
-    ])
-    const queue = appState.store.session(created.id)?.queue ?? []
-    broadcast({ type: 'queue.changed', sessionId: created.id, queue })
-    return { sessionId: created.id, queued: true }
+      {
+        id: `self_${Date.now()}`,
+        content: prompt,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    const queue = appState.store.session(created.id)?.queue ?? [];
+    broadcast({ type: "queue.changed", sessionId: created.id, queue });
+    return { sessionId: created.id, queued: true };
   }
 }
 
 function registerIpc(): void {
-  registerAllIpc()
+  registerAllIpc();
 }
 
 /**
@@ -232,587 +332,668 @@ function reportStartupFailure(error: unknown): void {
     registerSuperIpc,
     createTray,
     openSuperWindow: (options) => openSuperWindow(options),
-    theme: () => appState.store?.settings?.().theme ?? 'dark',
-  })(error)
+    theme: () => appState.store?.settings?.().theme ?? "dark",
+  })(error);
 }
 
-app.on('second-instance', () => {
+app.on("second-instance", () => {
   // 从开始菜单/快捷方式再启动一次时，窗口可能只是藏到托盘里：`focus()` 不会把
   // 隐藏窗口显示出来，用户会以为没反应，所以走同一条「显示并置前」路径。
   // 主窗口还没建（启动早期）时什么都别做：`whenReady` 紧接着就会建它，而那时
   // `createWindow()` 需要的 store 还没加载完。
-  if (!appState.mainWindow || appState.mainWindow.isDestroyed()) return
-  revealMainWindow()
-})
+  if (!appState.mainWindow || appState.mainWindow.isDestroyed()) return;
+  revealMainWindow();
+});
 
-app.whenReady().then(async () => {
-  if (process.platform === 'win32') {
-    // Dev must not claim the product AUMID: Electron's shell integration would
-    // write `Electron.lnk` under it and the installed app would then show
-    // Electron's name and icon on the taskbar.
-    app.setAppUserModelId(appUserModelId(app.isPackaged))
-    healWindowsShortcuts()
-  }
-  // The handler reads the active workspace lazily: the store loads below.
-  installMediaProtocol(() => appState.store?.activeWorkspace() ?? null)
-  if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
-  // 超级 Pilot 的通道先于主引擎装配：`createEngine` 自己抛错时（主 store 损坏、
-  // 回退点目录不可写等），这条应急通道已经能打开窗口、看到原因、动手修。它读
-  // 主 store 只为了复制模型通道，读不出来就用自己上次存下的那份。
-  appState.superPilot = new SuperPilot({
-    userDataDir: app.getPath('userData'),
-    selfSource: async () => (await prepareSelfSource(selfSourceOptions())).path,
-    sourceStore: () => appState.store,
-    log: (entry) => log(entry),
-    // 只给应急窗口，不广播：它的事件不该出现在主界面或手机上。
-    emit: (event) => sendToSuperWindow('pilot:super-event', event),
-    packageRoot: app.isPackaged
-      ? join(app.getPath('userData'), 'self-src')
-      : app.getAppPath(),
-    // 主引擎上的「放开卡住的东西」只能由宿主提供：本模块刻意不 import 宿主状态。
-    hostActions: () => [
-      {
-        label: '取消主引擎所有运行',
-        run: async () => {
-          const running = appState.store?.activeRuns() ?? []
-          if (running.length === 0) return '没有正在运行的对话'
-          for (const entry of running) {
-            await appState.runner?.cancelRun(entry.sessionId).catch(() => undefined)
-          }
-          return `已取消 ${running.length} 个运行`
+app
+  .whenReady()
+  .then(async () => {
+    if (process.platform === "win32") {
+      // Dev must not claim the product AUMID: Electron's shell integration would
+      // write `Electron.lnk` under it and the installed app would then show
+      // Electron's name and icon on the taskbar. An installed dev build is in the
+      // same position — it lives beside the product install, so it takes the dev
+      // AUMID instead of stealing the product's taskbar group.
+      app.setAppUserModelId(appUserModelId(app.isPackaged, buildChannel));
+      healWindowsShortcuts();
+    }
+    // The handler reads the active workspace lazily: the store loads below.
+    installMediaProtocol(() => appState.store?.activeWorkspace() ?? null);
+    if (process.platform !== "darwin") Menu.setApplicationMenu(null);
+    // 超级 Pilot 的通道先于主引擎装配：`createEngine` 自己抛错时（主 store 损坏、
+    // 回退点目录不可写等），这条应急通道已经能打开窗口、看到原因、动手修。它读
+    // 主 store 只为了复制模型通道，读不出来就用自己上次存下的那份。
+    appState.superPilot = new SuperPilot({
+      userDataDir: app.getPath("userData"),
+      selfSource: async () =>
+        (await prepareSelfSource(selfSourceOptions())).path,
+      sourceStore: () => appState.store,
+      log: (entry) => log(entry),
+      // 只给应急窗口，不广播：它的事件不该出现在主界面或手机上。
+      emit: (event) => sendToSuperWindow("pilot:super-event", event),
+      packageRoot: app.isPackaged
+        ? join(app.getPath("userData"), "self-src")
+        : app.getAppPath(),
+      // 主引擎上的「放开卡住的东西」只能由宿主提供：本模块刻意不 import 宿主状态。
+      hostActions: () => [
+        {
+          label: "取消主引擎所有运行",
+          run: async () => {
+            const running = appState.store?.activeRuns() ?? [];
+            if (running.length === 0) return "没有正在运行的对话";
+            for (const entry of running) {
+              await appState.runner
+                ?.cancelRun(entry.sessionId)
+                .catch(() => undefined);
+            }
+            return `已取消 ${running.length} 个运行`;
+          },
         },
+        {
+          label: "放掉等待中的审批",
+          run: async () => {
+            const pending = appState.runner?.pendingApprovalList() ?? [];
+            if (pending.length === 0) return "没有待批请求";
+            for (const request of pending) {
+              await appState.runner
+                ?.decideApproval(request.callId, false, "超级 Pilot 抢救")
+                .catch(() => undefined);
+            }
+            return `已拒绝 ${pending.length} 个待批请求`;
+          },
+        },
+      ],
+    });
+    // 注册早于 `registerIpc()`：`createIpcContext().handle` 写的是与主 IPC 表同一份
+    // `ipcMain` 处理器，先后顺序无关，但早注册能保证主引擎初始化失败时窗口仍可调。
+    registerSuperIpc();
+    // 主 store 放在应急通道之后：`load()` 抛错（core.json 损坏、目录不可写）时，
+    // 上面的超级 Pilot 已经能打开窗口、看到原因、动手修，而不是整个应用静默退出。
+    appState.store = new Store();
+    await appState.store.load();
+    // 开机自启按保存的设置对齐系统注册：升级换了可执行文件路径时也要重写一遍。
+    if (!applyLoginItemEnabled(appState.store.settings().openAtLogin)) {
+      log({ area: "startup", event: "login-item-skipped" });
+    }
+    // One assembly path for both hosts: `src/core/engine.ts`. What stays here is
+    // Electron-only: the window, the in-app updater, the OS notifier and the
+    // single-instance lock.
+    const engine = createEngine({
+      store: appState.store,
+      dataDir: app.getPath("userData"),
+      publish: (event) => {
+        broadcast(event);
+        notifyEvent(event);
+        appState.mailNotifier?.handle(event);
+        appState.companion?.publish(event);
       },
-      {
-        label: '放掉等待中的审批',
-        run: async () => {
-          const pending = appState.runner?.pendingApprovalList() ?? []
-          if (pending.length === 0) return '没有待批请求'
-          for (const request of pending) {
-            await appState.runner
-              ?.decideApproval(request.callId, false, '超级 Pilot 抢救')
-              .catch(() => undefined)
-          }
-          return `已拒绝 ${pending.length} 个待批请求`
-        },
+      getWindow: () => appState.mainWindow,
+      // 打包脚本只存在于 pilot/pilot，开发时就是 appPath；安装后的自带源码在 userData。
+      packageRoot: app.isPackaged
+        ? join(app.getPath("userData"), "self-src")
+        : app.getAppPath(),
+    });
+    appState.billing = engine.billing;
+    appState.checkpoints = engine.checkpoints;
+    appState.runner = engine.runner;
+    appState.scheduler = engine.scheduler;
+    appState.reflect = engine.reflect;
+    // 自愈服务与自主优化同一条纪律：它自己不改源码，只开一个普通编码会话去修。
+    // startSession 用的就是这个文件里的唯一入口，所以沙箱/审批/队列语义与手写任务一致。
+    appState.selfHeal = new SelfHealService({
+      store: appState.store,
+      emit: (event) => broadcast(event),
+      startSession: (workspacePath, prompt) =>
+        startSelfModifySession(workspacePath, prompt),
+    });
+    appState.runner.useSelfHeal({
+      // 产品版不提供自愈：面板、通知都被闸门关掉了，后台再记提案只会积累
+      // 一批用户看不到也删不掉的残留。
+      propose: (input) =>
+        evolution && appState.selfHeal
+          ? appState.selfHeal.propose(input)
+          : undefined,
+      settle: (sessionId, status, detail) =>
+        appState.selfHeal
+          ? appState.selfHeal.settle(sessionId, status, detail)
+          : Promise.resolve(),
+    });
+    // 重启后接上上一次没跑完的跟踪：记录不该永远卡在「修复中」。
+    void appState.selfHeal.resume().catch(() => undefined);
+    // 邮件通知共用反思那份邮箱配置：收件人、SMTP 登录名与发件人都是同一个地址，
+    // 「发给自己」。勾选哪些事件发信是独立的「通知配置」。
+    appState.mailNotifier = new MailNotifier({
+      settings: () => appState.store.settings(),
+      // 反思服务持有 SMTP 配置的单一实现：主机为空返回 null，登录名取首个地址。
+      smtp: () => appState.reflect?.smtpConfig() ?? null,
+      hasPassword: () => Boolean(appState.store.getSmtpPassword()),
+      sessionTitle: (sessionId) =>
+        appState.store.session(sessionId)?.title ?? "",
+      // 标题取用户这一次的指令：会话名说明不了「做完了什么」。
+      instruction: (sessionId, runId) =>
+        instructionOf(appState.store.session(sessionId)?.messages ?? [], runId),
+      english: () => appState.store.uiLocale() === "en",
+      log: (entry) => log(entry),
+    });
+    appState.feedback = new FeedbackBox(app.getPath("userData"));
+    void sandboxStatus();
+    appState.updater = new UpdaterService({
+      currentVersion: app.getVersion(),
+      userDataDir: app.getPath("userData"),
+      isPackaged: app.isPackaged,
+      channel: buildChannel,
+      onState: broadcastUpdate,
+    });
+    // 副线队列与主进程健康监测：必须在第一次 `scheduleCheckpointMaintenance()` 之前
+    // 装配好，否则维护会退回各自管定时器的旧路径，也看不到「当时谁在占主线程」。
+    appState.background = new BackgroundScheduler({
+      // 只要有一轮对话在跑，副线就让路：这正是「副线不得影响对话」的执行点。
+      isBusy: () => Boolean(appState.store?.anyRunning()),
+      log: (entry) => log(entry),
+    });
+    appState.lagMonitor = new LagMonitor({ log: (entry) => log(entry) });
+    appState.lagMonitor.start();
+    scheduleCheckpointMaintenance();
+    appState.appLog = createAppLog({
+      dir: join(app.getPath("userData"), "logs"),
+    });
+    // 启动早期排队的日志在这里补写：崩溃记录不能因为初始化顺序丢掉。
+    for (const entry of appState.earlyLogs.splice(0)) log(entry);
+    appState.moduleCheck = new ModuleCheckService({
+      userDataDir: app.getPath("userData"),
+      // 自检只看内置源码：安装版首次调用会把 resources/source 复制到 userData。
+      sourceRoot: async () =>
+        (await prepareSelfSource(selfSourceOptions())).path,
+      log: (entry) => log(entry),
+      emit: (event) => {
+        broadcast(event);
+        notifyEvent(event);
+        appState.mailNotifier?.handle(event);
+        appState.companion?.publish(event);
       },
-    ],
-  })
-  // 注册早于 `registerIpc()`：`createIpcContext().handle` 写的是与主 IPC 表同一份
-  // `ipcMain` 处理器，先后顺序无关，但早注册能保证主引擎初始化失败时窗口仍可调。
-  registerSuperIpc()
-  // 主 store 放在应急通道之后：`load()` 抛错（core.json 损坏、目录不可写）时，
-  // 上面的超级 Pilot 已经能打开窗口、看到原因、动手修，而不是整个应用静默退出。
-  appState.store = new Store()
-  await appState.store.load()
-  // 开机自启按保存的设置对齐系统注册：升级换了可执行文件路径时也要重写一遍。
-  if (!applyLoginItemEnabled(appState.store.settings().openAtLogin)) {
-    log({ area: 'startup', event: 'login-item-skipped' })
-  }
-  // One assembly path for both hosts: `src/core/engine.ts`. What stays here is
-  // Electron-only: the window, the in-app updater, the OS notifier and the
-  // single-instance lock.
-  const engine = createEngine({
-    store: appState.store,
-    dataDir: app.getPath('userData'),
-    publish: (event) => {
-      broadcast(event)
-      notifyEvent(event)
-      appState.mailNotifier?.handle(event)
-      appState.companion?.publish(event)
-    },
-    getWindow: () => appState.mainWindow,
-    // 打包脚本只存在于 pilot/pilot，开发时就是 appPath；安装后的自带源码在 userData。
-    packageRoot: app.isPackaged
-      ? join(app.getPath('userData'), 'self-src')
-      : app.getAppPath(),
-  })
-  appState.billing = engine.billing
-  appState.checkpoints = engine.checkpoints
-  appState.runner = engine.runner
-  appState.scheduler = engine.scheduler
-  appState.reflect = engine.reflect
-  // 自愈服务与自主优化同一条纪律：它自己不改源码，只开一个普通编码会话去修。
-  // startSession 用的就是这个文件里的唯一入口，所以沙箱/审批/队列语义与手写任务一致。
-  appState.selfHeal = new SelfHealService({
-    store: appState.store,
-    emit: (event) => broadcast(event),
-    startSession: (workspacePath, prompt) => startSelfModifySession(workspacePath, prompt),
-  })
-  appState.runner.useSelfHeal({
-    propose: (input) => (appState.selfHeal ? appState.selfHeal.propose(input) : undefined),
-    settle: (sessionId, status, detail) =>
-      (appState.selfHeal ? appState.selfHeal.settle(sessionId, status, detail) : Promise.resolve()),
-  })
-  // 重启后接上上一次没跑完的跟踪：记录不该永远卡在「修复中」。
-  void appState.selfHeal.resume().catch(() => undefined)
-  // 邮件通知共用反思那份邮箱配置：收件人、SMTP 登录名与发件人都是同一个地址，
-  // 「发给自己」。勾选哪些事件发信是独立的「通知配置」。
-  appState.mailNotifier = new MailNotifier({
-    settings: () => appState.store.settings(),
-    // 反思服务持有 SMTP 配置的单一实现：主机为空返回 null，登录名取首个地址。
-    smtp: () => appState.reflect?.smtpConfig() ?? null,
-    hasPassword: () => Boolean(appState.store.getSmtpPassword()),
-    sessionTitle: (sessionId) => appState.store.session(sessionId)?.title ?? '',
-    // 标题取用户这一次的指令：会话名说明不了「做完了什么」。
-    instruction: (sessionId, runId) =>
-      instructionOf(appState.store.session(sessionId)?.messages ?? [], runId),
-    english: () => appState.store.uiLocale() === 'en',
-    log: (entry) => log(entry),
-  })
-  appState.feedback = new FeedbackBox(app.getPath('userData'))
-  void sandboxStatus()
-  appState.updater = new UpdaterService({
-    currentVersion: app.getVersion(),
-    userDataDir: app.getPath('userData'),
-    isPackaged: app.isPackaged,
-    onState: broadcastUpdate,
-  })
-  // 副线队列与主进程健康监测：必须在第一次 `scheduleCheckpointMaintenance()` 之前
-  // 装配好，否则维护会退回各自管定时器的旧路径，也看不到「当时谁在占主线程」。
-  appState.background = new BackgroundScheduler({
-    // 只要有一轮对话在跑，副线就让路：这正是「副线不得影响对话」的执行点。
-    isBusy: () => Boolean(appState.store?.anyRunning()),
-    log: (entry) => log(entry),
-  })
-  appState.lagMonitor = new LagMonitor({ log: (entry) => log(entry) })
-  appState.lagMonitor.start()
-  scheduleCheckpointMaintenance()
-  appState.appLog = createAppLog({ dir: join(app.getPath('userData'), 'logs') })
-  // 启动早期排队的日志在这里补写：崩溃记录不能因为初始化顺序丢掉。
-  for (const entry of appState.earlyLogs.splice(0)) log(entry)
-  appState.moduleCheck = new ModuleCheckService({
-    userDataDir: app.getPath('userData'),
-    // 自检只看内置源码：安装版首次调用会把 resources/source 复制到 userData。
-    sourceRoot: async () => (await prepareSelfSource(selfSourceOptions())).path,
-    log: (entry) => log(entry),
-    emit: (event) => {
-      broadcast(event)
-      notifyEvent(event)
-      appState.mailNotifier?.handle(event)
-      appState.companion?.publish(event)
-    },
-    startSession: (workspacePath, prompt) => startSelfModifySession(workspacePath, prompt),
-  })
-  await appState.moduleCheck.load()
-  appState.moduleCheck.start()
-  // 反思与自检共用同一份代码事实（报告 + 拆分决策）：行数不再单独成为拆分建议，
-  // 已决策的文件也不会在反思里被重新提一遍。
-  appState.reflect?.useCodeFacts(() =>
-    appState.moduleCheck ? codeFactsFromModuleCheck(appState.moduleCheck.summary()) : null,
-  )
-  // 版本模式靠它判断「这一版反思过没」：没有注入时只能等兜底静默期，
-  // 所以必须由宿主（而不是 reflect 自己去 import electron）提供。
-  appState.reflect?.useAppVersion(() => app.getVersion())
-  // 自主优化闭环：只读采样 + 护栏内开普通会话，与自检/反思共用同一条改动路径。
-  appState.supervisor = new SupervisorService({
-    userDataDir: app.getPath('userData'),
-    // 跨工作区汇总最近运行：只看计数，不带提示词与文件内容。
-    sampleRuns: () => {
-      const samples: SupervisorRunSample[] = []
-      for (const workspace of appState.store.workspaces()) {
-        for (const run of appState.store
-          .runs(workspace.path)
-          .slice(0, SUPERVISOR_RUN_SAMPLE_PER_WORKSPACE)) {
-          samples.push({
-            id: run.id,
-            status: run.status,
-            steps: run.steps,
-            toolCalls: run.toolCalls,
-            toolErrors: run.toolErrors,
-            totalTokens: run.totalTokens,
-            startedAt: run.startedAt,
-          })
-        }
-      }
-      return samples
-        .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
-        .slice(0, SUPERVISOR_RUN_SAMPLE_LIMIT)
-    },
-    // 内视：与桌面面板、手机端同一条采样路径。
-    sampleHealth: async () => {
-      const report = await collectSelfCheck()
-      return report.items.map((item) => ({
-        id: item.id,
-        label: item.title,
-        status: item.status,
-        ...(item.detail ? { detail: item.detail } : {}),
-      }))
-    },
-    // 源码风险：直接用最近一份自检报告，不重新扫描（扫描代价高且结果同源）。
-    sampleModuleRisks: () => {
-      const report = appState.moduleCheck.snapshot().lastReport
-      return (report?.risks ?? []).map((risk) => ({
-        id: risk.id,
-        moduleName: risk.moduleName,
-        severity: risk.severity,
-        title: risk.title,
-        recommendation: risk.recommendation,
-        evidence: risk.evidence,
-        // 依据不能丢：自主优化要靠它判断这条建议是不是凭行数猜的。
-        ...(risk.basis ? { basis: risk.basis } : {}),
-        manual: risk.manual,
-      }))
-    },
-    // 反思：把最近几份报告拍平成一串发现。这里不触发新的反思——反思有自己的
-    // 触发策略与模型开销，闭环只消费现成结论。
-    sampleReflections: () => {
-      const samples: SupervisorReflectionSample[] = []
-      for (const report of appState.store
-        .reflectionReports()
-        .slice(0, SUPERVISOR_REFLECTION_REPORT_LIMIT)) {
-        for (const item of report.findings) {
-          samples.push({
-            reportId: report.id,
-            createdAt: report.createdAt,
-            topic: item.topic,
-            topicLabel:
-              REFLECTION_TOPICS.find((entry) => entry.id === item.topic)?.zh ?? item.topic,
-            severity: item.severity,
-            observation: item.observation,
-            suggestion: item.suggestion,
-          })
-        }
-      }
-      return samples
-    },
-    // 自愈：一次「失败 → 自动修 → 修成了/没修成」就是一条素材。
-    // 这里只给统计口径（分类 + 状态 + 尝试次数），不把错误原文送进分析层。
-    sampleSelfHeal: () => healSamples(appState.store.selfHealRecords()),
-    selfSourceRoot: async () => (await prepareSelfSource(selfSourceOptions())).path,
-    startSession: (workspacePath, prompt) => startSelfModifySession(workspacePath, prompt),
-    log: (entry) => log(entry),
-    emit: (event) => {
-      broadcast(event)
-      notifyEvent(event)
-      appState.mailNotifier?.handle(event)
-      appState.companion?.publish(event)
-    },
-  })
-  await appState.supervisor.load()
-  appState.supervisor.start()
-  const bundledCompanion = join(app.getAppPath(), 'companion')
-  const companionDir = existsSync(bundledCompanion)
-    ? bundledCompanion
-    : join(process.cwd(), 'companion')
-  // 「设置 → 网页服务」托管的桌面界面：`vite.web.config.mjs` 的产物，与窗口里
-  // 同一份 renderer 源码。没构建过（`pnpm build` 不含这一步）就没有 index.html，
-  // 那时不注入目录，`/` 继续是原来的手机面板。
-  const desktopWebEntry = join(app.getAppPath(), 'out', 'web')
-  const desktopWebDir = existsSync(join(desktopWebEntry, 'index.html'))
-    ? desktopWebEntry
-    : null
-  /**
-   * 自升级仓库的探测起点。每次调用现算：安装版启动时 cwd 在安装目录，
-   * 仓库根往往要到「在这台机器上打开过那个仓库」或自举完成之后才存在。
-   */
-  const evolveSourceStarts = (): string[] => [
-    app.getAppPath(),
-    process.cwd(),
-    ...appState.store.workspaces().map((item) => item.path),
-    // 安装版自举出来的源码树：用打包时写下的官方地址拉的，带 .git 与 pilot/scripts。
-    evolveRepoPath(app.getPath('userData')),
-  ]
-  /**
-   * 自升级循环的仓库根：先找含脚本的目录，再归一到主工作树。
-   * 候选树也含 `pilot/scripts/evolve-loop.mjs`，而它会作为普通工作区被登记，
-   * 所以这里可能命中候选树。用候选树当根会让面板读候选自己的 `git status`
-   * （误报「主工作区有未提交改动」，合并与发布被拦）与旧提交上的台账（版本对照为空）。
-   */
-  const evolveRootOf = (): string | null => {
-    const hit = findEvolveRoot(evolveSourceStarts())
-    return hit ? primaryWorktree(hit) : null
-  }
-  /**
-   * 自升级循环的控制面。手机（companion 通道）与桌面「设置 → 进化 → 自循环进化」
-   * 用的是同一份实例：`running`、候选列表和输出尾部只有一个来源，两边不会各说一套。
-   */
-  const evolveControls = createEvolveControls({
-    // 起点：打包/开发时的 app 目录、进程 cwd（`pilot serve` 从仓库根起），
-    // 以及用户登记过的工作区（安装版启动时 cwd 在安装目录，仓库根往往要到
-    // 「在这台机器上打开过那个仓库」之后才存在，所以每次调用时现算，不缓存失败）。
-    // findEvolveRoot 只认「含 pilot/scripts/evolve-loop.mjs 的目录」，向上找五层；
-    // 命中候选树时归一回主工作树（见 evolveRootOf）。
-    root: () => evolveRootOf(),
-    // 以上都没命中（典型就是安装版第一次点）→ 用官方地址自动拉一份，不需要人回电脑。
-    prepare: async (onNote) => {
-      const repo = await prepareEvolveRepo({
-        packaged: app.isPackaged,
-        appPath: app.getAppPath(),
-        resourcesPath: process.resourcesPath,
-        userDataPath: app.getPath('userData'),
-        // 已经命中别处的源码树（开发机工作区）：不要再拉第二份克隆。
-        currentRoot: evolveRootOf() ?? '',
-        onChange: (note) => {
-          onNote?.(note)
-          log({ area: 'evolve', event: 'source-prepare', detail: { note } })
-          broadcast({ type: 'evolve.changed' })
-        },
-      })
-      return { ready: repo.ready, note: repo.note, deps: repo.deps }
-    },
-    publish: (event) => {
-      broadcast(event)
-      appState.companion?.publish(event)
-    },
-    // 候选树是一棵 worktree：先登记成工作区，再按普通会话跑，
-    // 这样手机能在会话页看到它改了什么，也能中途停。
-    addWorkspace: async (path) => {
-      await appState.store.addWorkspace(path, { activate: false })
-      const event: RunEvent = { type: 'workspace.changed', workspacePath: path }
-      broadcast(event)
-      appState.companion?.publish(event)
-    },
-    startSession: (workspacePath, prompt) => startSelfModifySession(workspacePath, prompt),
-    // 流水线的「写改动」要等会话跑完才能跑闸门：不让用户盯、也不只靠多按钮，
-    // 这里只轮询状态，不改会话也不插话。
-    waitSession: async (sessionId) => {
-      const deadline = Date.now() + 45 * 60_000
-      let idleSince = 0
-      while (Date.now() < deadline) {
-        const session = appState.store.session(sessionId)
-        if (!session) return { ok: false, note: '会话不见了（可能被删除）' }
-        if (!session.running) {
-          const status = session.lastRunStatus
-          if (status === 'failed' || status === 'cancelled' || status === 'interrupted') {
-            return { ok: false, note: session.lastRunError || `会话以 ${status} 结束` }
+      startSession: (workspacePath, prompt) =>
+        startSelfModifySession(workspacePath, prompt),
+    });
+    await appState.moduleCheck.load();
+    appState.moduleCheck.start();
+    // 反思与自检共用同一份代码事实（报告 + 拆分决策）：行数不再单独成为拆分建议，
+    // 已决策的文件也不会在反思里被重新提一遍。
+    appState.reflect?.useCodeFacts(() =>
+      appState.moduleCheck
+        ? codeFactsFromModuleCheck(appState.moduleCheck.summary())
+        : null,
+    );
+    // 版本模式靠它判断「这一版反思过没」：没有注入时只能等兜底静默期，
+    // 所以必须由宿主（而不是 reflect 自己去 import electron）提供。
+    appState.reflect?.useAppVersion(() => app.getVersion());
+    // 自主优化闭环：只读采样 + 护栏内开普通会话，与自检/反思共用同一条改动路径。
+    appState.supervisor = new SupervisorService({
+      userDataDir: app.getPath("userData"),
+      // 跨工作区汇总最近运行：只看计数，不带提示词与文件内容。
+      sampleRuns: () => {
+        const samples: SupervisorRunSample[] = [];
+        for (const workspace of appState.store.workspaces()) {
+          for (const run of appState.store
+            .runs(workspace.path)
+            .slice(0, SUPERVISOR_RUN_SAMPLE_PER_WORKSPACE)) {
+            samples.push({
+              id: run.id,
+              status: run.status,
+              steps: run.steps,
+              toolCalls: run.toolCalls,
+              toolErrors: run.toolErrors,
+              totalTokens: run.totalTokens,
+              startedAt: run.startedAt,
+            });
           }
-          // 状态落稳两秒再算结束：刚停下的那一瞬 lastRunStatus 可能还没写完。
-          if (!idleSince) idleSince = Date.now()
-          else if (Date.now() - idleSince >= 2_000) return { ok: true, note: '写改动完成' }
-        } else {
-          idleSince = 0
         }
-        await new Promise((resolveWait) => setTimeout(resolveWait, 2_000))
-      }
-      return { ok: false, note: '等写改动超时（45 分钟），可以稍后在面板上手动续跑' }
-    },
-    // 题库子进程是纯 Node：桌面端存的 Key 是 DPAPI 密文，shim 解不开。
-    // 把本实例已解出来的明文只经环境变量交给它，不打印、不落盘。
-    modelKey: () => {
-      try {
-        return appState.store.getApiKey()
-      } catch {
-        return null
-      }
-    },
-  })
-  appState.evolve = evolveControls
-
-  appState.companion = new CompanionServer({
-    store: appState.store,
-    runner: appState.runner,
-    billing: appState.billing,
-    checkpoints: checkpointBridge(engine),
-    changes: changesBridge(engine),
-    // The phone can start a module self-check fix session; it runs on the same
-    // store, sandbox and approval policy as a hand-written task.
-    moduleCheck: {
-      // 展示用的扫描根：与自检实际扫描的目录一致（内置源码）。
-      source: () => selfSourcePath(),
-      // 手机只消费摘要；返回 snapshot() 会白拷贝整份历史报告。
-      state: async () => appState.moduleCheck.summary(),
-      discover: () => appState.moduleCheck.discover(),
-      run: (moduleIds) => appState.moduleCheck.run(moduleIds, 'manual'),
-      settings: (input) => appState.moduleCheck.updateSettings(input),
-      accept: async (reportId, riskIds, selfModify) => {
-        const result = await appState.moduleCheck.accept(reportId, riskIds, { selfModify: selfModify === true })
+        return samples
+          .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+          .slice(0, SUPERVISOR_RUN_SAMPLE_LIMIT);
+      },
+      // 内视：与桌面面板、手机端同一条采样路径。
+      sampleHealth: async () => {
+        const report = await collectSelfCheck();
+        return report.items.map((item) => ({
+          id: item.id,
+          label: item.title,
+          status: item.status,
+          ...(item.detail ? { detail: item.detail } : {}),
+        }));
+      },
+      // 源码风险：直接用最近一份自检报告，不重新扫描（扫描代价高且结果同源）。
+      sampleModuleRisks: () => {
+        const report = appState.moduleCheck.snapshot().lastReport;
+        return (report?.risks ?? []).map((risk) => ({
+          id: risk.id,
+          moduleName: risk.moduleName,
+          severity: risk.severity,
+          title: risk.title,
+          recommendation: risk.recommendation,
+          evidence: risk.evidence,
+          // 依据不能丢：自主优化要靠它判断这条建议是不是凭行数猜的。
+          ...(risk.basis ? { basis: risk.basis } : {}),
+          manual: risk.manual,
+        }));
+      },
+      // 反思：把最近几份报告拍平成一串发现。这里不触发新的反思——反思有自己的
+      // 触发策略与模型开销，闭环只消费现成结论。
+      sampleReflections: () => {
+        const samples: SupervisorReflectionSample[] = [];
+        for (const report of appState.store
+          .reflectionReports()
+          .slice(0, SUPERVISOR_REFLECTION_REPORT_LIMIT)) {
+          for (const item of report.findings) {
+            samples.push({
+              reportId: report.id,
+              createdAt: report.createdAt,
+              topic: item.topic,
+              topicLabel:
+                REFLECTION_TOPICS.find((entry) => entry.id === item.topic)
+                  ?.zh ?? item.topic,
+              severity: item.severity,
+              observation: item.observation,
+              suggestion: item.suggestion,
+            });
+          }
+        }
+        return samples;
+      },
+      // 自愈：一次「失败 → 自动修 → 修成了/没修成」就是一条素材。
+      // 这里只给统计口径（分类 + 状态 + 尝试次数），不把错误原文送进分析层。
+      sampleSelfHeal: () => healSamples(appState.store.selfHealRecords()),
+      selfSourceRoot: async () =>
+        (await prepareSelfSource(selfSourceOptions())).path,
+      startSession: (workspacePath, prompt) =>
+        startSelfModifySession(workspacePath, prompt),
+      log: (entry) => log(entry),
+      emit: (event) => {
+        broadcast(event);
+        notifyEvent(event);
+        appState.mailNotifier?.handle(event);
+        appState.companion?.publish(event);
+      },
+    });
+    await appState.supervisor.load();
+    // 自主优化采样会周期性扫描工作区并产出进化类通知，产品化版不启动它：
+    // 除了避免无意义开销，也让「没有进化入口但仍在提示进化」的矛盾不再出现。
+    if (evolution) appState.supervisor.start();
+    const bundledCompanion = join(app.getAppPath(), "companion");
+    const companionDir = existsSync(bundledCompanion)
+      ? bundledCompanion
+      : join(process.cwd(), "companion");
+    // 「设置 → 网页服务」托管的桌面界面：`vite.web.config.mjs` 的产物，与窗口里
+    // 同一份 renderer 源码。没构建过（`pnpm build` 不含这一步）就没有 index.html，
+    // 那时不注入目录，`/` 继续是原来的手机面板。
+    const desktopWebEntry = join(app.getAppPath(), "out", "web");
+    const desktopWebDir = existsSync(join(desktopWebEntry, "index.html"))
+      ? desktopWebEntry
+      : null;
+    /**
+     * 自升级仓库的探测起点。每次调用现算：安装版启动时 cwd 在安装目录，
+     * 仓库根往往要到「在这台机器上打开过那个仓库」或自举完成之后才存在。
+     */
+    const evolveSourceStarts = (): string[] => [
+      app.getAppPath(),
+      process.cwd(),
+      ...appState.store.workspaces().map((item) => item.path),
+      // 安装版自举出来的源码树：用打包时写下的官方地址拉的，带 .git 与 pilot/scripts。
+      evolveRepoPath(app.getPath("userData")),
+    ];
+    /**
+     * 自升级循环的仓库根：先找含脚本的目录，再归一到主工作树。
+     * 候选树也含 `pilot/scripts/evolve-loop.mjs`，而它会作为普通工作区被登记，
+     * 所以这里可能命中候选树。用候选树当根会让面板读候选自己的 `git status`
+     * （误报「主工作区有未提交改动」，合并与发布被拦）与旧提交上的台账（版本对照为空）。
+     */
+    const evolveRootOf = (): string | null => {
+      const hit = findEvolveRoot(evolveSourceStarts());
+      return hit ? primaryWorktree(hit) : null;
+    };
+    /**
+     * 自升级循环的控制面。手机（companion 通道）与桌面「设置 → 进化 → 自循环进化」
+     * 用的是同一份实例：`running`、候选列表和输出尾部只有一个来源，两边不会各说一套。
+     */
+    const evolveControls = createEvolveControls({
+      // 起点：打包/开发时的 app 目录、进程 cwd（`pilot serve` 从仓库根起），
+      // 以及用户登记过的工作区（安装版启动时 cwd 在安装目录，仓库根往往要到
+      // 「在这台机器上打开过那个仓库」之后才存在，所以每次调用时现算，不缓存失败）。
+      // findEvolveRoot 只认「含 pilot/scripts/evolve-loop.mjs 的目录」，向上找五层；
+      // 命中候选树时归一回主工作树（见 evolveRootOf）。
+      root: () => evolveRootOf(),
+      // 以上都没命中（典型就是安装版第一次点）→ 用官方地址自动拉一份，不需要人回电脑。
+      prepare: async (onNote) => {
+        const repo = await prepareEvolveRepo({
+          packaged: app.isPackaged,
+          appPath: app.getAppPath(),
+          resourcesPath: process.resourcesPath,
+          userDataPath: app.getPath("userData"),
+          // 已经命中别处的源码树（开发机工作区）：不要再拉第二份克隆。
+          currentRoot: evolveRootOf() ?? "",
+          onChange: (note) => {
+            onNote?.(note);
+            log({ area: "evolve", event: "source-prepare", detail: { note } });
+            broadcast({ type: "evolve.changed" });
+          },
+        });
+        return { ready: repo.ready, note: repo.note, deps: repo.deps };
+      },
+      publish: (event) => {
+        broadcast(event);
+        appState.companion?.publish(event);
+      },
+      // 候选树是一棵 worktree：先登记成工作区，再按普通会话跑，
+      // 这样手机能在会话页看到它改了什么，也能中途停。
+      addWorkspace: async (path) => {
+        await appState.store.addWorkspace(path, { activate: false });
+        const event: RunEvent = {
+          type: "workspace.changed",
+          workspacePath: path,
+        };
+        broadcast(event);
+        appState.companion?.publish(event);
+      },
+      startSession: (workspacePath, prompt) =>
+        startSelfModifySession(workspacePath, prompt),
+      // 流水线的「写改动」要等会话跑完才能跑闸门：不让用户盯、也不只靠多按钮，
+      // 这里只轮询状态，不改会话也不插话。
+      waitSession: async (sessionId) => {
+        const deadline = Date.now() + 45 * 60_000;
+        let idleSince = 0;
+        while (Date.now() < deadline) {
+          const session = appState.store.session(sessionId);
+          if (!session) return { ok: false, note: "会话不见了（可能被删除）" };
+          if (!session.running) {
+            const status = session.lastRunStatus;
+            if (
+              status === "failed" ||
+              status === "cancelled" ||
+              status === "interrupted"
+            ) {
+              return {
+                ok: false,
+                note: session.lastRunError || `会话以 ${status} 结束`,
+              };
+            }
+            // 状态落稳两秒再算结束：刚停下的那一瞬 lastRunStatus 可能还没写完。
+            if (!idleSince) idleSince = Date.now();
+            else if (Date.now() - idleSince >= 2_000)
+              return { ok: true, note: "写改动完成" };
+          } else {
+            idleSince = 0;
+          }
+          await new Promise((resolveWait) => setTimeout(resolveWait, 2_000));
+        }
         return {
-          ...(result.sessionId ? { sessionId: result.sessionId } : {}),
-          queued: result.queued === true,
-          selfModify: result.selfModify,
-          proposalId: result.proposalId,
+          ok: false,
+          note: "等写改动超时（45 分钟），可以稍后在面板上手动续跑",
+        };
+      },
+      // 题库子进程是纯 Node：桌面端存的 Key 是 DPAPI 密文，shim 解不开。
+      // 把本实例已解出来的明文只经环境变量交给它，不打印、不落盘。
+      modelKey: () => {
+        try {
+          return appState.store.getApiKey();
+        } catch {
+          return null;
         }
       },
-    },
-    capabilities: DESKTOP_CAPABILITIES,
-    // 内视：手机端与桌面走同一条采样路径，只返回报告，不改任何文件。
-    selfCheck: {
-      run: () => collectSelfCheck(),
-    },
-    update: {
-      state: () => localizeUpdateState(appState.updater.stateSnapshot(), appState.store.uiLocale()),
-      check: async () => localizeUpdateState(await appState.updater.check(), appState.store.uiLocale()),
-      download: async () => {
-        // Download can take minutes; return immediately and let update.changed
-        // push progress to the phone.
-        void appState.updater.download()
-        return localizeUpdateState(appState.updater.stateSnapshot(), appState.store.uiLocale())
-      },
-      install: () => appState.updater.install(),
-    },
-    evolution: createEvolutionControls({
+    });
+    appState.evolve = evolveControls;
+
+    appState.companion = new CompanionServer({
       store: appState.store,
       runner: appState.runner,
-      // `broadcast` already reaches the panel; publishing again here would send
-      // every evolution frame twice.
-      publish: (event) => {
-        broadcast(event)
-        appState.mailNotifier?.handle(event)
-        appState.companion?.publish(event)
-      },
-      // Only the desktop install ships the pristine source tree these need.
-      personal: {
-        service: (options) => personalService(options),
-        evidence: () => contributionEvidence(),
-        startChat: (title, prompt) => startPersonalChat(title, prompt),
-        openSource: async () => {
-          const prepared = await prepareSelfSource(selfSourceOptions())
-          await appState.store.addWorkspace(prepared.path, { activate: false })
-          const event: RunEvent = { type: 'workspace.changed', workspacePath: prepared.path }
-          broadcast(event)
-          appState.companion?.publish(event)
-          return { path: prepared.path, copied: prepared.copied }
+      billing: appState.billing,
+      checkpoints: checkpointBridge(engine),
+      changes: changesBridge(engine),
+      // The phone can start a module self-check fix session; it runs on the same
+      // store, sandbox and approval policy as a hand-written task.
+      // 模块自检属于「进化」体系（面板只挂在进化页签里）：产品版不挂这组处理器，
+      // 手机直接请求会得到「当前电脑端版本不支持手机模块自检」，而不是先改设置、
+      // 再扫一遍源码。
+      moduleCheck: evolution
+        ? {
+            // 展示用的扫描根：与自检实际扫描的目录一致（内置源码）。
+            source: () => selfSourcePath(),
+            // 手机只消费摘要；返回 snapshot() 会白拷贝整份历史报告。
+            state: async () => appState.moduleCheck.summary(),
+            discover: () => appState.moduleCheck.discover(),
+            run: (moduleIds) => appState.moduleCheck.run(moduleIds, "manual"),
+            settings: (input) => appState.moduleCheck.updateSettings(input),
+            accept: async (reportId, riskIds, selfModify) => {
+              const result = await appState.moduleCheck.accept(reportId, riskIds, {
+                selfModify: selfModify === true,
+              });
+              return {
+                ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+                queued: result.queued === true,
+                selfModify: result.selfModify,
+                proposalId: result.proposalId,
+              };
+            },
+          }
+        : undefined,
+      // 自进化只在开发版出现（`evolution` 由构建通道派生）：手机据此隐藏进化入口。
+      capabilities: { ...DESKTOP_CAPABILITIES, evolution, personal: evolution },
+      // 内视：手机端与桌面走同一条采样路径，只返回报告，不改任何文件。
+      // 它同样只服务进化页签，产品版一起关掉。
+      selfCheck: evolution ? { run: () => collectSelfCheck() } : undefined,
+      update: {
+        state: () =>
+          localizeUpdateState(
+            appState.updater.stateSnapshot(),
+            appState.store.uiLocale(),
+          ),
+        check: async () =>
+          localizeUpdateState(
+            await appState.updater.check(),
+            appState.store.uiLocale(),
+          ),
+        download: async () => {
+          // Download can take minutes; return immediately and let update.changed
+          // push progress to the phone.
+          void appState.updater.download();
+          return localizeUpdateState(
+            appState.updater.stateSnapshot(),
+            appState.store.uiLocale(),
+          );
         },
+        install: () => appState.updater.install(),
       },
-    }),
-    // 自升级循环：手机上触发一轮、确认合并与发布。脚本不随安装包发布，
-    // 找不到时 `available=false`，手机面板显示原因而不是提供假按钮。
-    evolve: evolveControls,
-    // 反思：手机端与桌面共用同一份配置与报告库，SMTP 授权码只写不读。
-    // 没配模型密钥时 run 会抛业务错误，请求层只负责把它变成一条通知。
-    reflect: appState.reflect
-      ? createReflectControls(appState.store, appState.reflect)
-      : undefined,
-    // 自愈：手机看记录、补确认/忽略，确认后电脑上开一个普通修复会话。
-    // 服务自己不改源码，与桌面面板调的是同一个实例。
-    selfHeal: appState.selfHeal
-      ? {
-          state: () => appState.store.selfHealRecords(),
-          confirm: (id) => appState.selfHeal!.confirm(id),
-          decline: (id) => appState.selfHeal!.decline(id),
-          // 与桌面 IPC 的 clear 一致：只清 store，不额外发事件（面板重读列表）。
-          clear: async () => {
-            await appState.store.clearSelfHealRecords()
-            return { ok: true } as const
+      evolution: evolution
+        ? createEvolutionControls({
+            store: appState.store,
+            runner: appState.runner,
+            // `broadcast` already reaches the panel; publishing again here would send
+            // every evolution frame twice.
+            publish: (event) => {
+              broadcast(event);
+              appState.mailNotifier?.handle(event);
+              appState.companion?.publish(event);
+            },
+            // Only the desktop install ships the pristine source tree these need.
+            personal: {
+              service: (options) => personalService(options),
+              evidence: () => contributionEvidence(),
+              startChat: (title, prompt) => startPersonalChat(title, prompt),
+              openSource: async () => {
+                const prepared = await prepareSelfSource(selfSourceOptions());
+                await appState.store.addWorkspace(prepared.path, {
+                  activate: false,
+                });
+                const event: RunEvent = {
+                  type: "workspace.changed",
+                  workspacePath: prepared.path,
+                };
+                broadcast(event);
+                appState.companion?.publish(event);
+                return { path: prepared.path, copied: prepared.copied };
+              },
+            },
+          })
+        : undefined,
+      // 自升级循环：手机上触发一轮、确认合并与发布。脚本不随安装包发布，
+      // 找不到时 `available=false`，手机面板显示原因而不是提供假按钮。
+      evolve: evolution ? evolveControls : undefined,
+      // 反思：手机端与桌面共用同一份配置与报告库，SMTP 授权码只写不读。
+      // 没配模型密钥时 run 会抛业务错误，请求层只负责把它变成一条通知。
+      reflect:
+        evolution && appState.reflect
+          ? createReflectControls(appState.store, appState.reflect)
+          : undefined,
+      // 自愈：手机看记录、补确认/忽略，确认后电脑上开一个普通修复会话。
+      // 服务自己不改源码，与桌面面板调的是同一个实例。
+      selfHeal:
+        evolution && appState.selfHeal
+          ? {
+              state: () => appState.store.selfHealRecords(),
+              confirm: (id) => appState.selfHeal!.confirm(id),
+              decline: (id) => appState.selfHeal!.decline(id),
+              // 与桌面 IPC 的 clear 一致：只清 store，不额外发事件（面板重读列表）。
+              clear: async () => {
+                await appState.store.clearSelfHealRecords();
+                return { ok: true } as const;
+              },
+            }
+          : undefined,
+      dataDir: app.getPath("userData"),
+      assetsDir: companionDir,
+      // 只有存在 `out/web` 才挂浏览器界面；`pilot serve` 用的是同一套路由。
+      ...(desktopWebDir ? { desktopDir: desktopWebDir } : {}),
+      // 桌面端两个开关共用一个监听：关掉「网页服务」而「手机连接」还开着时端口仍在
+      // 服务，只有这道门能让浏览器真的进不来。`pilot serve` 没有这个开关，故不设。
+      desktopRequiresServerMode: true,
+      // 浏览器里的界面通过 `/bridge` 调与窗口完全相同的那份 IPC 表：
+      // `ipc-context` 在注册时留了 handler 副本，这里只是交出调用入口。
+      ipc: {
+        invoke: (channel, args) => invokeDesktopBridge(channel, args),
+      },
+      // 「电脑标识」与配对二维码里的设备名：dev 版加 -dev 后缀，否则同机的两套
+      // 在手机列表与二维码里完全同名，分不清搜到的是哪一份。
+      deviceName: deviceNameForChannel(hostname(), buildChannel),
+      // 电脑标识也按通道分开：两个版本共用同一个 UUID 时，手机端会把它们当成
+      // 同一台电脑（deviceId 是手机侧的 storage key），新配对会覆盖旧 room。
+      buildChannel,
+      appVersion: app.getVersion(),
+      relayUrl: process.env["PILOT_RELAY_URL"] ?? undefined,
+      appUrl: process.env["PILOT_APP_URL"] ?? undefined,
+      appDownloadUrl: process.env["PILOT_APP_DOWNLOAD_URL"] ?? undefined,
+      onStatus: (status) => broadcast({ type: "companion.changed", status }),
+      onEvent: (event) => {
+        // A phone that scanned the QR code needs an answer from a person, so
+        // surface the window even when it is minimised or hidden in the tray.
+        if (event.type === "companion.pair_request") focusMainWindow();
+        appState.mailNotifier?.handle(event);
+        broadcast(event);
+      },
+    });
+    await appState.companion.init();
+    // 「网页服务」与「手机连接」共用一个实例：任一个开关为真就监听，端口按网页
+    // 服务的设置来。真正的 `init()` 在 IPC 注册之后（见 `registerIpc()` 后面），
+    // 否则浏览器标签页可能先于处理器就绪接上来。
+    appState.companionMode = createCompanionModeControl(appState.companion);
+    setRendererSink((channel, payload) => {
+      if (appState.companion) bridgeEmit(appState.companion, channel, payload);
+    });
+    // 客户机用户的数据面：第二套 Store + AgentRunner，写在自己的目录里，只继承本机
+    // 的模型通道。它要读盘、建沙箱，不能挡在窗口之前，所以异步装配；装配完成前
+    // 客户机请求会拿到「还没有独立空间」的明确拒绝，而不是读到本机会话。
+    const clientRoot = join(app.getPath("userData"), "users", "client");
+    void createGuestEngine({
+      source: appState.store,
+      dataDir: clientRoot,
+      workspaceDir: join(clientRoot, "workspace"),
+      // 客户机用户的事件只能送到客户机用户自己的连接：桌面窗口与本机手机
+      // 都不该看到另一个用户的任务内容。
+      publish: (event) => appState.companion?.publish(event, "client"),
+      packageRoot: app.isPackaged
+        ? join(app.getPath("userData"), "self-src")
+        : app.getAppPath(),
+    })
+      .then((guest) => {
+        appState.guestEngine = guest;
+        appState.companion?.attachGuest({
+          role: "client",
+          store: guest.store,
+          runner: guest.runner,
+          billing: guest.billing,
+          checkpoints: checkpointBridge(guest),
+          changes: changesBridge(guest),
+        });
+      })
+      .catch((error: unknown) => {
+        log({
+          area: "companion",
+          event: "guest-engine-failed",
+          level: "warn",
+          // 字段名不用 `message`：日志层把这种名字当敏感正文写不进去。
+          detail: {
+            reason: error instanceof Error ? error.message : String(error),
           },
-        }
-      : undefined,
-    dataDir: app.getPath('userData'),
-    assetsDir: companionDir,
-    // 只有存在 `out/web` 才挂浏览器界面；`pilot serve` 用的是同一套路由。
-    ...(desktopWebDir ? { desktopDir: desktopWebDir } : {}),
-    // 桌面端两个开关共用一个监听：关掉「网页服务」而「手机连接」还开着时端口仍在
-    // 服务，只有这道门能让浏览器真的进不来。`pilot serve` 没有这个开关，故不设。
-    desktopRequiresServerMode: true,
-    // 浏览器里的界面通过 `/bridge` 调与窗口完全相同的那份 IPC 表：
-    // `ipc-context` 在注册时留了 handler 副本，这里只是交出调用入口。
-    ipc: {
-      invoke: (channel, args) => invokeDesktopBridge(channel, args),
-    },
-    deviceName: hostname(),
-    appVersion: app.getVersion(),
-    relayUrl: process.env['PILOT_RELAY_URL'] ?? undefined,
-    appUrl: process.env['PILOT_APP_URL'] ?? undefined,
-    appDownloadUrl: process.env['PILOT_APP_DOWNLOAD_URL'] ?? undefined,
-    onStatus: (status) => broadcast({ type: 'companion.changed', status }),
-    onEvent: (event) => {
-      // A phone that scanned the QR code needs an answer from a person, so
-      // surface the window even when it is minimised or hidden in the tray.
-      if (event.type === 'companion.pair_request') focusMainWindow()
-      appState.mailNotifier?.handle(event)
-      broadcast(event)
-    },
-  })
-  await appState.companion.init()
-  // 「网页服务」与「手机连接」共用一个实例：任一个开关为真就监听，端口按网页
-  // 服务的设置来。真正的 `init()` 在 IPC 注册之后（见 `registerIpc()` 后面），
-  // 否则浏览器标签页可能先于处理器就绪接上来。
-  appState.companionMode = createCompanionModeControl(appState.companion)
-  setRendererSink((channel, payload) => {
-    if (appState.companion) bridgeEmit(appState.companion, channel, payload)
-  })
-  // 客户机用户的数据面：第二套 Store + AgentRunner，写在自己的目录里，只继承本机
-  // 的模型通道。它要读盘、建沙箱，不能挡在窗口之前，所以异步装配；装配完成前
-  // 客户机请求会拿到「还没有独立空间」的明确拒绝，而不是读到本机会话。
-  const clientRoot = join(app.getPath('userData'), 'users', 'client')
-  void createGuestEngine({
-    source: appState.store,
-    dataDir: clientRoot,
-    workspaceDir: join(clientRoot, 'workspace'),
-    // 客户机用户的事件只能送到客户机用户自己的连接：桌面窗口与本机手机
-    // 都不该看到另一个用户的任务内容。
-    publish: (event) => appState.companion?.publish(event, 'client'),
-    packageRoot: app.isPackaged
-      ? join(app.getPath('userData'), 'self-src')
-      : app.getAppPath(),
-  })
-    .then((guest) => {
-      appState.guestEngine = guest
-      appState.companion?.attachGuest({
-        role: 'client',
-        store: guest.store,
-        runner: guest.runner,
-        billing: guest.billing,
-        checkpoints: checkpointBridge(guest),
-        changes: changesBridge(guest),
-      })
-    })
-    .catch((error: unknown) => {
-      log({
-        area: 'companion',
-        event: 'guest-engine-failed',
-        level: 'warn',
-        // 字段名不用 `message`：日志层把这种名字当敏感正文写不进去。
-        detail: { reason: error instanceof Error ? error.message : String(error) },
-      })
-    })
-  appState.scheduler.start()
-  appState.reflect?.start()
-  // Capture Git Bash's login environment while the window loads so the first
-  // shell command does not pay for /etc/profile and ~/.bashrc.
-  warmShellProfile()
-  // 进化页要等自身源码解析（若干 git 子进程，Windows 上约 3 s）才能渲染个人分支。
-  // 窗口加载时先把它跑起来，用户点进来时通常已经就绪。
-  void personalService()
-    .then((service) => service.state())
-    .catch(() => undefined)
-  registerIpc()
-  // 端口在这里才真正开启：`/bridge` 背后是上面刚注册的那份 IPC 表。
-  await appState.companionMode?.init()
-  createTray()
-  createWindow()
+        });
+      });
+    appState.scheduler.start();
+    appState.reflect?.start();
+    // Capture Git Bash's login environment while the window loads so the first
+    // shell command does not pay for /etc/profile and ~/.bashrc.
+    warmShellProfile();
+    // 进化页要等自身源码解析（若干 git 子进程，Windows 上约 3 s）才能渲染个人分支。
+    // 窗口加载时先把它跑起来，用户点进来时通常已经就绪。
+    if (evolution) {
+      void personalService()
+        .then((service) => service.state())
+        .catch(() => undefined);
+    }
+    registerIpc();
+    // 端口在这里才真正开启：`/bridge` 背后是上面刚注册的那份 IPC 表。
+    await appState.companionMode?.init();
+    createTray();
+    createWindow();
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    app.on("activate", () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
   })
-}).catch(reportStartupFailure)
+  .catch(reportStartupFailure);
 
 /**
  * 真正的退出路径都会先经过这里：托盘菜单直接置位，更新器与系统关机走
  * `app.quit()`，而 `before-quit` 总在窗口 close 事件之前触发。
  */
-app.on('before-quit', () => {
-  appState.quitting = true
+app.on("before-quit", () => {
+  appState.quitting = true;
   // 超级 Pilot 自己的引擎与窗口也要收尾：它不在主引擎的夹具里。
   if (appState.superPilot) {
-    void appState.superPilot.dispose().catch(() => undefined)
-    appState.superPilot = null
+    void appState.superPilot.dispose().catch(() => undefined);
+    appState.superPilot = null;
   }
-  closeSuperWindow()
-  appState.lagMonitor?.stop()
-  appState.background?.dispose()
-  if (appState.checkpointMaintenanceTimer) clearTimeout(appState.checkpointMaintenanceTimer)
-  appState.scheduler?.stop()
-  appState.checkpoints?.dispose()
-  if (appState.runner) void appState.runner.shutdown()
+  closeSuperWindow();
+  appState.lagMonitor?.stop();
+  appState.background?.dispose();
+  if (appState.checkpointMaintenanceTimer)
+    clearTimeout(appState.checkpointMaintenanceTimer);
+  appState.scheduler?.stop();
+  appState.checkpoints?.dispose();
+  if (appState.runner) void appState.runner.shutdown();
   if (appState.guestEngine) {
-    appState.guestEngine.checkpoints.dispose()
-    void appState.guestEngine.runner.shutdown()
-    void appState.guestEngine.store.flush()
-    appState.guestEngine = null
+    appState.guestEngine.checkpoints.dispose();
+    void appState.guestEngine.runner.shutdown();
+    void appState.guestEngine.store.flush();
+    appState.guestEngine = null;
   }
-  if (appState.companion) void appState.companion.stop()
+  if (appState.companion) void appState.companion.stop();
   // 插件子进程自己不会随主进程退出（共享宿主一直持有它们）。
-  void stopSharedPluginHosts()
-})
+  void stopSharedPluginHosts();
+});
 
-app.on('will-quit', () => {
-  appState.tray?.destroy()
-  appState.tray = null
-})
+app.on("will-quit", () => {
+  appState.tray?.destroy();
+  appState.tray = null;
+});
 
-app.on('window-all-closed', () => {
+app.on("window-all-closed", () => {
   // 有托盘时常驻：窗口关掉只是藏起来，退出由托盘菜单或 before-quit 决定。
-  if (process.platform === 'darwin' || appState.tray) return
-  app.quit()
-})
+  if (process.platform === "darwin" || appState.tray) return;
+  app.quit();
+});

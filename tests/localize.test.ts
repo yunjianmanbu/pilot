@@ -103,6 +103,7 @@ describe('localizeUpdateState', () => {
     const state: UpdateState = {
       status: 'idle',
       currentVersion: '0.1.22',
+      channel: 'production',
       release: null,
       progress: 0,
       transferred: 0,

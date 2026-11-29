@@ -27,6 +27,7 @@ import type {
   UpdateState,
 } from '../../shared/types'
 import type { HostCapabilities } from '../../shared/capabilities'
+import type { BuildChannel } from '../../shared/build-channel'
 import type { AccessLevel } from './access-level'
 import type { NotifyEventDef, NotifyEventId } from '../../shared/notify-events'
 import type {
@@ -220,6 +221,11 @@ export interface CompanionOptions {
   dataDir: string
   assetsDir: string
   deviceName: string
+  /**
+   * 本进程的构建通道：dev 版把 `deviceId` 派生出一个 `-dev` 后缀，好让手机端
+   * 把它与产品化版当成两台不同的电脑（见 `deviceIdForChannel`）。不传按产品化版处理。
+   */
+  buildChannel?: BuildChannel
   appVersion: string
   /** Cloud connector URL. Empty string disables the cloud path (LAN only). */
   relayUrl?: string

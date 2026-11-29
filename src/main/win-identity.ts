@@ -12,18 +12,33 @@
  * start removes any leftover shortcut that squats an AUMID of ours.
  */
 
-/** The product AUMID; also `appId` in electron-builder.yml and the NSIS shortcut. */
-export const PACKAGED_APP_ID = 'com.pilot.agent'
+import { DEV_APP_ID as DEV_BUILD_APP_ID, PRODUCTION_APP_ID, appIdOf, type BuildChannel } from '../shared/build-channel'
 
-/** Development AUMID: keeps `electron-vite dev` out of the product's identity. */
-export const DEV_APP_ID = 'com.pilot.agent.dev'
+/** The product AUMID; also `appId` in electron-builder.yml and the NSIS shortcut. */
+export const PACKAGED_APP_ID = PRODUCTION_APP_ID
+
+/**
+ * Development AUMID: keeps `electron-vite dev` — and an installed dev build —
+ * out of the product's identity.
+ */
+export const DEV_APP_ID = DEV_BUILD_APP_ID
 
 /** Every AUMID this project owns, packaged or not. */
 export const OWN_APP_IDS: readonly string[] = [PACKAGED_APP_ID, DEV_APP_ID]
 
-/** Which AUMID the current process must claim. */
-export function appUserModelId(isPackaged: boolean): string {
-  return isPackaged ? PACKAGED_APP_ID : DEV_APP_ID
+/**
+ * Which AUMID the current process must claim.
+ *
+ * `channel` matters for packaged builds: an installed dev build (product name
+ * "Pilot Dev"), in the same way as an unpackaged run, must not take over the
+ * product's taskbar group. Defaulting it from `isPackaged` keeps the old
+ * two-argument call sites honest.
+ */
+export function appUserModelId(
+  isPackaged: boolean,
+  channel: BuildChannel = isPackaged ? 'production' : 'dev'
+): string {
+  return appIdOf(channel)
 }
 
 /** The slice of a Windows shortcut that decides taskbar identity. */
