@@ -1,6 +1,6 @@
 {
   "name": "pilot-agent",
-  "version": "1.3.2",
+  "version": "1.5.2",
   "private": true,
   "license": "Apache-2.0",
   "description": "Pilot — a local-first self-improving coding agent",
@@ -31,7 +31,8 @@
     "serve": "node bin/pilot.js serve",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "theme:check": "node ./scripts/gen-appearance-css.mjs --check",
-    "test": "node ./scripts/gen-appearance-css.mjs --check && vitest run tests",
+    "i18n:check": "node ./scripts/verify-i18n.mjs",
+    "test": "node ./scripts/gen-appearance-css.mjs --check && node ./scripts/verify-instructions.mjs && node ./scripts/verify-i18n.mjs && vitest run tests",
     "prepare:self-source": "node scripts/prepare-self-source.mjs",
     "package:dir": "pnpm prepare:self-source && pnpm build:all && electron-builder --dir",
     "self-build": "node scripts/self-build.mjs",

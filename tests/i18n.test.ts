@@ -1,6 +1,5 @@
-import fs from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import path from 'node:path'
-import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { isLocaleSetting, normalizeLocaleTag, resolveLocale } from '../src/shared/i18n'
 import { applyLocaleSetting, getLocale, setLocale, t } from '../src/renderer/src/i18n'
@@ -69,55 +68,46 @@ describe('renderer translation', () => {
   })
 })
 
-const RENDERER = path.join(__dirname, '..', 'src', 'renderer', 'src')
-const SKIP = new Set(['i18n.ts', 'locale-en.ts'])
+const SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'verify-i18n.mjs')
 
-function sourceFiles(dir: string): string[] {
-  const out: string[] = []
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name)
-    if (entry.isDirectory()) out.push(...sourceFiles(full))
-    else if (/\.tsx?$/.test(entry.name) && !SKIP.has(entry.name)) out.push(full)
-  }
-  return out
+interface Coverage {
+  literalKeys: number
+  translated: number
+  missing: { key: string; where: string }[]
+  unused: string[]
 }
 
-/** Every source string handed to t(), including multi-line templates. */
-function usedKeys(): Set<string> {
-  const keys = new Set<string>()
-  for (const file of sourceFiles(RENDERER)) {
-    const code = fs.readFileSync(file, 'utf8')
-    const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
-    const visit = (node: ts.Node): void => {
-      if (
-        ts.isCallExpression(node) &&
-        ts.isIdentifier(node.expression) &&
-        node.expression.text === 't' &&
-        node.arguments.length > 0
-      ) {
-        const first = node.arguments[0]
-        if (first && (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first))) {
-          keys.add(first.text)
-        }
-      }
-      ts.forEachChild(node, visit)
-    }
-    visit(source)
-  }
-  return keys
+/**
+ * 扫描逻辑只有一处：`pilot/scripts/verify-i18n.mjs`（`pnpm test` 前置与 CI 都跑它）。
+ * 这里直接用同一个脚本算一遍，断言缺译与多余译文都为空 —— 测试与本仓 CI 不会因为
+ * 两套 TS 遍历实现而给出不同结论。
+ */
+let cached: Coverage | null = null
+
+function coverage(): Coverage {
+  // 三个用例共用一次扫描：一次要读近三百个源文件，跑三遍纯属浪费。
+  if (cached) return cached
+  const output = execFileSync(process.execPath, [SCRIPT, '--json'], {
+    encoding: 'utf8',
+    maxBuffer: 8 * 1024 * 1024,
+  })
+  cached = JSON.parse(output) as Coverage
+  return cached
 }
 
 describe('English dictionary coverage', () => {
   it('translates every string wrapped by t()', () => {
-    const keys = usedKeys()
-    expect(keys.size).toBeGreaterThan(500)
-    const missing = [...keys].filter((key) => !(key in en))
-    expect(missing).toEqual([])
+    const report = coverage()
+    expect(report.literalKeys).toBeGreaterThan(500)
+    // 失败时直接把「缺的 key + 首次使用位置」贴到断言里，不用再翻日志。
+    expect(report.missing.map((entry) => `${entry.key} @ ${entry.where}`)).toEqual([])
   })
 
   it('has no entries that no component uses', () => {
-    const keys = usedKeys()
-    const extra = Object.keys(en).filter((key) => !keys.has(key))
-    expect(extra).toEqual([])
+    expect(coverage().unused).toEqual([])
+  })
+
+  it('keeps the English table in sync with the imported one', () => {
+    expect(coverage().translated).toBe(Object.keys(en).length)
   })
 })

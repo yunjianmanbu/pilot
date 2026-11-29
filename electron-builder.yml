@@ -117,6 +117,12 @@ mac:
   # pilot/package.json; app.asar is identical either way.
   artifactName: Pilot-${version}-mac-${arch}.${ext}
 
+# 钩子写在顶层，因为 mac 段下的钩子字段在不同 electron-builder 版本里行为不一。
+# 脚本内部只在 darwin 上动手，Windows / Linux 打包时直接返回。
+# 无 Developer ID 时补 ad-hoc 签名：否则 arm64 包在 Apple Silicon 上启动即被杀。
+# 详见 scripts/after-pack-adhoc-sign.cjs。
+afterPack: scripts/after-pack-adhoc-sign.cjs
+
 linux:
   category: Development
   icon: build/icon.png

@@ -4,6 +4,7 @@ import type { DynamicToolInfo, PlanItem, ProfileExplanation, ReviewRoot, Schedul
 import type { RegisterToolResult } from '../toolsmith'
 import type { ProcessManager } from '../processes'
 import type { LearningPolicy, LearningSourceRecord, LearningSummary } from '../learning'
+import type { UserProfileKind } from '../../../shared/user-profile'
 
 export const READ_FILE = 'read_file'
 export const WRITE_FILE = 'write_file'
@@ -27,6 +28,7 @@ export const DRIVE_PROBE = 'drive_probe'
 export const DRIVE_RECIPES = 'drive_recipes'
 export const DRIVE_RUN = 'drive_run'
 export const RUN_E2E = 'run_e2e'
+export const BROWSER_ACCOUNT = 'browser_account'
 export const LIST_TOOLS = 'list_tools'
 export const REGISTER_TOOL = 'register_tool'
 export const RUN_TOOL = 'run_tool'
@@ -41,6 +43,7 @@ export const USE_SKILL = 'use_skill'
 export const CREATE_SKILL = 'create_skill'
 export const CREATE_MCP_SERVER = 'create_mcp_server'
 export const REMEMBER = 'remember'
+export const REMEMBER_PREFERENCE = 'remember_preference'
 export const UPDATE_PLAN = 'update_plan'
 export const ADD_TODO = 'add_todo'
 export const SCHEDULE_TASK = 'schedule_task'
@@ -78,6 +81,16 @@ export const DRIVE_STEP_SCHEMA: Record<string, unknown> = {
     nth: { type: 'number', description: 'Zero-based selector match index.' },
     text: { type: 'string', description: 'Text to type, or text to assert.' },
     clear: { type: 'boolean', description: 'cdp type: replace the current value.' },
+    humanize: {
+      type: 'boolean',
+      description:
+        'cdp click/type/press: look human — curved mouse path, click offset inside the element, a real press-and-hold, one keystroke at a time. Default: on for real external http(s) sites, off for localhost/file:// and app verification.',
+    },
+    detectRisk: {
+      type: 'boolean',
+      description:
+        'cdp: after the action, inspect the page for captcha / slider / ban text. A strong signal stops the run with signature risk-blocked and puts that window into a 30-minute backoff during which clicks and typing are refused (read-only steps still work). Default: on for real external http(s) sites. Pass false only when you knowingly continue past a challenge.',
+    },
     key: { type: 'string', description: 'cdp press: Enter, Tab, Escape, Arrow*, etc.' },
     expression: { type: 'string', description: 'cdp evaluate expression, or a wait condition.' },
     timeoutMs: { type: 'number', description: 'Per-step timeout in milliseconds.' },
@@ -258,6 +271,15 @@ export interface ToolHost {
   /** Directory for screenshots taken through app_control. */
   screenshotDir?: string
   remember(content: string, reason?: string): Promise<{ id: string }>
+  /**
+   * 记一条跟随「人」而不是跟随工作区的长期偏好（用户画像）。与 remember 分开：
+   * 后者写的是项目事实，这个写的是「这个人习惯怎么被回应」，换仓库也成立。
+   */
+  rememberPreference?(input: {
+    kind: UserProfileKind
+    content: string
+    evidence?: string
+  }): Promise<{ id: string; existing: boolean }>
   updatePlan(update: PlanUpdate): void
   /** Append texts to this session's todo list; returns the items actually added. */
   addTodos?(items: string[]): Promise<Array<{ id: string; text: string }>>
@@ -284,6 +306,73 @@ export interface ToolHost {
   createSkill?(input: CreateSkillRequest): Promise<CreatedSkill>
   /** Add a stdio MCP server config and connect it for this session. */
   createMcpServer?(input: CreateMcpServerRequest): Promise<CreatedMcpServer>
+
+  /**
+   * 当前这一轮会话的 id。浏览器账号工具靠它判断「本会话绑定了哪些账号」——
+   * 同平台绑了多个时必须让用户选，不能替用户猜。
+   */
+  sessionId?: string
+  /**
+   * 多账号浏览器：账号库与启动器。缺失表示该功能未接入本宿主
+   * （例如只读评审会话），`browser_account` 工具会明确报不可用。
+   *
+   * 为什么连账号的增删改也放在这里：营销场景里「再加一个小红书号」是高频操作，
+   * 如果只能去账号页点按钮，用户就还得离开对话，那个「一次登录之后全靠对话」
+   * 的前提就不成立了。
+   */
+  browserAccounts?: {
+    snapshot: () => Promise<import('../../../shared/browser-accounts').BrowserAccountsSnapshot>
+    resolve: (request: {
+      platform?: unknown
+      accountId?: unknown
+      sessionId?: string
+      requireExplicitBind?: boolean
+    }) => Promise<import('../../../shared/browser-accounts').AccountChoice>
+    open: (
+      accountId: string,
+      options?: { url?: string; bindSessionId?: string },
+    ) => Promise<import('../../../shared/browser-accounts').BrowserOpenResult>
+    close: (accountId: string) => Promise<boolean>
+    /**
+     * 对话里新建或修改一条账号记录。建号不需要登录：第一次 open 时用户才扫码，
+     * 这正是「整个流程只登录一次」的入口，所以它必须能从对话里做到。
+     */
+    save: (
+      input: import('../../../shared/browser-accounts').BrowserAccountInput,
+    ) => Promise<import('../../../shared/browser-accounts').BrowserAccount>
+    /** 删账号；deleteProfile 为 false 时保留已登录的 profile 目录。 */
+    remove: (id: string, options?: { deleteProfile?: boolean }) => Promise<void>
+    /** 把账号绑到本会话（替换同平台的旧号），返回被换掉的那些账号。 */
+    bind: (
+      sessionId: string,
+      accountId: string,
+    ) => Promise<import('../../../shared/browser-accounts').BrowserBindResult | null>
+    /**
+     * 探测一个账号现在是否还是登录状态，并把结论记回账号库。
+     *
+     * 发布前必须先看这一条：profile 目录在只说明打开过，不代表 cookie 还活着。
+     * 掉登录时不探测就会一路点到平台弹出的登录框，等一个人来扫码。
+     */
+    check: (
+      accountId: string,
+    ) => Promise<{
+      account: import('../../../shared/browser-accounts').BrowserAccount
+      probe: import('../../../shared/browser-accounts').BrowserAuthProbe
+    }>
+    /**
+     * 抢「本会话来操作这个账号窗口」的租约。
+     *
+     * 同一账号只能有一个浏览器进程，所以两个会话复用同一个号时拿到的是同一个
+     * 窗口。别人正占着时默认不抢：抢过去等于把对方正在填的表单截断。
+     */
+    acquireLease: (
+      accountId: string,
+      sessionId: string,
+      options?: { takeOver?: boolean },
+    ) => Promise<import('../../../shared/browser-accounts').BrowserLeaseResult>
+    /** 本会话说「用完了」，把窗口让出去（绑定关系不动）。 */
+    releaseLease: (accountId: string, sessionId?: string) => Promise<boolean>
+  }
 }
 
 export const REVIEW_READ_TOOLS = new Set([

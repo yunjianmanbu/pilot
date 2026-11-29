@@ -240,9 +240,13 @@ export function ChatView({
     }
   }, [])
 
+  // 只跟着 messages 数组走：运行中 session 对象会因为状态字段（lastStatus、
+  // 计时等）反复换引用，而消息很可能一条都没变。依赖整个 session 的话，每次
+  // 都要重建全部 display 块，下游 memo 的 message row 随之全部失效重渲染。
+  const sessionMessages = session?.messages
   const transcript = useMemo(
-    () => (session ? withPendingProcesses(buildTranscript(session.messages), pendingProcesses) : []),
-    [session, pendingProcesses],
+    () => (sessionMessages ? withPendingProcesses(buildTranscript(sessionMessages), pendingProcesses) : []),
+    [sessionMessages, pendingProcesses],
   )
   const runsById = useMemo(
     () => new Map(runs.map((run) => [run.id, run])),
@@ -252,8 +256,8 @@ export function ChatView({
   // the same collector (shared/artifacts.ts) as the files drawer, so a file can
   // never show up in one place and not the other.
   const filesByRun = useMemo(
-    () => (session ? collectArtifactsByRun(session.messages) : new Map<string, SessionArtifact[]>()),
-    [session],
+    () => (sessionMessages ? collectArtifactsByRun(sessionMessages) : new Map<string, SessionArtifact[]>()),
+    [sessionMessages],
   )
   // The run still streaming has no stored messages yet; read its live tool views.
   const liveFiles = useMemo(

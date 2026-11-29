@@ -31,6 +31,7 @@ export function registerPersonalIpc(ctx: IpcContext): void {
       if (ctx.runner.isRunning(session.id)) await ctx.runner.cancelRun(session.id)
     }
     await ctx.store.removeWorkspace(path)
+    // 该工作区下所有会话的账号绑定由 store.onSessionsDropped 统一释放。
     if (ctx.store.activeWorkspace()) {
       ctx.store.setActiveSession(ctx.store.sessions(ctx.store.activeWorkspace()!)[0]?.id ?? null)
     } else {

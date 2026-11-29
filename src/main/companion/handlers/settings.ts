@@ -287,6 +287,13 @@ export async function handleSettingsRequest(
       const action = requireString(params['action'], '操作', 40)
       return host.requireEvolution().action(action, params)
     }
+    // 自升级循环：手机触发一轮、确认合并与发布。脚本是唯一真相，这里只转命令。
+    case 'evolve.state':
+      return host.requireEvolve().state()
+    case 'evolve.action': {
+      const action = requireString(params['action'], '操作', 40)
+      return host.requireEvolve().action(action, params)
+    }
     case 'models.get': {
       // Public resource list and role selections; keys never leave the desktop.
       return host.options.store.modelSettingsView()

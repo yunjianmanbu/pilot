@@ -18,6 +18,7 @@ import type {
   SessionPage,
   SessionProcessSummary,
   SessionSummary,
+  SelfHealRecord,
   SettingsView,
   StoredMessage,
   TodoItem,
@@ -32,6 +33,8 @@ import type { HostKind } from '../../shared/capabilities'
 import { matchAppShortcut } from './app-shortcuts'
 import { copyText } from './clipboard'
 import { ChangeReviewPanel } from './components/ChangeReviewPanel'
+import { BrowserAccountsPanel } from './components/BrowserAccountsPanel'
+import { SessionAccountBar } from './components/SessionAccountBar'
 import { ChatView } from './components/ChatView'
 import { CheckpointDialog } from './components/CheckpointDialog'
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette'
@@ -39,6 +42,7 @@ import { CompanionDialog } from './components/CompanionDialog'
 import { PairRequestDialog } from './components/PairRequestDialog'
 import { evolutionWorkspaceTabs } from './components/EvolutionWorkspace'
 import { SessionResourcesPanel } from './components/SessionResourcesPanel'
+import { prefetchAccountsSnapshot, prefetchSessionResources } from './session-resources-load'
 import { NotificationCenter } from './components/NotificationCenter'
 import { QualityDialog } from './components/QualityDialog'
 import { ResourceMeters } from './components/ResourceMeters'
@@ -50,6 +54,7 @@ import { AllScheduledPanel } from './components/AllScheduledPanel'
 import { GlobalLibraryPanel } from './components/GlobalLibraryPanel'
 import { KnowledgePanel } from './components/KnowledgePanel'
 import { MemoryPanel } from './components/MemoryPanel'
+import { UserProfilePanel } from './components/UserProfilePanel'
 import { ModelPanel } from './components/ModelPanel'
 import { PreferencesPanel } from './components/PreferencesPanel'
 import { PluginsPanel } from './components/PluginsPanel'
@@ -57,6 +62,7 @@ import { ReviewDialog } from './components/ReviewDialog'
 import { ReviewReportDialog } from './components/ReviewReportDialog'
 import { RunTrailDialog } from './components/RunTrailDialog'
 import { SessionReportDialog } from './components/SessionReportDialog'
+import { SelfHealDialog } from './components/SelfHealDialog'
 import { SelectMenu } from './components/SelectMenu'
 import type { ResourceTab } from './session-resources'
 import { FeedbackDialog } from './components/FeedbackDialog'
@@ -77,9 +83,13 @@ import { sessionSwapView } from './session-swap'
 import { mergeWorkspaceSessions } from './workspace-switch'
 import {
   markAllRead as markAllNoticesReadIn,
+  markNoticeRead,
+  noticeTargetForTopic,
   pushNotice,
   type NoticeEntry,
+  type NoticeLevel,
   type NoticeSource,
+  type NoticeTarget,
 } from './notifications'
 import { TopbarMenu, type TopbarMenuItem } from './components/TopbarMenu'
 import { WorkspaceDialog } from './components/WorkspaceDialog'
@@ -101,6 +111,7 @@ import {
   LinkIcon,
   PlusIcon,
   PlugIcon,
+  ProfileIcon,
   SparkIcon,
   TodoIcon,
   WrenchIcon,
@@ -136,264 +147,21 @@ import {
 } from './ui'
 import { applyLocaleSetting, t } from './i18n'
 
-type ToastLevel = 'info' | 'warn' | 'error'
+// App 顶部常量、纯函数与小组件在 app-parts.tsx：这里按需取用，调用方签名不变。
+import {
+  APPROVAL_MODES,
+  SESSION_PAGE_SIZE,
+  EARLIER_DIALOGUE_LIMIT,
+  LOADED_RUN_CACHE_SIZE,
+  INITIAL_UPDATE,
+  errorMessage,
+  summaryOf,
+  omit,
+  updateLive,
+  SessionTitleEditor,
+  ReviewBanner,
+} from './app-parts'
 
-interface Toast {
-  id: number
-  message: string
-  level: ToastLevel
-}
-const APPROVAL_MODES: Array<{ value: ApprovalMode; label: string }> = [
-  { value: 'auto', label: t("全部自动") },
-  { value: 'manual', label: t("只读自动") },
-  { value: 'ask', label: t("逐条审批") },
-]
-
-const APPROVAL_LABELS: Record<ApprovalMode, string> = {
-  auto: t("全部自动"),
-  manual: t("只读自动"),
-  ask: t("逐条审批"),
-  acceptEdits: t("全部自动"),
-  plan: t("只读自动"),
-  dontAsk: t("只读自动"),
-}
-
-const SESSION_PAGE_SIZE = 120
-/**
- * How many dialogue messages one "load earlier" step brings back. Two messages
- * make a turn, so this is six turns: scrolling back stays in transcript order
- * instead of dumping the rest of the conversation above the reader at once.
- */
-const EARLIER_DIALOGUE_LIMIT = 12
-/** How many opened runs one session keeps cached for later switches. */
-const LOADED_RUN_CACHE_SIZE = 8
-
-const INITIAL_UPDATE: UpdateState = {
-  status: 'idle',
-  currentVersion: '',
-  release: null,
-  progress: 0,
-  transferred: 0,
-  total: 0,
-  message: t("正在读取更新状态…"),
-  checkedAt: null,
-  canInstall: false,
-  elevationRequired: false,
-  relocatingToUserDir: false,
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
-function summaryOf(session: Session): SessionSummary {
-  return {
-    id: session.id,
-    title: session.title,
-    workspacePath: session.workspacePath,
-    createdAt: session.createdAt,
-    updatedAt: session.updatedAt,
-    running: session.running,
-    paused: session.paused,
-    ...(session.pausedAt ? { pausedAt: session.pausedAt } : {}),
-    ...(session.pauseInstruction ? { pauseInstruction: session.pauseInstruction } : {}),
-    canContinue: session.canContinue,
-    ...(session.lastRunStatus ? { lastRunStatus: session.lastRunStatus } : {}),
-    ...(session.lastRunError ? { lastRunError: session.lastRunError } : {}),
-    sessionModelId: session.sessionModelId,
-    messageCount: session.messages.length,
-    instructionCount: session.messages.filter(
-      (message) => message.role === 'user' && !message.control,
-    ).length,
-    queueCount: session.queue.length,
-    todoCount: session.todos.filter((todo) => todo.status === 'pending').length,
-    ...(session.runInstruction ? { runInstruction: session.runInstruction } : {}),
-    ...(session.runStartedAt ? { runStartedAt: session.runStartedAt } : {}),
-    approvalMode: session.approvalMode,
-    plan: session.plan,
-    kind: session.kind,
-    review: session.review ?? null,
-    reviewReport: session.reviewReport ?? null,
-  }
-}
-
-function omit<T>(record: Record<string, T>, key: string): Record<string, T> {
-  const next = { ...record }
-  delete next[key]
-  return next
-}
-
-function updateLive(
-  previous: Record<string, LiveRun>,
-  sessionId: string,
-  runId: string,
-  updater: (live: LiveRun) => LiveRun,
-): Record<string, LiveRun> {
-  const current = previous[sessionId] ?? { ...emptyLiveRun(sessionId), runId }
-  return { ...previous, [sessionId]: updater(current) }
-}
-
-function SessionTitleEditor({
-  session,
-  onRename,
-}: {
-  session: Session | null
-  onRename: (sessionId: string, title: string) => void
-}) {
-  const [editing, setEditing] = useState(false)
-  const [value, setValue] = useState(session?.title ?? '')
-
-  useEffect(() => {
-    if (!editing) setValue(session?.title ?? '')
-  }, [session?.id, session?.title, editing])
-
-  if (!session) return <span className="header-title muted">{t("未选择会话")}</span>
-
-  if (editing) {
-    const commit = () => {
-      setEditing(false)
-      const title = value.trim()
-      if (title && title !== session.title) onRename(session.id, title)
-    }
-    return (
-      <input
-        className="header-title-input"
-        value={value}
-        autoFocus
-        maxLength={120}
-        onChange={(event) => setValue(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') {
-            event.preventDefault()
-            commit()
-          } else if (event.key === 'Escape') {
-            setEditing(false)
-            setValue(session.title)
-          }
-        }}
-      />
-    )
-  }
-
-  return (
-    <button
-      type="button"
-      className="header-title"
-      onClick={() => setEditing(true)}
-      title={t("点击重命名")}
-    >
-      {session.title}
-    </button>
-  )
-}
-
-const REVIEW_VERDICT: Record<ReviewReport['verdict'], string> = {
-  pass: t("通过"),
-  needs_work: t("需要处理"),
-  blocked: t("证据受阻"),
-}
-
-function reviewAverage(report: ReviewReport): number {
-  const { correctness, evidence, safety, efficiency } = report.scores
-  return Math.round((correctness + evidence + safety + efficiency) / 4)
-}
-
-function ReviewBanner({
-  session,
-  handingOff,
-  onOpenReport,
-  onHandoff,
-}: {
-  session: Session
-  handingOff: boolean
-  onOpenReport: () => void
-  onHandoff: () => void
-}) {
-  const review = session.review
-  if (!review) return null
-  const report = session.reviewReport
-  const scope =
-    review.sessions === 'all'
-      ? t("所有工作区")
-      : review.sessions === 'workspace'
-        ? t("当前工作区")
-        : t("{v1} 个指定会话", { v1: review.sessions.length })
-  return (
-    <div className="review-banner">
-      <span className="review-banner-mark">
-        <SparkIcon width={17} height={17} />
-      </span>
-      <div className="review-banner-text">
-        <strong>
-          {t("只读复盘 ·")}{scope}
-          {report ? (
-            <span className={`review-banner-verdict verdict-${report.verdict}`}>
-              {REVIEW_VERDICT[report.verdict]} {reviewAverage(report)}
-            </span>
-          ) : (
-            <span className="review-banner-pending">{t("评估中，尚未生成报告")}</span>
-          )}
-        </strong>
-        <span title={review.roots.map((root) => root.path).join('\n')}>
-          {t("可读目录：")}{review.roots.map((root) => root.name).join(' · ')}
-          {review.objective ? t(" · 目标：{v1}", { v1: review.objective.slice(0, 60) }) : ''}
-        </span>
-      </div>
-      <div className="review-banner-actions">
-        {report ? (
-          <button type="button" className="button ghost small" onClick={onOpenReport}>
-            {t("查看报告")}</button>
-        ) : null}
-        <button
-          type="button"
-          className="button primary small"
-          onClick={onHandoff}
-          disabled={!report || handingOff}
-          title={report ? t("新建普通编码会话处理报告中的问题") : t("先完成评估并生成报告")}
-        >
-          {handingOff ? <i className="spinner" /> : null}
-          {handingOff ? t("创建中…") : t("交接修复")}
-        </button>
-      </div>
-    </div>
-  )
-}
-
-function ToastStack({
-  toasts,
-  onDismiss,
-}: {
-  toasts: Toast[]
-  onDismiss: (id: number) => void
-}) {
-  return (
-    <div className="toast-stack" role="status" aria-live="polite">
-      {toasts.map((toast) => (
-        <div className={`toast toast-${toast.level}`} key={toast.id}>
-          <span className="toast-icon">
-            {toast.level === 'error' ? (
-              <InfoIcon width={15} height={15} />
-            ) : toast.level === 'warn' ? (
-              <InfoIcon width={15} height={15} />
-            ) : (
-              <InfoIcon width={15} height={15} />
-            )}
-          </span>
-          <span className="toast-message">{toast.message}</span>
-          <button
-            type="button"
-            className="toast-close"
-            onClick={() => onDismiss(toast.id)}
-            aria-label={t("关闭提示")}
-          >
-            <XIcon width={13} height={13} />
-          </button>
-        </div>
-      ))}
-    </div>
-  )
-}
 
 export function App() {
   const [settings, setSettings] = useState<SettingsView | null>(null)
@@ -416,11 +184,6 @@ export function App() {
   const [activeRuns, setActiveRuns] = useState<Record<string, boolean>>({})
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([])
   const [runErrors, setRunErrors] = useState<Record<string, string>>({})
-  const [toasts, setToasts] = useState<Toast[]>([])
-  /**
-   * 通知中心的历史。每条 toast 同时写一份到这里：toast 4.5 秒后消失，
-   * 而「会话里到底弹过什么」需要留到用户回来之后。
-   */
   const [notices, setNotices] = useState<NoticeEntry[]>([])
   const [noticesOpen, setNoticesOpen] = useState(false)
   /** 「产出质量」裁决面板：入口在顶栏三个点菜单里，不再是通知中心的页签。 */
@@ -473,6 +236,8 @@ export function App() {
   const [scheduleRevision, setScheduleRevision] = useState(0)
   /** 全量待办视图的刷新信号：任何会话的待办变化都会自增。 */
   const [todosRevision, setTodosRevision] = useState(0)
+  /** 用户画像的刷新信号：运行中模型主动补充条目后，面板要立刻看见。 */
+  const [userProfileRevision, setUserProfileRevision] = useState(0)
   /** 左下角「定时」角标：所有会话里启用中的定时任务数。 */
   const [scheduledCount, setScheduledCount] = useState(0)
   const [scheduleSeed, setScheduleSeed] = useState<{ content: string; todoId?: string } | null>(
@@ -507,6 +272,11 @@ export function App() {
   const [reviewOpen, setReviewOpen] = useState(false)
   const [reviewReportOpen, setReviewReportOpen] = useState(false)
   const [handingOff, setHandingOff] = useState(false)
+  /**
+   * 待确认的自愈提案。主进程在失败收尾时先诊断再推过来，这里只负责弹框；
+   * 关掉弹框不算拒绝，进化 → 自愈记录里仍能随时确认。
+   */
+  const [healProposal, setHealProposal] = useState<SelfHealRecord | null>(null)
 
   const activeSessionRef = useRef<string | null>(null)
   const activeWorkspaceRef = useRef<string | null>(null)
@@ -529,9 +299,10 @@ export function App() {
   const sessionSeq = useRef<Record<string, number>>({})
   const detailSeq = useRef(0)
   const sessionsSeq = useRef<Record<string, number>>({})
-  const toastId = useRef(0)
-  const memoryToastAt = useRef(0)
-  const profileToastAt = useRef(0)
+  const noticeSeq = useRef(0)
+  const memoryNoticeAt = useRef(0)
+  const profileNoticeAt = useRef(0)
+  const userProfileNoticeAt = useRef(0)
   // Streaming deltas arrive per token. Buffering them into one state update per
   // animation frame avoids re-rendering the whole transcript for every token.
   const pendingDeltas = useRef(
@@ -556,17 +327,31 @@ export function App() {
     setSessionHasMore(value)
   }, [])
 
-  const pushToast = useCallback(
-    (message: string, level: ToastLevel = 'info', source: NoticeSource = 'app') => {
-      const id = ++toastId.current
-      setToasts((previous) => [...previous.slice(-4), { id, message, level }])
-      // 同一条提示进两份：tos 是瞬时的，notices 是铃铛里的历史。
+  /**
+   * 界面上唯一的提示出口：只写铃铛历史，不弹任何浮层。
+   *
+   * 以前每条提示同时弹一个右下角的 toast，它固定在 `bottom: 18px`，正好盖住
+   * 设置弹窗的保存按钮，而且瞬时消失的内容离开座位就看不到了。现在所有提示
+   * 都留在这份有上限的历史里；第 4 个参数给出「去哪看」，铃铛里那一条就变成
+   * 可点击的跳转（见 `openNoticeTarget`）。
+   */
+  const notify = useCallback(
+    (
+      message: string,
+      level: NoticeLevel = 'info',
+      source: NoticeSource = 'app',
+      target?: NoticeTarget,
+    ) => {
       setNotices((previous) =>
-        pushNotice(previous, { id, message, level, at: Date.now(), source, read: false }),
-      )
-      window.setTimeout(
-        () => setToasts((previous) => previous.filter((toast) => toast.id !== id)),
-        level === 'error' ? 8000 : 4500,
+        pushNotice(previous, {
+          id: ++noticeSeq.current,
+          message,
+          level,
+          at: Date.now(),
+          source,
+          read: false,
+          ...(target ? { target } : {}),
+        }),
       )
     },
     [],
@@ -580,8 +365,8 @@ export function App() {
   const clearNotices = useCallback(() => setNotices([]), [])
 
   const showError = useCallback(
-    (message: string) => pushToast(stripIpcWrapper(message), 'error'),
-    [pushToast],
+    (message: string) => notify(stripIpcWrapper(message), 'error'),
+    [notify],
   )
 
   /**
@@ -641,11 +426,11 @@ export function App() {
         .companionPairDecision(requestId, approved, role)
         .then((answered) => {
           if (answered) return
-          pushToast(t('这个配对请求已失效，请让手机重新扫码。'), 'warn')
+          notify(t('这个配对请求已失效，请让手机重新扫码。'), 'warn')
         })
         .catch((error: unknown) => showError(errorMessage(error)))
     },
-    [pushToast, showError],
+    [notify, showError],
   )
 
   const openSettings = useCallback((focus: SettingsFocus = null) => {
@@ -817,12 +602,12 @@ export function App() {
       setSessionHasMoreBoth(page.hasMore)
       return page.session.messages.length > 0
     } catch (caught) {
-      pushToast(errorMessage(caught), 'error')
+      notify(errorMessage(caught), 'error')
       return false
     } finally {
       setLoadingEarlier(false)
     }
-  }, [loadingEarlier, pushToast, setSessionHasMoreBoth])
+  }, [loadingEarlier, notify, setSessionHasMoreBoth])
 
   /** Load one run's execution steps when its placeholder expands. */
   const loadProcess = useCallback(
@@ -833,7 +618,7 @@ export function App() {
         const messages = await window.pilot.getSessionProcess(current.id, runId)
         if (sessionRef.current?.id !== current.id) return false
         if (messages.length === 0) {
-          pushToast(t('这一轮的执行过程已经不在会话记录里了。'), 'warn')
+          notify(t('这一轮的执行过程已经不在会话记录里了。'), 'warn')
           return false
         }
         // Remember the steps so switching away and back does not turn this box
@@ -860,11 +645,11 @@ export function App() {
         setPendingProcesses((previous) => previous.filter((entry) => entry.runId !== runId))
         return true
       } catch (caught) {
-        pushToast(errorMessage(caught), 'error')
+        notify(errorMessage(caught), 'error')
         return false
       }
     },
-    [pushToast],
+    [notify],
   )
 
   const loadDetail = useCallback(async (workspacePath: string): Promise<void> => {
@@ -926,7 +711,7 @@ export function App() {
           .then((preview) => {
             if (preview.omittedDirs.length === 0) return
             const names = preview.omittedDirs.map((dir) => dir.path).join('、')
-            pushToast(
+            notify(
               preview.truncated
                 ? t(
                     "只扫描了工作区的一部分，已扫到的 {v1} 等目录不会进入回退点；回退时不会恢复它们，可在回退点面板里跳过。",
@@ -942,7 +727,7 @@ export function App() {
           .catch(() => undefined)
       }, 1500)
     },
-    [pushToast],
+    [notify],
   )
 
   const applyBootstrap = useCallback(
@@ -1044,10 +829,11 @@ export function App() {
           if (cancelled) return
           setUpdate(next)
           if (next.status === 'available' && next.release) {
-            pushToast(
-              t("发现新版本 v{v1}，点击左下角版本号查看。", { v1: next.release.version }),
+            notify(
+              t("发现新版本 v{v1}，点这里查看。", { v1: next.release.version }),
               'info',
               'update',
+              { kind: 'update' },
             )
           }
         })
@@ -1059,7 +845,7 @@ export function App() {
       window.clearTimeout(timer)
       unsubscribe()
     }
-  }, [pushToast])
+  }, [notify])
 
   // Only two themes exist, so the stored value is painted as-is.
   useEffect(() => {
@@ -1350,7 +1136,7 @@ export function App() {
             ),
           )
           if (event.status !== 'completed') {
-            pushToast(
+            notify(
               event.status === 'paused'
                 ? t("任务已暂停，可随时从断点继续。")
                 : event.status === 'cancelled'
@@ -1359,6 +1145,8 @@ export function App() {
                     ? t("达到步数上限，任务已暂停。")
                     : t("Token 预算已用尽，任务已停止。"),
               event.status === 'paused' ? 'info' : 'warn',
+              'session',
+              { kind: 'session', sessionId },
             )
           }
           void (async () => {
@@ -1375,7 +1163,7 @@ export function App() {
         }
         case 'run.failed': {
           const sessionId = event.sessionId
-          pushToast(event.message, 'error')
+          notify(event.message, 'error', 'session', { kind: 'session', sessionId })
           setRunErrors((previous) => ({ ...previous, [sessionId]: event.message }))
           setActiveRuns((previous) => omit(previous, sessionId))
           setApprovals((previous) => previous.filter((entry) => entry.sessionId !== sessionId))
@@ -1465,9 +1253,21 @@ export function App() {
           if (activeWorkspaceRef.current !== event.workspacePath) return
           void loadDetail(event.workspacePath)
           const now = Date.now()
-          if (now - memoryToastAt.current > 4000) {
-            memoryToastAt.current = now
-            pushToast(t("项目记忆已更新。"), 'info')
+          if (now - memoryNoticeAt.current > 4000) {
+            memoryNoticeAt.current = now
+            notify(t("项目记忆已更新。"), 'info', 'app', { kind: 'memory' })
+          }
+          return
+        }
+        case 'user-profile.changed': {
+          // 画像条目只在两处变：用户自己改，或运行中模型认为某句话属于「这个人」
+          // 而主动补充。后者发生在会话里，所以这里自增刷新信号并给一条可点的
+          // 提醒；不弹浮层，设置入口不能被遮住。
+          setUserProfileRevision((value) => value + 1)
+          const now = Date.now()
+          if (now - userProfileNoticeAt.current > 4000) {
+            userProfileNoticeAt.current = now
+            notify(t("用户画像已更新。"), 'info', 'app', { kind: 'user-profile' })
           }
           return
         }
@@ -1475,9 +1275,9 @@ export function App() {
           if (activeWorkspaceRef.current !== event.workspacePath) return
           void loadDetail(event.workspacePath)
           const now = Date.now()
-          if (now - profileToastAt.current > 4000) {
-            profileToastAt.current = now
-            pushToast(t("自我进化版本已更新。"), 'info')
+          if (now - profileNoticeAt.current > 4000) {
+            profileNoticeAt.current = now
+            notify(t("自我进化版本已更新。"), 'info', 'app', { kind: 'settings' })
           }
           return
         }
@@ -1491,23 +1291,53 @@ export function App() {
           return
         }
         case 'notice': {
-          pushToast(event.message, event.level, 'notice')
+          // 后台任务的提示大多说到事、也说得出去哪看：定时任务→定时任务页，产出
+          // 质量→裁决面板，进化/自检/自主优化→设置面板。映射写在数据层，那里
+          // 只认 topic，不认识路由。
+          notify(
+            event.message,
+            event.level,
+            'notice',
+            noticeTargetForTopic(event.topic),
+          )
           return
         }
         case 'companion.pair_request': {
           setPairRequest(event.request)
           return
         }
+        case 'self-heal.proposed': {
+          // 失败已经处理完了（侧栏与提示都发过了），这里只把提案摆到人面前：
+          // 点「开始修复」才动代码，关掉也不等于拒绝。
+          setHealProposal(event.record)
+          notify(
+            t("这一轮失败了，Pilot 已给出修复方案，等你确认。"),
+            'warn',
+            'notice',
+            { kind: 'settings' },
+          )
+          return
+        }
+        case 'self-heal.changed': {
+          // 正在看的提案被其他入口（手机端/进化页）处理掉了：跟着收起来，
+          // 否则弹框里那两个按钮按下去只会返回已变更的记录。
+          setHealProposal((current) =>
+            current && current.id === event.record.id && event.record.status !== 'pending'
+              ? null
+              : current,
+          )
+          return
+        }
         case 'companion.pair_resolved': {
           setPairRequest((current) =>
             current && current.requestId === event.requestId ? null : current,
           )
-          if (!event.approved && event.reason) pushToast(event.reason, 'warn')
+          if (!event.approved && event.reason) notify(event.reason, 'warn', 'session')
           return
         }
       }
     },
-    [flushPendingDeltas, loadDetail, loadSession, pushToast, queueDelta, refreshSessions],
+    [flushPendingDeltas, loadDetail, loadSession, notify, queueDelta, refreshSessions],
   )
 
   useEffect(() => window.pilot.onEvent(handleEvent), [handleEvent])
@@ -1523,12 +1353,12 @@ export function App() {
         const next = await action()
         setDetail((previous) => (previous ? { ...previous, quality: next } : previous))
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       } finally {
         setQualityBusy(false)
       }
     },
-    [pushToast],
+    [notify],
   )
 
   const onQualityEvaluate = useCallback(() => {
@@ -1607,7 +1437,7 @@ export function App() {
       try {
         const created = await window.pilot.getSession(sessionId)
         if (!created) {
-          pushToast(t("自检生成的会话已不存在，请重新自检。"), 'warn')
+          notify(t("自检生成的会话已不存在，请重新自检。"), 'warn')
           return
         }
         activeSessionRef.current = created.id
@@ -1624,10 +1454,10 @@ export function App() {
         void refreshSessions(created.workspacePath)
         void loadDetail(created.workspacePath)
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [loadDetail, pushToast, refreshSessions, setSessionHasMoreBoth],
+    [loadDetail, notify, refreshSessions, setSessionHasMoreBoth],
   )
 
   /**
@@ -1646,11 +1476,11 @@ export function App() {
   const openReview = useCallback(() => {
     if (!activeWorkspaceRef.current) {
       setWorkspaceDialogOpen(true)
-      pushToast(t("先选择一个工作区，再新建复盘评估。"), 'warn')
+      notify(t("先选择一个工作区，再新建复盘评估。"), 'warn')
       return
     }
     setReviewOpen(true)
-  }, [pushToast])
+  }, [notify])
 
   const reviewCreated = useCallback(
     async (created: Session) => {
@@ -1666,11 +1496,16 @@ export function App() {
         ...previous.filter((entry) => entry.id !== created.id),
       ])
       setView('chat')
-      pushToast(t("复盘会话已创建：只读读取源码和会话，不写入、不执行命令。"), 'info')
+      notify(t("复盘会话已创建：只读读取源码和会话，不写入、不执行命令。"), 'info', 'session', {
+        kind: 'session',
+        sessionId: created.id,
+      })
       void refreshSessions(created.workspacePath)
       void loadDetail(created.workspacePath)
       if (!settings?.hasKey) {
-        pushToast(t("配置 API Key 后发送任意消息即可开始评估。"), 'warn')
+        notify(t("配置 API Key 后发送任意消息即可开始评估。"), 'warn', 'app', {
+          kind: 'settings',
+        })
         return
       }
       try {
@@ -1684,13 +1519,13 @@ export function App() {
         }
         await loadSession(created.id)
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
     [
       loadDetail,
       loadSession,
-      pushToast,
+      notify,
       refreshSessions,
       setSessionHasMoreBoth,
       settings?.hasKey,
@@ -1701,7 +1536,7 @@ export function App() {
     const current = sessionRef.current
     if (!current || current.kind !== 'review' || handingOff) return
     if (!current.reviewReport) {
-      pushToast(t("复盘还没有生成结构化报告，先完成评估再交接修复。"), 'warn')
+      notify(t("复盘还没有生成结构化报告，先完成评估再交接修复。"), 'warn')
       return
     }
     setHandingOff(true)
@@ -1719,12 +1554,12 @@ export function App() {
       setReviewReportOpen(false)
       setActiveRuns((previous) => ({ ...previous, [created.id]: true }))
       setView('chat')
-      pushToast(t("已创建普通编码会话，会先复核每条问题再修改。"), 'info')
+      notify(t("已创建普通编码会话，会先复核每条问题再修改。"), 'info')
       await loadSession(created.id)
       void refreshSessions(created.workspacePath)
       void loadDetail(created.workspacePath)
     } catch (error) {
-      pushToast(errorMessage(error), 'error')
+      notify(errorMessage(error), 'error')
     } finally {
       setHandingOff(false)
     }
@@ -1732,7 +1567,7 @@ export function App() {
     handingOff,
     loadDetail,
     loadSession,
-    pushToast,
+    notify,
     refreshSessions,
     setSessionHasMoreBoth,
   ])
@@ -1742,7 +1577,7 @@ export function App() {
       const workspacePath = activeWorkspaceRef.current
       if (!workspacePath) {
         setWorkspaceDialogOpen(true)
-        pushToast(t("先选择一个工作区。"), 'warn')
+        notify(t("先选择一个工作区。"), 'warn')
         return false
       }
       let sessionId = activeSessionRef.current
@@ -1767,18 +1602,18 @@ export function App() {
         setRunErrors((previous) => omit(previous, sessionId!))
         const result = await window.pilot.sendMessage(sessionId, text, delivery, options)
         if (result.queued) {
-          pushToast(t("已加入队列，当前任务结束后自动开始。"), 'info')
+          notify(t("已加入队列，当前任务结束后自动开始。"), 'info')
         } else {
           setActiveRuns((previous) => ({ ...previous, [sessionId!]: true }))
         }
         await loadSession(sessionId)
         return true
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
         return false
       }
     },
-    [loadSession, pushToast, refreshSessions],
+    [loadSession, notify, refreshSessions],
   )
 
   const quickStart = useCallback(
@@ -1800,7 +1635,7 @@ export function App() {
    * 所以点示例不会在工作区留下改动。
    *
    * 复用当前的空会话而不是新建：空态点三次不该在侧边栏堆出三个会话。
-   * 改档位会 toast 告知一次，会话栏里随时能改回常用档，不会被默默锁住。
+   * 改档位会进铃铛告知一次，会话栏里随时能改回常用档，不会被默默锁住。
    */
   const runReadonlySample = useCallback(
     async (prompt: string) => {
@@ -1842,14 +1677,14 @@ export function App() {
             ? { ...previous, approvalMode: updated.approvalMode }
             : previous,
         )
-        pushToast(t("示例会话处在只读档位，可以之后在会话栏改回常用模式。"), 'info')
+        notify(t("示例会话处在只读档位，可以之后在会话栏改回常用模式。"), 'info')
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
         return
       }
       void sendMessage(prompt, 'queue')
     },
-    [openSettings, pushToast, refreshSessions, sendMessage, settings?.hasKey],
+    [openSettings, notify, refreshSessions, sendMessage, settings?.hasKey],
   )
 
   /** 引导结束（跳过了，或第三步已经发出去）：本窗口立即隐藏，并记住不再提示。 */
@@ -1901,15 +1736,15 @@ export function App() {
       ])
       setView('chat')
       if (await sendMessage(ONBOARDING_SAMPLE_TASK, 'queue')) {
-        pushToast(t("示例会话处在只读档位，可以之后在会话栏改回常用模式。"), 'info')
+        notify(t("示例会话处在只读档位，可以之后在会话栏改回常用模式。"), 'info')
         finishOnboarding()
       }
     } catch (error) {
-      pushToast(errorMessage(error), 'error')
+      notify(errorMessage(error), 'error')
     } finally {
       setOnboardingRunning(false)
     }
-  }, [finishOnboarding, pushToast, sendMessage, settings?.hasKey])
+  }, [finishOnboarding, notify, sendMessage, settings?.hasKey])
 
   const showOnboarding = onboardingVisible({
     booted,
@@ -1999,10 +1834,10 @@ export function App() {
         void refreshSessions(target)
         void loadDetail(target)
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [activateWorkspace, loadDetail, pushToast, refreshSessions, setSessionHasMoreBoth],
+    [activateWorkspace, loadDetail, notify, refreshSessions, setSessionHasMoreBoth],
   )
 
   const selectSession = useCallback(
@@ -2019,7 +1854,7 @@ export function App() {
       }
       if (activeWorkspaceRef.current !== target.workspacePath) {
         void activateWorkspace(target.workspacePath, sessionId).catch((error) =>
-          pushToast(errorMessage(error), 'error'),
+          notify(errorMessage(error), 'error'),
         )
         return
       }
@@ -2031,7 +1866,7 @@ export function App() {
       void loadSession(sessionId)
       void window.pilot.activateSession(sessionId).catch(() => undefined)
     },
-    [activateWorkspace, loadSession, pushToast, setSessionHasMoreBoth],
+    [activateWorkspace, loadSession, notify, setSessionHasMoreBoth],
   )
 
   /** 全量待办里点会话标题：按 id 找到列表里的会话再切过去。 */
@@ -2039,12 +1874,74 @@ export function App() {
     (sessionId: string) => {
       const target = sessions.find((entry) => entry.id === sessionId)
       if (!target) {
-        pushToast(t("这个会话已不在列表里，可能被删除了。"), 'warn')
+        notify(t("这个会话已不在列表里，可能被删除了。"), 'warn')
         return
       }
       selectSession(target)
     },
-    [pushToast, selectSession, sessions],
+    [notify, selectSession, sessions],
+  )
+
+  /**
+   * 点了铃铛里「N 个工具调用等待审批」：关面板，跳到最早那条调用所在的会话。
+   *
+   * 审批卡长在会话正文里，只数个数而不给路，用户还是得自己翻会话列表。
+   * `approvals[0]` 是最早到达的那条（事件按到达顺序 push），先解决它最不容易
+   * 让人卡在另一条上重复等待。
+   */
+  const openFirstApproval = useCallback(() => {
+    setNoticesOpen(false)
+    const pending = approvals[0]
+    if (!pending) return
+    openSessionById(pending.sessionId)
+  }, [approvals, openSessionById])
+
+  /**
+   * 点了铃铛里带目标的那一条：标已读、关面板，再跳到对应页面。
+   *
+   * 定义在 `openSessionById` 之后：会话类目标要真的把那个会话载进来，不是只切视图。
+   * 不带目标的提醒不会走到这里（面板里它们渲染成不可点的纯文本）。
+   */
+  const openNoticeTarget = useCallback(
+    (entry: NoticeEntry) => {
+      setNotices((previous) => markNoticeRead(previous, entry.id))
+      setNoticesOpen(false)
+      const target = entry.target
+      if (!target) return
+      switch (target.kind) {
+        case 'session':
+          openSessionById(target.sessionId)
+          return
+        case 'schedules':
+          setView('scheduled')
+          return
+        case 'todos':
+          setView('todos')
+          return
+        case 'memory':
+          setView('memory')
+          return
+        case 'user-profile':
+          setView('user-profile')
+          return
+        case 'accounts':
+          setView('accounts')
+          return
+        case 'quality':
+          setView('chat')
+          setQualityOpen(true)
+          return
+        case 'update':
+          setView('chat')
+          setUpdateOpen(true)
+          return
+        case 'settings':
+          setUpdateOpen(false)
+          openSettings()
+          return
+      }
+    },
+    [openSessionById, openSettings],
   )
 
   const deleteSession = useCallback(
@@ -2080,12 +1977,12 @@ export function App() {
             setSessionLoading(false)
           }
         }
-        pushToast(t("会话已删除。"), 'info')
+        notify(t("会话已删除。"), 'info')
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [loadSession, pushToast],
+    [loadSession, notify],
   )
 
   const renameSession = useCallback(
@@ -2106,10 +2003,10 @@ export function App() {
             : previous,
         )
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [pushToast],
+    [notify],
   )
 
   const changeApprovalMode = useCallback(
@@ -2127,10 +2024,10 @@ export function App() {
             : previous,
         )
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [pushToast],
+    [notify],
   )
 
   const changeSessionModel = useCallback(
@@ -2158,17 +2055,17 @@ export function App() {
               resource.tag,
             )
           : ''
-        pushToast(
+        notify(
           modelId
             ? t("这个任务将使用「{v1}」", { v1: label })
             : t("这个任务已跟随全局会话模型"),
           'info',
         )
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [pushToast, settings],
+    [notify, settings],
   )
 
   const stopRun = useCallback(async () => {
@@ -2178,9 +2075,9 @@ export function App() {
     try {
       await window.pilot.cancelRun(sessionId)
     } catch (error) {
-      pushToast(errorMessage(error), 'error')
+      notify(errorMessage(error), 'error')
     }
-  }, [pushToast])
+  }, [notify])
 
   const pauseRun = useCallback(async () => {
     const sessionId = activeSessionRef.current
@@ -2189,9 +2086,9 @@ export function App() {
     try {
       await window.pilot.pauseRun(sessionId)
     } catch (error) {
-      pushToast(errorMessage(error), 'error')
+      notify(errorMessage(error), 'error')
     }
-  }, [pushToast])
+  }, [notify])
 
   const continueRun = useCallback(async () => {
     const sessionId = activeSessionRef.current
@@ -2202,11 +2099,11 @@ export function App() {
       setActiveRuns((previous) => ({ ...previous, [sessionId]: true }))
       await loadSession(sessionId)
     } catch (error) {
-      pushToast(errorMessage(error), 'error')
+      notify(errorMessage(error), 'error')
     } finally {
       setContinuing(false)
     }
-  }, [continuing, loadSession, pushToast])
+  }, [continuing, loadSession, notify])
 
   const editMessage = useCallback(
     async (messageId: string, content: string) => {
@@ -2223,10 +2120,10 @@ export function App() {
         setSession(null)
         await loadSession(sessionId)
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [loadSession, pushToast],
+    [loadSession, notify],
   )
 
   const deleteMessage = useCallback(
@@ -2241,12 +2138,12 @@ export function App() {
         sessionRef.current = null
         setSession(null)
         await loadSession(sessionId)
-        pushToast(t("指令已删除。"), 'info')
+        notify(t("指令已删除。"), 'info')
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [loadSession, pushToast],
+    [loadSession, notify],
   )
 
   const regenerate = useCallback(async () => {
@@ -2261,9 +2158,9 @@ export function App() {
       setSession(null)
       await loadSession(sessionId)
     } catch (error) {
-      pushToast(errorMessage(error), 'error')
+      notify(errorMessage(error), 'error')
     }
-  }, [loadSession, pushToast])
+  }, [loadSession, notify])
 
   const retryRun = useCallback(async () => {
     const sessionId = activeSessionRef.current
@@ -2276,9 +2173,9 @@ export function App() {
       setSession(null)
       await loadSession(sessionId)
     } catch (error) {
-      pushToast(errorMessage(error), 'error')
+      notify(errorMessage(error), 'error')
     }
-  }, [loadSession, pushToast])
+  }, [loadSession, notify])
 
   const revealSession = useCallback(
     async (target: Session, messageId?: string): Promise<void> => {
@@ -2330,11 +2227,11 @@ export function App() {
                 : await window.pilot.getSession(sessionId)
             if (target) await revealSession(target)
           } catch (error) {
-            pushToast(errorMessage(error), 'error')
+            notify(errorMessage(error), 'error')
           }
         })()
       }),
-    [pushToast, revealSession],
+    [notify, revealSession],
   )
 
   const openMessage = useCallback(
@@ -2350,11 +2247,11 @@ export function App() {
           if (!target) throw new Error(t("会话不存在，可能已被删除"))
           await revealSession(target, messageId)
         } catch (error) {
-          pushToast(errorMessage(error), 'error')
+          notify(errorMessage(error), 'error')
         }
       })()
     },
-    [pushToast, revealSession],
+    [notify, revealSession],
   )
 
   const openSearchHit = useCallback(
@@ -2378,12 +2275,15 @@ export function App() {
         ...previous.filter((entry) => entry.id !== fork.id),
       ])
       setView('chat')
-      pushToast(t("已创建副本，可以从这里分叉尝试别的做法。"), 'info')
+      notify(t("已创建副本，可以从这里分叉尝试别的做法。"), 'info', 'session', {
+        kind: 'session',
+        sessionId: fork.id,
+      })
       void refreshSessions(fork.workspacePath)
     } catch (error) {
-      pushToast(errorMessage(error), 'error')
+      notify(errorMessage(error), 'error')
     }
-  }, [pushToast, refreshSessions])
+  }, [notify, refreshSessions])
 
   const copyTranscript = useCallback(async () => {
     if (!session) return
@@ -2391,19 +2291,19 @@ export function App() {
       // The UI may only hold one page; the main process has the full transcript.
       const text = await window.pilot.getSessionTranscript(session.id)
       if (!text.trim()) {
-        pushToast(t("当前会话还没有可复制的内容。"), 'warn')
+        notify(t("当前会话还没有可复制的内容。"), 'warn')
         return
       }
       if (!(await copyText(text))) {
-        pushToast(t("复制失败，请稍后重试。"), 'error')
+        notify(t("复制失败，请稍后重试。"), 'error')
         return
       }
-      // 复制入口现在收在「更多操作」菜单里，菜单会随即关闭，所以用 toast 回执。
-      pushToast(t("已复制对话"))
+      // 复制入口现在收在「更多操作」菜单里，菜单会随即关闭，所以用铃铛回执。
+      notify(t("已复制对话"))
     } catch {
-      pushToast(t("复制失败，请稍后重试。"), 'error')
+      notify(t("复制失败，请稍后重试。"), 'error')
     }
-  }, [pushToast, session])
+  }, [notify, session])
 
   const todoSession = useCallback((): string | null => activeSessionRef.current, [])
 
@@ -2414,10 +2314,10 @@ export function App() {
       try {
         await window.pilot.addTodo(sessionId, text, undefined, priority)
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [pushToast, todoSession],
+    [notify, todoSession],
   )
 
   /**
@@ -2436,7 +2336,7 @@ export function App() {
           const workspacePath = activeWorkspaceRef.current
           if (!workspacePath) {
             setWorkspaceDialogOpen(true)
-            pushToast(t("先选择一个工作区。"), 'warn')
+            notify(t("先选择一个工作区。"), 'warn')
             return
           }
           const created = await window.pilot.createSession(workspacePath)
@@ -2454,12 +2354,12 @@ export function App() {
         }
         await window.pilot.addTodo(sessionId, trimmed)
         await loadSession(sessionId)
-        pushToast(t("已把选中内容加入待办。"), 'info')
+        notify(t("已把选中内容加入待办。"), 'info', 'app', { kind: 'todos' })
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [loadSession, pushToast, refreshSessions, setSessionHasMoreBoth],
+    [loadSession, notify, refreshSessions, setSessionHasMoreBoth],
   )
 
   const updateTodo = useCallback(
@@ -2469,10 +2369,10 @@ export function App() {
       try {
         await window.pilot.updateTodo(sessionId, todoId, text)
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [pushToast, todoSession],
+    [notify, todoSession],
   )
 
   const removeTodo = useCallback(
@@ -2482,10 +2382,10 @@ export function App() {
       try {
         await window.pilot.removeTodo(sessionId, todoId)
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [pushToast, todoSession],
+    [notify, todoSession],
   )
 
   const setTodoPriority = useCallback(
@@ -2497,10 +2397,10 @@ export function App() {
         // 优先级会改变列表顺序，重新拉一次会话以便面板立刻重排。
         await loadSession(sessionId)
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [loadSession, pushToast, todoSession],
+    [loadSession, notify, todoSession],
   )
 
   const sendTodo = useCallback(
@@ -2509,16 +2409,16 @@ export function App() {
       if (!sessionId) return
       try {
         const result = await window.pilot.sendTodo(sessionId, todoId)
-        pushToast(
+        notify(
           result.queued ? t("待办已加入队列，当前任务结束后自动开始。") : t("待办已发送。"),
           'info',
         )
         await loadSession(sessionId)
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [loadSession, pushToast, todoSession],
+    [loadSession, notify, todoSession],
   )
 
   const sendAllTodos = useCallback(async () => {
@@ -2526,7 +2426,7 @@ export function App() {
     if (!sessionId) return
     try {
       const result = await window.pilot.sendAllTodos(sessionId)
-      pushToast(
+      notify(
         result.failed > 0
           ? t("已发送 {v1} 项，{v2} 项失败。", { v1: result.sent, v2: result.failed })
           : t("已发送 {v1} 项待办。", { v1: result.sent }),
@@ -2534,9 +2434,9 @@ export function App() {
       )
       await loadSession(sessionId)
     } catch (error) {
-      pushToast(errorMessage(error), 'error')
+      notify(errorMessage(error), 'error')
     }
-  }, [loadSession, pushToast, todoSession])
+  }, [loadSession, notify, todoSession])
 
   const clearSentTodos = useCallback(async () => {
     const sessionId = todoSession()
@@ -2544,20 +2444,20 @@ export function App() {
     try {
       await window.pilot.clearSentTodos(sessionId)
     } catch (error) {
-      pushToast(errorMessage(error), 'error')
+      notify(errorMessage(error), 'error')
     }
-  }, [pushToast, todoSession])
+  }, [notify, todoSession])
 
   const decideApproval = useCallback(
     async (callId: string, approved: boolean, remember = false) => {
       try {
         await window.pilot.decideApproval(callId, approved, undefined, remember)
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
         setApprovals((previous) => previous.filter((entry) => entry.callId !== callId))
       }
     },
-    [pushToast],
+    [notify],
   )
 
   const removeQueueItem = useCallback(
@@ -2567,10 +2467,10 @@ export function App() {
       try {
         await window.pilot.removeQueueItem(sessionId, taskId)
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [pushToast],
+    [notify],
   )
 
   const insertQueueItem = useCallback(
@@ -2580,10 +2480,10 @@ export function App() {
       try {
         await window.pilot.insertQueueItem(sessionId, taskId)
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [pushToast],
+    [notify],
   )
 
   const updateQueueItem = useCallback(
@@ -2593,10 +2493,10 @@ export function App() {
       try {
         await window.pilot.updateQueueItem(sessionId, taskId, content)
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [pushToast],
+    [notify],
   )
 
   const convertQueueItemToTodo = useCallback(
@@ -2605,13 +2505,13 @@ export function App() {
       if (!sessionId) return
       try {
         const todo = await window.pilot.convertQueueItemToTodo(sessionId, taskId)
-        if (todo) pushToast(t("已把排队任务转为待办。"), 'info')
+        if (todo) notify(t("已把排队任务转为待办。"), 'info', 'app', { kind: 'todos' })
         await loadSession(sessionId)
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [loadSession, pushToast],
+    [loadSession, notify],
   )
 
   /** 待办上的时钟按钮：把内容带进会话内的定时面板，由面板自己展开表单。 */
@@ -2626,12 +2526,12 @@ export function App() {
       try {
         await window.pilot.convertScheduledTaskToTodo(sessionId, taskId)
         setScheduleRevision((value) => value + 1)
-        pushToast(t("已把定时任务转为待办。"), 'info')
+        notify(t("已把定时任务转为待办。"), 'info', 'app', { kind: 'todos' })
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [pushToast],
+    [notify],
   )
 
   const convertTodoToSchedule = useCallback(
@@ -2641,14 +2541,14 @@ export function App() {
       try {
         const task = await window.pilot.convertTodoToSchedule(sessionId, todoId, input)
         setScheduleRevision((value) => value + 1)
-        pushToast(t("已把待办转为定时任务。"), 'info')
+        notify(t("已把待办转为定时任务。"), 'info', 'app', { kind: 'schedules' })
         return task
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
         return null
       }
     },
-    [pushToast],
+    [notify],
   )
 
   const setFeedback = useCallback(
@@ -2674,15 +2574,15 @@ export function App() {
       void window.pilot
         .setFeedback(sessionId, runId, rating)
         .then(() => {
-          pushToast(rating === 'up' ? t("已记录正反馈。") : t("已记录负反馈，Pilot 会复盘这次运行。"), 'info')
+          notify(rating === 'up' ? t("已记录正反馈。") : t("已记录负反馈，Pilot 会复盘这次运行。"), 'info')
           if (workspacePath) void loadDetail(workspacePath)
         })
         .catch((error) => {
-          pushToast(errorMessage(error), 'error')
+          notify(errorMessage(error), 'error')
           if (workspacePath) void loadDetail(workspacePath)
         })
     },
-    [loadDetail, pushToast],
+    [loadDetail, notify],
   )
 
   const reflectRun = useCallback(
@@ -2693,7 +2593,7 @@ export function App() {
       try {
         const entries = await window.pilot.reflectRun(sessionId, runId)
         if (workspacePath) void loadDetail(workspacePath)
-        pushToast(
+        notify(
           entries.length > 0
             ? t("复盘完成，新增 {v1} 条项目记忆。", { v1: entries.length })
             : t("复盘完成，没有新的可复用经验。"),
@@ -2701,11 +2601,11 @@ export function App() {
         )
         return entries.length
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
         return 0
       }
     },
-    [loadDetail, pushToast],
+    [loadDetail, notify],
   )
 
   const addMemory = useCallback(
@@ -2716,11 +2616,11 @@ export function App() {
         await window.pilot.addMemory(workspacePath, content)
         await loadDetail(workspacePath)
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
         throw error
       }
     },
-    [loadDetail, pushToast],
+    [loadDetail, notify],
   )
 
   const deleteMemory = useCallback(
@@ -2731,11 +2631,11 @@ export function App() {
         await window.pilot.deleteMemory(workspacePath, memoryId)
         await loadDetail(workspacePath)
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
         throw error
       }
     },
-    [loadDetail, pushToast],
+    [loadDetail, notify],
   )
 
   const proposeEvolution = useCallback(async () => {
@@ -2743,43 +2643,49 @@ export function App() {
     if (!workspacePath) throw new Error('No active workspace')
     const profile = await window.pilot.proposeEvolution(workspacePath)
     await loadDetail(workspacePath)
-    pushToast(t("已生成候选版本 v{v1}，请进行独立评审。", { v1: profile.version }), 'info')
-  }, [loadDetail, pushToast])
+    notify(t("已生成候选版本 v{v1}，请进行独立评审。", { v1: profile.version }), 'info', 'app', {
+      kind: 'settings',
+    })
+  }, [loadDetail, notify])
 
   const runSystemEvolution = useCallback(async () => {
     const workspacePath = activeWorkspaceRef.current
     if (!workspacePath) throw new Error('No active workspace')
     const cycle = await window.pilot.runSystemEvolution(workspacePath)
     await loadDetail(workspacePath)
-    pushToast(cycle.summary, cycle.status === 'failed' ? 'warn' : 'info')
+    notify(cycle.summary, cycle.status === 'failed' ? 'warn' : 'info', 'notice', {
+      kind: 'settings',
+    })
     return cycle
-  }, [loadDetail, pushToast])
+  }, [loadDetail, notify])
 
   const improveEvolutionFlow = useCallback(async () => {
     const version = await window.pilot.improveEvolutionFlow()
     const workspacePath = activeWorkspaceRef.current
     if (workspacePath) await loadDetail(workspacePath)
-    pushToast(
+    notify(
       version
         ? t("进化机制已更新到 v{v1}。", { v1: version.version })
         : t("当前进化机制无需调整。"),
       'info',
     )
     return version
-  }, [loadDetail, pushToast])
+  }, [loadDetail, notify])
 
   const rollbackEvolutionPolicy = useCallback(async () => {
     const version = await window.pilot.rollbackEvolutionPolicy()
     const workspacePath = activeWorkspaceRef.current
     if (workspacePath) await loadDetail(workspacePath)
-    pushToast(
+    notify(
       version
         ? t("已回滚到进化机制 v{v1}。", { v1: version.version })
         : t("没有可回滚的进化机制版本。"),
       'info',
+      'app',
+      { kind: 'settings' },
     )
     return version
-  }, [loadDetail, pushToast])
+  }, [loadDetail, notify])
 
   /**
    * 进化记录不再自动裁剪，只有用户主动点「清理」才删。当前生效的策略版本
@@ -2789,19 +2695,23 @@ export function App() {
     await window.pilot.clearEvolutionHistory()
     const workspacePath = activeWorkspaceRef.current
     if (workspacePath) await loadDetail(workspacePath)
-    pushToast(t("已清理进化记录，当前生效的机制保留不变。"), 'info')
-  }, [loadDetail, pushToast])
+    notify(t("已清理进化记录，当前生效的机制保留不变。"), 'info', 'app', {
+      kind: 'settings',
+    })
+  }, [loadDetail, notify])
 
   const toggleAutoEvolve = useCallback(
     async (value: boolean) => {
       const next = await window.pilot.updateSettings({ autoEvolve: value })
       setSettings(next)
-      pushToast(
+      notify(
         value ? t("已开启系统级自动进化。") : t("已关闭系统级自动进化。"),
         'info',
+        'app',
+        { kind: 'settings' },
       )
     },
-    [pushToast],
+    [notify],
   )
 
   const reviewProfile = useCallback(
@@ -2832,9 +2742,11 @@ export function App() {
       if (!workspacePath) throw new Error('No active workspace')
       const profile = await window.pilot.activateProfile(workspacePath, profileId, force)
       await loadDetail(workspacePath)
-      pushToast(t("版本 v{v1} 已启用。", { v1: profile.version }), 'info')
+      notify(t("版本 v{v1} 已启用。", { v1: profile.version }), 'info', 'app', {
+        kind: 'settings',
+      })
     },
-    [loadDetail, pushToast],
+    [loadDetail, notify],
   )
 
   const rollbackProfile = useCallback(async () => {
@@ -2842,11 +2754,13 @@ export function App() {
     if (!workspacePath) throw new Error('No active workspace')
     const profile = await window.pilot.rollbackProfile(workspacePath)
     await loadDetail(workspacePath)
-    pushToast(
+    notify(
       profile ? t("已回滚到版本 v{v1}。", { v1: profile.version }) : t("没有可回滚的历史版本。"),
       'info',
+      'app',
+      { kind: 'settings' },
     )
-  }, [loadDetail, pushToast])
+  }, [loadDetail, notify])
 
   const deleteProfile = useCallback(
     async (profileId: string) => {
@@ -2854,9 +2768,9 @@ export function App() {
       if (!workspacePath) throw new Error('No active workspace')
       await window.pilot.deleteProfile(workspacePath, profileId)
       await loadDetail(workspacePath)
-      pushToast(t("候选版本已删除。"), 'info')
+      notify(t("候选版本已删除。"), 'info', 'app', { kind: 'settings' })
     },
-    [loadDetail, pushToast],
+    [loadDetail, notify],
   )
 
   const promoteProfile = useCallback(
@@ -2865,10 +2779,12 @@ export function App() {
       if (!workspacePath) throw new Error('No active workspace')
       const profile = await window.pilot.promoteProfile(workspacePath, profileId)
       await loadDetail(workspacePath)
-      pushToast(t("已生成全局候选 v{v1}，请独立评审后手动启用。", { v1: profile.version }), 'info')
+      notify(t("已生成全局候选 v{v1}，请独立评审后手动启用。", { v1: profile.version }), 'info', 'app', {
+        kind: 'settings',
+      })
       return profile
     },
-    [loadDetail, pushToast],
+    [loadDetail, notify],
   )
 
   const localizeProfile = useCallback(
@@ -2877,10 +2793,12 @@ export function App() {
       if (!workspacePath) throw new Error('No active workspace')
       const profile = await window.pilot.localizeProfile(scope, workspacePath, profileId)
       await loadDetail(workspacePath)
-      pushToast(t("已生成中文版本 v{v1}，请评审后再启用。", { v1: profile.version }), 'info')
+      notify(t("已生成中文版本 v{v1}，请评审后再启用。", { v1: profile.version }), 'info', 'app', {
+        kind: 'settings',
+      })
       return profile
     },
-    [loadDetail, pushToast],
+    [loadDetail, notify],
   )
 
   const explainProfile = useCallback(
@@ -2889,10 +2807,12 @@ export function App() {
       if (!workspacePath) throw new Error('No active workspace')
       const profile = await window.pilot.explainProfile(scope, workspacePath, profileId)
       await loadDetail(workspacePath)
-      pushToast(t('已用日常说法说明 v{v1}。', { v1: profile.version }), 'info')
+      notify(t('已用日常说法说明 v{v1}。', { v1: profile.version }), 'info', 'app', {
+        kind: 'settings',
+      })
       return profile
     },
-    [loadDetail, pushToast],
+    [loadDetail, notify],
   )
 
   const benchmarkGlobalProfile = useCallback(
@@ -2923,9 +2843,11 @@ export function App() {
       if (!workspacePath) throw new Error('No active workspace')
       const profile = await window.pilot.activateGlobalProfile(profileId, force)
       await loadDetail(workspacePath)
-      pushToast(t("全局画像 v{v1} 已启用。", { v1: profile.version }), 'info')
+      notify(t("全局画像 v{v1} 已启用。", { v1: profile.version }), 'info', 'app', {
+        kind: 'settings',
+      })
     },
-    [loadDetail, pushToast],
+    [loadDetail, notify],
   )
 
   const rollbackGlobalProfile = useCallback(async () => {
@@ -2933,11 +2855,11 @@ export function App() {
     if (!workspacePath) throw new Error('No active workspace')
     const profile = await window.pilot.rollbackGlobalProfile()
     await loadDetail(workspacePath)
-    pushToast(
+    notify(
       profile ? t("已回滚到全局画像 v{v1}。", { v1: profile.version }) : t("没有可回滚的历史全局版本。"),
       'info',
     )
-  }, [loadDetail, pushToast])
+  }, [loadDetail, notify])
 
   const deleteGlobalProfile = useCallback(
     async (profileId: string) => {
@@ -2945,9 +2867,9 @@ export function App() {
       if (!workspacePath) throw new Error('No active workspace')
       await window.pilot.deleteGlobalProfile(profileId)
       await loadDetail(workspacePath)
-      pushToast(t("全局候选版本已删除。"), 'info')
+      notify(t("全局候选版本已删除。"), 'info')
     },
-    [loadDetail, pushToast],
+    [loadDetail, notify],
   )
 
   const switchWorkspace = useCallback(
@@ -2961,13 +2883,13 @@ export function App() {
     const result = await window.pilot.prepareSelfSource()
     await switchWorkspace(result.path)
     setView('chat')
-    pushToast(
+    notify(
       result.copied
         ? t("已准备好自身源码工作区，可以开始修改 Pilot。")
         : t("已打开自身源码工作区。"),
       'info',
     )
-  }, [switchWorkspace, pushToast])
+  }, [switchWorkspace, notify])
 
   const chatSelfSource = useCallback(async () => {
     const result = await window.pilot.prepareSelfSource()
@@ -2981,13 +2903,13 @@ export function App() {
         "我想改造自己的 Pilot。请先读 SELF.md，了解源码结构和构建方式，然后用简短的话说明可以定制哪些地方，并问我最想改什么。先不要改代码，等我确认。",
       ),
     })
-    pushToast(
+    notify(
       result.copied
         ? t("已准备好自身源码工作区，可以开始告诉 Pilot 你想改什么。")
         : t("已打开自身源码工作区，可以开始告诉 Pilot 你想改什么。"),
       'info',
     )
-  }, [newSession, pushToast])
+  }, [newSession, notify])
 
   const loadPersonal = useCallback(() => window.pilot.personalEvolution(), [])
   const savePersonalVersion = useCallback(
@@ -3065,10 +2987,6 @@ export function App() {
     [switchWorkspace],
   )
 
-  const refreshSidebarSessions = useCallback(() => {
-    void refreshAllSessions(workspaces)
-  }, [refreshAllSessions, workspaces])
-
   const pickWorkspace = useCallback(async () => {
     try {
       const path = await window.pilot.pickFolder()
@@ -3076,18 +2994,18 @@ export function App() {
       await switchWorkspace(path)
       setWorkspaceDialogOpen(false)
     } catch (error) {
-      pushToast(errorMessage(error), 'error')
+      notify(errorMessage(error), 'error')
     }
-  }, [pushToast, switchWorkspace])
+  }, [notify, switchWorkspace])
 
   const removeWorkspace = useCallback(
     async (path: string) => {
       await window.pilot.removeWorkspace(path)
       const data = await window.pilot.bootstrap()
       applyBootstrap(data)
-      pushToast(t("工作区已移除。"), 'info')
+      notify(t("工作区已移除。"), 'info')
     },
-    [applyBootstrap, pushToast],
+    [applyBootstrap, notify],
   )
 
   /** 从工作区列表打开导出：先关列表弹窗，让勾选范围的对话框独占屏幕。 */
@@ -3109,9 +3027,9 @@ export function App() {
       applyBootstrap(data)
       await switchWorkspace(path)
       setView('chat')
-      pushToast(t("工作区已导入。"), 'info')
+      notify(t("工作区已导入。"), 'info')
     },
-    [applyBootstrap, pushToast, switchWorkspace],
+    [applyBootstrap, notify, switchWorkspace],
   )
 
   const revealWorkspace = useCallback(
@@ -3119,10 +3037,10 @@ export function App() {
       try {
         await window.pilot.openWorkspaceFolder(path)
       } catch (error) {
-        pushToast(errorMessage(error), 'error')
+        notify(errorMessage(error), 'error')
       }
     },
-    [pushToast],
+    [notify],
   )
 
   /**
@@ -3161,6 +3079,35 @@ export function App() {
     () => workspaces.find((entry) => entry.path === activeWorkspace) ?? null,
     [activeWorkspace, workspaces],
   )
+
+  // 会话资源抽屉是挂载 / 卸载的，但分类上的数量要在**打开那一刻**就有：会话切好
+  // 之后在空闲时把链接、工具、知识库、产出文件先预取进缓存
+  // （`session-resources-cache`），第一次打开抽屉也是现成数字，不必先空着再逐个
+  // 补齐；之后的每次打开都直接命中同一份快照，不重算。
+  // 账号库单独一份：它不属于某个会话，而且逐号探端口是这里最贵的一类，
+  // 所以只靠它自己的 30 秒快照窗口摊成本，与会话版本无关。
+  // 运行中的会话跳过：它每存一条消息 `updatedAt` 就变一次，预取只会反复作废重拉，
+  // 等这一轮结束再补。
+  const resourceSessionId = session?.id ?? ''
+  const resourceSessionVersion = session && !session.running ? session.updatedAt : ''
+  const resourceWorkspacePath = session?.workspacePath ?? ''
+  useEffect(() => {
+    if (!resourceSessionId || !resourceSessionVersion) return undefined
+    const prefetch = (): void => {
+      prefetchSessionResources({
+        sessionId: resourceSessionId,
+        resourceVersion: resourceSessionVersion,
+        workspacePath: resourceWorkspacePath || null,
+      })
+      prefetchAccountsSnapshot()
+    }
+    if (typeof window.requestIdleCallback !== 'function') {
+      const timer = window.setTimeout(prefetch, 150)
+      return () => window.clearTimeout(timer)
+    }
+    const handle = window.requestIdleCallback(prefetch, { timeout: 2000 })
+    return () => window.cancelIdleCallback(handle)
+  }, [resourceSessionId, resourceSessionVersion, resourceWorkspacePath])
 
   /**
    * Ctrl+K 面板的条目。顺序即默认顺序：最常用的几个操作在前，视图切换在后。
@@ -3298,6 +3245,13 @@ export function App() {
         'memory',
         'note',
       ]),
+      viewCommand(
+        'view-user-profile',
+        t("画像"),
+        'user-profile',
+        <ProfileIcon width={16} height={16} />,
+        ['profile', 'preference', 'habit', '画像', '偏好'],
+      ),
       viewCommand('view-tools', t("工具"), 'tools', <WrenchIcon width={16} height={16} />, [
         'tool',
         'skill',
@@ -3398,8 +3352,9 @@ export function App() {
   )
   const activeRunError = activeSessionId ? runErrors[activeSessionId] : undefined
   const draftProfileCount = detail?.profiles.filter((profile) => profile.status === 'draft').length ?? 0
-  // 知识 / 链接 / 办公文档这三个全局资源页占用右侧整块区域：它们的标题、统计与筛选都在页面
-  // 自己身上，会话顶栏在这里只剩和全局页无关的控件，所以整条不渲染（见 hidesSessionTopbar）。
+  // 左下角入口打开的每一页（待办 / 定时 / 记忆 / 工具 / 插件 / 模型 / 偏好，以及知识 /
+  // 链接 / 文档三个全局资源页）都占用右侧整块区域：标题、统计与筛选在页面自己身上，
+  // 会话顶栏在这里只剩和这一页无关的控件，所以整条不渲染（见 hidesSessionTopbar）。
   const fullBleed = hidesSessionTopbar(view)
 
   // Context usage is estimated locally from the transcript (and the answer
@@ -3579,7 +3534,6 @@ export function App() {
           onRevealWorkspace={() => {
             if (activeWorkspace) void revealWorkspace(activeWorkspace)
           }}
-          onRefreshSessions={refreshSidebarSessions}
           memoryCount={detail?.memory.length ?? 0}
         />
 
@@ -3603,7 +3557,9 @@ export function App() {
                   <span className="header-title static">
                     {view === 'memory'
                       ? t("项目记忆")
-                      : view === 'tools'
+                      : view === 'user-profile'
+                        ? t("用户画像")
+                        : view === 'tools'
                         ? t("系统工具")
                         : view === 'todos'
                           ? t("全部待办")
@@ -3711,14 +3667,18 @@ export function App() {
                 {/* 分隔线把「当前会话的模式与操作」与「全局的铃铛/模型/主题/连接」分开。 */}
                 {view === 'chat' && session ? <span className="topbar-split" /> : null}
 
-                {/* 小铃铛：会话内所有弹框提醒的历史 + 待审批汇总。产出质量的裁决入口在三个点菜单里。 */}
+                {/* 小铃铛：所有提示的唯一历史 + 待审批汇总。带目标的条目可点，
+                    直接跳到会话 / 定时任务 / 记忆 / 设置 / 更新页；产出质量的裁决
+                    入口在三个点菜单里。 */}
                 <NotificationCenter
                   open={noticesOpen}
                   notices={notices}
-                  pendingApprovals={activeApprovals.length}
+                  pendingApprovals={approvals.length}
                   onOpenChange={setNoticesOpen}
                   onMarkAllRead={markAllNoticesRead}
                   onClear={clearNotices}
+                  onOpenTarget={openNoticeTarget}
+                  onOpenApprovals={openFirstApproval}
                 />
 
                 <button
@@ -3777,6 +3737,13 @@ export function App() {
                     onHandoff={() => void handoffReview()}
                   />
                 ) : null}
+                <SessionAccountBar
+                  {...(stagedId ? { sessionId: stagedId } : {})}
+                  active={running}
+                  onOpenAccounts={() => setView('accounts')}
+                  onNotice={(message) => notify(message, 'info', 'session')}
+                  onError={showError}
+                />
                 <ChatView
                 workspace={workspace}
                 workspaces={workspaces}
@@ -3849,7 +3816,7 @@ export function App() {
                 onScheduleSeedUsed={() => setScheduleSeed(null)}
                 onConvertTodoToSchedule={convertTodoToSchedule}
                 onConvertScheduleToTodo={convertScheduledTaskToTodo}
-                onNotice={(message) => pushToast(message, 'info', 'session')}
+                onNotice={(message) => notify(message, 'info', 'session')}
                 onOpenArtifact={openArtifact}
                 onOpenArtifacts={openArtifacts}
                 />
@@ -3889,12 +3856,14 @@ export function App() {
                 await deleteMemory(memoryId)
               }}
             />
+          ) : view === 'user-profile' ? (
+            <UserProfilePanel revision={userProfileRevision} />
           ) : view === 'todos' ? (
             <AllTodosPanel
               revision={todosRevision}
               onOpenSession={openSessionById}
               onError={showError}
-              onNotice={(message) => pushToast(message, 'info')}
+              onNotice={(message) => notify(message, 'info')}
             />
           ) : view === 'tools' ? (
             <SystemToolsPanel workspace={workspace} onError={showError} />
@@ -3911,16 +3880,23 @@ export function App() {
               <ModelPanel
                 settings={settings}
                 onSaved={(next) => setSettings(next)}
-                onNotice={(message) => pushToast(message, 'info')}
+                onNotice={(message) => notify(message, 'info')}
                 onError={showError}
               />
             ) : null
+          ) : view === 'accounts' ? (
+            <BrowserAccountsPanel
+              {...(activeSessionId ? { sessionId: activeSessionId } : {})}
+              {...(session?.title ? { sessionTitle: session.title } : {})}
+              onNotice={(message) => notify(message, 'info')}
+              onError={showError}
+            />
           ) : view === 'preferences' ? (
             settings ? (
               <PreferencesPanel
                 settings={settings}
                 onSaved={(next) => setSettings(next)}
-                onNotice={(message) => pushToast(message, 'info')}
+                onNotice={(message) => notify(message, 'info')}
                 onError={showError}
               />
             ) : null
@@ -3955,6 +3931,12 @@ export function App() {
             setView('memory')
           }}
           onOpenMessage={openMessage}
+          onOpenAccounts={() => {
+            // 先收起抽屉再跳账号页：留着抽屉会盖住刚打开的页面。
+            setResourcesTab(null)
+            setArtifactSeed(null)
+            setView('accounts')
+          }}
           onOpenChanges={() => {
             setResourcesTab(null)
             setArtifactSeed(null)
@@ -3965,7 +3947,7 @@ export function App() {
             setArtifactSeed(null)
           }}
           onError={showError}
-          onNotice={(message) => pushToast(message, 'info')}
+          onNotice={(message) => notify(message, 'info')}
         />
       ) : null}
 
@@ -3991,7 +3973,7 @@ export function App() {
             void loadSession(session.id)
             void refreshSessions(session.workspacePath)
           }}
-          onNotice={(message) => pushToast(message, 'info')}
+          onNotice={(message) => notify(message, 'info')}
           onError={showError}
         />
       ) : null}
@@ -4002,7 +3984,7 @@ export function App() {
           settings={settings}
           onSettingsSaved={(next) => {
             setSettings(next)
-            pushToast(t("设置已保存。"), 'info')
+            notify(t("设置已保存。"), 'info')
           }}
           onClose={() => setCheckpointsOpen(false)}
           onRestored={(restored, safetyCheckpointId) => {
@@ -4013,7 +3995,7 @@ export function App() {
               ),
             )
             setView('chat')
-            pushToast(
+            notify(
               safetyCheckpointId
                 ? t("已回退。回退前的工作区已存为「回退前」快照，可再回退一次撤销。")
                 : t("已回退。检查工作区状态后继续任务。"),
@@ -4048,10 +4030,10 @@ export function App() {
           onClose={() => setSettingsOpen(false)}
           onSaved={(next) => {
             setSettings(next)
-            pushToast(t("设置已保存。"), 'info')
+            notify(t("设置已保存。"), 'info')
           }}
           onError={showError}
-          onWarn={(message) => pushToast(message, 'warn')}
+          onWarn={(message) => notify(message, 'warn')}
           evolutionTabs={(helpers) =>
             evolutionWorkspaceTabs({
               settings,
@@ -4138,9 +4120,43 @@ export function App() {
           onAddTodo={async (text) => {
             try {
               await window.pilot.addTodo(session.id, text)
-              pushToast(t("建议已加入待办。"), 'info')
+              notify(t("建议已加入待办。"), 'info')
             } catch (error) {
-              pushToast(errorMessage(error), 'error')
+              notify(errorMessage(error), 'error')
+              throw error
+            }
+          }}
+        />
+      ) : null}
+
+      {healProposal ? (
+        <SelfHealDialog
+          record={healProposal}
+          onClose={() => setHealProposal(null)}
+          onConfirm={async () => {
+            try {
+              const record = await window.pilot.confirmSelfHeal(healProposal.id)
+              setHealProposal(null)
+              if (record?.status === 'skipped') {
+                notify(record.outcome ?? t("现在没能开修复会话。"), 'warn')
+                return
+              }
+              if (record?.healSessionId) {
+                notify(t("已开一个修复会话，修完会回写到自愈记录。"), 'info')
+                openSessionById(record.healSessionId)
+              }
+            } catch (error) {
+              notify(errorMessage(error), 'error')
+              throw error
+            }
+          }}
+          onDecline={async () => {
+            try {
+              await window.pilot.declineSelfHeal(healProposal.id)
+              setHealProposal(null)
+              notify(t("已忽略这条，10 分钟内不再提同一句错误。"), 'info')
+            } catch (error) {
+              notify(errorMessage(error), 'error')
               throw error
             }
           }}
@@ -4206,12 +4222,7 @@ export function App() {
         onClose={() => setCommandOpen(false)}
       />
 
-      <ToastStack
-        toasts={toasts}
-        onDismiss={(id) =>
-          setToasts((previous) => previous.filter((toast) => toast.id !== id))
-        }
-      />
+      {/* 提示不再浮在界面上：全部经 notify 进顶栏铃铛，那里可回看、可跳页。 */}
     </div>
   )
 }

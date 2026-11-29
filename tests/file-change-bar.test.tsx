@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { readStylesSource } from './helpers/styles-source'
 import { setLocale } from '../src/renderer/src/i18n'
 import { FileChangeBar } from '../src/renderer/src/components/FileChangeBar'
 import type { SessionArtifact } from '../src/shared/types'
@@ -10,10 +11,7 @@ import type { SessionArtifact } from '../src/shared/types'
 // the Linux CI runner, so pin the effective locale before rendering.
 setLocale('zh-CN')
 
-const CSS = readFileSync(
-  fileURLToPath(new URL('../src/renderer/src/styles.css', import.meta.url)),
-  'utf8',
-)
+const CSS = readStylesSource()
 
 const files: SessionArtifact[] = [
   { path: 'src/renderer/src/App.tsx', name: 'App.tsx', action: 'write', tool: 'write_file' },

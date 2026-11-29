@@ -1,22 +1,26 @@
 import { describe, expect, it } from 'vitest'
 import type { MemoryEntry } from '../src/shared/types'
 import {
+  ACCOUNT_STATE_TEXT,
+  accountState,
   describeLink,
   excerpt,
   queryPairs,
   readResourcesExpanded,
   RESOURCE_TABS,
   RESOURCES_EXPANDED_KEY,
+  sessionAccountGroups,
   sessionMemories,
+  unboundSessionAccounts,
   writeResourcesExpanded,
   type ResourcePrefsStorage,
 } from '../src/renderer/src/session-resources'
 
-// 会话资源抽屉里六类资源共用同一套列表/预览结构，这里钉住的是纯函数的边界：
-// 坏 URL 不能抛错、查询参数要能拆成可读的键值、摘录必须是一行。
+// 会话资源抽屉里七类资源共用同一套列表/预览结构，这里钉住的是纯函数的边界：
+// 坏 URL 不能抛错、查询参数要能拆成可读的键值、摘录必须是一行，账号要按平台收敛。
 
 describe('session resource tabs', () => {
-  it('keeps the six categories in the order the panel renders them', () => {
+  it('keeps the seven categories in the order the panel renders them', () => {
     expect(RESOURCE_TABS).toEqual([
       'files',
       'links',
@@ -24,7 +28,83 @@ describe('session resource tabs', () => {
       'knowledge',
       'memory',
       'artifacts',
+      'accounts',
     ])
+  })
+})
+
+describe('session account grouping', () => {
+  const account = (
+    id: string,
+    platform: string,
+    platformLabel: string,
+    sessions: string[],
+  ) => ({ id, platform, platformLabel, sessions })
+
+  const accounts = [
+    account('a1', 'xiaohongshu', '小红书', ['s1']),
+    account('a2', 'douyin', '抖音', ['s1']),
+    account('a3', 'xiaohongshu', '小红书', ['s2']),
+  ]
+
+  it('only shows the accounts bound to this session, grouped per platform', () => {
+    const groups = sessionAccountGroups(accounts, 's1')
+    expect(groups.map((group) => group.platform)).toEqual(['douyin', 'xiaohongshu'])
+    expect(groups.flatMap((group) => group.accounts.map((item) => item.id))).toEqual(['a2', 'a1'])
+  })
+
+  it('keeps a leftover second account of the same platform in one group', () => {
+    const groups = sessionAccountGroups(
+      [...accounts, account('a4', 'xiaohongshu', '小红书', ['s1'])],
+      's1',
+    )
+    const xhs = groups.find((group) => group.platform === 'xiaohongshu')
+    expect(xhs?.accounts.map((item) => item.id)).toEqual(['a1', 'a4'])
+  })
+
+  it('returns nothing without a session, so the empty state shows', () => {
+    expect(sessionAccountGroups(accounts, null)).toEqual([])
+    expect(sessionAccountGroups(accounts, '')).toEqual([])
+  })
+
+  it('offers the accounts that are in the library but not bound to this session', () => {
+    expect(unboundSessionAccounts(accounts, 's1').map((item) => item.id)).toEqual(['a3'])
+  })
+
+  it('puts the accounts nobody owns first, then groups by platform name', () => {
+    const pool = [
+      account('x1', 'xiaohongshu', '小红书', ['s9']),
+      account('d1', 'douyin', '抖音', ['s2']),
+      account('x2', 'xiaohongshu', '小红书', []),
+    ]
+    expect(unboundSessionAccounts(pool, 's1').map((item) => item.id)).toEqual(['x2', 'd1', 'x1'])
+  })
+
+  it('lists nothing without a session, matching the grouped view', () => {
+    expect(unboundSessionAccounts(accounts, null)).toEqual([])
+    expect(unboundSessionAccounts(accounts, undefined)).toEqual([])
+  })
+})
+
+describe('accountState', () => {
+  const base = { running: false, owned: false, profileExists: true }
+
+  it('lets another session\'s lease win over every other state', () => {
+    expect(accountState({ ...base, lease: { sessionId: 'other' } }, 'mine')).toBe('busy-elsewhere')
+    // 自己持有租约不算「被别人占着」。
+    expect(accountState({ ...base, lease: { sessionId: 'mine' } }, 'mine')).toBe('waiting')
+  })
+
+  it('separates never-opened from waiting and from a foreign window on the port', () => {
+    expect(accountState({ ...base, profileExists: false })).toBe('uninitialized')
+    expect(accountState(base)).toBe('waiting')
+    expect(accountState({ running: true, owned: false, profileExists: true })).toBe('port-taken')
+    expect(accountState({ running: true, owned: true, profileExists: true })).toBe('open')
+  })
+
+  it('has a label for every state', () => {
+    const states = ['busy-elsewhere', 'waiting', 'uninitialized', 'open', 'port-taken'] as const
+    for (const state of states) expect(ACCOUNT_STATE_TEXT[state].length).toBeGreaterThan(0)
   })
 })
 

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { UIEvent } from 'react'
+import type { CSSProperties, ReactNode, UIEvent } from 'react'
 import type {
   MessageSearchHit,
   Plan,
@@ -16,13 +16,13 @@ import {
   FeedbackIcon,
   FilesIcon,
   FolderIcon,
+  GlobeIcon,
   LinkIcon,
   ListCheckIcon,
   PauseIcon,
-  PilotLogo,
   PlusIcon,
   PlugIcon,
-  RefreshIcon,
+  ProfileIcon,
   SearchIcon,
   SettingsIcon,
   TodoIcon,
@@ -70,7 +70,6 @@ interface SidebarProps {
   onDownloadUpdate: () => void
   onInstallUpdate: () => void
   onRevealWorkspace: () => void
-  onRefreshSessions: () => void
   memoryCount: number
   /** 所有会话里还没发送的待办总数，显示在左下角「待办」按钮上。 */
   todoCount: number
@@ -195,6 +194,142 @@ export function PlanMarks({ plan, running }: { plan: Plan; running: boolean }) {
   )
 }
 
+/** 底部快捷入口的一格：图标与回调由调用方给，组件只管折叠与高亮。 */
+export interface FooterNavItem {
+  key: string
+  label: string
+  title: string
+  active?: boolean
+  badge?: number
+  icon: ReactNode
+  onClick: () => void
+}
+
+/** 底部入口每行 4 格、最多 3 行；溢出时第 12 格让给「更多」。 */
+const FOOTER_NAV_COLUMNS = 4
+const FOOTER_NAV_ROWS = 3
+
+/** 收起态能放下的格数：4 列 × 3 行 = 12。 */
+export const FOOTER_NAV_CAPACITY = FOOTER_NAV_COLUMNS * FOOTER_NAV_ROWS
+
+/**
+ * 底部入口的折叠算术。
+ * 底栏永远是收起态：超过 12 个入口时最后一格换成「更多」，所以只铺 11 个；
+ * 正好 12 个时三行刚好装满，把一格换成「更多」只会藏起一个入口却换不来空间，因此不加按钮。
+ * 溢出的入口进浮层（见 FooterNav），所以这里不再需要「展开」这种铺满态。
+ */
+export function footerNavLayout(total: number): { shown: number; hidden: number; toggle: boolean } {
+  if (total > FOOTER_NAV_CAPACITY) {
+    const shown = FOOTER_NAV_CAPACITY - 1
+    return { shown, hidden: total - shown, toggle: true }
+  }
+  return { shown: total, hidden: 0, toggle: false }
+}
+
+/**
+ * 底部入口网格：收起态最多三行。溢出「更多」的入口**不在原位铺开**，
+ * 而是渲染到向上弹出的浮层里（`footer-nav-popover`），底栏高度始终不变。
+ */
+export function FooterNav({
+  items,
+  expanded,
+  onToggle,
+}: {
+  items: FooterNavItem[]
+  expanded: boolean
+  onToggle: () => void
+}) {
+  // 网格永远按收起态铺格子；展开只影响那颗浮层，不改变底栏高度。
+  const { shown, hidden, toggle } = footerNavLayout(items.length)
+  const overflow = toggle ? items.slice(shown) : []
+  // 收起时被藏起来的页面照样要能看出来：里面有一页是当前页就点亮「更多」。
+  const hiddenActive = toggle && overflow.some((item) => item.active)
+  // 监听器里要用最新的 onToggle，避免每次渲染都重挂 document 监听。
+  const toggleRef = useRef(onToggle)
+  toggleRef.current = onToggle
+  const btnRef = useRef<HTMLButtonElement>(null)
+  const popoverRef = useRef<HTMLDivElement>(null)
+
+  // 浮层浮在会话列表上方，点别处或按 Esc 必须能关掉，否则它会一直挡着列表。
+  useEffect(() => {
+    if (!expanded) return
+    const inside = (target: Node | null) =>
+      Boolean(target && (btnRef.current?.contains(target) || popoverRef.current?.contains(target)))
+    const onPointerDown = (event: PointerEvent) => {
+      if (inside(event.target as Node | null)) return
+      toggleRef.current()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') toggleRef.current()
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [expanded])
+
+  const cell = (item: FooterNavItem, after?: () => void) => (
+    <button
+      key={item.key}
+      type="button"
+      className={`footer-nav-item${item.active ? ' is-active' : ''}`}
+      title={item.title}
+      onClick={() => {
+        item.onClick()
+        after?.()
+      }}
+    >
+      {item.icon}
+      <span className="footer-nav-label">
+        {item.label}
+        {(item.badge ?? 0) > 0 ? <span className="footer-badge">{item.badge}</span> : null}
+      </span>
+    </button>
+  )
+
+  return (
+    <>
+      {items.slice(0, shown).map((item) => cell(item))}
+      {toggle ? (
+        <button
+          type="button"
+          ref={btnRef}
+          className={`footer-nav-item footer-nav-toggle${
+            hiddenActive || expanded ? ' is-active' : ''
+          }`}
+          title={
+            expanded
+              ? t("收起")
+              : t("展开其余 {v1} 个入口", { v1: hidden })
+          }
+          aria-haspopup="menu"
+          aria-expanded={expanded ? 'true' : 'false'}
+          onClick={onToggle}
+        >
+          <ChevronDownIcon width={16} height={16} />
+          <span className="footer-nav-label">{t("更多")}</span>
+        </button>
+      ) : null}
+      {expanded && toggle ? (
+        <div
+          className="footer-nav-popover"
+          role="group"
+          aria-label={t("更多")}
+          ref={popoverRef}
+          // 面板宽度按实际列数收缩：只有 2 个折叠入口时不该铺出一条空一半的宽条。
+          style={
+            { '--popover-columns': Math.min(FOOTER_NAV_COLUMNS, overflow.length) } as CSSProperties
+          }
+        >
+          {overflow.map((item) => cell(item, () => toggleRef.current()))}
+        </div>
+      ) : null}
+    </>
+  )
+}
+
 export function Sidebar({
   workspaces,
   activeWorkspace,
@@ -218,7 +353,6 @@ export function Sidebar({
   onDownloadUpdate,
   onInstallUpdate,
   onRevealWorkspace,
-  onRefreshSessions,
   memoryCount,
   todoCount,
   scheduledCount,
@@ -230,6 +364,8 @@ export function Sidebar({
   const [runningOnly, setRunningOnly] = useState(false)
   const [hits, setHits] = useState<MessageSearchHit[]>([])
   const [searching, setSearching] = useState(false)
+  /** 底部入口展开态：默认只铺三行，点「更多」才露全。 */
+  const [footerExpanded, setFooterExpanded] = useState(false)
   const searchSeq = useRef(0)
 
   useEffect(() => {
@@ -259,6 +395,7 @@ export function Sidebar({
     return () => window.clearTimeout(timer)
   }, [query])
 
+  /** 有当前工作区时，底部才给「打开目录」。 */
   const current = workspaces.find((workspace) => workspace.path === activeWorkspace) ?? null
   const listRef = useRef<HTMLDivElement>(null)
   /** 用户自己滚到的位置：程序恢复和浏览器夹紧都不许覆盖它。 */
@@ -400,21 +537,120 @@ export function Sidebar({
     }
   }
 
+  const footerNav: FooterNavItem[] = [
+    {
+      key: 'todos',
+      label: t("待办"),
+      title: t("全部待办：所有会话汇总"),
+      active: view === 'todos',
+      badge: todoCount,
+      icon: <TodoIcon width={16} height={16} />,
+      onClick: () => onView('todos'),
+    },
+    {
+      key: 'knowledge',
+      label: t("知识"),
+      title: t("全局知识：所有会话的提问与回复，可按项目、会话筛选"),
+      active: view === 'knowledge',
+      icon: <BookOpenIcon width={16} height={16} />,
+      onClick: () => onView('knowledge'),
+    },
+    {
+      key: 'links',
+      label: t("链接"),
+      title: t("全局链接：所有会话里出现过的网址"),
+      active: view === 'links',
+      icon: <LinkIcon width={16} height={16} />,
+      onClick: () => onView('links'),
+    },
+    {
+      key: 'documents',
+      label: t("文档"),
+      title: t("全局文档：所有会话产出的办公文档与 Markdown 报告，不含代码与脚本"),
+      active: view === 'documents',
+      icon: <FilesIcon width={16} height={16} />,
+      onClick: () => onView('documents'),
+    },
+    {
+      key: 'memory',
+      label: t("记忆"),
+      title: t("项目记忆"),
+      active: view === 'memory',
+      badge: memoryCount,
+      icon: <BookmarkIcon width={16} height={16} />,
+      onClick: () => onView('memory'),
+    },
+    {
+      key: 'user-profile',
+      label: t("画像"),
+      title: t("用户画像：跟着人走的长期偏好，换工作区也保留"),
+      active: view === 'user-profile',
+      icon: <ProfileIcon width={16} height={16} />,
+      onClick: () => onView('user-profile'),
+    },
+    {
+      key: 'tools',
+      label: t("工具"),
+      title: t("系统工具：这个工作区能用的全部工具"),
+      active: view === 'tools',
+      icon: <WrenchIcon width={16} height={16} />,
+      onClick: () => onView('tools'),
+    },
+    {
+      key: 'accounts',
+      label: t("账号"),
+      title: t("浏览器账号：同一个平台可以同时登几个号，各自一份 profile"),
+      active: view === 'accounts',
+      icon: <GlobeIcon width={16} height={16} />,
+      onClick: () => onView('accounts'),
+    },
+    {
+      key: 'scheduled',
+      label: t("定时"),
+      title: t("全部定时任务：所有会话汇总"),
+      active: view === 'scheduled',
+      badge: scheduledCount,
+      icon: <ClockIcon width={16} height={16} />,
+      onClick: () => onView('scheduled'),
+    },
+    {
+      key: 'plugins',
+      label: t("插件"),
+      title: t("插件市场与插件助手"),
+      active: view === 'plugins',
+      icon: <PlugIcon width={16} height={16} />,
+      onClick: () => onView('plugins'),
+    },
+    {
+      key: 'models',
+      label: t("模型"),
+      title: t("模型：会话、复盘与评估引用的全部端点"),
+      active: view === 'models',
+      icon: <BrainIcon width={16} height={16} />,
+      onClick: () => onView('models'),
+    },
+    {
+      key: 'preferences',
+      label: t("偏好"),
+      title: t("偏好：外观与界面语言"),
+      active: view === 'preferences',
+      icon: <SettingsIcon width={16} height={16} />,
+      onClick: () => onView('preferences'),
+    },
+    {
+      key: 'feedback',
+      label: t("反馈"),
+      title: t("问题反馈"),
+      active: feedbackOpen,
+      icon: <FeedbackIcon width={16} height={16} />,
+      onClick: onOpenFeedback,
+    },
+  ]
+
   return (
     <aside className="sidebar">
       <div className="sidebar-top">
-        <div className="brand">
-          <span className="brand-mark">
-            <PilotLogo width={40} height={40} />
-          </span>
-          <div className="brand-text">
-            <h1>Pilot</h1>
-            <p title={current?.path ?? ''}>
-              {current ? t("{v1} · 本地智能体", { v1: current.name }) : t("本地优先 · 自我进化")}
-            </p>
-          </div>
-        </div>
-
+        {/* 品牌不在这里重复：标题栏已经有 Logo、PILOT 字样与工作区路径。 */}
         <div className="sidebar-actions">
           <button
             type="button"
@@ -431,15 +667,6 @@ export function Sidebar({
             onClick={onPickWorkspace}
           >
             <FolderIcon width={16} height={16} />
-          </button>
-          <button
-            type="button"
-            className="sidebar-icon-btn"
-            title={t("刷新会话列表")}
-            aria-label={t("刷新会话列表")}
-            onClick={onRefreshSessions}
-          >
-            <RefreshIcon width={16} height={16} />
           </button>
         </div>
 
@@ -644,113 +871,11 @@ export function Sidebar({
 
       <div className="sidebar-footer">
         <nav className="footer-nav" aria-label={t("Pilot 资源")}>
-          <button
-            type="button"
-            className={`footer-nav-item${view === 'todos' ? ' is-active' : ''}`}
-            title={t("全部待办：所有会话汇总")}
-            onClick={() => onView('todos')}
-          >
-            <TodoIcon width={16} height={16} />
-            <span className="footer-nav-label">
-              {t("待办")}
-              {todoCount > 0 ? <span className="footer-badge">{todoCount}</span> : null}
-            </span>
-          </button>
-          <button
-            type="button"
-            className={`footer-nav-item${view === 'knowledge' ? ' is-active' : ''}`}
-            title={t("全局知识：所有会话的提问与回复，可按项目、会话筛选")}
-            onClick={() => onView('knowledge')}
-          >
-            <BookOpenIcon width={16} height={16} />
-            <span className="footer-nav-label">{t("知识")}</span>
-          </button>
-          <button
-            type="button"
-            className={`footer-nav-item${view === 'links' ? ' is-active' : ''}`}
-            title={t("全局链接：所有会话里出现过的网址")}
-            onClick={() => onView('links')}
-          >
-            <LinkIcon width={16} height={16} />
-            <span className="footer-nav-label">{t("链接")}</span>
-          </button>
-          <button
-            type="button"
-            className={`footer-nav-item${view === 'documents' ? ' is-active' : ''}`}
-            title={t("全局文档：所有会话产出的办公文档与 Markdown 报告，不含代码与脚本")}
-            onClick={() => onView('documents')}
-          >
-            <FilesIcon width={16} height={16} />
-            <span className="footer-nav-label">{t("文档")}</span>
-          </button>
-          <button
-            type="button"
-            className={`footer-nav-item${view === 'memory' ? ' is-active' : ''}`}
-            title={t("项目记忆")}
-            onClick={() => onView('memory')}
-          >
-            <BookmarkIcon width={16} height={16} />
-            <span className="footer-nav-label">
-              {t("记忆")}{memoryCount > 0 ? <span className="footer-badge">{memoryCount}</span> : null}
-            </span>
-          </button>
-          <button
-            type="button"
-            className={`footer-nav-item${view === 'tools' ? ' is-active' : ''}`}
-            title={t("系统工具：这个工作区能用的全部工具")}
-            onClick={() => onView('tools')}
-          >
-            <WrenchIcon width={16} height={16} />
-            <span className="footer-nav-label">{t("工具")}</span>
-          </button>
-          <button
-            type="button"
-            className={`footer-nav-item${view === 'scheduled' ? ' is-active' : ''}`}
-            title={t("全部定时任务：所有会话汇总")}
-            onClick={() => onView('scheduled')}
-          >
-            <ClockIcon width={16} height={16} />
-            <span className="footer-nav-label">
-              {t("定时")}
-              {scheduledCount > 0 ? <span className="footer-badge">{scheduledCount}</span> : null}
-            </span>
-          </button>
-          <button
-            type="button"
-            className={`footer-nav-item${view === 'plugins' ? ' is-active' : ''}`}
-            title={t("插件市场与插件助手")}
-            onClick={() => onView('plugins')}
-          >
-            <PlugIcon width={16} height={16} />
-            <span className="footer-nav-label">{t("插件")}</span>
-          </button>
-          <button
-            type="button"
-            className={`footer-nav-item${view === 'models' ? ' is-active' : ''}`}
-            title={t("模型：会话、复盘与评估引用的全部端点")}
-            onClick={() => onView('models')}
-          >
-            <BrainIcon width={16} height={16} />
-            <span className="footer-nav-label">{t("模型")}</span>
-          </button>
-          <button
-            type="button"
-            className={`footer-nav-item${view === 'preferences' ? ' is-active' : ''}`}
-            title={t("偏好：外观与界面语言")}
-            onClick={() => onView('preferences')}
-          >
-            <SettingsIcon width={16} height={16} />
-            <span className="footer-nav-label">{t("偏好")}</span>
-          </button>
-          <button
-            type="button"
-            className={`footer-nav-item${feedbackOpen ? ' is-active' : ''}`}
-            title={t("问题反馈")}
-            onClick={onOpenFeedback}
-          >
-            <FeedbackIcon width={16} height={16} />
-            <span className="footer-nav-label">{t("反馈")}</span>
-          </button>
+          <FooterNav
+            items={footerNav}
+            expanded={footerExpanded}
+            onToggle={() => setFooterExpanded((value) => !value)}
+          />
         </nav>
 
         <div className="footer-links">
@@ -768,7 +893,7 @@ export function Sidebar({
               <i className="footer-update-dot" />
             ) : null}
           </button>
-          {current ? (
+          {activeWorkspace ? (
             <button type="button" className="link-btn" onClick={onRevealWorkspace}>
               {t("打开目录")}</button>
           ) : null}

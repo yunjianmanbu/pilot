@@ -25,12 +25,34 @@ export interface ModelRequest {
   onReasoningDelta?: (delta: string) => void | Promise<void>
 }
 
+/**
+ * Per-request latency facts a model client can measure itself: only it sees the
+ * provider stream, so the loop cannot derive these from outside.
+ *
+ * Every field is optional: a client that cannot measure (a test double, a judge
+ * wrapper) simply omits it and the run record shows no latency instead of a lie.
+ */
+export interface ModelCallMetrics {
+  /** Request start to the first streamed delta of any kind (thinking included). */
+  firstTokenMs?: number
+  /** Request start to the first visible answer delta. */
+  firstTextMs?: number
+  /** Span from the first to the last reasoning delta; 0 when only one arrived. */
+  reasoningMs?: number
+  /** Reasoning characters streamed, used as a provider-agnostic effort proxy. */
+  reasoningChars?: number
+  /** HTTP attempts this call spent (retries and backoff included). */
+  attempts?: number
+}
+
 export interface ModelResponse {
   content: string
   toolCalls: ToolCall[]
   reasoning?: string
   usage?: AgentUsage
   finishReason?: string | null
+  /** Measured latency of this call, when the client can observe the stream. */
+  metrics?: ModelCallMetrics
 }
 
 export interface ModelClient {
@@ -150,7 +172,9 @@ export interface LoopOptions {
    * current verification, then report 已完成 / 未完成 / 下一步. Unlike `wrapUpAt`
    * (read-only analysis: stop searching and answer), this is for normal work and
    * turns a hard `max_steps` stop into a planned close. Default off.
-   * Ignored when `stepBudget` is supplied: the stall detector owns close-out then.
+   * With `stepBudget`, the reminder is only sent when the allowance can no longer
+   * grow (ceiling reached or the run is stalled) — while it can still extend,
+   * extending is the better answer. The stall detector's own notice is separate.
    */
   budgetWrapUp?: boolean
   /**
@@ -234,6 +258,45 @@ export interface AgentTimings {
   approvalMs: number
   /** Time spent writing a context summary. */
   summarizeMs: number
+  /** Subset of `modelMs` the provider spent streaming reasoning only. */
+  reasoningMs: number
+  /**
+   * Sum and worst of request-start-to-first-delta over model calls. A rising
+   * mean with a flat `modelMs` means the provider queues before it streams,
+   * which is an endpoint problem rather than a prompt-size one.
+   */
+  firstTokenMsSum: number
+  firstTokenMsMax: number
+}
+
+/** Model-call counters kept apart from timings because they scale with calls. */
+export interface AgentCallStats {
+  /** Model requests issued (one per step, plus output continuations). */
+  calls: number
+  /** HTTP attempts summed over those requests; `attempts - calls` is retries. */
+  attempts: number
+  /** Reasoning characters streamed. */
+  reasoningChars: number
+  /** Calls whose client reported no metrics (test doubles, judge wrappers). */
+  callsWithoutMetrics: number
+}
+
+/**
+ * In-run policy events that explain why a run took the shape it did. Each one
+ * costs context or steps, so they are the first thing to look at when tuning
+ * compaction thresholds or the step budget.
+ */
+export interface LoopDiagnostics {
+  /** Model-written compaction summaries attempted. */
+  summarizeCalls: number
+  /** Mechanical transcript rewrites (dropped or compacted messages). */
+  contextCompactions: number
+  /** Messages dropped outright by those rewrites. */
+  contextDroppedMessages: number
+  /** Dynamic step-budget extensions granted. */
+  stepExtensions: number
+  /** In-run reflection prompts injected after tool failures. */
+  reflections: number
 }
 
 export interface LoopResult {
@@ -249,6 +312,10 @@ export interface LoopResult {
   /** True when a verification-like command succeeded after the last change. */
   checked: boolean
   timings: AgentTimings
+  /** Model-call counters (calls, attempts, reasoning volume). */
+  calls: AgentCallStats
+  /** In-run compaction and budget events worth attributing after the fact. */
+  diagnostics: LoopDiagnostics
   /**
    * Last model-written compaction summary, so the caller can persist it and
    * the next run does not have to re-derive the same conclusions from a

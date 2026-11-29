@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { readStylesSource } from './helpers/styles-source'
 import {
   KIND_SAMPLES,
   TOOL_KINDS,
@@ -16,7 +17,7 @@ import {
  * 分不出来，所以每一类除了形状还带一个 kind，由样式表上色。这里锁三件事：
  * 常用工具落到对的类别；每个类别都必须有配色规则；同尺寸下两类不许共用轮廓。
  */
-const CSS = readFileSync(new URL('../src/renderer/src/styles.css', import.meta.url), 'utf8')
+const CSS = readStylesSource()
 /** 内置工具名册（main 侧的常量表），用来看有没有工具漏分类。 */
 const SPEC = readFileSync(new URL('../src/main/agent/tools/spec.ts', import.meta.url), 'utf8')
 

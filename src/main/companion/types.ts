@@ -41,6 +41,7 @@ import type {
 } from '../../shared/reflect'
 import type { ModuleCheckSummary } from '../../shared/module-check'
 import type { SelfCheckReport } from '../../shared/self-check'
+import type { SelfHealRecord } from '../../shared/self-heal'
 import type { LearningEntry, LearningSummary } from '../agent/learning'
 import type { AgentRunner } from '../agent/runner'
 import type { Store } from '../store'
@@ -371,6 +372,15 @@ export interface CompanionOptions {
     action(action: string, params: Record<string, unknown>): Promise<unknown>
   }
   /**
+   * 自升级循环（evolve-loop.mjs）的控制面：手机上触发一轮、确认合并与发布。
+   * 只在从源码运行的桌面端存在（脚本不随安装包发布）；没有时手机面板显示
+   * 「这台电脑没有自升级脚本」而不是一排假按钮。
+   */
+  evolve?: {
+    state(): Promise<unknown>
+    action(action: string, params: Record<string, unknown>): Promise<unknown>
+  }
+  /**
    * Reflection (self-questioning). The phone shares the desktop store, so it can
    * read the settings, trigger one reflection, send a test mail and clear the
    * reports. The SMTP password never leaves the main process: the view carries
@@ -395,6 +405,19 @@ export interface CompanionOptions {
       findingId: string,
       status: ReflectionFindingStatus,
     ): Promise<PhoneReflectReport>
+  }
+  /**
+   * 自愈记录：手机看得到「哪一轮失败、怎么判、修没修好」，也能补确认/忽略。
+   *
+   * 确认只开一个普通修复会话（与手写任务同一条路径），但会话发生在电脑上，
+   * 所以整个 `selfHeal.*` 列为本机专属：客户机用户不给入口。
+   * 旧宿主没有这个字段时，手机面板只显示「版本不支持」。
+   */
+  selfHeal?: {
+    state(): SelfHealRecord[]
+    confirm(id: string): Promise<SelfHealRecord | null>
+    decline(id: string): Promise<SelfHealRecord | null>
+    clear(): Promise<{ ok: true }>
   }
   onStatus: (status: CompanionStatus) => void
   /** Mirror phone-initiated changes to the desktop window. */

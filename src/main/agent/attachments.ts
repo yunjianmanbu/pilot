@@ -17,6 +17,15 @@ import { MAX_IMAGE_DATA_URL_CHARS } from '../../shared/uploads'
 // 必须和主进程同一个数，否则同一条消息在网页端能发、桌面端不能发。
 export { MAX_IMAGE_DATA_URL_CHARS }
 
+/**
+ * 排队中的图片总预算。
+ *
+ * 会话 JSON 整份进手机端的中继包（512 KB 上限），排队项也会跟着它走。单条
+ * 消息已经限制在 `MAX_IMAGE_DATA_URL_CHARS` 以内，队列多了就必须再加一道总量
+ * 闸门，否则几条满额图片的排队消息就能把整份会话撑出预算。
+ */
+export const MAX_QUEUED_IMAGE_CHARS = MAX_IMAGE_DATA_URL_CHARS * 3
+
 export const MAX_IMAGES = 3
 export const MAX_TOTAL_IMAGE_CHARS = 360_000
 export const MAX_REFERENCES = 8

@@ -22,7 +22,13 @@ export interface ClassifierInput {
   signal?: AbortSignal
 }
 
-const SYSTEM_PROMPT = `You are Pilot's permission classifier. You review one proposed tool call before it runs on a local machine. You do not execute anything.
+/**
+ * 审批分类器的系统提示词。
+ *
+ * 导出是为了让「设置 → 提示词」能展示真正发出去的全文：目录引用这份常量，
+ * 不另存一份副本，因此不存在两份文本漂移的问题。
+ */
+export const PERMISSION_CLASSIFIER_SYSTEM_PROMPT = `You are Pilot's permission classifier. You review one proposed tool call before it runs on a local machine. You do not execute anything.
 
 Return ONLY strict JSON with this shape:
 {"decision":"allow"|"ask"|"deny","reason":"one short sentence"}
@@ -153,7 +159,7 @@ export async function classifyToolCall(input: ClassifierInput): Promise<Classifi
   try {
     const response = await input.client.complete({
       messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'system', content: PERMISSION_CLASSIFIER_SYSTEM_PROMPT },
         {
           role: 'user',
           content: `${userMessage}\n\nClassifier model: ${input.model}\nReturn the JSON verdict now.`,

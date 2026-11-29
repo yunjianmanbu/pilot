@@ -184,7 +184,9 @@ import {
   capabilities,
   requireUpdate,
   requireEvolution,
+  requireEvolve,
   requireReflect,
+  requireSelfHeal,
   scheduleInput,
   pruneUploads,
   assertUploadFresh,
@@ -794,8 +796,12 @@ export class CompanionServer {
     return capabilities(this)
   }requireEvolution(): NonNullable<CompanionOptions['evolution']> {
     return requireEvolution(this)
+  }requireEvolve(): NonNullable<CompanionOptions['evolve']> {
+    return requireEvolve(this)
   }requireReflect(): NonNullable<CompanionOptions['reflect']> {
     return requireReflect(this)
+  }requireSelfHeal(): NonNullable<CompanionOptions['selfHeal']> {
+    return requireSelfHeal(this)
   }scheduleInput(
     params: Record<string, unknown>,
     requireContent: boolean,

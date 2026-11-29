@@ -2,8 +2,11 @@
 // 由 index.ts 的 registerIpc 机械搬出：只把 handle 换成 ctx.handle，其余语句逐字保留。
 import type { IpcContext } from '../ipc-context'
 import { app, clipboard, dialog, nativeImage, session, shell } from 'electron'
-import { basename } from 'node:path'
+import { basename, join } from 'node:path'
 import { buildToolCatalog, countToolCalls } from '../../shared/tools-catalog'
+import { promptCatalog, promptSnapshots } from '../agent/prompt-catalog'
+import { promptHash, recordPromptRevisions } from '../prompt-history'
+import type { PromptView } from '../../shared/prompts'
 import { crashEntry } from '../app-audit'
 import { collectDiagnostics } from '../diagnostics'
 import { ensureGlobalInstructions, loadProjectInstructions } from '../instructions'
@@ -37,6 +40,7 @@ import { normalizeFindingStatus } from '../../shared/reflect'
 import { testDeepSeekConnection } from '../agent/model'
 import { discoverModels } from '../model-catalog'
 import { workspaceRoot } from '../workspace'
+import { applyLoginItemEnabled } from '../login-item'
 import type {
   JudgeBalanceInput,
   ModelBalanceState,
@@ -110,6 +114,10 @@ export function registerSettingsIpc(ctx: IpcContext): void {
     // 连着来的保存串行化，端口没变时不重启）。
     if (input.serverMode !== undefined || input.serverPort !== undefined) {
       await ctx.companionMode?.syncFromSettings()
+    }
+    // 开机自启：只在用户真的改了这个开关时写系统注册，保存其他设置不重复写。
+    if (input.openAtLogin !== undefined) {
+      applyLoginItemEnabled(view.openAtLogin)
     }
     return view
   })
@@ -339,6 +347,26 @@ export function registerSettingsIpc(ctx: IpcContext): void {
       plugins: await pluginCatalogTools(session.workspacePath),
       // 「按调用次数排序」用的就是这次会话的记录，不跨会话累加。
       calls: countToolCalls(session.messages),
+    })
+  })
+
+  // 全部节点的提示词：一次调用同时做两件事——把当前 static 文本记进历史，
+  // 再把「当前文本 + 历史」一起返回。这样打开设置页就等于留了一次档，
+  // 不需要另设一个「记录」按钮，也不会因为忘了点按钮而丢掉版本。
+  ctx.handle('pilot:prompts-catalog', async (): Promise<PromptView[]> => {
+    const historyFile = join(app.getPath('userData'), 'prompts-history.json')
+    // 记录失败不影响查看：recordPromptRevisions 内部已吞掉读写异常。
+    const history = await recordPromptRevisions(historyFile, promptSnapshots())
+    return promptCatalog().map((item) => {
+      // 落盘顺序是「最早 → 最新」，界面按「最新在前」看，所以这里转一次。
+      const stored = history[item.id] ?? []
+      const revisions = [...stored].reverse()
+      return {
+        ...item,
+        hash: item.text === null ? null : promptHash(item.text),
+        revisions,
+        firstSeen: stored[0]?.at ?? null,
+      }
     })
   })
 

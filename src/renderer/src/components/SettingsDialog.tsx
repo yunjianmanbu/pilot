@@ -38,6 +38,7 @@ import {
 } from './MailNotifySettings'
 import { HARD_CEILING_MAX } from '../../../shared/step-budget'
 import { RuntimeLogPanel } from './RuntimeLogPanel'
+import { PromptLibraryPanel } from './PromptLibraryPanel'
 import { SuperPilotSettings } from './SuperPilotSettings'
 import { SelectMenu } from './SelectMenu'
 import { STEP_LIMIT_MIN, StepLimitField } from './step-limit-field'
@@ -70,6 +71,7 @@ type SettingsSectionId =
   | 'server'
   | 'notify'
   | 'logs'
+  | 'prompts'
   | 'super'
 
 /**
@@ -84,6 +86,7 @@ const SETTING_SECTIONS: Array<{ id: SettingsSectionId; label: string }> = [
   { id: 'server', label: t("网页服务") },
   { id: 'notify', label: t("通知") },
   { id: 'logs', label: t("运行日志") },
+  { id: 'prompts', label: t("提示词") },
   { id: 'super', label: t("超级 Pilot") },
 ]
 
@@ -181,6 +184,8 @@ export function SettingsDialog({
   const [autoContinue, setAutoContinue] = useState(settings.autoContinue)
   const [autoContinueLimit, setAutoContinueLimit] = useState(String(settings.autoContinueLimit))
   const [screenshotFeedback, setScreenshotFeedback] = useState(settings.screenshotFeedback)
+  const [requireExplicitBind, setRequireExplicitBind] = useState(settings.requireExplicitBind)
+  const [scheduledSkipMissed, setScheduledSkipMissed] = useState(settings.scheduledSkipMissed)
   const [testTargets, setTestTargets] = useState(settings.testTargets.join('\n'))
   const [testCaptchaMode, setTestCaptchaMode] = useState<TestCaptchaMode>(settings.testCaptchaMode)
   const [testCaptcha, setTestCaptcha] = useState('')
@@ -255,6 +260,8 @@ export function SettingsDialog({
   const [logDir, setLogDir] = useState('')
   const [logCopied, setLogCopied] = useState(false)
   const [notifyDesktop, setNotifyDesktop] = useState(settings.notifyDesktop)
+  /** 开机自启：装了安装包才有意义，开发模式勾上也进不了系统自启列表。 */
+  const [openAtLogin, setOpenAtLogin] = useState(settings.openAtLogin)
   // 邮箱与通知配置的草稿：和整张设置表一起提交，所以放在这里而不是子组件里。
   const [mail, setMail] = useState<MailSettingsDraft>(() => mailSettingsDraftFrom(settings))
   const [serverMode, setServerMode] = useState(settings.serverMode)
@@ -551,6 +558,8 @@ export function SettingsDialog({
       autoContinue,
       autoContinueLimit: Math.round(continueLimit),
       screenshotFeedback,
+      requireExplicitBind,
+      scheduledSkipMissed,
       testTargets: targetLines,
       testCaptchaMode,
       ...(clearTestCaptcha
@@ -589,6 +598,7 @@ export function SettingsDialog({
       hooksEnabled,
       mcpEnabled,
       notifyDesktop,
+      openAtLogin,
       notifyEmailEnabled: mailPlan.enabled,
       notifyEmailEvents: mail.notifyEmailEvents,
       // 输入框被删空 = 用户要清掉这个邮箱：发 null 才算清除。发空串会被后端
@@ -902,6 +912,18 @@ export function SettingsDialog({
                 onChange={setAllowUnattendedBuild}
                 label={t("允许无人值守的个人构建")}
                 description={t("开启后，全部自动模式的会话在构建个人实验版（self-build、package:*、electron-builder）时不再逐次确认。构建会把可修改的源码变成可执行文件，只在你确实会离开电脑时开启；只读自动和逐条审批模式仍然需要确认。")}
+              />
+              <Toggle
+                checked={scheduledSkipMissed}
+                onChange={setScheduledSkipMissed}
+                label={t("错过太久的定时任务不补跑")}
+                description={t("关机或睡眠错过的那次（晚于预定时间 5 分钟以上）直接跳过，只记一条「已跳过」。关闭时开机后补跑一次，例如夜里没开机，第二天一早把「每天 9:00」那次补上。")}
+              />
+              <Toggle
+                checked={requireExplicitBind}
+                onChange={setRequireExplicitBind}
+                label={t("平台只有一个账号也要先确认")}
+                description={t("关闭时，某个平台只登记了一个账号就自动用它；开启后，没有在本会话显式绑定过账号时一律先问一句再动手。发内容是撤不回来的动作，账号多起来时建议开启。")}
               />
               <Toggle
                 checked={screenshotFeedback}
@@ -1377,6 +1399,12 @@ export function SettingsDialog({
             </div>
             <div className="toggle-list">
               <Toggle
+                checked={openAtLogin}
+                onChange={setOpenAtLogin}
+                label={t("开机自启")}
+                description={t("登录系统后自动启动 Pilot 并在托盘待命，手机重连时不用先去开电脑。仅安装版生效，开发模式不写入系统自启项。")}
+              />
+              <Toggle
                 checked={serverMode}
                 onChange={setServerMode}
                 label={t("开启网页服务")}
@@ -1518,6 +1546,17 @@ export function SettingsDialog({
                 onOpenSession?.(sessionId)
               }}
             />
+          </section>
+
+          <section
+            className="settings-section"
+            hidden={activeSection !== 'prompts'}
+            ref={(element) => {
+              sectionRefs.current.prompts = element
+            }}
+          >
+            {/* 只有真正切到这个分节才取一次：打开设置页本身不应该产生写盘。 */}
+            {activeSection === 'prompts' ? <PromptLibraryPanel /> : null}
           </section>
 
           <section

@@ -1,0 +1,1636 @@
+/* ── Todos, pause/resume, session artifacts ───────────────────────────── */
+
+.todo-panel {
+  margin: 0 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+
+.todo-panel summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  color: var(--text-soft);
+}
+
+.todo-panel summary::-webkit-details-marker {
+  display: none;
+}
+
+/* .todo-badge 与 .plan-badge 共用同一条规则，定义在「Plan panel」区块里。 */
+
+.todo-summary-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: calc(11px * var(--font-scale));
+  color: var(--muted);
+}
+
+.todo-chevron {
+  flex: none;
+  color: var(--faint);
+  transition: transform 0.16s ease;
+}
+
+.todo-panel[open] .todo-chevron {
+  transform: rotate(90deg);
+}
+
+.todo-body {
+  padding: 0 9px 8px;
+}
+
+/* ── 会话输入框上方的定时面板：外形跟「待办」一致，控件另起一行 ───────── */
+.schedule-panel {
+  margin-top: 6px;
+}
+
+.schedule-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 6px;
+}
+
+.schedule-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.schedule-controls .select-menu {
+  width: 132px;
+  flex: none;
+}
+
+.schedule-param {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  white-space: nowrap;
+}
+
+.schedule-param .todo-add-input {
+  width: 76px;
+  flex: none;
+}
+
+/* 日期框要放得下 "2026/11/26" 加上日历图标；沿用 76px 时只会显示 "2026/11"。 */
+.schedule-param input[type='date'] {
+  width: 128px;
+}
+
+.schedule-save {
+  height: 28px;
+  padding: 0 10px;
+  font-size: calc(11.5px * var(--font-scale));
+  flex: none;
+}
+
+.schedule-error {
+  color: var(--red);
+  font-size: calc(11px * var(--font-scale));
+}
+
+/* 频率控件：上面是选项与参数，下面一行始终显示等价 cron 与人话翻译。 */
+.schedule-frequency {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.schedule-cron-input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+
+.schedule-cron-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 16px;
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.schedule-cron-row.is-error {
+  color: var(--red);
+}
+
+.schedule-cron-code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--panel-3);
+  color: var(--muted);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: calc(10.5px * var(--font-scale));
+  white-space: nowrap;
+}
+
+.schedule-empty {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 2px;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.schedule-list {
+  max-height: 148px;
+}
+
+.schedule-item.is-paused .todo-text {
+  color: var(--faint);
+}
+
+.schedule-meta {
+  margin-left: 6px;
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+  font-variant-numeric: tabular-nums;
+}
+
+.todo-add-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 6px;
+}
+
+.todo-add-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: calc(12px * var(--font-scale));
+  outline: none;
+}
+
+/* 优先级小标签：新建与已有待办共用，点一下切到下一档。宽度固定，
+   避免「高/中/低」切换时整行文字左右跳动。 */
+/* 待办优先级：下拉触发器沿用行内那枚小色块的外形，点开才展开高/中/低。 */
+.todo-priority-select {
+  flex: none;
+  width: auto;
+  min-width: 0;
+}
+
+.todo-priority-select .select-trigger {
+  width: auto;
+  height: 20px;
+  gap: 1px;
+  padding: 0 2px 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 600;
+  line-height: 1;
+}
+
+.todo-priority-select .select-value {
+  overflow: visible;
+}
+
+.todo-priority-select .select-chevron {
+  width: 9px;
+  height: 9px;
+  opacity: 0.7;
+}
+
+.todo-priority-select .select-trigger:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.todo-priority-select.priority-high .select-trigger {
+  border-color: color-mix(in srgb, var(--red) 38%, transparent);
+  background: color-mix(in srgb, var(--red) 9%, var(--panel));
+  color: var(--red);
+}
+
+.todo-priority-select.priority-low .select-trigger {
+  border-color: color-mix(in srgb, var(--line-strong) 70%, transparent);
+  background: var(--panel-2);
+  color: var(--faint);
+}
+
+.todo-add-input:focus {
+  border-color: var(--line-strong);
+}
+
+.todo-add-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text-soft);
+}
+
+.todo-add-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.todo-add-btn:disabled {
+  opacity: 0.45;
+}
+
+.todo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 168px;
+  overflow-y: auto;
+}
+
+.todo-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 2px;
+  font-size: calc(11.5px * var(--font-scale));
+  color: var(--text-soft);
+}
+
+.todo-item.status-sent {
+  color: var(--faint);
+}
+
+.todo-check {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--green);
+}
+
+.todo-text {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+  text-align: left;
+  line-height: 1.5;
+  word-break: break-word;
+  /* 待办文本可能来自选中文字、模型计划或脚本模板，里面带换行。按钮和 span
+     默认会把换行折成空格，这里保留原样，否则多行待办会挤成一行。 */
+  white-space: pre-wrap;
+}
+
+.todo-text:hover {
+  color: var(--text);
+}
+
+.todo-item.status-sent .todo-text {
+  text-decoration: line-through;
+  text-decoration-color: var(--line-strong);
+}
+
+.todo-edit {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: calc(11.5px * var(--font-scale));
+  outline: none;
+}
+
+.todo-action {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--faint);
+}
+
+.todo-action:hover {
+  background: var(--hover-strong);
+  color: var(--accent);
+}
+
+.todo-action.danger:hover {
+  color: var(--red);
+}
+
+.todo-sent {
+  flex: none;
+  color: var(--faint);
+  font-size: calc(10px * var(--font-scale));
+}
+
+.todo-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 4px;
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+/* ── All todos page ────────────────────────────────────────────────────── */
+
+/* 左下角「待办」/「定时」打开的汇总页：与插件页同构（page-head + 统计条 + 标签条 + 卡片）。
+   容器宽度直接沿用 .panel-page（1180px），不再单独收窄：一旦这里写死更小的 max-width，
+   同一个窗口下待办页的内容区就比插件页窄一截，看上去像两套栅格。 */
+
+.all-todos-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.all-todos-group {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.all-todos-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 12px 16px 0;
+}
+
+/* 定时任务行直接挂在卡片里：左右各留一点，和待办卡片的内边距对齐。 */
+.all-todos-group > .schedule-rows {
+  padding: 6px 4px 8px;
+}
+
+.all-todos-group > .schedule-rows .schedule-row:first-child {
+  border-top: 0;
+}
+
+.all-todos-session {
+  min-width: 0;
+  font-size: calc(12.5px * var(--font-scale));
+  font-weight: 600;
+}
+
+.all-todos-workspace {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: calc(10px * var(--font-scale));
+}
+
+.all-todos-meta {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+  font-variant-numeric: tabular-nums;
+}
+
+.all-todos-list {
+  display: flex;
+  flex-direction: column;
+  /* 行之间不再画分隔线，用 3px 间隙 + 行自身圆角区分。 */
+  gap: 3px;
+  padding: 8px 12px 12px;
+}
+
+.all-todos-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.all-todos-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 34px 24px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--muted);
+  text-align: center;
+  font-size: calc(11.5px * var(--font-scale));
+  line-height: 1.6;
+}
+
+.all-todos-empty svg {
+  color: var(--faint);
+}
+
+.all-todos-empty strong {
+  color: var(--text-soft);
+  font-size: calc(13px * var(--font-scale));
+}
+
+.all-todos-empty span {
+  max-width: 420px;
+}
+
+.all-todos-foot {
+  margin-top: 18px;
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+  line-height: 1.6;
+}
+
+@media (max-width: 720px) {
+  .all-todos-meta {
+    margin-left: 0;
+    flex-basis: 100%;
+  }
+}
+
+.continue-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 1032px;
+  margin: 0 auto 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--file);
+  border-radius: 8px;
+  background: var(--file-soft);
+  color: var(--text-soft);
+}
+
+.continue-bar.is-paused {
+  border-color: var(--pause);
+  background: var(--pause-soft);
+}
+
+.continue-icon {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--file);
+}
+
+.continue-bar.is-paused .continue-icon {
+  color: var(--pause);
+}
+
+.continue-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.continue-text strong {
+  font-size: calc(11.5px * var(--font-scale));
+  color: var(--text);
+}
+
+.continue-text span {
+  font-size: calc(10.5px * var(--font-scale));
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.continue-bar .button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+.control-message {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 4px 0;
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.control-time {
+  opacity: 0.75;
+}
+
+.user-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 3px;
+}
+
+.user-foot .user-time {
+  margin-top: 0;
+}
+
+/* 常驻可见：默认 --muted（比正文弱一档，但在两种主题下都还读得清），
+   hover / 键盘 focus 时才升到 --text 并加一层底色。旧写法是 opacity: 0 +
+   .user-message:hover 才亮，等于「不把鼠标移上去就找不到这两个按钮」。 */
+.user-copy {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.user-copy:hover,
+.user-copy:focus-visible {
+  color: var(--text);
+  background: var(--accent-soft);
+}
+
+.user-copy.danger:hover,
+.user-copy.danger:focus-visible {
+  color: var(--stop);
+}
+
+/* 任务执行中「编辑」被禁用：仍然看得见，但要和可点击态区分开。 */
+.user-copy:disabled {
+  color: var(--faint);
+  cursor: default;
+  background: transparent;
+}
+
+.user-copy:focus-visible {
+  outline: 1px solid var(--line-strong);
+  outline-offset: 1px;
+}
+
+.composer-pause {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid color-mix(in srgb, var(--pause) 45%, var(--border));
+  border-radius: 8px;
+  background: var(--pause-soft);
+  color: var(--pause);
+}
+
+.composer-pause:hover {
+  border-color: var(--pause);
+  background: color-mix(in srgb, var(--pause) 24%, transparent);
+  color: var(--pause);
+}
+
+.process-more {
+  width: 100%;
+  margin-bottom: 7px;
+  padding: 5px 8px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+/* The expand hint lives outside the scroll area so it stays reachable while the
+   body is pinned to the newest step. */
+.process-more-wrap {
+  padding: 8px 11px 0;
+}
+
+.process-more-wrap .process-more {
+  margin-bottom: 0;
+}
+
+.process-more:hover {
+  color: var(--text-soft);
+  border-color: var(--muted);
+}
+
+.filter-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: var(--sidebar-field);
+  color: var(--sidebar-muted);
+  font-size: calc(10.5px * var(--font-scale));
+  white-space: nowrap;
+}
+
+.filter-running:hover {
+  background: var(--sidebar-field-hover);
+  color: var(--sidebar-text);
+}
+
+.filter-running.is-active {
+  background: var(--sidebar-accent-soft);
+  color: var(--sidebar-accent);
+}
+
+.filter-running-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sidebar-muted);
+}
+
+.filter-running-dot.live {
+  background: var(--green);
+  box-shadow: 0 0 0 2px var(--green-soft);
+}
+
+.session-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.session-badge.paused {
+  background: var(--pause-soft);
+  color: var(--pause);
+}
+
+.session-badge.review {
+  background: var(--review-soft);
+  color: var(--review);
+}
+
+.session-instruction {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--sidebar-muted);
+  font-size: calc(10px * var(--font-scale));
+  line-height: 1.35;
+}
+
+.session-todo {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+/* Plan steps in a session row: round colour chips like the mobile client.
+   Grey = untouched, green = done, amber = running (breathing). */
+.session-plan {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.session-plan-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--panel-3);
+  color: var(--sidebar-muted);
+  font-family: var(--mono);
+  font-size: calc(9px * var(--font-scale));
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-plan-dot.is-done {
+  background: var(--green);
+  color: var(--sidebar-bg);
+}
+
+.session-plan-dot.is-active {
+  background: var(--amber);
+  color: var(--sidebar-bg);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+/* 步骤多的计划只画当前步附近的几个点，当前步用一圈内描边加强，
+   一眼能看出「跑到第几步」，不必依赖呼吸动画（贴边圆点也不会被裁）。 */
+.session-plan-dot.is-current {
+  box-shadow: inset 0 0 0 1.5px var(--sidebar-bg);
+}
+
+.session-plan-count {
+  flex: none;
+  margin-left: 2px;
+  color: var(--sidebar-muted);
+  font-family: var(--mono);
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 收缩时先牺牲折叠计数，保住进行中的序号和完成数这两个必需信息。 */
+.session-plan-more {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: calc(10px * var(--font-scale));
+  font-style: normal;
+  opacity: 0.8;
+}
+
+.artifact-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: calc(10px * var(--font-scale));
+}
+
+.artifact-action {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 600;
+}
+
+.artifact-action.write {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.artifact-action.edit {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+/* ── P1: scheduled tasks, load-earlier, approval countdown ─────────────── */
+
+.rotate-up {
+  transform: rotate(-90deg);
+}
+
+.load-earlier {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px auto 12px;
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.load-earlier:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+.load-earlier:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+.approval-countdown {
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--panel-3);
+  color: var(--muted);
+  font-size: calc(10px * var(--font-scale));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.approval-countdown.urgent {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.schedule-modal {
+  width: min(680px, calc(100vw - 48px));
+}
+
+.schedule-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.schedule-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel-2);
+}
+
+.schedule-content {
+  resize: vertical;
+  min-height: 72px;
+  font-family: var(--font);
+  line-height: 1.55;
+}
+
+.schedule-form-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(120px, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+
+.schedule-add {
+  height: 34px;
+  white-space: nowrap;
+}
+
+.schedule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 定时总览里的行：与待办总览同宽度、同密度。 */
+.schedule-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.schedule-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 13px;
+  border-top: 1px solid var(--line);
+}
+
+.schedule-row:first-child {
+  border-top: 0;
+}
+
+.schedule-row.is-off {
+  opacity: 0.6;
+}
+
+.schedule-row > .schedule-kind {
+  flex: none;
+  margin-top: 2px;
+}
+
+.schedule-row-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.schedule-row-main p {
+  margin: 0 0 3px;
+  color: var(--text);
+  font-size: calc(12.5px * var(--font-scale));
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.schedule-row-main small {
+  display: block;
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.schedule-row-main .schedule-row-error {
+  color: var(--red);
+}
+
+/* 触发历史：比上次/下次再淡一档，它是解释而不是结论。 */
+.schedule-row-main .schedule-row-runs {
+  color: var(--faint);
+  opacity: 0.85;
+}
+
+.schedule-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.schedule-list-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  color: var(--text-soft);
+  font-size: calc(12px * var(--font-scale));
+}
+
+.schedule-list-head span {
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.schedule-hint {
+  margin: 10px 2px 0;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.55;
+}
+
+.schedule-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 26px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  color: var(--faint);
+  font-size: calc(11.5px * var(--font-scale));
+  text-align: center;
+}
+
+.schedule-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.schedule-item.is-off {
+  opacity: 0.62;
+}
+
+.schedule-item-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.schedule-item-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  color: var(--text-soft);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.schedule-item-title p {
+  margin: 0;
+}
+
+.schedule-kind {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 650;
+}
+
+.schedule-kind.kind-interval {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+.schedule-kind.kind-daily {
+  background: var(--violet-soft);
+  color: var(--violet);
+}
+
+.schedule-failed {
+  color: var(--red);
+  font-size: calc(10px * var(--font-scale));
+}
+
+.schedule-item-main p {
+  margin: 5px 0 3px;
+  color: var(--text);
+  font-size: calc(12.5px * var(--font-scale));
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.schedule-item-main small {
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.schedule-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.schedule-seed {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--text-soft);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.schedule-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0 4px;
+}
+
+.schedule-edit textarea {
+  min-height: 54px;
+  resize: vertical;
+}
+
+.schedule-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.schedule-edit-row .text-input {
+  width: auto;
+  min-width: 92px;
+  padding: 4px 7px;
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+.schedule-edit-row .select-menu {
+  flex: none;
+}
+
+.select-menu-compact .select-trigger {
+  width: auto;
+  height: 24px;
+  padding: 0 7px;
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+/* ── Reference picker ──────────────────────────────────────────────────── */
+
+.reference-modal {
+  width: min(560px, 94vw);
+}
+
+.reference-path {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  background: var(--panel-2);
+  font-size: calc(11px * var(--font-scale));
+  color: var(--muted);
+}
+
+.reference-list {
+  max-height: 340px;
+  min-height: 160px;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.reference-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: calc(12.5px * var(--font-scale));
+  text-align: left;
+}
+
+.reference-item:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.reference-item > span:first-of-type {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.reference-item .reference-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.reference-item.is-picked {
+  color: var(--accent);
+}
+
+.reference-picked {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 650;
+}
+
+.reference-item:not(.is-picked) .reference-picked {
+  background: transparent;
+  color: var(--muted);
+}
+
+/* ── Permissions, sandbox, checkpoints ─────────────────────────────────── */
+
+.permission-rules {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.settings-textarea {
+  min-height: 84px;
+  padding: 8px 9px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.settings-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+/* 快照范围的对比数字跟在两列字段后面，读起来是一行注释，所以占满整行。 */
+.checkpoint-preview-hint {
+  grid-column: 1 / -1;
+  margin-top: -4px;
+}
+
+/* 网页服务 → 已授权的网页：一行一条，左地址 + 授权时间 + 角色，右撤销。 */
+.web-grant-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.web-grant {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--panel);
+}
+
+.web-grant-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.web-grant-main strong {
+  font-size: calc(12.5px * var(--font-scale));
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.web-grant-main span {
+  color: var(--muted);
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+.trusted-commands {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.trusted-command-list {
+  flex: 1;
+  max-height: 150px;
+  margin: 0;
+  padding: 9px 10px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--code-bg);
+  color: var(--code-text);
+  font-size: calc(11px * var(--font-scale));
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.sandbox-state {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 14px 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: calc(10.5px * var(--font-scale));
+  line-height: 1.5;
+}
+
+.sandbox-state.ok {
+  border-color: color-mix(in srgb, var(--green) 30%, var(--border));
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.sandbox-state.ok .key-dot {
+  background: var(--green);
+}
+
+.env-panel {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-size: calc(10.5px * var(--font-scale));
+  color: var(--muted);
+}
+
+.env-panel.warn {
+  border-color: color-mix(in srgb, var(--warn) 32%, var(--border));
+}
+
+.env-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.env-panel-head strong {
+  color: var(--text);
+  font-size: calc(11px * var(--font-scale));
+}
+
+/* 三个按钮靠右排成一组：标题单独占左侧，不参与 space-between 平分。 */
+.env-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.env-list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  margin: 0;
+}
+
+.env-list > div {
+  display: contents;
+}
+
+.env-list dt {
+  color: var(--faint);
+}
+
+.env-list dd {
+  margin: 0;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.env-warn {
+  margin: 6px 0 0;
+  color: var(--warn);
+  line-height: 1.5;
+}
+
+.checkpoint-modal {
+  max-width: 760px;
+}
+
+.checkpoint-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.checkpoint-create {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.checkpoint-create .text-input {
+  flex: 1;
+}
+
+.checkpoint-create .button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.checkpoint-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.55;
+}
+
+.checkpoint-note code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--panel-3);
+  font-family: var(--mono);
+  font-size: calc(10px * var(--font-scale));
+}
+
+.checkpoint-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 96px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  color: var(--faint);
+  font-size: calc(11.5px * var(--font-scale));
+  text-align: center;
+}
+
+.checkpoint-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.checkpoint-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+
+.checkpoint-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.checkpoint-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.checkpoint-title strong {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 600;
+}
+
+.checkpoint-trigger {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--panel-3);
+  color: var(--muted);
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 600;
+}
+
+.checkpoint-trigger.prompt {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+.checkpoint-trigger.shell {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.checkpoint-trigger.manual {
+  background: var(--violet-soft);
+  color: var(--violet);
+}
+
+.checkpoint-trigger.prerestore {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.checkpoint-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--faint);
+  font-size: calc(10px * var(--font-scale));
+}
+
+.checkpoint-warning {
+  color: var(--amber);
+}
+
+.checkpoint-baseline {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--green-soft);
+  color: var(--green);
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 600;
+}
+
+.checkpoint-scope {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--panel-3);
+  color: var(--muted);
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 600;
+}
+
+/* What the snapshot could not hold: the one place that explains a rollback's
+   blind spot, so it sits inside the row it belongs to. */
+.checkpoint-omitted {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--amber) 28%, var(--border));
+  border-radius: 6px;
+  background: var(--amber-soft);
+}
+
+.checkpoint-omitted-note {
+  color: var(--amber);
+  font-size: calc(10.5px * var(--font-scale));
+  line-height: 1.5;
+}
+
+.checkpoint-omitted-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.checkpoint-omitted-row code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: calc(10px * var(--font-scale));
+}
+
+.checkpoint-omitted-row button {
+  margin-left: auto;
+}
+
+.checkpoint-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.checkpoint-both {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+  color: var(--accent);
+}
+
+@media (max-width: 720px) {
+  .permission-rules {
+    grid-template-columns: 1fr;
+  }
+
+  .checkpoint-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .checkpoint-actions {
+    justify-content: flex-end;
+  }
+}
+
+@media (max-width: 640px) {
+  .schedule-form-row {
+    grid-template-columns: 1fr;
+  }
+
+  .schedule-item {
+    flex-direction: column;
+  }
+
+  .schedule-item-actions {
+    align-self: flex-end;
+  }
+
+  .checkpoint-create {
+    flex-wrap: wrap;
+  }
+
+  .checkpoint-create .text-input {
+    flex-basis: 100%;
+  }
+}
+

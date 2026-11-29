@@ -104,6 +104,13 @@ export function applySettingsUpdate(
     if (input.screenshotFeedback !== undefined) {
       settings.screenshotFeedback = input.screenshotFeedback === true
     }
+    // 只能显式给 true 才收紧：undefined/旧客户端/手改 json 都保持宽松默认。
+    if (input.requireExplicitBind !== undefined) {
+      settings.requireExplicitBind = input.requireExplicitBind === true
+    }
+    if (input.scheduledSkipMissed !== undefined) {
+      settings.scheduledSkipMissed = input.scheduledSkipMissed === true
+    }
     if (input.reflectEnabled !== undefined) settings.reflectEnabled = input.reflectEnabled === true
     if (input.reflectModelId !== undefined) {
       settings.reflectModelId = normalizeOptionalText(input.reflectModelId, 120)
@@ -325,6 +332,9 @@ export function applySettingsUpdate(
     }
     if (input.notifyDesktop !== undefined) {
       settings.notifyDesktop = input.notifyDesktop !== false
+    }
+    if (input.openAtLogin !== undefined) {
+      settings.openAtLogin = input.openAtLogin === true
     }
     if (input.hooksEnabled !== undefined) {
       settings.hooksEnabled = input.hooksEnabled === true

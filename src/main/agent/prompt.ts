@@ -2,6 +2,7 @@ import type { AppLocale } from '../../shared/i18n'
 import type { ApprovalMode, MemoryEntry, Plan, ProfileVersion } from '../../shared/types'
 import type { LearningSummary } from './learning'
 import { MEMORY_LABEL_LEGEND, memoryPromptLine, selectMemories } from './memory'
+import { userProfilePromptLines, type UserProfilePromptView } from '../../shared/user-profile'
 
 /** How a locale is named to the model, so the instruction is unambiguous. */
 const LOCALE_LANGUAGE: Record<AppLocale, string> = {
@@ -49,6 +50,12 @@ export interface PromptInput {
   globalInstructions?: Array<{ name: string; content: string; truncated?: boolean }>
   /** Cross-workspace operating profile; applied before the workspace profile. */
   globalProfile?: ProfileVersion | null
+  /**
+   * Long-term profile of this person (learning + usage habits). Follows the user
+   * across workspaces and sessions, so it shapes tone, language and workflow
+   * instead of project facts. Absent or disabled injects nothing.
+   */
+  userProfile?: UserProfilePromptView | null
   plan: Plan | null
   selfUpdate: boolean
   /**
@@ -374,6 +381,11 @@ export function buildSystemPrompt(input: PromptInput): string {
       input.profile.promptAddendum.trim(),
     )
   }
+
+  // 用户画像放在这两段之后：它主要影响语气、语言与流程顺序，而提示词里靠后的
+  // 内容对下一步的影响最大，正好与下面的近因提醒相邻。
+  const userProfileLines = userProfilePromptLines(input.userProfile ?? null)
+  if (userProfileLines.length > 0) lines.push('', ...userProfileLines)
 
   // 近因提醒：语言规则写在开头，模型跑到后面（第 20 步、上下文变长）时会漂移，
   // 实际观察到的偶发就是多步工具调用后整段变英文或日文。提示词里靠后的位置对

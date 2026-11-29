@@ -185,9 +185,19 @@ export const en: Record<string, string> = {
   "任务执行中，结束后可编辑": "A task is running; edit after it finishes",
   "任务未完成时，自动从中断处继续，直到完成或达到上面的次数上限。手动暂停的会话不会自动继续。":
     "When a task stops before finishing, continue automatically from the interruption until it completes or reaches the limit above. Manually paused sessions are never resumed automatically.",
-  "任务结束后可参照其他项目": "References can be added after the task finishes",
-  "任务结束后可添加图片": "Images can be added after the task finishes",
-  "任务结束后可添加文件": "Files can be added after the task finishes",
+  "运行中：图片会随下一条排队消息发送": "Running: images are sent with the next queued message",
+  "运行中：文件会随下一条排队消息作为参照发送":
+    "Running: files are sent as references with the next queued message",
+  "运行中：参照项目会随下一条排队消息发送":
+    "Running: references are sent with the next queued message",
+  "带图片或参照的消息只能排队：当前任务结束后自动开始":
+    "Messages with images or references can only be queued: they start when the current task finishes",
+  "带图片或参照的排队任务只能等当前任务结束后自动开始":
+    "Queued tasks with images or references start only after the current task finishes",
+  "当前任务运行中：这些文件会随下一条排队消息发送":
+    "The current task is running: these files go with the next queued message",
+  "附图 {v1} 张": "{v1} images attached",
+  "{v1} 张图": "{v1} images",
   "份全局候选": " global candidates",
   "份草稿": " drafts",
   "优先级最高，不能被允许规则覆盖": "Highest priority; allow rules cannot override it",
@@ -252,7 +262,6 @@ export const en: Record<string, string> = {
   "全部自动 · 本地工作区": "Full auto · local workspace",
   "共": "Total",
   "关闭": "Close",
-  "关闭提示": "Dismiss",
   "关闭时使用网络命名空间隔离。打开后无法阻止沙箱内程序外联，安全性会降低；需要联网安装依赖时再打开。":
     "Isolate with a network namespace when off. Turning it on lets sandboxed programs reach the network, which is less safe; enable it when installing dependencies.",
   "关闭更新面板": "Close update panel",
@@ -280,7 +289,6 @@ export const en: Record<string, string> = {
     "Delete this project memory? Pilot will stop using it.",
   "别名": "Alias",
   "刷新": "Refresh",
-  "刷新会话列表": "Refresh sessions",
   "加载中…": "Loading…",
   "加载更早消息": "Load earlier messages",
   "单次输出上限": "Max output tokens",
@@ -502,6 +510,7 @@ export const en: Record<string, string> = {
   "已把待办转为定时任务。": "Todo converted to a scheduled task.",
   "已把排队任务转为待办。": "Queued message moved to todos.",
   "已拒绝": "Denied",
+  "这一轮被暂停或停止，命令没有执行完。": "The run was paused or stopped, so this command did not finish.",
   "已是最新": "Up to date",
   "已暂停": "Paused",
   "已暂停：点「继续」后按序开始": "Paused: runs in order after you press Continue",
@@ -526,6 +535,9 @@ export const en: Record<string, string> = {
     "Enabling starts the pairing service on this machine. The same LAN connects directly; cross-network needs a relay.",
   "开启后即可配对": "Enable to start pairing",
   "开启手机连接": "Enable mobile link",
+  "开机自启": "Open at login",
+  "登录系统后自动启动 Pilot 并在托盘待命，手机重连时不用先去开电脑。仅安装版生效，开发模式不写入系统自启项。":
+    "Launches Pilot into the tray when you sign in, so the phone can reconnect without opening the computer first. Installed builds only; development runs never register a login item.",
   "开始复盘": "Start review",
   "开始这个任务": "Start this task",
   "当前": "Current",
@@ -587,6 +599,12 @@ export const en: Record<string, string> = {
   "打开文件…": "Open file…",
   "打开文件夹": "Open folder",
   "打开本地工作区": "Open a local workspace",
+  "打开这条提醒对应的会话": "Open the session this alert refers to",
+  "打开定时任务": "Open scheduled tasks",
+  "打开待办": "Open todos",
+  "打开账号管理": "Open account manager",
+  "打开产出质量": "Open output quality",
+  "打开更新": "Open update",
   "打开目录": "Open directory",
   "执行中": "Running",
   "执行前创建。 快照排除": "Created before running. Snapshots exclude",
@@ -668,6 +686,8 @@ export const en: Record<string, string> = {
   "撤销此文件": "Undo this file",
   "撤销清除": "Undo clear",
   "收起": "Collapse",
+  "更多": "More",
+  "展开其余 {v1} 个入口": "Show the other {v1} entries",
   "效率": "Efficiency",
   "文件": "Files",
   "文件 + 对话": "Files + chat",
@@ -731,7 +751,6 @@ export const en: Record<string, string> = {
   "未配置": "Not configured",
   "未配置中继地址；手机与电脑只能在同一局域网内连接。手机端要求 wss://。":
     "No relay URL; phone and desktop can only connect over the same LAN. The phone requires wss://.",
-  "本地优先 · 自我进化": "Local-first · self-evolving",
   "本地文件": "Local files",
   "本工作区的新运行会使用这个版本的提示词与策略。":
     "New runs in this workspace use this version's prompt and strategy.",
@@ -870,7 +889,6 @@ export const en: Record<string, string> = {
     "Each workspace keeps its own sessions, project memory and run profile. Removing one clears Pilot's local data only; the folder stays.",
   "每个目录都需要一个别名。": "Every directory needs an alias.",
   "每天": "Daily",
-  "每天固定时间": "Daily at a fixed time",
   "每次任务记录步数、工具错误、tokens 和你的反馈。":
     "Every task records steps, tool errors, tokens and your feedback.",
   "每次运行按类别配额挑选最有价值的记忆，而不是简单取最新几条。":
@@ -884,7 +902,6 @@ export const en: Record<string, string> = {
   "自动运行系统进化": "Run system evolution automatically",
   "每行一条，例如 Bash(npm test:*) 或 Edit(src/**)":
     "One per line, e.g. Bash(npm test:*) or Edit(src/**)",
-  "每隔一段时间": "Every interval",
   "沙箱不可用：命令以普通权限运行，未沙箱化的 shell 始终逐次确认":
     "Sandbox unavailable: commands run with normal permissions, and unsandboxed shell always asks",
   "沙箱内命令自动放行": "Auto-approve commands in the sandbox",
@@ -1075,6 +1092,7 @@ export const en: Record<string, string> = {
   "跨项目对比同类问题的历史会话。只读取，不修改。":
     "Compare similar past sessions across projects. Read-only.",
   "跳到原始消息": "Jump to original message",
+  "跳到等待审批的会话": "Jump to the session waiting for approval",
   "转为定时任务": "Convert to scheduled task",
   "转待办": "Convert to todo",
   "轮": " rounds",
@@ -1189,6 +1207,14 @@ export const en: Record<string, string> = {
   "重试": "Retry",
   "错误": "Error",
   "长任务自动继续": "Auto-continue long tasks",
+  "平台只有一个账号也要先确认": "Confirm the account even when a platform has only one",
+  "会话 {v1} 正在用": "Session {v1} is using it",
+  "窗口被会话 {v1} 从 {v2} 起占着": "Window held by session {v1} since {v2}",
+  "接管这个窗口": "Take over this window",
+  "已接管「{v1}」的窗口，原会话再来操作时会先看到占用提示。":
+    "Took over the window of {v1}; the previous session now gets a busy notice when it tries to use it.",
+  "关闭时，某个平台只登记了一个账号就自动用它；开启后，没有在本会话显式绑定过账号时一律先问一句再动手。发内容是撤不回来的动作，账号多起来时建议开启。":
+    "When off, the single registered account of a platform is used automatically. When on, nothing runs until the account is explicitly bound in this session, even if that platform has only one. Publishing cannot be undone, so it is worth turning on once you manage several accounts.",
   "截图视觉反馈": "Screenshot vision feedback",
   "智能体截图后，把压缩图片作为观察结果发给模型检查界面。若模型端点拒绝图片输入会自动退回文字；关闭后只保存截图，不发送图片。":
     "After a screenshot, send the compressed image to the model as an observation so it can check the UI. Endpoints that reject image input fall back to text automatically; when off, screenshots are only saved to disk.",
@@ -1222,7 +1248,6 @@ export const en: Record<string, string> = {
   "{v1}\n\n这个操作只处理这一个文件。": "{v1}\n\nThis only affects this file.",
   "{v1} · {v2}{v3}": "{v1} · {v2}{v3}",
   "{v1} · 本地工作区": "{v1} · local workspace",
-  "{v1} · 本地智能体": "{v1} · local agent",
   "{v1} · 点击管理工作区": "{v1} · click to manage workspaces",
   "{v1} {v2} 轮{v3}": "{v1} {v2} rounds{v3}",
   "{v1} 分钟前": "{v1} minutes ago",
@@ -1253,8 +1278,7 @@ export const en: Record<string, string> = {
   "单次输出上限需要在 512 到 {v1} 之间。":
     "Max output tokens must be between 512 and {v1}.",
   "发现新版本 v{v1}，点击查看": "New version v{v1}; click to view",
-  "发现新版本 v{v1}，点击左下角版本号查看。":
-    "New version v{v1}; click the version in the bottom left.",
+  "发现新版本 v{v1}，点这里查看。": "New version v{v1}; click here to view it.",
   "复盘完成，新增 {v1} 条项目记忆。": "Review complete; {v1} new project memories.",
   "复现 {v1} 次": "Seen {v1}×",
   "复制失败：{v1}": "Copy failed: {v1}",
@@ -2447,11 +2471,7 @@ export const en: Record<string, string> = {
   // 会话内定时面板
   "先写清楚到点要做什么": "Describe what it should do when it fires",
   "延迟至少 1 分钟": "Delay must be at least 1 minute",
-  "间隔至少 5 分钟": "Interval must be at least 5 minutes",
-  "时间格式要像 09:30": "Time must look like 09:30",
   "起始日期格式要像 2026-11-25": "The start date must look like 2026-11-25",
-  "从哪天起": "From",
-  "留空表示从今天开始每天执行": "Leave empty to start today",
   "{v1}（从 {v2} 起）": "{v1} (from {v2})",
   "已加入定时任务。": "Added to scheduled tasks.",
   "{v1} 项 · {v2} 项在等": "{v1} tasks · {v2} waiting",
@@ -3011,6 +3031,17 @@ export const en: Record<string, string> = {
   "；其中 {v1} 条密钥为明文": "; {v1} secrets inside are plaintext",
   "正在打包…": "Packing…",
   "导出为 .zip": "Export as .zip",
+  "导出 PDF": "Export PDF",
+  "导出 Word": "Export Word",
+  "导出中…": "Exporting…",
+  "已导出到 {v1}": "Saved to {v1}",
+  "导出失败：{v1}": "Export failed: {v1}",
+  "没有可导出的内容": "Nothing to export",
+  "预览已截断，导出内容不完整": "Preview was truncated; the export is incomplete",
+  "导出为 PDF，版面与当前预览一致":
+    "Export as PDF with the same layout as the preview",
+  "导出为 Word（.docx），可在 Word / WPS 里继续编辑":
+    "Export as Word (.docx) for further editing in Word or WPS",
   "导入会先选一个导出包，再选目标文件夹；包里的文件、会话、待办、定时任务与设置会合并进本机，同名会话按 id 去重，不会覆盖已有内容。":
     "Importing asks for a package first, then for a target folder. Files, sessions, todos, scheduled tasks and settings are merged into this machine; sessions are deduplicated by id, so nothing you already have is overwritten.",
   "如果包里带了密钥，导入时会用它重新加密写回本机，包文件本身可以直接删除。":
@@ -3081,4 +3112,423 @@ export const en: Record<string, string> = {
   "切换主题": "Toggle theme",
   "导出工作区包": "Export workspace pack",
   "导入工作区包": "Import workspace pack",
+
+  // 浏览器多账号页与侧栏入口
+  "账号": "Accounts",
+  "浏览器账号": "Browser accounts",
+  "浏览器账号：同一个平台可以同时登几个号，各自一份 profile":
+    "Browser accounts: several accounts on one platform, each with its own profile",
+  "多账号登录": "Multi-account sign-in",
+  "一个账号一份独立的浏览器 profile 加一个固定调试端口，登录态互不覆盖——所以同一个平台可以同时登几个号。账号库全局共享，任何工作区、任何会话都能用。":
+    "Each account gets its own browser profile and a fixed debug port, so sign-ins never overwrite each other and one platform can host several accounts at once. The registry is global: every workspace and every session can use it.",
+  "个账号": "accounts",
+  "个已打开": "running",
+  "个平台": "platforms",
+  "账号操作": "Account actions",
+  "登记账号": "Add account",
+  "重新读取账号状态": "Reload account state",
+  "平台": "Platform",
+  "小红书 / xiaohongshu": "e.g. xiaohongshu",
+  "账号名": "Account name",
+  "登录后看到的昵称，比如 慵懒的嘿": "The nickname you see after signing in",
+  "未探测到 Edge / Chrome，先装一个再来": "No Edge or Chrome found; install one first",
+  "登记这个账号": "Register this account",
+  "profile 目录会自动建在 {v1} 下，不随工作区清理而丢。":
+    "The profile directory is created under {v1} and survives workspace cleanup.",
+  "正在读取账号库…": "Reading the account registry…",
+  "还没有登记账号": "No accounts yet",
+  "先「登记账号」，再点「打开」拉起它自己的浏览器窗口，在里面登录一次。":
+    "Add an account, then click Open to launch its own browser window and sign in there.",
+  "本会话有同平台多个账号": "Several accounts on one platform in this session",
+  "先选一个平台：直接写平台名或 slug，比如 小红书 / xiaohongshu。":
+    "Pick a platform first: type a name or slug, e.g. xiaohongshu.",
+  "给这个号起个名字，登录后才能分清是谁。":
+    "Give this account a name so you can tell them apart after signing in.",
+  "已登记账号「{v1}」。点「打开」拉起它自己的浏览器窗口，登录一次即可长期保留。":
+    "Account \"{v1}\" registered. Click Open to launch its own browser window; sign in once and it stays.",
+  "「{v1}」的浏览器已拉起，登录一次就长期有效。":
+    "\"{v1}\" browser launched; sign in once and it persists.",
+  "本会话的同平台旧号「{v1}」已解绑：每个平台只绑一个。":
+    " The previous {v1} account in this session was unbound: one account per platform.",
+  "先打开一个会话，再决定这个账号归它用。":
+    "Open a session first, then decide which account it uses.",
+  "「{v1}」已绑定到本会话。": "\"{v1}\" is now bound to this session.",
+  "「{v1}」已从本会话解绑。": "\"{v1}\" is no longer bound to this session.",
+  "本会话的{v1}只留「{v2}」。": "This session keeps only \"{v2}\" for {v1}.",
+  "本会话的{v1}已定为「{v2}」，旧号「{v3}」已解绑。":
+    "This session now uses \"{v2}\" for {v1}; the previous account \"{v3}\" was unbound.",
+  "这个会话还留着 {v1} 个{v2}账号（{v3}），是旧版本留下的。每个平台只该留一个，点其中一个的「只用它」即可收敛。":
+    "This session still has {v1} {v2} accounts ({v3}) left over from an older version. Keep one per platform: click Use only this on the one you want.",
+  "删除账号「{v1}」？它独占的 profile 目录 {v2} 会一起删掉，登录态随之失效。":
+    "Delete account \"{v1}\"? Its profile directory {v2} is deleted too and the sign-in is lost.",
+  "已删除「{v1}」。": "\"{v1}\" deleted.",
+  "{v1} 个号 · 各自独立的登录态，会话里每个平台只绑一个":
+    "{v1} accounts · separate sign-ins, one per platform in a session",
+  "{v1} 个号": "{v1} accounts",
+  "端口 {v1}": "port {v1}",
+  "profile 已就绪": "profile ready",
+  "profile 目录不存在": "profile directory missing",
+  "绑定 {v1} 个会话": "bound to {v1} sessions",
+  "未绑定会话": "no session bound",
+  "上次打开 {v1}": "opened {v1}",
+  "切到窗口": "Focus window",
+  "已打开": "Running",
+  "待打开": "Ready",
+  "未初始化": "Not initialized",
+  "已关闭「{v1}」的浏览器。": "Closed the browser for \"{v1}\".",
+  "解除本会话绑定": "Unbind from session",
+  "绑定到本会话": "Bind to session",
+  "本会话只用这个": "Use only this in session",
+  "「{v1}」这个会话绑了 {v2} 个账号，每个平台最多一个；绑定只影响选择，登录态始终按账号自己的 profile 保存。":
+    "\"{v1}\" has {v2} accounts bound, at most one per platform; binding only affects which one gets picked, sign-ins always live in each account's own profile.",
+  "绑定会话只影响「这次该用哪个号」的选择；一个会话可以绑多个平台，但每个平台只绑一个号。":
+    "Binding only picks which account gets used: a session can span several platforms but keeps one account per platform.",
+  "端口被别的窗口占着": "Port held by another window",
+  "别的会话正在用": "Another session is driving it",
+  "「{v1}」正在另一个会话里操作这个账号的窗口，同时用会互相打断。等它做完，或者点这里接管。":
+    "\"{v1}\" is driving this account's window from another session; operating it from both at once interrupts both. Wait, or click here to take over.",
+  "已接管「{v1}」的窗口。": "Took over the window for \"{v1}\".",
+  "认领这个窗口": "Adopt this window",
+  "已把端口 {v1} 上的窗口认定为「{v2}」。下次打开会直接复用这个窗口。":
+    "Adopted the window on port {v1} as \"{v2}\". The next open reuses it directly.",
+  "本会话的{v1}已定为「{v2}」。": "This session now uses \"{v2}\" for {v1}.",
+  "这次用哪个账号": "Which account to use",
+  "本会话还留着 {v1} 个{v2}账号，这次用哪个？":
+    "This session still has {v1} {v2} accounts (left over). Which one should be used?",
+  "管理账号": "Manage accounts",
+  "会话账号": "Session accounts",
+  "每个会话在每个平台只用一个账号 · 登录态存在各自的目录里":
+    "One account per platform per session · each login lives in its own directory",
+  "选择会话后，这里会列出本会话用到的账号。":
+    "After you pick a session, the accounts it uses are listed here.",
+  "载入账号…": "Loading accounts…",
+  "本会话还没有绑定账号": "No account is bound to this session yet",
+  "在「账号」页登录一次后绑定到这里；一个会话在每个平台只留一个号。":
+    "Sign in once on the Accounts page and bind it here; a session keeps one account per platform.",
+  "本会话还没有绑定账号，去「账号」页登记并登录一个。":
+    "No account is bound to this session. Register and sign in to one on the Accounts page.",
+  "从左侧选择一个账号查看详情。": "Pick an account on the left to see its details.",
+  "账号信息": "Account",
+  "登录态": "Login",
+  "上次检测": "Last checked",
+  "绑定会话": "Sessions",
+  "登录态目录": "Login profile directory",
+  "发现 {v1} 个未登记的登录态目录": "Found {v1} login profile directories that are not registered yet",
+  "这些目录里已经有一份登录态（比如以前手工起的浏览器），导入后不用重新扫码":
+    "These directories already hold a login, for example from a browser you started manually; importing one means no second sign-in.",
+  "平台未知": "Platform unknown",
+  "未登记": "Not registered",
+  "来源 {v1}": "Source: {v1}",
+  "最后写入 {v1}": "Last written {v1}",
+  "导入并绑定本会话": "Import and bind to this session",
+  "导入这个账号": "Import this account",
+  "这个目录里的登录态是哪个平台？填名字或 slug，比如 小红书 / xiaohongshu":
+    "Which platform does this login belong to? Enter a name or slug, e.g. xiaohongshu",
+  "已导入「{v1}」{v2}，登录态直接从原目录继承，不用重新扫码。":
+    "Imported \"{v1}\"{v2}; the login is inherited from that directory, no second sign-in needed.",
+  "并绑定到本会话": " and bound it to this session",
+  "已导入「{v1}」。": "Imported \"{v1}\".",
+  "导入后没在账号库里找到这份目录，请在「账号」页确认。":
+    "After importing, that directory was not found in the account list; please check the Accounts page.",
+  "另有 {v1} 个目录里也有登录态，但从名字看不出是哪个平台：到「账号」页导入时可以手动填。":
+    "Another {v1} directories also hold a login, but their names do not tell which platform: import them on the Accounts page and fill the platform in by hand.",
+  "含登录凭据": "Has stored login",
+  "未见登录凭据": "No stored login found",
+  "账号库里已有 {v1} 个账号没绑到本会话": "{v1} account(s) in the account library are not bound to this session",
+  "已绑在 {v1} 个其他会话": "bound to {v1} other session(s)",
+  "还没绑定到任何会话": "not bound to any session yet",
+  "登录态只存在这份目录里，与别的账号不共享；关掉窗口也不会丢。":
+    "The login lives only in this directory, is not shared with other accounts, and survives closing the window.",
+  "已登录": "Signed in",
+  "登录态已失效": "Login expired",
+  "登录态未知": "Login unknown",
+  "打开浏览器": "Open browser",
+  "接管并打开": "Take over and open",
+  "解除绑定": "Unbind",
+  "本会话的{v1}改用「{v2}」，旧号「{v3}」已解绑。":
+    "This session now uses \"{v2}\" for {v1}; the previous one \"{v3}\" was unbound.",
+  "已打开「{v1}」，并绑定到本会话。": "Opened \"{v1}\" and bound it to this session.",
+  "「{v1}」已与本会话解除绑定。": "\"{v1}\" is no longer bound to this session.",
+  "本会话的浏览器账号": "Browser accounts for this session",
+  "{v1} 已跳过": "Skipped {v1}",
+  "上一次到点没执行，已跳过": "The last run was due while Pilot was offline and was skipped",
+  "周期": "Frequency",
+  "cron": "cron",
+  "cron 表达式不合法": "Invalid cron expression",
+  "自定义 cron": "Custom cron",
+  "每隔几分钟": "Every few minutes",
+  "每小时": "Hourly",
+  "每隔几小时": "Every few hours",
+  "工作日": "Weekdays",
+  "每周": "Weekly",
+  "每月": "Monthly",
+  "周一": "Monday",
+  "周二": "Tuesday",
+  "周三": "Wednesday",
+  "周四": "Thursday",
+  "周五": "Friday",
+  "周六": "Saturday",
+  "周日": "Sunday",
+  "{v1} 分钟后执行一次": "Runs once in {v1} minutes",
+  "（从 {v1} 起）": " (from {v1})",
+  "每": "Every ",
+  "每小时第": "At minute",
+  "分钟": "past the hour",
+  "小时": "hour",
+  "星期几": "Day of week",
+  "号": "Day of month",
+  "从哪天起（可留空）": "Starts on (optional)",
+  "错过太久的定时任务不补跑": "Do not catch up on missed scheduled runs",
+  "关机或睡眠错过的那次（晚于预定时间 5 分钟以上）直接跳过，只记一条「已跳过」。关闭时开机后补跑一次，例如夜里没开机，第二天一早把「每天 9:00」那次补上。":
+    "A run missed while the computer was off or asleep (more than 5 minutes late) is skipped and only logged as skipped. With it off, the run happens once on the next launch, for example a daily 9:00 run that was missed overnight fires the next morning.",
+  "保留最近 {v1} 版，按打开这一页时记录的文本比对。":
+    "Keep the last {v1} versions; each is compared against the text recorded when this page was opened.",
+  "本条目最早记录于 {v1}。": "This entry was first recorded on {v1}.",
+  "还没有历史版本：下一次打开这一页时会把当前文本记成第一版。":
+    "No history yet: the next time this page opens, the current text becomes version one.",
+  "左侧选一条提示词查看。": "Pick a prompt on the left.",
+  "共 {v1} 条，其中 {v2} 条能在这里看到定稿全文。":
+    "{v1} prompts in total; the final text is visible here for {v2} of them.",
+  "提示词": "Prompts",
+  "所有节点与功能发给模型的提示词都在这里：当前文本、触发条件、源码位置和变更历史。":
+    "Every prompt sent to the model by any node or feature is listed here: current text, trigger, source location and change history.",
+  "固定文本": "Fixed text",
+  "按输入拼装": "Built from inputs",
+  "运行时注入": "Injected at runtime",
+  "搜索标题、触发条件或文本": "Search title, trigger or text",
+  "搜索提示词": "Search prompts",
+  "重新读取": "Reload",
+  "提示词列表": "Prompt list",
+  "没有匹配的提示词。": "No prompt matches that search.",
+  "触发条件": "Trigger",
+  "源码位置": "Source location",
+  "注入的上下文": "Context injected",
+  "为什么没有固定全文": "Why there is no fixed text",
+  "历史版本 {v1}": "Version from {v1}",
+  "当前文本": "Current text",
+  "回到当前文本": "Back to current text",
+  "变更历史": "Change history",
+  "新增 {v1} 行，删除 {v2} 行": "{v1} lines added, {v2} removed",
+  "这段文本直接取自源码常量：想改它，改源码位置那一处，改完再刷新这里。":
+    "This text comes straight from the source constant: change it at the source location above, then reload this page.",
+  "这条提示词在运行期按上下文拼装，没有一份可复制的定稿全文；上面列的是它会带上哪些上下文。":
+    "This prompt is assembled from context at runtime, so there is no final text to copy; the list above shows what it carries.",
+  "自循环进化": "Self-evolution loop",
+  "在自己电脑上跑一轮：隔离候选 → 闸门 → 合并 → 发布，随时可退":
+    "Run one round on your own machine: isolated candidate → gate → merge → release, revertible at any time",
+  "已把改动挪进暂存，跑完后在这里点「恢复暂存的改动」就能拿回来。":
+    "Changes were moved into the stash; click \"Restore stashed changes\" here afterwards to get them back.",
+  "已把改动挪进暂存，跑完后点「恢复暂存的改动」就能拿回来。":
+    "Changes were moved into the stash; click \"Restore stashed changes\" below to get them back.",
+  "已开始：正在搜集素材、排提案并隔离候选，进度会在这里一步步往前走。":
+    "Started: collecting material, lining up proposals and isolating a candidate; the progress nodes advance here as each step finishes.",
+  "发布这次升级？\n\n主工作区有未提交改动：会先把它们挪进 git stash，再合并进主分支并打包上传安装包，几分钟到十几分钟。发完在这里点「恢复暂存的改动」就能拿回来。":
+    "Release this upgrade?\n\nThe main worktree has uncommitted changes: they are moved into git stash first, then the candidate is merged into the main branch and the installer is built and uploaded, taking minutes to a quarter of an hour. Click \"Restore stashed changes\" here afterwards to get them back.",
+  "发布这次升级？\n\n会把这个候选合进主分支，然后打包并上传安装包，几分钟到十几分钟。发布后版本号 +1，用版本对照里的「回退」能撤。":
+    "Release this upgrade?\n\nThis merges the candidate into the main branch, then builds and uploads the installer, taking minutes to a quarter of an hour. The version goes up by one, and \"Revert\" in the version history undoes it.",
+  "已合进主分支并开始打包发布，进度看上面的输出。":
+    "Merged into the main branch; packaging and releasing now, watch the output above.",
+  "放弃这次升级？\n\n会删掉这一轮的候选工作树和 pilot-日期 分支，改动不会进入主分支，也不会发布。":
+    "Drop this upgrade?\n\nThis deletes this round's candidate worktree and its pilot-<date> branch; the change never reaches the main branch and is never released.",
+  "已放弃这一轮升级。": "This round of upgrades was dropped.",
+  "这一轮的进度": "This round's progress",
+  "提案素材来源": "Where the proposal material came from",
+  "改动落在分支 {v1}：不发布也不会丢，随时能看。":
+    "The change lives on branch {v1}: it is kept and readable even if you never release it.",
+  "这行是老记录，没有候选 id，只能在电脑上回退。":
+    "This row predates candidate ids, so it can only be reverted on the computer.",
+  "回退到 {v1} 之前？\n\n会撤掉版本 {v1} 对应的那一次合并，之后的版本号 +1 重发才能真正换回。":
+    "Revert back to before {v1}?\n\nThis undoes the merge behind {v1}; a following release with the version bumped by one is what actually moves clients back.",
+  "已回退版本 {v1} 的合并。": "The merge behind {v1} was reverted.",
+  "源码已就绪，正在装题库要用的依赖，装好前跑题库会失败。":
+    "The source tree is ready but the benchmark dependencies are still installing; benchmarks fail until that finishes.",
+  "自升级循环": "Self-upgrade loop",
+  "观察 → 工单 → 隔离候选 → 闸门 → 合并 → 发布。循环在你这台电脑上跑，这里只按按钮和看结果。":
+    "Observe → ticket → isolated candidate → gate → merge → release. The loop runs on your computer; here you only press buttons and read results.",
+  "开始": "Start",
+  "只有三个按钮：「开始」自己跑完收集素材 → 排提案 → 隔离候选 → 写改动 → 判定优劣；跑完给你发邮件，候选落在 pilot-日期 分支上随时可看；「发布」合并提交并打包发布，「取消」放弃这一轮。阈值、题库大小、样本数都由 Pilot 自己定，你不用管。":
+    "There are only three buttons: Start runs the whole chain by itself (collect material → line up proposals → isolate a candidate → write the change → judge it) and then emails you; the candidate stays on a pilot-<date> branch you can read any time. Release merges, commits and publishes; Cancel drops this round. Pilot decides thresholds, task-set size and sample counts on its own.",
+  "这台电脑还没有自升级源码，已自动开始准备（第一次要几分钟）。准备好后按钮会自己变可用，不用去电脑敲命令。":
+    "This computer has no self-upgrade source yet and preparation has started automatically (a few minutes the first time). The buttons become usable on their own; no commands to type.",
+  "正在跑：{v1}": "Running: {v1}",
+  "还没有输出…": "No output yet…",
+  "可以去做别的，跑完候选会自己出现在列表里。":
+    "Go do something else; the candidate shows up in the list when it finishes.",
+  "上一次：{v1}": "Last run: {v1}",
+  "成功": "Succeeded",
+  "退出码 {v1}": "Exit code {v1}",
+  "电脑上的主工作区有未提交改动，合并与发布会被挡下（会把它们混进同一个提交）。在这里就能处理：先把改动挪开，再合并。":
+    "The main worktree on your computer has uncommitted changes, which blocks merging and releasing (they would land in the same commit). You can handle it here: move the changes aside, then merge.",
+  "暂存起来": "Stash them",
+  "把主工作区的未提交改动收成一个普通提交？\n\n提交消息以 pilot: 开头，之后合并与发布就不会再被挡。":
+    "Commit the worktree's uncommitted changes as one ordinary commit?\n\nThe message starts with pilot:, and merging and releasing stop being blocked.",
+  "已把这批改动收成一个提交。": "These changes were committed as one commit.",
+  "收成一个提交": "Commit as one",
+  "「暂存起来」不会丢东西：合并或发布跑完后点下面的「恢复暂存的改动」，改动就回到原样。":
+    "\"Stash them\" loses nothing: after the merge or release finishes, click \"Restore stashed changes\" below and the changes come back.",
+  "主工作区压着 {v1} 份暂存（合并前挪开的改动）。":
+    "The main worktree holds {v1} stash entries (changes moved aside before merging).",
+  "把之前挪开的改动放回主工作区？\n\n若与合并后的代码冲突，改动仍留在暂存里，不会丢。":
+    "Put the changes you moved aside back into the main worktree?\n\nIf they conflict with the merged code, they stay in the stash instead of being lost.",
+  "已把暂存的改动放回主工作区。": "The stashed changes are back in the main worktree.",
+  "恢复暂存的改动": "Restore stashed changes",
+  "候选": "Candidates",
+  "按钮能否点由脚本的迁移表决定，不可用时下面会说明还缺哪一步。":
+    "The script's transition table decides which buttons are usable; when one is not, the row says what step is still missing.",
+  "还没有候选。点「开始一轮」，脚本会按信号表自己挑一个靶子。":
+    "No candidates yet. Click \"Start a round\" and the script picks a target from its signal table.",
+  "代码层": "Code layer",
+  "规则层": "Rule layer",
+  "已判比现在强": "Judged better than now",
+  "没分出高低": "No clear winner",
+  "（健康未验）": " (health unverified)",
+  "不走题库": "No benchmark",
+  "拦截": "Blocked",
+  "改进素材来源": "Where the material came from",
+  "与现有版本对比": "Compared with the current version",
+  "通用题通过率": "General task pass rate",
+  "持平": "no change",
+  "由败转胜：": "Failing → passing: ",
+  "由胜转败：": "Passing → failing: ",
+  "针对性题（只对本改动有效）": "Specific tasks (only this change counts)",
+  "证明改动生效": "Proof the change works",
+  "{v1}/{v2} 通过，其中 {v3} 道在旧代码上不成立":
+    "{v1}/{v2} pass, {v3} of them fail on the old code",
+  "未过：": "Still failing: ",
+  "预期效果：": "Expected effect: ",
+  "发布": "Release",
+  "这一轮没分出高低，还没有加题再判：点「开始」会接着跑一次，结果写在这里。":
+    "No clear winner this round, and no extra tasks have run yet: pressing Start continues it once, and the result lands here.",
+  "加题再判没跑成，原因见下；修好后点「开始」会再试一次。":
+    "Judging with extra tasks did not run, see the reason below; pressing Start retries once it is fixed.",
+  "已加题再判一次，仍是平手。": "Extra tasks ran again; still a tie.",
+  "正在加题再判（要跑几十次真模型），跑完会把结果写在这里。":
+    "Judging again with extra tasks (dozens of real model runs); the result lands here when it finishes.",
+  "加题还没跑完（原因见下），不算平手；清掉拦点后再跑一次会接着加题。":
+    "The extra-task run did not finish (reason below), so this is not a tie; run it again after clearing the blocker and it continues from here.",
+  "上次加题跑到一半被打断了（进程已不在），不算平手；点「开始」会接着跑这一级，已跑完的那棵树会复用。":
+    "The last extra-task run was interrupted (the process is gone), so this is not a tie; pressing Start resumes this rung and reuses the tree that already finished.",
+  "{v1} × {v2}：{v3}": "{v1} x {v2}: {v3}",
+  "已判比现在强且健康已验证：点上面的「发布」会把它带到主分支并打包发布。":
+    "Judged better than now with health verified: clicking Release above puts it on the main branch and publishes it.",
+  "还没有判高低，等这一轮自己跑完就会填上。":
+    "Not judged yet; this round fills it in when it finishes.",
+  "候选树还没有改动，等「开始」这一链自己走到写改动。":
+    "The candidate worktree has no change yet; the Start chain writes it on its own.",
+  "放弃这个候选": "Drop this candidate",
+  "版本对照": "Version history",
+  "每次确认发布后自动留一行。想退回哪个版本，点那一行的「回退」。":
+    "One row is added automatically after each confirmed release. To go back to a version, click \"Revert\" on its row.",
+  "还没有发布过改进版本。确认发布后这里会出现第一行。":
+    "No improved version has been released yet. The first row appears after you confirm a release.",
+  "通用题": "General tasks",
+  "特异性题": "Specific tasks",
+  "还没有定位到自升级源码目录。": "The self-upgrade source directory has not been located yet.",
+  "用户画像": "User profile",
+  "用户画像：跟着人走的长期偏好，换工作区也保留":
+    "User profile: long-term preferences that follow you across workspaces",
+  "用户画像已更新。": "User profile updated.",
+  "跟着人走的长期上下文": "Long-term context that follows the person",
+  "这里记的是「你习惯怎么被回应」：换工作区、换会话都保留，并按优先级挑一部分放进每次运行的系统提示。这个仓库里的事请写进项目记忆。":
+    "This page records how you like to be answered: it survives workspace and session changes, and a ranked subset goes into every system prompt. Facts about this repository belong in project memory.",
+  "偏好条目": "Preference entries",
+  "累计运行": "Total runs",
+  "用过的工作区": "Workspaces used",
+  "启用用户画像": "Enable the user profile",
+  "每轮从你的原话里抽取长期偏好，最多注入 {v1} 条。":
+    "Long-term preferences are extracted from what you say each run; up to {v1} are injected.",
+  "已关闭：不再学习、不再注入，已有条目保留。":
+    "Off: nothing is learned or injected; existing entries are kept.",
+  "正在读取你的画像…": "Loading your profile…",
+  "画像暂时读不出来，见下方提示；已有条目不会丢。":
+    "The profile could not be loaded; see the message below. Existing entries are safe.",
+  "边界": "Boundaries",
+  "称呼": "Address",
+  "风格": "Style",
+  "习惯": "Habits",
+  "工具栈": "Tool stack",
+  "目标": "Goals",
+  "长期禁止或必须遵守的事": "Things always forbidden or always required",
+  "回答用什么语言": "Which language answers use",
+  "怎么称呼你、你做什么": "How to address you and what you do",
+  "篇幅与语气": "Length and tone",
+  "做事顺序与习惯": "Order of work and habits",
+  "常用的工具与平台": "Tools and platforms you use",
+  "长期在推进的事": "What you are working toward",
+  "你原话": "Your words",
+  "用一句话写下你的长期偏好，例如：结论先说，不要先铺陈过程。":
+    "Write one long-term preference, e.g. lead with the conclusion instead of building up to it.",
+  "这一条会归入「{v1}」· 最多 {v2} 字 · 写具体的做法，不写密钥与密码":
+    "This entry goes under \"{v1}\" · up to {v2} characters · describe the practice, never keys or passwords",
+  "加入画像": "Add to profile",
+  "还没有画像条目": "No profile entries yet",
+  "你只要在对话里说「以后都用中文回答」「结论先说」，Pilot 就会记下来；也可以在上面的输入框里直接写一条。":
+    "Say \"always answer in Chinese\" or \"lead with the conclusion\" in a chat and Pilot records it; you can also type one above.",
+  "每次运行按类别与「说过几次」排序注入最多 {v1} 条，整段不超过 {v2} 字符；磁盘最多留 {v3} 条。":
+    "Each run injects at most {v1} entries ranked by kind and repetition, capped at {v2} characters; up to {v3} are kept on disk.",
+  "说过 {v1} 次": "Said {v1} times",
+  "删除这条画像": "Delete this entry",
+  "删除这条画像？Pilot 之后不会再据此调整回答。":
+    "Delete this entry? Pilot stops adapting to it.",
+  "来自：{v1}": "From: {v1}",
+  "清空全部条目": "Clear all entries",
+  "清空全部画像条目？使用统计会保留。": "Clear every profile entry? Usage statistics are kept.",
+  "本机使用习惯": "Local usage habits",
+  "还没有足够的运行记录。跑几轮之后这里会显示统计。":
+    "Not enough runs yet; statistics appear after a few runs.",
+  "统计只用来判断该用哪种语言、回答多长，不作为指令注入。":
+    "Statistics only inform language and answer length; they are never injected as instructions.",
+  "画像如何生效": "How the profile takes effect",
+  "每轮开始前，从你的原话里抽出长期偏好；「以后都…」这类说法优先。":
+    "Before each run, long-term preferences are extracted from your own words; phrasings like \"from now on…\" take priority.",
+  "同一偏好被反复表达会累加次数，注入时排在前面。":
+    "Repeating a preference raises its count and moves it up in the injected list.",
+  "按类别与次数排序，最多挑 {v1} 条写进系统提示。":
+    "Ranked by kind and repetition; up to {v1} go into the system prompt.",
+  "模型也能主动补充：它认为某条属于「这个人」而不是「这个项目」时会自己记录。":
+    "The model can add entries too: when it judges something belongs to the person rather than the project, it records it itself.",
+  "提示：画像越具体越有用。「短一点」不如「结论先说，过程折叠」；笼统的条目既占预算又难生效。":
+    "Tip: specific entries help more. \"Lead with the conclusion, fold the process\" beats \"be shorter\"; vague entries waste budget and rarely land.",
+  "画像": "Profile",
+  "打开用户画像": "Open the user profile",
+
+  // 自愈（self-heal）：失败 → 诊断 → 用户确认 → 修复会话 → 结论。
+  "自愈": "Self-heal",
+  "自愈记录": "Self-heal records",
+  "自愈提案": "Self-heal proposal",
+  "运行失败后的诊断、修复提案与结果；确认后才开修复会话":
+    "Diagnosis, fix proposals and outcomes after a failed run; a fix session only starts after you confirm",
+  "运行失败后 Pilot 先做诊断，等你点确认才开修复会话去改代码并重跑；每次尝试都记在这里，也可以作为自动优化的素材。":
+    "When a run fails, Pilot diagnoses it first and only opens a fix session after you confirm; every attempt is recorded here and can feed auto-optimization.",
+  "这一轮失败了，Pilot 已给出修复方案，等你确认。":
+    "This run failed; Pilot has a fix plan waiting for your confirmation.",
+  "这一轮失败了，要不要自动修？": "This run failed. Fix it automatically?",
+  "确认后 Pilot 会在这个工作区开一个修复会话：自己改代码、自己重跑验证。":
+    "On confirm, Pilot opens a fix session in this workspace: it changes the code and re-runs the check itself.",
+  "改动照常走沙箱、审批与回退点，不提交、不发布。":
+    "Changes still go through the sandbox, approvals and checkpoints; nothing is committed or published.",
+  "失败类型": "Failure type",
+  "失败原文": "Raw error",
+  "（没有错误信息）": "(no error message)",
+  "诊断": "Diagnosis",
+  "建议先看：{v1}": "Start with: {v1}",
+  "修复步骤": "Fix steps",
+  "失败的工具调用": "Failed tool calls",
+  "忽略这条": "Ignore this",
+  "开始修复": "Start fixing",
+  "忽略": "Ignore",
+  "最近自愈": "Recent self-heals",
+  "有 {v1} 条提案在等你确认。": "{v1} proposals are waiting for your confirmation.",
+  "最多保留 30 条；同一句错误 10 分钟内不重复打扰。":
+    "Keeps the latest 30; the same error is not raised again within 10 minutes.",
+  "还没有自愈记录。运行失败并且判定可修时，这里会出现提案。":
+    "No self-heal records yet. When a run fails and looks fixable, a proposal shows up here.",
+  "结论：{v1}": "Outcome: {v1}",
+  "已尝试 {v1} 次": "Attempted {v1} times",
+  "打开修复会话": "Open fix session",
+  "现在没能开修复会话。": "Could not open a fix session right now.",
+  "已开一个修复会话，修完会回写到自愈记录。":
+    "A fix session is open; its result will be written back to the self-heal record.",
+  "已忽略这条，10 分钟内不再提同一句错误。":
+    "Ignored; the same error will not be raised again for 10 minutes.",
 }

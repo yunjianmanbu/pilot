@@ -74,7 +74,10 @@ export function ToolDetail({ tool }: { tool: ToolView }) {
   const diff = diffOf(tool)
   const shell = shellOf(tool)
   const output = tool.result?.output ?? ''
-  const detail = tool.result?.error || output
+  // 中断的结果没有错误码可看：只说“被暂停了、没跑完”，再把已有输出留在下面。
+  const detail = tool.result?.interrupted
+    ? tool.result.output || t("这一轮被暂停或停止，命令没有执行完。")
+    : tool.result?.error || output
 
   return (
     <div className="tool-body tool-detail">
@@ -116,7 +119,7 @@ export function ToolDetail({ tool }: { tool: ToolView }) {
       {detail ? (
         <div className="tool-section">
           <div className="tool-label">
-            {tool.status === 'error' ? t("错误") : t("输出")}
+            {tool.status === 'error' ? t("错误") : tool.status === 'interrupted' ? t("已中断") : t("输出")}
             <span className="tool-output-size">
               {detail.length.toLocaleString()} {t("字符")}
             </span>

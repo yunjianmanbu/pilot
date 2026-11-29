@@ -69,13 +69,13 @@ export const screenTools: AgentToolDefinition[] = [
 {
     name: APP_CONTROL,
     description:
-      'Drive a running Chromium/Electron app through the DevTools protocol: evaluate JavaScript, click, type, press keys, wait for UI state, capture the rendered frame and read console output. This is the general "operate and verify the app" tool, including a second Pilot instance started with its own PILOT_USER_DATA_DIR. Actions: evaluate (expression, optional await), screenshot (attached as an observation), click (selector + nth), type (selector + text, clear replaces the current value), press (Enter/Tab/Escape/arrows/etc. in the focused element), wait (selector or expression until truthy), console (attach for durationMs and collect console messages, logs and uncaught exceptions; events before attachment are not replayed). Target selection: targetId from app_targets, else targetTitle/targetUrl substring, else the first page. Screenshots are saved under the app screenshot directory. When the target is another Pilot, `window.pilot.onEvent` streams every RunEvent (model deltas, tool calls, approvals, completion): buffer it in a page array with evaluate and read that array later. This tool executes code inside the target app: in manual approval modes every call asks first.',
+      'Drive a running Chromium/Electron app through the DevTools protocol: evaluate JavaScript, click, type, press keys, wait for UI state, capture the rendered frame, read console output and upload files. This is the general "operate and verify the app" tool, including a second Pilot instance started with its own PILOT_USER_DATA_DIR. Actions: evaluate (expression, optional await), screenshot (attached as an observation), click (selector + nth; mode auto/pointer/dom), type (selector + text, clear replaces the current value), press (Enter/Tab/Escape/arrows/etc. in the focused element), wait (selector or expression until truthy), console (attach for durationMs and collect console messages, logs and uncaught exceptions; events before attachment are not replayed), upload (selector of the <input type="file"> plus files inside this workspace, so posting an image or video never needs a hand-made file dialog). Target selection: targetId from app_targets, else targetTitle/targetUrl substring, else the first page. Screenshots are saved under the app screenshot directory. When the target is another Pilot, `window.pilot.onEvent` streams every RunEvent (model deltas, tool calls, approvals, completion): buffer it in a page array with evaluate and read that array later. This tool executes code inside the target app: in manual approval modes every call asks first.',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['evaluate', 'screenshot', 'click', 'type', 'press', 'wait', 'console'],
+          enum: ['evaluate', 'screenshot', 'click', 'type', 'press', 'wait', 'console', 'upload'],
         },
         port: {
           type: 'number',
@@ -106,6 +106,28 @@ export const screenTools: AgentToolDefinition[] = [
         },
         quality: { type: 'number', description: 'screenshot JPEG quality, 10-100. Default 72.' },
         label: { type: 'string', description: 'screenshot: short label in the saved file name.' },
+        mode: {
+          type: 'string',
+          enum: ['auto', 'pointer', 'dom'],
+          description:
+            'click: auto (default) sends a real pointer event and falls back to el.click(), pointer requires it, dom uses el.click() directly. Use pointer for controls that ignore synthetic clicks.',
+        },
+        files: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'upload: one or more files, each a path relative to this workspace (a single string is also accepted). Paths outside the workspace are refused, so copy the media into the workspace first.',
+        },
+        humanize: {
+          type: 'boolean',
+          description:
+            'click/type/press: make the action look human — curved mouse path, click offset inside the element, a real press-and-hold, one keystroke at a time with human gaps. Default: on for real external http(s) sites (creator consoles, shops, forms), off for localhost/file:// and for Electron apps you are verifying. Pass false to force it off when reproducing a mis-click, true to force it on.',
+        },
+        detectRisk: {
+          type: 'boolean',
+          description:
+            'After the action, inspect the page for a captcha, slider challenge, punish page or ban wording. On a strong signal this call fails with a clear message and the window enters a 30-minute backoff: clicks, typing, key presses and uploads are refused until you complete the challenge by hand, or pass detectRisk false to override. Read-only actions (evaluate/wait/screenshot/console) always work, so you can still see where the page stopped. Default: on for real external http(s) sites, off locally.',
+        },
       },
       required: ['action'],
       additionalProperties: false,
@@ -293,9 +315,10 @@ export async function runScreenTool(
           action !== 'type' &&
           action !== 'press' &&
           action !== 'wait' &&
-          action !== 'console'
+          action !== 'console' &&
+          action !== 'upload'
         ) {
-          throw new Error('action must be one of evaluate, screenshot, click, type, press, wait, console')
+          throw new Error('action must be one of evaluate, screenshot, click, type, press, wait, console, upload')
         }
         const outcome = await runAppAction({
           action,
@@ -313,6 +336,11 @@ export async function runScreenTool(
           ...(args['durationMs'] !== undefined ? { durationMs: args['durationMs'] } : {}),
           ...(args['quality'] !== undefined ? { quality: args['quality'] } : {}),
           ...(args['label'] !== undefined ? { label: args['label'] } : {}),
+          ...(args['mode'] !== undefined ? { mode: args['mode'] } : {}),
+          ...(args['files'] !== undefined ? { files: args['files'] } : {}),
+          ...(args['humanize'] !== undefined ? { humanize: args['humanize'] } : {}),
+          ...(args['detectRisk'] !== undefined ? { detectRisk: args['detectRisk'] } : {}),
+          root: host.root,
           saveDir: host.screenshotDir ?? join(tmpdir(), 'pilot-app-screenshots'),
         })
         return {

@@ -27,6 +27,10 @@ export function classifyFailure(message: string): {
   retryable: boolean
 } {
   const text = message.toLowerCase()
+  // 风控命中：换一个 surface 重试等于换个姿势继续撞墙，后面的步骤也必须停。
+  if (message.includes('[风控拦截]') || message.includes('[风控退避中]')) {
+    return { signature: 'risk-blocked', retryable: false }
+  }
   // An assertion that observed the wrong state is a result, not a surface
   // failure: switching surfaces would hide the real state behind a new error.
   if (/^text not found|^value mismatch|does not contain/.test(text)) {

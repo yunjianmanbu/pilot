@@ -10,12 +10,10 @@
  *    停在 360°、呼吸点停在某个偏移，看起来像卡死。新增一个循环动画而忘了登记，
  *    只有用户开了系统开关才会看到，所以这里逐条比对源码。
  */
-import fs from 'node:fs'
-import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { readStylesSource } from './helpers/styles-source'
 
-const CSS_PATH = path.join(__dirname, '..', 'src', 'renderer', 'src', 'styles.css')
-const css = fs.readFileSync(CSS_PATH, 'utf8')
+const css = readStylesSource()
 const REDUCED_MOTION_HEADER = '@media (prefers-reduced-motion: reduce)'
 
 interface Rule {
@@ -125,5 +123,43 @@ describe('.sr-only', () => {
   it('is out of flow so it cannot shift the scroll height', () => {
     expect(rule?.body).toContain('width: 1px')
     expect(rule?.body).toContain('overflow: hidden')
+  })
+})
+
+/**
+ * 执行过程里「图标 + 类别标签」不能是两个色块。
+ *
+ * 1.3.1 把「只读 / 写入 / 命令」从行尾挪到图标右边之后，折叠行成了「22px 圆角
+ * 方块图标」紧贴「同形状、同色系的圆角胶囊」：两个方块一样大、只隔 5px，看起来
+ * 像同一行画了两遍图标。「思考 / 说明」行同样是「方块图标 + 胶囊」。
+ *
+ * 修法只有一条 CSS：紧跟在图标后面的那枚标签去掉底、圆角与内边距，退成小字
+ * 注解；弹框里（`ToolDetail` 的 `.tool-detail-meta`）标签前面没有图标，胶囊保留。
+ * 这里逐条锁住它，因为改回去不会让任何功能测试失败，只会在界面上多出一块。
+ */
+describe('类别标签与图标不重复', () => {
+  const tagRule = allRules.find(
+    (rule) =>
+      rule.selectors.includes('.tool-glyph + .tool-risk') &&
+      rule.selectors.includes('.step-glyph + .step-tag'),
+  )
+
+  it('drops the pill on a label that sits right behind a glyph', () => {
+    expect(tagRule).toBeDefined()
+    expect(tagRule?.atRule).toBe('')
+    expect(tagRule?.body).toContain('background: none')
+    expect(tagRule?.body).toContain('border-radius: 0')
+    expect(tagRule?.body).toContain('padding: 0')
+  })
+
+  it('wins over the pill rules by source order (same specificity)', () => {
+    // 都为 0,2,0：能不能清掉底色全看谁写在后面。
+    const tagIndex = allRules.indexOf(tagRule as Rule)
+    expect(tagIndex).toBeGreaterThan(-1)
+    for (const selector of ['.tool-risk', '.risk-write .tool-risk', '.risk-exec .tool-risk', '.risk-control .tool-risk', '.step-tag.tag-think', '.step-tag.tag-note']) {
+      const index = allRules.findIndex((rule) => rule.selectors.includes(selector))
+      expect(index, `missing rule: ${selector}`).toBeGreaterThan(-1)
+      expect(index, `${selector} must be declared before the pill-stripping rule`).toBeLessThan(tagIndex)
+    }
   })
 })

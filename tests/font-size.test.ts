@@ -1,12 +1,8 @@
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { readStylesSource } from './helpers/styles-source'
 import { isFontSizePreference } from '../src/shared/theme'
 
-const CSS = readFileSync(
-  fileURLToPath(new URL('../src/renderer/src/styles.css', import.meta.url)),
-  'utf8',
-)
+const CSS = readStylesSource()
 
 describe('字号设置', () => {
   it('只接受三档，未知值回落到标准', () => {

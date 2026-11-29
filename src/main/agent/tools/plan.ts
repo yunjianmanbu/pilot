@@ -2,10 +2,21 @@
 // 工具定义与执行放在一起：改一个工具只动这一个文件。
 import type { AgentToolDefinition, PlanItem, ScheduledTaskInput, ToolResult } from '../../../shared/types'
 import { join } from 'node:path'
-import { REMEMBER, UPDATE_PLAN, ADD_TODO, SCHEDULE_TASK, PROPOSE_SELF_UPDATE } from './spec'
+import { REMEMBER, REMEMBER_PREFERENCE, UPDATE_PLAN, ADD_TODO, SCHEDULE_TASK, PROPOSE_SELF_UPDATE } from './spec'
+import {
+  USER_PROFILE_FACT_MAX_CHARS,
+  USER_PROFILE_KINDS,
+  isUserProfileKind,
+} from '../../../shared/user-profile'
 import { PLAN_ITEM_LIMIT } from '../../../shared/plan-limits'
 import type { ToolHost } from './spec'
-import { formatScheduleLine, formatScheduleList, scheduleKindArg, minutesArg } from './host'
+import {
+  explicitKindArg,
+  formatScheduleLine,
+  formatScheduleList,
+  inferScheduleKind,
+  minutesArg,
+} from './host'
 
 export const planTools: AgentToolDefinition[] = [
 {
@@ -19,6 +30,34 @@ export const planTools: AgentToolDefinition[] = [
         reason: { type: 'string', description: 'Why this is worth remembering.' },
       },
       required: ['content'],
+      additionalProperties: false,
+    },
+    risk: 'control',
+    source: 'control',
+  },
+{
+    name: REMEMBER_PREFERENCE,
+    description:
+      "Record one durable preference about the user rather than the project, so later answers fit them: how they want to be addressed, which language answers should be in, tone, how long an answer should be, the order they like work done in, the stack they use, or a standing boundary. Project facts belong in remember instead. Write one sentence under 180 characters that states what the user wants, not what happened. Never store secrets, credentials or personal identifiers. Preferences the user states in their own words are captured automatically, so use this only for what their wording does not already say.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: {
+          type: 'string',
+          enum: [...USER_PROFILE_KINDS],
+          description:
+            'boundary = a standing limit or prohibition; language = answer language; identity = how to address the user or what they do; style = length, tone or format; workflow = order of work and habits; stack = tools and platforms they use; goal = what they keep working toward.',
+        },
+        content: {
+          type: 'string',
+          description: 'One sentence about the user, under 180 characters.',
+        },
+        evidence: {
+          type: 'string',
+          description: 'The phrase from this turn that shows it (optional).',
+        },
+      },
+      required: ['kind', 'content'],
       additionalProperties: false,
     },
     risk: 'control',
@@ -73,7 +112,7 @@ export const planTools: AgentToolDefinition[] = [
 {
     name: SCHEDULE_TASK,
     description:
-      "Create, list, pause/resume, edit or delete this session's scheduled tasks (定时任务). A scheduled task fires later (or repeatedly) and sends its content as a normal user message to this session, so the run inherits this workspace, model and approval policy. Use it whenever the user says in conversation that something should happen at a later time or on a repeat (「20 分钟后…」「每天 9 点…」「每隔两小时…」) instead of telling them to open the schedule dialog. All times are the user's local time. kind=once uses delayMinutes (1-10080), kind=interval uses intervalMinutes (1-10080), kind=daily uses timeOfDay \"HH:mm\" plus an optional startDate \"YYYY-MM-DD\": pass startDate whenever the user says 「从明天开始」「从下周一起」（or gives a date), otherwise a daily task whose time already passed today would fire today. Run action=list first to find the short id of a task you want to update or remove.",
+      "Create, list, pause/resume, edit or delete this session's scheduled tasks (定时任务). A scheduled task fires later (or repeatedly) and sends its content as a normal user message to this session, so the run inherits this workspace, model and approval policy. Use it whenever the user says in conversation that something should happen at a later time or on a repeat (「20 分钟后…」「每天 9 点…」「每隔两小时…」「每周一…」) instead of telling them to open the schedule dialog. All times are the user's local time.\n\nDEFAULT TO kind=cron: write a standard 5-field cron expression (分 时 日 月 周) in `cron`, e.g. \"0 9 * * *\" every day 09:00, \"30 8 * * 1-5\" weekdays 08:30, \"0 */2 * * *\" every 2 hours, \"*/15 * * * *\" every 15 minutes, \"0 20 * * 3\" Wednesday 20:00, \"0 7 1 * *\" the 1st of each month at 07:00. Always tell the user the cron expression you used plus its plain-language meaning. Use kind=daily when the user needs a start date (「从明天开始每天 20:00」: timeOfDay \"20:00\" + startDate), and kind=once with delayMinutes for a single one-off run (「20 分钟后」: delayMinutes 20). Never express a one-off run as cron. Run action=list first to find the short id of a task you want to update or remove.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -94,8 +133,14 @@ export const planTools: AgentToolDefinition[] = [
         },
         kind: {
           type: 'string',
-          enum: ['once', 'interval', 'daily'],
-          description: 'once = one future run, interval = every N minutes, daily = every day at HH:mm.',
+          enum: ['cron', 'daily', 'once', 'interval'],
+          description:
+            'cron (default for anything recurring) = 5-field cron in `cron`; daily = every day at timeOfDay, use it when a startDate is needed; once = a single future run via delayMinutes; interval = every N minutes anchored at creation time (legacy, prefer cron).',
+        },
+        cron: {
+          type: 'string',
+          description:
+            'kind=cron: 5-field cron in local time, "分 时 日 月 周". Examples: "0 9 * * *", "30 8 * * 1-5", "0 */2 * * *", "*/15 * * * *", "0 20 * * 3" (Wednesday), "0 7 1 * *" (1st of month). Ranges, steps and lists are supported; weekday 0 and 7 both mean Sunday.',
         },
         delayMinutes: {
           type: 'number',
@@ -174,6 +219,30 @@ export async function runPlanTool(
         return { ok: true, output: `Remembered (${entry.id.slice(0, 8)}): ${content}` }
       }
   }
+  if (name === REMEMBER_PREFERENCE) {
+    if (!host.rememberPreference) throw new Error('User profile is not available in this run')
+    const rawKind = typeof args['kind'] === 'string' ? args['kind'].trim() : ''
+    if (!isUserProfileKind(rawKind)) {
+      throw new Error(`kind must be one of: ${USER_PROFILE_KINDS.join(', ')}`)
+    }
+    const content = typeof args['content'] === 'string' ? args['content'].trim() : ''
+    if (content.length < 4) throw new Error('content must be at least 4 characters')
+    if (content.length > USER_PROFILE_FACT_MAX_CHARS) {
+      throw new Error(`Preference is too long (max ${USER_PROFILE_FACT_MAX_CHARS} characters)`)
+    }
+    const evidence = typeof args['evidence'] === 'string' ? args['evidence'].trim() : ''
+    const saved = await host.rememberPreference({
+      kind: rawKind,
+      content,
+      ...(evidence ? { evidence } : {}),
+    })
+    return {
+      ok: true,
+      output: saved.existing
+        ? `Preference already known (${saved.id.slice(0, 8)}), hit count raised: ${content}`
+        : `Saved to user profile (${saved.id.slice(0, 8)}): ${content}`,
+    }
+  }
   if (name === UPDATE_PLAN) {
   {
         const rawItems = Array.isArray(args['items']) ? args['items'] : []
@@ -238,8 +307,14 @@ export async function runPlanTool(
               ? args['content'].replace(/\s+/g, ' ').trim().slice(0, 4_000)
               : ''
           if (!content) throw new Error('content is required to add a scheduled task')
-          const kind = scheduleKindArg(args['kind'])
+          // 显式 kind 优先；模型往往只给时间字段，按字段推断而不是一律要求 cron。
+          const kind = inferScheduleKind(args)
           const input: ScheduledTaskInput = { content, kind }
+          if (kind === 'cron') {
+            const cron = typeof args['cron'] === 'string' ? args['cron'].trim() : ''
+            if (!cron) throw new Error('cron ("分 时 日 月 周") is required for kind=cron')
+            input.cron = cron
+          }
           if (kind === 'once') input.delayMinutes = minutesArg(args['delayMinutes'], 10)
           if (kind === 'interval') input.intervalMinutes = minutesArg(args['intervalMinutes'], 60)
           if (kind === 'daily') {
@@ -250,11 +325,21 @@ export async function runPlanTool(
             if (startDate) input.startDate = startDate
           }
           const result = await host.scheduleTasks({ action: 'add', input })
+          // 模型什么时间都没给时不能默默建个一次性任务，得让它知道这是兜底行为。
+          const noTimeGiven =
+            args['kind'] === undefined &&
+            args['cron'] === undefined &&
+            args['delayMinutes'] === undefined &&
+            args['timeOfDay'] === undefined &&
+            args['intervalMinutes'] === undefined
           return {
             ok: true,
             output: [
               '已创建定时任务（绑定当前会话，到点后自动在这里执行）：',
               result.task ? formatScheduleLine(result.task) : '',
+              noTimeGiven
+                ? '没给执行时间，按 10 分钟后执行一次创建；要周期执行请给 cron 表达式（如 "0 9 * * *"）。'
+                : '',
               '',
               '本会话的定时任务：',
               formatScheduleList(result.tasks),
@@ -291,7 +376,13 @@ export async function runPlanTool(
           if (!content) throw new Error('content cannot be empty when updating a scheduled task')
           patch.content = content
         }
-        if (args['kind'] !== undefined) patch.kind = scheduleKindArg(args['kind'])
+        const explicitKind = explicitKindArg(args['kind'])
+        if (explicitKind) patch.kind = explicitKind
+        if (typeof args['cron'] === 'string' && args['cron'].trim()) {
+          patch.cron = args['cron'].trim()
+          // 只给表达式不给 kind 时，改动意图显然就是「换成这个 cron 节奏」。
+          if (patch.kind === undefined) patch.kind = 'cron'
+        }
         if (typeof args['delayMinutes'] === 'number') {
           patch.delayMinutes = minutesArg(args['delayMinutes'], 10)
         }

@@ -175,6 +175,68 @@ describe('Store scheduled tasks', () => {
     expect(new Date(retimed.nextRunAt).getHours()).toBe(21)
   })
 
+  it('runs a cron task by its expression and advances to the next match', async () => {
+    const { store, sessionId } = await setup()
+    const task = await store.addScheduledTask(sessionId, {
+      content: '每天 9 点写晨报',
+      kind: 'cron',
+      cron: '0 9 * * *',
+    })
+    expect(task.cron).toBe('0 9 * * *')
+    const first = new Date(task.nextRunAt)
+    // 系统时间固定为 08:00 之后不一定：只断言落在表达式给定的时刻且在未来。
+    expect(first.getHours()).toBe(9)
+    expect(first.getMinutes()).toBe(0)
+    expect(first.getTime()).toBeGreaterThan(Date.now())
+
+    // 到点触发后按表达式重算下一次，而不是「上次 + 固定间隔」。
+    vi.setSystemTime(new Date(first.getTime() + 60_000))
+    const after = await store.completeScheduledRun(task.id, 'queued')
+    expect(after?.kind).toBe('cron')
+    expect(after?.cron).toBe('0 9 * * *')
+    const next = new Date(after!.nextRunAt)
+    expect(next.getHours()).toBe(9)
+    expect(next.getMinutes()).toBe(0)
+    expect(next.getTime()).toBeGreaterThan(first.getTime())
+    expect(next.getDate()).not.toBe(first.getDate())
+
+    // 只改表达式时也要按新节奏重算下一次。
+    const retimed = await store.updateScheduledTask(sessionId, task.id, { cron: '30 7 * * *' })
+    expect(retimed.cron).toBe('30 7 * * *')
+    const atSeven = new Date(retimed.nextRunAt)
+    expect(atSeven.getHours()).toBe(7)
+    expect(atSeven.getMinutes()).toBe(30)
+
+    // 从旧形态（daily）改成 cron 时只给表达式，也要真的换成 cron 节奏。
+    const legacy = await store.addScheduledTask(sessionId, {
+      content: '旧形态日报',
+      kind: 'daily',
+      timeOfDay: '18:00',
+    })
+    const converted = await store.updateScheduledTask(sessionId, legacy.id, { cron: '0 6 * * 1' })
+    expect(converted.kind).toBe('cron')
+    expect(converted.cron).toBe('0 6 * * 1')
+    expect(converted.timeOfDay).toBeUndefined()
+    expect(new Date(converted.nextRunAt).getDay()).toBe(1)
+
+    // 读回后表达式仍然在，否则重启就丢掉调度节奏。
+    const reloaded = new Store()
+    await reloaded.load()
+    const persisted = reloaded.allScheduledTasks()
+    expect(persisted.map((entry) => entry.cron).sort()).toEqual(['0 6 * * 1', '30 7 * * *'])
+  })
+
+  it('rejects a cron task with a missing or malformed expression', async () => {
+    const { store, sessionId } = await setup()
+    await expect(
+      store.addScheduledTask(sessionId, { content: '缺表达式', kind: 'cron' }),
+    ).rejects.toThrow('请填写 cron 表达式')
+    await expect(
+      store.addScheduledTask(sessionId, { content: '乱写', kind: 'cron', cron: '每天9点' }),
+    ).rejects.toThrow('cron 要 5 段')
+    expect(store.allScheduledTasks()).toHaveLength(0)
+  })
+
   it('rejects invalid content and daily times', async () => {
     const { store, sessionId } = await setup()
 

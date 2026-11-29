@@ -51,6 +51,15 @@ export function requireEvolution(
   return evolution
 }
 
+/** 自升级循环只在能跑 `scripts/evolve-loop.mjs` 的主机上存在。 */
+export function requireEvolve(host: CompanionServer): NonNullable<CompanionOptions['evolve']> {
+  const evolve = host.options.evolve
+  if (!evolve) {
+    throw new Error('这台电脑没有自升级脚本（需从源码运行 Pilot），无法在手机上控制自升级循环。')
+  }
+  return evolve
+}
+
 export function requireReflect(
   host: CompanionServer,
 ): NonNullable<CompanionOptions['reflect']> {
@@ -59,6 +68,16 @@ export function requireReflect(
     throw new Error('当前电脑端版本不支持手机设置反思，请先在电脑上更新 Pilot。')
   }
   return reflect
+}
+
+export function requireSelfHeal(
+  host: CompanionServer,
+): NonNullable<CompanionOptions['selfHeal']> {
+  const selfHeal = host.options.selfHeal
+  if (!selfHeal) {
+    throw new Error('当前电脑端版本不支持手机查看自愈记录，请先在电脑上更新 Pilot。')
+  }
+  return selfHeal
 }
 
 export function scheduleInput(
@@ -75,12 +94,15 @@ export function scheduleInput(
   if (
     params['kind'] === 'once' ||
     params['kind'] === 'interval' ||
-    params['kind'] === 'daily'
+    params['kind'] === 'daily' ||
+    params['kind'] === 'cron'
   ) {
     input.kind = params['kind']
   } else if (requireContent) {
     throw new Error('请选择执行方式')
   }
+  // 表达式本身的合法性由 store 统一校验（与桌面界面同一份规则），这里只透传。
+  if (typeof params['cron'] === 'string') input.cron = params['cron'].trim().slice(0, 120)
   const delayMinutes = params['delayMinutes']
   if (typeof delayMinutes === 'number' && Number.isFinite(delayMinutes)) {
     input.delayMinutes = delayMinutes

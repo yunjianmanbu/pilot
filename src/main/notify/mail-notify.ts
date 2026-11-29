@@ -108,6 +108,9 @@ function classifyNotice(level: 'info' | 'warn' | 'error', topic?: NoticeTopic): 
       return 'supervisor.applied'
     case 'quality':
       return 'quality.better'
+    case 'evolve':
+      // 自升级循环会在中途发进度提示，只有「跑完了等你定」才该发信，由调用方显式声明。
+      return null
     default:
       return null
   }

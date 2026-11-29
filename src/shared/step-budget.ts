@@ -55,6 +55,15 @@ export interface StepBudgetInput {
   review?: boolean
   /** 会话里已有计划条目数，作为任务量的另一个下限。 */
   planItems?: number
+  /**
+   * 上一轮因步数上限结束时已经用掉的步数。
+   *
+   * 续跑继承它，而不是让第二轮又从 `configured` 起算：同一个任务被切成两轮时，
+   * 用户看到的是「同一件事又被同一个数字打断了一次」。设置里的最大步数是
+   * **单轮阀门**，不是任务总量；用户没有喊停（auto-continue）就说明他期望的是
+   * 接着做完，而不是每 200 步被切开一次。上限仍受 `HARD_CEILING_MAX` 约束。
+   */
+  carrySteps?: number
 }
 
 export interface StepBudget {
@@ -150,7 +159,10 @@ export function planStepBudget(input: StepBudgetInput): StepBudget {
   }
 
   const byTask = 30 + STEPS_PER_TASK * taskCount
-  const ceiling = clamp(Math.max(configured, byTask), 24, HARD_CEILING_MAX)
+  // 续跑继承上一轮实际用掉的步数：第二轮的天花板 = 设置上限 + 已用步数，
+  // 这样「上一轮跑到 200 才停」的任务在续跑里能一次收尾，而不是再被 200 切一次。
+  const carry = clamp(input.carrySteps ?? 0, 0, HARD_CEILING_MAX)
+  const ceiling = clamp(Math.max(configured + carry, byTask), 24, HARD_CEILING_MAX)
   const initial = clamp(ceiling * INITIAL_RATIO, 24, ceiling)
   return {
     initial,
@@ -161,6 +173,51 @@ export function planStepBudget(input: StepBudgetInput): StepBudget {
   }
 }
 
+/**
+ * 续跑该继承多少已用步数。
+ *
+ * 只有「控制消息续跑 + 上一轮因步数上限收尾」两者同时成立才继承：
+ * - 用户主动发新指令时不继承，上一轮碰巧撞顶与他这次的请求无关；
+ * - 上一轮正常完成 / 报错 / 被用户打断时不继承，没有「已用量」可言，
+ *   抬预算只会让一次小修改也能跑到硬天花板；
+ * - 步数仍夹在 `HARD_CEILING_MAX` 内，多次续跑不会叠出无限预算。
+ */
+export function carriedSteps(input: {
+  /** 本轮是不是控制消息续跑（resume / plan / stop-hook）。 */
+  continuation: boolean
+  /** 上一轮的结束状态。 */
+  status?: string | null
+  /** 上一轮实际走过的步数。 */
+  steps?: number | null
+  /**
+   * 继承上限，通常是设置里的「最大步数」（单轮阀门）。
+   *
+   * 不设上限时这是复利：第一轮 200 步撞顶 → 续跑 ceiling 400 → 再撞顶 → 600
+   * → 800……每一轮都把上一轮**用掉的**步数当成这一轮**应得的**额度，于是一条
+   * 已经漂移的长任务可以一路叠到 `HARD_CEILING_MAX`。用户要的是「别被切断」，
+   * 不是「额度指数增长」：最多补回一个单轮额度就够一次收尾，再多只是给上一轮
+   * 的浪费补发预算。`0` 表示设置里填了不限，按硬天花板算。
+   */
+  cap?: number | null
+}): number {
+  if (!input.continuation) return 0
+  if (input.status !== 'max_steps') return 0
+  const steps = Number(input.steps ?? 0)
+  if (!Number.isFinite(steps) || steps <= 0) return 0
+  const capRaw = Number(input.cap ?? 0)
+  const cap = Number.isFinite(capRaw) && capRaw > 0 ? capRaw : HARD_CEILING_MAX
+  return clamp(Math.min(steps, cap), 0, HARD_CEILING_MAX)
+}
+
+/**
+ * 一步观察对任务的推进类型。
+ *
+ * 区分它是为了回答另一个问题：这次运行是「在做事」还是「在到处看」。读文件、
+ * 搜代码只带来材料，写入与执行验证才改变工作区状态；漂移的典型形态正是无限
+ * 扩大阅读面而迟迟不动手。这里只作为**诊断与提示**依据，不参与延展判据。
+ */
+export type StepEffect = 'read' | 'write' | 'verify' | 'other'
+
 /** 一条工具结果的指纹材料。 */
 export interface StepObservation {
   name: string
@@ -168,6 +225,8 @@ export interface StepObservation {
   args: string
   /** 输出摘要，用于区分「同一条命令产生了不同结果」。 */
   output: string
+  /** 这一步对任务的推进类型；缺省视为只读。 */
+  effect?: StepEffect
 }
 
 export interface ProgressState {
@@ -177,10 +236,19 @@ export interface ProgressState {
   streak: number
   /** 已延展次数，只用于报告与诊断。 */
   extensions: number
+  /**
+   * 连续多少步没有产生写入或验证。
+   *
+   * 与 `streak` 刻意分开：`streak` 只认「结果一字不差」，一旦读到新文件就归零，
+   * 所以「读了二十个文件、一行没改」在它眼里是完美进展。这里只回答「上次动手
+   * 是什么时候」，用来在延展和收尾提示里回显给模型——模型对「我已经绕了多久」
+   * 是无感的，把数字摆出来是最便宜的纠偏，且不改变任何终止判据。
+   */
+  drift: number
 }
 
 export function createProgressState(): ProgressState {
-  return { seen: new Set<string>(), streak: 0, extensions: 0 }
+  return { seen: new Set<string>(), streak: 0, extensions: 0, drift: 0 }
 }
 
 /** 指纹集合上限：只用于判重，不需要记住整段历史。 */
@@ -206,6 +274,8 @@ export interface StepProgressResult {
   streak: number
   /** 本步新增指纹条数。 */
   fresh: number
+  /** 更新后的「连续没有写入或验证」步数。 */
+  drift: number
 }
 
 /**
@@ -221,21 +291,47 @@ export function noteStepObservations(
   observations: StepObservation[],
 ): StepProgressResult {
   let fresh = 0
+  let pushed = false
   for (const observation of observations) {
     const signature = observationSignature(observation)
     if (state.seen.has(signature)) continue
     fresh += 1
+    // 只有「新的」写入或验证才算把任务往前推：重复执行同一条验证命令、重复贴
+    // 同一份补丁，结果一字不差，在漂移意义上仍然是原地踏步。
+    if (observation.effect === 'write' || observation.effect === 'verify') pushed = true
     if (state.seen.size < MAX_SEEN) state.seen.add(signature)
   }
   state.streak = fresh > 0 ? 0 : state.streak + 1
-  return { progress: fresh > 0, streak: state.streak, fresh }
+  state.drift = pushed ? 0 : state.drift + 1
+  return { progress: fresh > 0, streak: state.streak, fresh, drift: state.drift }
 }
 
-/** 还能不能延展：天花板没到、且本步有进展。 */
+/**
+ * 记一次「确认没有新证据」的空转。
+ *
+ * 同参数的重复读取会被循环自己去重（不执行工具），重复失败的读取会被直接
+ * 拒绕，两者都不经过 `noteStepObservations`，但它们是真实的原地转圈，必须
+ * 计进停滞，否则模型反复拿同一参数读取时进度检测完全看不见。
+ */
+export function noteStallStep(state: ProgressState): void {
+  state.streak += 1
+  state.drift += 1
+}
+
+/**
+ * 还能不能延展：天花板没到，且这次运行还没有被判定为停滞。
+ *
+ * 原来的判据是「本步必须产生新证据」（`streak === 0`），单步太脆：上限附近
+ * 模型常做的那一步恰好是 `update_plan` 或重跑同一条验证命令，指纹上就是
+ * 「没有新证据」，于是还在推进的任务被判成到顶、直接以 max_steps 结束。
+ * 停滞本来就是连续现象，交给同一个 `stallAfter` 阈值判断；`stallAfter <= 0`
+ * 表示这份预算不做停滞判断（评审、测试夹具），可以一直延展到 ceiling。
+ */
 export function canExtend(state: ProgressState, budget: StepBudget, currentLimit: number): boolean {
   if (budget.extension <= 0) return false
   if (currentLimit >= budget.ceiling) return false
-  return state.streak === 0
+  if (budget.stallAfter <= 0) return true
+  return state.streak < budget.stallAfter
 }
 
 /** 延展后的新上限，永远不超过天花板。 */

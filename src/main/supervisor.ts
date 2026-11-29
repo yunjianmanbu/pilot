@@ -18,6 +18,7 @@ import {
   trimSupervisorHistory,
   type SupervisorAction,
   type SupervisorHealthSample,
+  type SupervisorHealSample,
   type SupervisorModuleRisk,
   type SupervisorReflectionSample,
   type SupervisorRound,
@@ -54,6 +55,13 @@ export interface SupervisorDeps {
   sampleReflections?: () =>
     | Promise<SupervisorReflectionSample[]>
     | SupervisorReflectionSample[]
+  /**
+   * 最近的自愈记录（已压成统计口径）。
+   *
+   * 它是唯一带「修没修好」的来源：运行记录只能说「失败了」，
+   * 这里才能看出「同一类失败反复修也没收卷」。
+   */
+  sampleSelfHeal?: () => Promise<SupervisorHealSample[]> | SupervisorHealSample[]
   /**
    * 自改会话所在的工作区（Pilot 自己的源码根）。
    *
@@ -228,14 +236,18 @@ export class SupervisorService {
     this.running = true
     const startedAt = this.now()
     try {
-      const [runs, health, moduleRisks, reflections] = await Promise.all([
+      const [runs, health, moduleRisks, reflections, selfHeal] = await Promise.all([
         sampleSafe(this.deps.sampleRuns),
         sampleSafe(this.deps.sampleHealth),
         sampleSafe(this.deps.sampleModuleRisks),
         sampleSafe(this.deps.sampleReflections),
+        sampleSafe(this.deps.sampleSelfHeal),
       ])
 
-      const analysis = analyzeSupervisor({ runs, health, moduleRisks, reflections }, startedAt)
+      const analysis = analyzeSupervisor(
+        { runs, health, moduleRisks, reflections, selfHeal },
+        startedAt,
+      )
       const plan = planSupervisorApply(analysis.findings, this.state.history, this.state.settings, startedAt)
       const actions: SupervisorAction[] = plan.skipped
         .slice(0, 6)

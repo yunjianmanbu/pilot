@@ -12,6 +12,7 @@ import { handleWorkspaceRequest } from './workspace'
 import { handleWorkRequest } from './work'
 import { handleSettingsRequest } from './settings'
 import { handleReflectRequest } from './reflect'
+import { handleSelfHealRequest } from './self-heal'
 import { CLIENT_NO_SPACE_ERROR } from '../access-level'
 
 type RequestHandler = (
@@ -48,6 +49,7 @@ const byDomain: Record<string, RequestHandler> = {
   update: handleSettingsRequest,
   evolution: handleSettingsRequest,
   reflect: handleReflectRequest,
+  selfHeal: handleSelfHealRequest,
   models: handleSettingsRequest,
   billing: handleSettingsRequest,
   ping: handleSettingsRequest,

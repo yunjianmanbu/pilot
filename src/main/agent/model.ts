@@ -220,7 +220,7 @@ async function postCompletion(
   config: DeepSeekConfig,
   body: Record<string, unknown>,
   signal: AbortSignal | undefined,
-): Promise<Response> {
+): Promise<{ response: Response; attempts: number }> {
   const provider = providerLabel(config.baseUrl, config.model)
   let lastError: unknown = null
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -235,7 +235,9 @@ async function postCompletion(
         body: JSON.stringify(body),
         signal,
       })
-      if (response.ok) return response
+      // The attempt index is returned so a run record can tell "slow provider"
+      // from "retried twice": both look like a long model call from outside.
+      if (response.ok) return { response, attempts: attempt + 1 }
       const text = await response.text().catch(() => '')
       if ((response.status === 429 || response.status >= 500) && attempt < 2) {
         await waitForRetry(700 * 2 ** attempt, signal)
@@ -265,6 +267,15 @@ interface StreamState {
   finishReason: string | null
   usage: AgentUsage | undefined
   calls: Map<number, { id: string; name: string; arguments: string }>
+  /** Epoch ms of the first streamed delta of any kind. */
+  firstTokenAt?: number
+  /** Epoch ms of the first visible answer delta (reasoning excluded). */
+  firstTextAt?: number
+  /** Epoch ms of the first and last reasoning delta. */
+  reasoningFirstAt?: number
+  reasoningLastAt?: number
+  /** Reasoning characters streamed, as a provider-agnostic effort proxy. */
+  reasoningChars: number
 }
 
 async function consumeSse(
@@ -306,6 +317,9 @@ async function handleSseEvent(
   request: ModelRequest,
   state: StreamState,
 ): Promise<void> {
+  // One timestamp per event: sub-millisecond ordering inside an event is noise,
+  // and the metric is about waiting for the provider, not about parsing.
+  const at = Date.now()
   for (const line of raw.split(/\r?\n/)) {
     if (!line.startsWith('data:')) continue
     const data = line.slice(5).trim()
@@ -344,12 +358,19 @@ async function handleSseEvent(
       const reasoningDelta = delta.reasoning_content ?? delta.reasoning ?? ''
       if (reasoningDelta) {
         state.reasoning += reasoningDelta
+        state.reasoningChars += reasoningDelta.length
+        state.firstTokenAt ??= at
+        state.reasoningFirstAt ??= at
+        state.reasoningLastAt = at
         await request.onReasoningDelta?.(reasoningDelta)
       }
       if (delta.content) {
         state.content += delta.content
+        state.firstTokenAt ??= at
+        state.firstTextAt ??= at
         await request.onTextDelta?.(delta.content)
       }
+      if ((delta.tool_calls?.length ?? 0) > 0) state.firstTokenAt ??= at
       for (const toolCall of delta.tool_calls ?? []) {
         const index = toolCall.index ?? 0
         const current = state.calls.get(index) ?? { id: '', name: '', arguments: '' }
@@ -384,12 +405,17 @@ export class DeepSeekClient implements ModelClient {
   }
 
   async complete(request: ModelRequest): Promise<ModelResponse> {
+    // Start the clock before the request body is built: the user is waiting from
+    // this moment, and build time is part of the latency they feel.
+    const startedAt = Date.now()
+    let attempts = 0
     const state: StreamState = {
       content: '',
       reasoning: '',
       finishReason: null,
       usage: undefined,
       calls: new Map(),
+      reasoningChars: 0,
     }
     const maxOutputTokens = effectiveOutputTokens(this.config.maxOutputTokens, this.config.model)
     let requestMessages = request.messages
@@ -411,7 +437,9 @@ export class DeepSeekClient implements ModelClient {
 
     let response: Response
     try {
-      response = await postCompletion(this.config, body, request.signal)
+      const posted = await postCompletion(this.config, body, request.signal)
+      response = posted.response
+      attempts += posted.attempts
     } catch (firstError) {
       const error = firstError
       // Some OpenAI-compatible endpoints reject image content parts. A
@@ -426,11 +454,13 @@ export class DeepSeekClient implements ModelClient {
         requestMessages = requestMessages.map((message) =>
           message.images ? { ...message, images: undefined } : message,
         )
-        response = await postCompletion(
+        const posted = await postCompletion(
           this.config,
           { ...body, messages: toOpenAIMessages(requestMessages) },
           request.signal,
         )
+        response = posted.response
+        attempts += posted.attempts
       } else if (
         error instanceof ModelError &&
         error.status === 400 &&
@@ -451,11 +481,13 @@ export class DeepSeekClient implements ModelClient {
           throw error
         }
         requestMessages = fitted.messages
-        response = await postCompletion(
+        const posted = await postCompletion(
           this.config,
           { ...body, messages: toOpenAIMessages(requestMessages) },
           request.signal,
         )
+        response = posted.response
+        attempts += posted.attempts
       } else {
         throw error
       }
@@ -487,6 +519,24 @@ export class DeepSeekClient implements ModelClient {
       reasoning: state.reasoning,
       usage: state.usage,
       finishReason: state.finishReason,
+      metrics: {
+        ...(state.firstTokenAt === undefined
+          ? {}
+          : { firstTokenMs: Math.max(0, state.firstTokenAt - startedAt) }),
+        ...(state.firstTextAt === undefined
+          ? {}
+          : { firstTextMs: Math.max(0, state.firstTextAt - startedAt) }),
+        ...(state.reasoningFirstAt === undefined
+          ? {}
+          : {
+              reasoningMs: Math.max(
+                0,
+                (state.reasoningLastAt ?? state.reasoningFirstAt) - state.reasoningFirstAt,
+              ),
+            }),
+        reasoningChars: state.reasoningChars,
+        attempts: Math.max(1, attempts),
+      },
     }
   }
 }

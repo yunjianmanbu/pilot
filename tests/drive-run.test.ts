@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
-import { classifyFailure, runDrive } from '../src/main/agent/drive'
+import { classifyFailure, runDrive, validateSteps } from '../src/main/agent/drive'
 import { loadRecipe } from '../src/main/agent/drive/recipes'
 import {
   DRIVE_PROBE,
@@ -71,6 +71,21 @@ class FakeCdp {
           const expression = String(params['expression'] ?? '')
           if (expression === 'document.title') reply({ result: { value: 'Fake App' } })
           else if (expression === 'true') reply({ result: { value: true } })
+          else if (expression.includes('getBoundingClientRect')) {
+            reply({
+              result: {
+                value: {
+                  ok: true,
+                  x: 12,
+                  y: 34,
+                  rect: { left: 2, top: 24, width: 20, height: 20 },
+                  viewport: { width: 800, height: 600 },
+                  tag: 'BUTTON',
+                  text: 'Save',
+                },
+              },
+            })
+          } else if (expression.includes('elementFromPoint')) reply({ result: { value: false } })
           else if (expression.includes('innerText.includes')) reply({ result: { value: true } })
           else reply({ result: { value: null } })
           return
@@ -160,6 +175,41 @@ describe('classifyFailure', () => {
     })
     expect(classifyFailure('something odd')).toMatchObject({ signature: 'unknown' })
   })
+
+  it('stops on a risk block instead of trying another surface', () => {
+    // 命中风控后换 surface 重试，就是换个姿势继续撞墙。
+    expect(classifyFailure('[风控拦截] element-captcha: 滑块容器（#nc_1_wrapper）')).toMatchObject({
+      signature: 'risk-blocked',
+      retryable: false,
+    })
+    expect(classifyFailure('[风控退避中] 这个窗口（端口 9337）此前命中 text-slider')).toMatchObject({
+      signature: 'risk-blocked',
+      retryable: false,
+    })
+  })
+})
+
+describe('validateSteps', () => {
+  it('keeps the per-step humanize flag instead of dropping it', () => {
+    const steps = validateSteps([
+      { do: 'click', selector: 'button.primary', humanize: true },
+      { do: 'type', selector: 'input', text: 'hi', humanize: false },
+      { do: 'press', key: 'Enter' },
+    ])
+    expect(steps[0]?.humanize).toBe(true)
+    expect(steps[1]?.humanize).toBe(false)
+    // 没写就是 undefined：交给目标 URL 自动判定，不能被当成 false。
+    expect(steps[2]?.humanize).toBeUndefined()
+  })
+
+  it('keeps the per-step detectRisk flag so a recipe can opt out explicitly', () => {
+    const steps = validateSteps([
+      { do: 'click', selector: 'a', detectRisk: false },
+      { do: 'click', selector: 'b' },
+    ])
+    expect(steps[0]?.detectRisk).toBe(false)
+    expect(steps[1]?.detectRisk).toBeUndefined()
+  })
 })
 
 describe('runDrive on cdp', () => {
@@ -180,6 +230,20 @@ describe('runDrive on cdp', () => {
     expect(result.steps[0]?.output).toBe('Fake App')
     expect(result.steps[1]?.ok).toBe(true)
     expect(result.output).toContain('Drive succeeded for electron')
+  })
+
+  it('humanizes a click step when asked, even on a local page', async () => {
+    const root = await workspace()
+    const result = await runDrive({
+      root,
+      hints: { port: cdp.port },
+      steps: [{ do: 'click', selector: 'button.primary', humanize: true }],
+      allowFallback: true,
+      signal,
+    })
+    expect(result.ok).toBe(true)
+    // 本地 file:// 页面默认不拟人化，显式 humanize: true 必须真的生效。
+    expect(result.steps[0]?.output).toMatch(/humanized: \d+ move\(s\), \d+ms hold/)
   })
 
   it('records a fallback when a step times out on the current surface', async () => {

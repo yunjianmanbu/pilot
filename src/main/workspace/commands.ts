@@ -28,6 +28,8 @@ export interface CommandOutput {
   exitCode: number | null
   durationMs: number
   metadata: Record<string, unknown>
+  /** 命令因用户暂停/停止而被终止：不是命令失败。 */
+  interrupted?: boolean
 }
 
 export function truncateOutput(text: string): { text: string; truncated: boolean } {
@@ -203,9 +205,14 @@ export async function runCommand(
       signal.removeEventListener('abort', onAbort)
       const combined = [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join('\n')
       const warning = diskWarning(disk)
-      const { text, truncated } = truncateOutput(
-        warning ? `${combined || '(no output)'}\n\n${warning}` : combined || '(no output)',
-      )
+      // 被用户暂停/停止打断的命令本来就不会有输出，不补「(no output)」占位：
+      // 那句话读起来像命令跑完了却没打印任何东西。
+      const body = warning
+        ? combined
+          ? `${combined}\n\n${warning}`
+          : warning
+        : combined || (aborted ? '' : '(no output)')
+      const { text, truncated } = truncateOutput(body)
       const failure =
         error ??
         (timedOut
@@ -220,6 +227,7 @@ export async function runCommand(
         ok: !failed,
         output: text,
         ...(failure ? { error: failure } : {}),
+        ...(aborted ? { interrupted: true } : {}),
         exitCode,
         durationMs: Date.now() - startedAt,
         metadata: {
@@ -395,9 +403,14 @@ export async function runShell(
       signal.removeEventListener('abort', onAbort)
       const combined = [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join('\n')
       const warning = diskWarning(disk)
-      const { text, truncated } = truncateOutput(
-        warning ? `${combined || '(no output)'}\n\n${warning}` : combined || '(no output)',
-      )
+      // 被用户暂停/停止打断的命令本来就不会有输出，不补「(no output)」占位：
+      // 那句话读起来像命令跑完了却没打印任何东西。
+      const body = warning
+        ? combined
+          ? `${combined}\n\n${warning}`
+          : warning
+        : combined || (aborted ? '' : '(no output)')
+      const { text, truncated } = truncateOutput(body)
       const failure =
         error ??
         (timedOut
@@ -412,6 +425,7 @@ export async function runShell(
         ok: !failed,
         output: text,
         ...(failure ? { error: failure } : {}),
+        ...(aborted ? { interrupted: true } : {}),
         exitCode,
         durationMs: Date.now() - startedAt,
         metadata: {

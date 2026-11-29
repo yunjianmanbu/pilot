@@ -9,6 +9,7 @@ import { runToolsmithTool, toolsmithTools } from './tools/toolsmith'
 import { runGitTool, gitTools } from './tools/git'
 import { runDelegateTool, runLearningTool, delegateTools, learningTools } from './tools/delegate'
 import { runPlanTool, planTools } from './tools/plan'
+import { runBrowserAccountTool, browserAccountTools } from './tools/browser'
 import type { ToolResult } from '../../shared/types'
 import { systemAccessTools } from './system-access'
 
@@ -30,6 +31,7 @@ export const pilotTools: AgentToolDefinition[] = [
   ...planTools,
   ...learningTools,
   ...systemAccessTools,
+  ...browserAccountTools,
 ];
 
 /**
@@ -99,6 +101,7 @@ const TOOL_HANDLERS = [
   runDelegateTool,
   runLearningTool,
   runPlanTool,
+  runBrowserAccountTool,
 ];
 
 /**

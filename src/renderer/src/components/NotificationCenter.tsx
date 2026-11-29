@@ -1,12 +1,13 @@
 import { useEffect, useRef, type ReactElement } from 'react'
 import { t } from '../i18n'
-import { BellIcon, CheckIcon, InfoIcon, XIcon } from '../icons'
+import { BellIcon, CheckIcon, ChevronIcon, InfoIcon, XIcon } from '../icons'
 import {
   noticeClock,
   noticeStamp,
   unreadCount,
   type NoticeEntry,
   type NoticeSource,
+  type NoticeTarget,
 } from '../notifications'
 
 /**
@@ -39,14 +40,53 @@ export interface NotificationCenterProps {
   onOpenChange: (open: boolean) => void
   onMarkAllRead: () => void
   onClear: () => void
+  /** 点了带目标的提醒：关掉面板并跳到对应页面。跳转动作由 App 决定。 */
+  onOpenTarget: (entry: NoticeEntry) => void
+  /**
+   * 点了「等待你审批」那一条：跳到最早一条待审批调用所在的会话。
+   *
+   * 审批卡长在会话里，光告诉「有 2 个在等」而不给路，用户还是得自己找。
+   * 没有待审批时不渲染这个按钮，所以选填也能安全缺省。
+   */
+  onOpenApprovals?: () => void
+}
+
+/**
+ * 带目标的那一条是不是人都看得出来一点会去哪。
+ *
+ * 统一写一句「打开这条提醒对应的页面」等于没说：定时任务的提醒和质量的提醒
+ * 长得很像，点之前该知道落到哪一页。这里按目标逐条给名字，同时也是按钮的
+ * 无障碍名称（屏幕阅读器念的就是这一句）。
+ */
+export function noticeTargetLabel(target: NoticeTarget): string {
+  switch (target.kind) {
+    case 'session':
+      return t('打开这条提醒对应的会话')
+    case 'schedules':
+      return t('打开定时任务')
+    case 'todos':
+      return t('打开待办')
+    case 'memory':
+      return t('打开项目记忆')
+    case 'user-profile':
+      return t('打开用户画像')
+    case 'accounts':
+      return t('打开账号管理')
+    case 'quality':
+      return t('打开产出质量')
+    case 'settings':
+      return t('打开设置')
+    case 'update':
+      return t('打开更新')
+  }
 }
 
 /**
  * 顶栏的小铃铛 = 通知中心，只回答「刚才发生过什么」。
  *
- * 以前这个位置只服务产出质量闸门，会话里那些「已复制」「配对请求已失效」
- * 之类的提示飘过去就没了。现在它同时是会话内所有弹框提醒的历史与待审批
- * 工具调用的汇总。
+ * 这里是提醒的唯一出口：界面上不再浮 toast，所以不会再出现「通知盖在设置弹窗
+ * 的保存按钮上」这类遮挡。带目标的提醒在列表里可点，点了就跳到对应页面
+ * （会话、定时任务、账号、更新……），不带目标的保持纯文本。
  *
  * 产出质量的裁决面板不在这里：它由顶栏「三个点」菜单打开（`QualityDialog`）。
  * 通知是「已经发生的事实」，裁决是「要不要接受这份产出」，两者混在一个弹层里
@@ -59,6 +99,8 @@ export function NotificationCenter({
   onOpenChange,
   onMarkAllRead,
   onClear,
+  onOpenTarget,
+  onOpenApprovals,
 }: NotificationCenterProps): ReactElement {
   const rootRef = useRef<HTMLDivElement | null>(null)
 
@@ -138,10 +180,25 @@ export function NotificationCenter({
           </header>
 
           {pendingApprovals > 0 ? (
-            <p className="notice-pending">
-              <InfoIcon width={14} height={14} />
-              {t('{v1} 个工具调用等待你审批，请在会话里处理。', { v1: pendingApprovals })}
-            </p>
+            onOpenApprovals ? (
+              <button
+                type="button"
+                className="notice-pending is-clickable"
+                onClick={onOpenApprovals}
+                title={t('跳到等待审批的会话')}
+              >
+                <InfoIcon width={14} height={14} />
+                <span>
+                  {t('{v1} 个工具调用等待你审批，请在会话里处理。', { v1: pendingApprovals })}
+                </span>
+                <ChevronIcon width={14} height={14} />
+              </button>
+            ) : (
+              <p className="notice-pending">
+                <InfoIcon width={14} height={14} />
+                {t('{v1} 个工具调用等待你审批，请在会话里处理。', { v1: pendingApprovals })}
+              </p>
+            )
           ) : null}
           {notices.length === 0 ? (
             <p className="quality-empty">
@@ -149,20 +206,37 @@ export function NotificationCenter({
             </p>
           ) : (
             <div className="notice-list">
-              {notices.map((entry) => (
-                <article
-                  key={entry.id}
-                  className={`notice-item level-${entry.level}${entry.read ? '' : ' is-unread'}`}
-                >
-                  <header className="notice-item-head">
-                    <span className="notice-source">{sourceLabel(entry.source)}</span>
-                    <time className="notice-time" title={noticeStamp(entry.at)}>
-                      {noticeClock(entry.at)}
-                    </time>
-                  </header>
-                  <p className="notice-text">{entry.message}</p>
-                </article>
-              ))}
+              {notices.map((entry) => {
+                const className = `notice-item level-${entry.level}${entry.read ? '' : ' is-unread'}`
+                const body = (
+                  <span className="notice-item-body">
+                    <span className="notice-item-head">
+                      <span className="notice-source">{sourceLabel(entry.source)}</span>
+                      <time className="notice-time" title={noticeStamp(entry.at)}>
+                        {noticeClock(entry.at)}
+                      </time>
+                    </span>
+                    <span className="notice-text">{entry.message}</span>
+                  </span>
+                )
+                return entry.target ? (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    className={`${className} is-clickable`}
+                    onClick={() => onOpenTarget(entry)}
+                    title={noticeTargetLabel(entry.target)}
+                    aria-label={noticeTargetLabel(entry.target)}
+                  >
+                    {body}
+                    <ChevronIcon width={14} height={14} />
+                  </button>
+                ) : (
+                  <article key={entry.id} className={className}>
+                    {body}
+                  </article>
+                )
+              })}
             </div>
           )}
         </div>

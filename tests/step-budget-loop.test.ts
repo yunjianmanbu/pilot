@@ -13,7 +13,7 @@ function tool(name: string, risk: AgentToolDefinition['risk']): AgentToolDefinit
   return { name, description: name, inputSchema: { type: 'object', properties: {} }, risk }
 }
 
-const tools = [tool('read_file', 'read'), tool('update_plan', 'control')]
+const tools = [tool('read_file', 'read'), tool('update_plan', 'control'), tool('apply_patch', 'write')]
 
 function call(id: string, name: string, args: Record<string, unknown> = {}): ToolCall {
   return { id, name, arguments: args }
@@ -79,6 +79,197 @@ describe('run loop dynamic step budget', () => {
       (event) => event.type === 'notice' && event.message.includes('步数预算自动延展'),
     )
     expect(extensions.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('extends the allowance when the step before the cap repeats itself', async () => {
+    // `update_plan` or a re-run of the same verification command has an identical
+    // signature, but it is not a reason to end the run one step short.
+    const model = scripted([
+      response('', [call('r1', 'read_file', { path: 'same' })]),
+      response('', [call('r2', 'read_file', { path: 'same' })]),
+      response('', [call('r3', 'update_plan', { items: [] })]),
+      response('all read'),
+    ])
+    const events: LoopEvent[] = []
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'read one file twice, then plan' }],
+      tools,
+      maxSteps: 3,
+      stepBudget: budget({ initial: 3, ceiling: 9, extension: 3, stallAfter: 4 }),
+      verificationGate: false,
+      policy: () => 'auto',
+      emit: (event: LoopEvent) => {
+        events.push(event)
+      },
+      executeTool: async (execution) => ({
+        ok: true,
+        output: execution.call.name === 'update_plan' ? 'plan updated' : 'unchanged content',
+      }),
+    })
+
+    expect(result.status).toBe('completed')
+    expect(result.steps).toBe(4)
+    const extensions = events.filter(
+      (event) => event.type === 'notice' && event.message.includes('步数预算自动延展'),
+    )
+    expect(extensions.length).toBeGreaterThan(0)
+  })
+
+  it('nudges the model after a long stretch of reads without any write', async () => {
+    // 只读不写是漂移的主形态：stall 判据看不到它（每读一个新文件都算进展），
+    // 所以延展提示里必须把「你多久没动手了」回显给模型。
+    const model = scripted([
+      ...Array.from({ length: 9 }, (_, index) =>
+        response('', [call(`r-${index}`, 'read_file', { path: `file-${index}.ts` })]),
+      ),
+      response('all read'),
+    ])
+    const requests: ModelRequest[] = []
+    const observed: ModelClient = {
+      async complete(request: ModelRequest): Promise<ModelResponse> {
+        requests.push(request)
+        return model.complete(request)
+      },
+    }
+    const result = await runAgentLoop({
+      model: observed,
+      messages: [{ role: 'user', content: 'inspect nine files' }],
+      tools,
+      maxSteps: 4,
+      stepBudget: budget({ initial: 4, ceiling: 20, extension: 2, stallAfter: 0 }),
+      verificationGate: false,
+      policy: () => 'auto',
+      emit: () => {},
+      executeTool: async (execution) => ({
+        ok: true,
+        output: `content of ${String(execution.call.arguments['path'])}`,
+      }),
+    })
+
+    // 漂移不扣额度、不提前收尾：只读到底仍然把 9 个文件读完（第 10 步收束）。
+    expect(result.status).toBe('completed')
+    expect(result.steps).toBe(10)
+    const nudged = requests.some((request) =>
+      request.messages.some(
+        (message) => typeof message.content === 'string' && message.content.includes('[进度自检]'),
+      ),
+    )
+    expect(nudged).toBe(true)
+  })
+
+  it('does not nudge a run that writes before the threshold', async () => {
+    // 延展已经发生（drift 为 0），就不该弹「你多久没动手了」。
+    const model = scripted([
+      response('', [call('r-0', 'read_file', { path: 'a.ts' })]),
+      response('', [call('r-1', 'read_file', { path: 'b.ts' })]),
+      response('', [call('w-0', 'apply_patch', { path: 'a.ts' })]),
+      response('done'),
+    ])
+    const requests: ModelRequest[] = []
+    const events: LoopEvent[] = []
+    const observed: ModelClient = {
+      async complete(request: ModelRequest): Promise<ModelResponse> {
+        requests.push(request)
+        return model.complete(request)
+      },
+    }
+    const result = await runAgentLoop({
+      model: observed,
+      messages: [{ role: 'user', content: 'read, then patch' }],
+      tools,
+      maxSteps: 4,
+      stepBudget: budget({ initial: 4, ceiling: 20, extension: 2, stallAfter: 0 }),
+      verificationGate: false,
+      policy: () => 'auto',
+      emit: (event: LoopEvent) => {
+        events.push(event)
+      },
+      executeTool: async (execution) => ({
+        ok: true,
+        output: `result of ${execution.call.name}`,
+      }),
+    })
+
+    expect(result.status).toBe('completed')
+    // 延展确实发生了，但没有伴随任何自检提示。
+    expect(
+      events.filter(
+        (event) => event.type === 'notice' && event.message.includes('步数预算自动延展'),
+      ).length,
+    ).toBeGreaterThan(0)
+    expect(
+      requests.some((request) =>
+        request.messages.some(
+          (message) => typeof message.content === 'string' && message.content.includes('[进度自检]'),
+        ),
+      ),
+    ).toBe(false)
+  })
+
+  it('does not count a step without tools as a stall step', async () => {
+    // An empty response is continued with a new request; no tool ran, so there is
+    // no evidence either way. Counting it as "no new evidence" made a truncated
+    // answer look like the run was spinning.
+    const model = scripted([
+      response('', [call('a', 'read_file', { path: 'x' })]),
+      response(''),
+      response('finished'),
+    ])
+    const events: LoopEvent[] = []
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'read one file' }],
+      tools,
+      maxSteps: 4,
+      stepBudget: budget({ initial: 4, ceiling: 8, extension: 2, stallAfter: 1 }),
+      verificationGate: false,
+      policy: () => 'auto',
+      emit: (event: LoopEvent) => {
+        events.push(event)
+      },
+      executeTool: async () => ({ ok: true, output: 'content' }),
+    })
+
+    expect(result.status).toBe('completed')
+    const stallNotice = events.find(
+      (event) => event.type === 'notice' && event.message.includes('没有新证据'),
+    )
+    expect(stallNotice).toBeUndefined()
+  })
+
+  it('asks for a close-out before the ceiling when it can no longer extend', async () => {
+    const model = scripted([
+      response('', [call('a', 'read_file', { path: 'x' })]),
+      response('', [call('b', 'read_file', { path: 'y' })]),
+      response('', [call('c', 'read_file', { path: 'z' })]),
+      response('done'),
+    ])
+    const events: LoopEvent[] = []
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'read three files' }],
+      tools,
+      maxSteps: 2,
+      stepBudget: budget({ initial: 2, ceiling: 4, extension: 2, stallAfter: 0 }),
+      budgetWrapUp: true,
+      verificationGate: false,
+      policy: () => 'auto',
+      emit: (event: LoopEvent) => {
+        events.push(event)
+      },
+      executeTool: async (execution) => ({ ok: true, output: `content ${String(execution.call.id)}` }),
+    })
+
+    expect(result.status).toBe('completed')
+    expect(result.steps).toBe(4)
+    const told = model.requests.some((request: ModelRequest) =>
+      request.messages.some(
+        (message: AgentMessage) =>
+          typeof message.content === 'string' && message.content.includes('[步数预算]'),
+      ),
+    )
+    expect(told).toBe(true)
   })
 
   it('stops before the ceiling once the run repeats itself', async () => {

@@ -23,7 +23,7 @@ vi.mock('electron', () => ({
 
 import { EvolutionService } from '../src/main/agent/evolution'
 import { Store } from '../src/main/store'
-import type { ModelClient, ModelResponse } from '../src/main/agent/loop'
+import type { ModelClient, ModelRequest, ModelResponse } from '../src/main/agent/loop'
 import type { ProfileComparison } from '../src/shared/types'
 
 const cleanups: string[] = []
@@ -418,5 +418,49 @@ describe('evolution flow self-evolution', () => {
       reloaded.evolutionState(workspacePath).policyVersions.find((entry) => entry.status === 'active')
         ?.version,
     ).toBe(draft.version)
+  })
+
+  it('feeds self-heal outcomes into the proposal prompt', async () => {
+    const { store, workspacePath, sessionId } = await setup()
+    await store.addSelfHealRecord({
+      id: 'heal-1',
+      at: new Date().toISOString(),
+      workspacePath,
+      workspace: 'workspace',
+      sessionId,
+      runId: 'run-0',
+      error: '工具输出：Error: 数据库连接串缺少 host',
+      kind: 'runtime',
+      diagnose: '按 runtime 类失败处理：连接串里 host 为空，建议先看 src/config.js',
+      plan: ['先看日志定位抛错的那一行，再决定改哪里'],
+      files: ['src/config.js'],
+      status: 'healed',
+      attempts: 1,
+      evidence: [],
+      source: 'runner',
+      outcome: '补上 host 校验后重跑通过。',
+    })
+    const requests: ModelRequest[] = []
+    const proposer: ModelClient = {
+      async complete(request: ModelRequest): Promise<ModelResponse> {
+        requests.push(request)
+        return {
+          content: PROPOSAL,
+          toolCalls: [],
+          usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        }
+      },
+    }
+    const service = new EvolutionService(store, () => proposer, () => 'test-model')
+
+    await service.propose(workspacePath)
+
+    const prompt = requests[0]!.messages.map((message) => String(message.content)).join('\n')
+    expect(prompt).toContain('Recent self-heal outcomes')
+    expect(prompt).toContain('已修好')
+    expect(prompt).toContain('runtime')
+    expect(prompt).toContain('补上 host 校验后重跑通过')
+    // 错误原文不进提案素材：只送诊断与结论，避免把日志噪音带进规则。
+    expect(prompt).not.toContain('数据库连接串缺少 host')
   })
 })

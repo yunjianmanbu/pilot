@@ -326,6 +326,31 @@ function formatRunDetail(run: RunRecord, workspacePath?: string): string {
     run.modelMs !== undefined
       ? `Phase timings: model ${seconds(run.modelMs)}; tools ${seconds(run.toolMs ?? 0)}; checkpoints ${seconds(run.checkpointMs ?? 0)}; approvals ${seconds(run.approvalMs ?? 0)}; summaries ${seconds(run.summarizeMs ?? 0)}`
       : 'Phase timings: (not recorded for this run)',
+    // Latency and volume split. Kept on its own line because these answer a
+    // different question than the phase timings: was the run slow because the
+    // provider queued, because it thought for a long time, or because it made
+    // many calls at a normal speed.
+    run.modelCalls !== undefined
+      ? `Model calls: ${run.modelCalls}${
+          run.retries ? ` (${run.retries} retried)` : ''
+        }${
+          run.reasoningMs !== undefined ? `; thinking ${seconds(run.reasoningMs)}` : ''
+        }${
+          run.firstTokenMsAvg !== undefined
+            ? `; first token ${seconds(run.firstTokenMsAvg)} avg / ${seconds(run.firstTokenMsMax ?? 0)} max`
+            : ''
+        }`
+      : '',
+    run.summarizeCalls !== undefined || run.contextCompactions !== undefined
+      ? `Compaction: ${run.summarizeCalls ?? 0} summary call(s)${
+          run.summarizeFailures ? ` (${run.summarizeFailures} failed)` : ''
+        }; ${run.contextCompactions ?? 0} mechanical rewrite(s) dropping ${
+          run.contextDroppedMessages ?? 0
+        } message(s)`
+      : '',
+    run.stepExtensions || run.reflections
+      ? `In-run nudges: ${run.stepExtensions ?? 0} budget extension(s), ${run.reflections ?? 0} reflection(s)`
+      : '',
     run.profileVersion !== undefined ? `Workspace profile: v${run.profileVersion}` : '',
     run.globalProfileVersion !== undefined ? `Global profile: v${run.globalProfileVersion}` : '',
     run.delegations
@@ -407,6 +432,29 @@ export function buildExecutionRecordsReport(
     withTiming.length > 0
       ? `Phase averages: model ${seconds(sums((run) => run.modelMs ?? 0) / withTiming.length)} · tools ${seconds(sums((run) => run.toolMs ?? 0) / withTiming.length)} · checkpoints ${seconds(sums((run) => run.checkpointMs ?? 0) / withTiming.length)} · approvals ${seconds(sums((run) => run.approvalMs ?? 0) / withTiming.length)} · summaries ${seconds(sums((run) => run.summarizeMs ?? 0) / withTiming.length)} (${withTiming.length} run(s))`
       : 'Phase averages: not recorded in this sample',
+    // Averages over the runs that actually carried the measurement, so a batch
+    // written before this field existed does not drag the mean toward zero.
+    (() => {
+      const thinking = runs.filter((run) => run.reasoningMs !== undefined)
+      const firstToken = runs.filter((run) => run.firstTokenMsAvg !== undefined)
+      const calls = runs.filter((run) => run.modelCalls !== undefined)
+      if (thinking.length === 0 && firstToken.length === 0 && calls.length === 0) {
+        return 'Model latency: not recorded in this sample'
+      }
+      const parts = [
+        calls.length > 0
+          ? `${(sums((run) => run.modelCalls ?? 0) / calls.length).toFixed(1)} call(s) per run`
+          : '',
+        sums((run) => run.retries ?? 0) > 0 ? `${sums((run) => run.retries ?? 0)} retries` : '',
+        thinking.length > 0
+          ? `thinking ${seconds(sums((run) => run.reasoningMs ?? 0) / thinking.length)}`
+          : '',
+        firstToken.length > 0
+          ? `first token ${seconds(sums((run) => run.firstTokenMsAvg ?? 0) / firstToken.length)}`
+          : '',
+      ].filter(Boolean)
+      return `Model latency: ${parts.join(' · ')} (${thinking.length} run(s) with thinking time)`
+    })(),
     `Cache: ${pct(sums((run) => run.cacheHitTokens ?? 0), sums((run) => run.promptTokens))} of prompt tokens were cache hits`,
     `Feedback: ${feedbackUp} up / ${feedbackDown} down · evidence window: ${evidence.runs} runs, ${evidence.failures} failures`,
     '',

@@ -5,8 +5,11 @@ import type { HostKind } from './capabilities'
 import type { AppLocale, LocaleSetting } from './i18n'
 import type { ModelCatalog } from './model-catalog'
 import type { MemoryCategory } from './memory'
+import type { UserProfile, UserProfileKind } from './user-profile'
 import type { PreviewKind } from './media'
+import type { DocExportFormat } from './doc-export'
 import type { NotifyEventId } from './notify-events'
+import type { PromptView } from './prompts'
 import type {
   ModuleCheckReport,
   ModuleCheckSettings,
@@ -15,6 +18,7 @@ import type {
 } from './module-check'
 import type { QualityComparison, QualityMetricSet, QualityScore } from './quality'
 import type { SessionReport } from './session-report'
+import type { SelfHealRecord } from './self-heal'
 import type {
   ReflectionReport,
   ReflectionScheduleMode,
@@ -466,6 +470,12 @@ export interface ToolResult {
   durationMs?: number
   risk?: ToolRisk
   metadata?: Record<string, unknown>
+  /**
+   * 用户暂停/停止这一轮时被打断的调用：它不是工具失败。带上这个标记后，
+   * 界面显示为「已中断」而不是红色错误，模型看到的结果正文也不再以
+   * `ERROR:` 开头（否则下一次续跑会把它当成命令失败而盲目重试）。
+   */
+  interrupted?: boolean
 }
 
 export interface AgentToolDefinition {
@@ -546,6 +556,8 @@ export interface AgentMessage {
    * timestamps cannot stand in for this number.
    */
   durationMs?: number
+  /** 用户暂停/停止导致的中断结果，不是工具失败（界面渲染为「已中断」）。 */
+  interrupted?: boolean
   /** Provider reasoning text, kept separately from the visible answer. */
   reasoning?: string
   /** Inline image data URLs (data:image/...;base64,...) for vision models. */
@@ -568,12 +580,21 @@ export interface AgentMessage {
 }
 
 /** A message as persisted and rendered. */
+/**
+ * 续跑条为什么出现。渲染端据此说明「为什么要继续」：同样是自动续跑，
+ * 「单轮步数用满」和「上一轮报错」对用户是两件事，写成同一句「从中断处继续
+ * 任务」会让人以为回复被莫名打断了。
+ */
+export type ControlReason = 'resume' | 'step-limit' | 'failure' | 'plan' | 'stop-hook'
+
 export interface StoredMessage extends AgentMessage {
   id: string
   createdAt: string
   runId?: string
   /** Internal continuation prompt; rendered as a compact action instead of a user bubble. */
   control?: boolean
+  /** 续跑原因；老会话没有这个字段，按 generic 的「从中断处继续」显示。 */
+  controlReason?: ControlReason
   /**
    * Other project workspaces the user referenced for this message, stored as
    * absolute paths. Messages written by older clients may still carry
@@ -636,6 +657,13 @@ export interface QueuedTask {
   id: string
   content: string
   createdAt: string
+  /**
+   * 附件随队列项一起存：任务跑着的时候用户补一张截图说明问题，是最常见的
+   * 一次输入，不该被「先停下当前任务」拦回去。图片与参照都只属于「下一轮」
+   * 的输入（steering 只带文本），所以带附件的消息一律排队。
+   */
+  images?: string[]
+  references?: string[]
 }
 
 /** 待办优先级：只影响排序与标记，不改变发送后的审批与边界。 */
@@ -841,17 +869,21 @@ export interface Plan {
   updatedAt: string
 }
 
-export type ScheduleKind = 'once' | 'interval' | 'daily'
+/**
+ * once = 单次；cron = 五段式 cron 表达式（新的统一形态）；interval/daily 是
+ * cron 之前的老形态，旧任务继续按原语义跑，不强制迁移。
+ */
+export type ScheduleKind = 'once' | 'interval' | 'daily' | 'cron'
 
 /**
  * 一次定时触发的记录，用来在面板里给出「最近几次」的时间线。
  * 只记结论，不记内容：内容已经是任务本身，重复存只会胀大状态文件。
  */
 export interface ScheduledRunEntry {
-  /** 触发（或判定失败）的时刻，ISO。 */
+  /** 触发（或被跳过的时刻），ISO。 */
   at: string
-  status: 'queued' | 'failed'
-  /** 失败原因；排队成功时没有这一项。 */
+  status: 'queued' | 'failed' | 'skipped'
+  /** 失败或跳过的原因；排队成功时没有这一项。 */
   detail?: string
 }
 
@@ -861,6 +893,8 @@ export interface ScheduledTask {
   sessionId: string
   content: string
   kind: ScheduleKind
+  /** 五段式 cron 表达式（本地时间）for kind=cron，规范化后的形态。 */
+  cron?: string
   /** Recurrence in minutes for kind=interval. */
   intervalMinutes?: number
   /** Local "HH:mm" for kind=daily. */
@@ -872,7 +906,7 @@ export interface ScheduledTask {
   enabled: boolean
   createdAt: string
   lastRunAt?: string
-  lastStatus?: 'queued' | 'failed'
+  lastStatus?: 'queued' | 'failed' | 'skipped'
   lastError?: string
   /** 最近几次触发，新的在前；只留有限条数，供面板展开看时间线。 */
   runs?: ScheduledRunEntry[]
@@ -889,6 +923,8 @@ export interface ScheduledTaskGroup {
 export interface ScheduledTaskInput {
   content: string
   kind: ScheduleKind
+  /** For kind=cron: 五段式 cron 表达式，如 "0 9 * * 1-5"。 */
+  cron?: string
   /** For kind=once: minutes from now before the single run. */
   delayMinutes?: number
   /** For kind=interval. */
@@ -1080,6 +1116,28 @@ export interface RunUsageSample {
   completionTokens: number
   /** Prompt tokens the request carried (transcript plus tool schemas). */
   contextTokens: number
+  /**
+   * Wall time of this step's model request, including retries and backoff.
+   * Together with `contextTokens` this is what tells a slow provider apart from
+   * a large prompt.
+   */
+  modelMs?: number
+  /** Request start to the first streamed delta (thinking or text). */
+  firstTokenMs?: number
+  /** Span from the first to the last reasoning delta of this step. */
+  reasoningMs?: number
+  /** Reasoning characters the provider streamed (reasoning tokens are rarely reported). */
+  reasoningChars?: number
+  /** HTTP attempts this step's request spent; above 1 means a retry happened. */
+  attempts?: number
+  /** Sum of this step's tool durations (parallel calls overlap in wall time). */
+  toolMs?: number
+  /** Tool calls issued by this step, so a slow step can be told from a busy one. */
+  toolCalls?: number
+  /** Of those calls, how many failed. */
+  toolErrors?: number
+  /** Provider finish reason for this step (`stop`, `tool_calls`, `length`). */
+  finishReason?: string
 }
 
 export interface RunRecord {
@@ -1116,6 +1174,34 @@ export interface RunRecord {
   checkpointMs?: number
   /** Time spent writing context summaries. */
   summarizeMs?: number
+  /** Model requests issued in this run (one per step, plus output continuations). */
+  modelCalls?: number
+  /** HTTP attempts summed over those requests; `attempts - calls` is the retry count. */
+  retries?: number
+  /**
+   * Total span the provider spent streaming reasoning, summed over model calls.
+   * Distinct from `modelMs`: it is thinking only, and it excludes the wait for
+   * the first byte and the time spent emitting the visible answer.
+   */
+  reasoningMs?: number
+  /** Reasoning characters streamed in this run (a provider-agnostic proxy for effort). */
+  reasoningChars?: number
+  /** Mean time from request start to the first streamed delta, over model calls. */
+  firstTokenMsAvg?: number
+  /** Worst time from request start to the first streamed delta in this run. */
+  firstTokenMsMax?: number
+  /** Model-written compaction summaries attempted in this run. */
+  summarizeCalls?: number
+  /** Compaction summaries that returned nothing usable. */
+  summarizeFailures?: number
+  /** Mechanical transcript rewrites (dropped or compacted messages) in this run. */
+  contextCompactions?: number
+  /** Messages dropped outright by those rewrites. */
+  contextDroppedMessages?: number
+  /** Times the dynamic step budget was extended during this run. */
+  stepExtensions?: number
+  /** In-run reflection prompts injected after tool failures. */
+  reflections?: number
   /** Best-effort count of files changed by write tools in this run. */
   filesChanged?: number
   /** True when a verification-like command succeeded after the last change. */
@@ -1798,6 +1884,10 @@ export interface SettingsView {
   autoContinueLimit: number
   /** Feed screenshots back to the model as image observations. */
   screenshotFeedback: boolean
+  /** 平台只有一个号时也要先点名，不自动选号。 */
+  requireExplicitBind: boolean
+  /** 错过很久的定时任务直接跳过，不补跑。 */
+  scheduledSkipMissed: boolean
   /**
    * Hosts the agent may target with generated tools. Localhost is always
    * allowed; external targets must be listed here before a tool can run.
@@ -1892,6 +1982,8 @@ export interface SettingsView {
   checkpointScope: CheckpointScope
   /** Show a desktop notification when a run finishes or needs approval. */
   notifyDesktop: boolean
+  /** 开机自启：登录系统后自动拉起 Pilot（只对安装版生效）。 */
+  openAtLogin: boolean
   /** Run workspace `.pilot/hooks.json` commands. Off by default. */
   hooksEnabled: boolean
   /** Connect stdio MCP servers from `.pilot/mcp.json`. Off by default. */
@@ -1970,6 +2062,8 @@ export interface SettingsUpdate {
   autoContinue?: boolean
   autoContinueLimit?: number
   screenshotFeedback?: boolean
+  requireExplicitBind?: boolean
+  scheduledSkipMissed?: boolean
   testTargets?: string[]
   testCaptchaMode?: TestCaptchaMode
   /** New test captcha value; empty string keeps it, null clears it. */
@@ -2008,6 +2102,7 @@ export interface SettingsUpdate {
   checkpointIgnore?: string[]
   checkpointScope?: CheckpointScope
   notifyDesktop?: boolean
+  openAtLogin?: boolean
   hooksEnabled?: boolean
   mcpEnabled?: boolean
   reflectEnabled?: boolean
@@ -2260,6 +2355,26 @@ export interface FileNode {
   size?: number
 }
 
+/**
+ * 导出一份已经渲染好的文档。
+ *
+ * `html` 是渲染层屏幕上的那一份 DOM 的 innerHTML，所以导出的排版与预览一致；
+ * 主进程只负责换容器（PDF 交给 Chromium 排，Word 拼 OOXML）。`workspace`
+ * 仅当它确实是已登记的工作区时才被采用，用作保存目录与相对图片的解析根。
+ */
+export interface DocExportRequest {
+  html: string
+  format: DocExportFormat
+  /** 文档标题：写进 PDF / Word 的文档属性，也是默认文件名的兜底。 */
+  title?: string
+  /** 默认文件名（不含扩展名），通常是预览里的文件名。 */
+  baseName?: string
+  /** 文档所属工作区：决定保存对话框的起始目录与 `pilot-media:` 图片的落点。 */
+  workspace?: string
+  /** 版面语言，影响中文断行与拼写检查。 */
+  language?: string
+}
+
 export interface FilePreview {
   path: string
   size: number
@@ -2325,8 +2440,9 @@ export interface ApprovalRequest {
  * 后台任务的提示来源。`notice` 事件带上它之后，邮件通知分发器可以按事件映射，
  * 不必解析中文文案去猜这条提示是反思还是定时任务发出的。
  */
-export type NoticeTopic = 'reflect' | 'schedule' | 'module-check' | 'supervisor' | 'quality'
+export type NoticeTopic = 'reflect' | 'schedule' | 'module-check' | 'supervisor' | 'quality' | 'evolve'
 
+export type { SelfHealKind, SelfHealRecord, SelfHealStatus } from './self-heal'
 export type RunEvent =
   | {
       type: 'run.started'
@@ -2399,11 +2515,22 @@ export type RunEvent =
   | { type: 'scheduled.changed'; sessionId: string }
   | { type: 'session.changed'; sessionId: string; plan?: Plan | null }
   | { type: 'memory.changed'; workspacePath: string }
+  /** 用户画像（userData/user-profile.json）变了：界面上的画像页需要重读。 */
+  | { type: 'user-profile.changed' }
   /** 手机端新建了工作区，电脑端侧栏需要刷新工作区列表。 */
   | { type: 'workspace.changed'; workspacePath: string }
   | { type: 'profile.changed'; workspacePath: string }
   /** A system-evolution cycle or the evolution policy itself changed. */
   | { type: 'evolution.changed'; workspacePath: string }
+  /** 自升级循环（evolve-loop.mjs）的候选状态或后台输出变了。 */
+  | { type: 'evolve.changed' }
+  /**
+   * 自愈：一次失败提出了修复提案（等用户确认），或记录状态变了
+   * （确认 → 修复中 → 已修好/没修好/已忽略）。记录本身也落进了状态，
+   * 这个事件只负责让面板即时刷新并弹确认框。
+   */
+  | { type: 'self-heal.proposed'; record: SelfHealRecord }
+  | { type: 'self-heal.changed'; record: SelfHealRecord }
   /**
    * The quality gate produced a candidate, or one was approved/rejected/
    * published. `bell` is true only for the events the user must look at, so a
@@ -2761,6 +2888,14 @@ export interface PilotBridge {
   judgeBalance(input: JudgeBalanceInput): Promise<ModelBalanceState>
   /** 反思：手动跑一次，返回新报告；失败抛出可读错误。 */
   reflectNow(): Promise<ReflectionReport>
+  /** 自愈记录（新的在前）。进化页用它复盘，反思/自主优化把它当信号源。 */
+  selfHealRecords(): Promise<SelfHealRecord[]>
+  /** 确认一条自愈提案：开一个修复会话并把记录推到「修复中」。 */
+  confirmSelfHeal(id: string): Promise<SelfHealRecord | null>
+  /** 忽略一条自愈提案：记下来，冷却窗口内不再提同一条错误。 */
+  declineSelfHeal(id: string): Promise<SelfHealRecord | null>
+  /** 清空自愈记录。 */
+  clearSelfHealRecords(): Promise<void>
   /** 反思报告列表，新的在前。 */
   reflectionReports(): Promise<ReflectionReport[]>
   clearReflectionReports(): Promise<void>
@@ -2803,6 +2938,31 @@ export interface PilotBridge {
    * it; `null` restores the saved values. Nothing is persisted.
    */
   previewTheme(input: { theme: ThemeMode } | null): Promise<void>
+
+  /**
+   * 多账号浏览器登录态：每个账号一份独立 profile 目录加一个固定 DevTools 端口，
+   * 因此同平台多开不会互相顶号。`open` 已开则复用，不会换端口。
+   */
+  browserAccounts: {
+    list(): Promise<import('./browser-accounts').BrowserAccountsSnapshot>
+    save(input: import('./browser-accounts').BrowserAccountInput): Promise<import('./browser-accounts').BrowserAccountsSnapshot>
+    remove(id: string, deleteProfile?: boolean): Promise<import('./browser-accounts').BrowserAccountsSnapshot>
+    bind(sessionId: string, accountId: string, bound?: boolean): Promise<import('./browser-accounts').BrowserBindResponse>
+    /** 本会话这个平台就用它：选一个，同平台其他号从本会话解绑。 */
+    choose(sessionId: string, accountId: string): Promise<import('./browser-accounts').BrowserBindResponse>
+    open(
+      id: string,
+      options?: { url?: string; bindSessionId?: string; adopt?: boolean; takeOver?: boolean },
+    ): Promise<import('./browser-accounts').BrowserOpenResult>
+    /** 用户确认「端口上那个窗口就是本账号」后补启动标记，之后才能被复用。 */
+    adopt(id: string): Promise<import('./browser-accounts').BrowserAdoptResult>
+    close(id: string): Promise<import('./browser-accounts').BrowserCloseResult>
+    /** 本会话主动放开「我在操作这个窗口」，绑定关系保留。 */
+    release(
+      id: string,
+      sessionId?: string,
+    ): Promise<import('./browser-accounts').BrowserAccountsSnapshot & { released: boolean }>
+  }
 
   /** Store one problem report, feature request or suggestion. */
   submitFeedback(input: FeedbackDraft): Promise<FeedbackRecord>
@@ -2894,6 +3054,11 @@ export interface PilotBridge {
   toolsCatalog(sessionId: string): Promise<ToolCatalogEntry[]>
   /** 同一个工具箱，但按工作区汇总所有会话的调用次数（左下角「工具」用）。 */
   toolsCatalogForWorkspace(workspacePath: string): Promise<ToolCatalogEntry[]>
+  /**
+   * 全部节点与功能的模型提示词：当前文本、触发条件、源码位置与变更历史。
+   * 调用本身会顺手记录一次快照，因此打开设置页就等于「这一刻的版本已留档」。
+   */
+  promptsCatalog(): Promise<PromptView[]>
   createSession(workspacePath: string): Promise<Session>
   /** Record which session the window has open, so a restart restores the same one. */
   activateSession(sessionId: string): Promise<void>
@@ -3101,6 +3266,12 @@ export interface PilotBridge {
   getWorkspaceDetail(path: string): Promise<WorkspaceDetail>
   addMemory(path: string, content: string): Promise<MemoryEntry>
   deleteMemory(path: string, memoryId: string): Promise<void>
+  /** 跨工作区的用户画像：长期偏好与使用习惯（userData/user-profile.json）。 */
+  getUserProfile(): Promise<UserProfile>
+  setUserProfileEnabled(enabled: boolean): Promise<UserProfile>
+  addUserProfileFact(input: { kind: UserProfileKind; content: string }): Promise<UserProfile>
+  removeUserProfileFact(id: string): Promise<UserProfile>
+  clearUserProfileFacts(): Promise<UserProfile>
   setFeedback(
     sessionId: string,
     runId: string,
@@ -3201,6 +3372,17 @@ export interface PilotBridge {
 
   /** Personal fork: the user's own editable version of Pilot. */
   personalEvolution(): Promise<PersonalEvolutionState>
+  /**
+   * 自升级循环的状态：候选、版本对照、正在跑的动作与输出尾部。
+   * 与手机面板读的是同一个实例，两边不会各说一套。
+   */
+  evolveState(): Promise<import('../core/evolve').EvolveState>
+  /**
+   * 触发一次自升级动作（start / writePatch / continue / merge / publish /
+   * revert / worktree / clean）。参数与退出码都原样转给 `evolve-loop.mjs`，
+   * 合并要求主工作区干净、发布要求已合并且闸门接受。
+   */
+  evolveAction(name: string, params: Record<string, unknown>): Promise<unknown>
   /** 进化闭环的源码来源：状态、配置、同步官方基线、选择目录。 */
   selfSource: {
     status(): Promise<SourceProvenance>
@@ -3245,6 +3427,15 @@ export interface PilotBridge {
 
   listFiles(path: string, directory: string): Promise<FileNode[]>
   previewFile(path: string, file: string): Promise<FilePreview>
+  /**
+   * Export the document the user is looking at to a real file.
+   *
+   * The renderer hands over the HTML it already painted, so what lands on disk
+   * is what is on screen; PDF and Word then only differ in the container. The
+   * main process asks for a save path, so `null` means the user cancelled —
+   * that is not an error and must not be surfaced as one.
+   */
+  exportDocument(input: DocExportRequest): Promise<string | null>
   revealFile(path: string, file: string): Promise<void>
   /**
    * Open one workspace file with the system application — the fallback when the

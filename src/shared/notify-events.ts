@@ -21,6 +21,7 @@ export type NotifyEventId =
   | 'module-check.completed'
   | 'supervisor.applied'
   | 'quality.better'
+  | 'evolve.ready'
 
 export interface NotifyEventDef {
   id: NotifyEventId
@@ -142,6 +143,16 @@ export const NOTIFY_EVENTS: readonly NotifyEventDef[] = [
     en: 'Better candidate found',
     zhHint: '质量闸门产出更优候选、需要你决定是否采用时发信。',
     enHint: 'Sent when the quality gate produces a better candidate that needs your decision.',
+  },
+  {
+    id: 'evolve.ready',
+    priority: 13,
+    defaultOn: true,
+    zh: '自升级候选待定',
+    en: 'Self-upgrade candidate ready',
+    zhHint: '点「开始」后的自升级循环跑完、候选已落在分支上等你发布或取消时发信。',
+    enHint:
+      'Sent when the self-upgrade loop started from Begin finishes and its candidate waits on a branch for release or cancel.',
   },
 ]
 

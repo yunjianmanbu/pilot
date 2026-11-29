@@ -705,7 +705,7 @@ export async function resolveSelfSource(
   }
 }
 
-function fetchOfficial(repo: string, settings: SelfSourceSettings): { ok: boolean; error?: string } {
+export function fetchOfficial(repo: string, settings: SelfSourceSettings): { ok: boolean; error?: string } {
   const mapping = `+refs/heads/${settings.gitRef}:refs/remotes/origin/${settings.gitRef}`
   const result = runGit(['fetch', '--no-tags', '--prune', 'origin', mapping], repo, FETCH_TIMEOUT_MS)
   if (result.ok) return { ok: true }
@@ -716,7 +716,7 @@ function fetchOfficial(repo: string, settings: SelfSourceSettings): { ok: boolea
     : { ok: false, error: `拉取官方仓库失败：${result.stderr || plain.stderr || '未知错误'}` }
 }
 
-async function ensureBareRepo(repo: string, gitUrl: string): Promise<{ ok: boolean; error?: string }> {
+export async function ensureBareRepo(repo: string, gitUrl: string): Promise<{ ok: boolean; error?: string }> {
   if (!existsSync(join(repo, 'config'))) {
     await mkdir(repo, { recursive: true })
     const init = runGit(['init', '--bare', '--quiet'], repo)

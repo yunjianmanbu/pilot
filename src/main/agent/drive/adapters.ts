@@ -107,7 +107,14 @@ async function cdpStep(step: DriveStep, ctx: AdapterContext): Promise<AdapterSte
     }
     case 'click': {
       const selector = requireString(step.selector, 'selector')
-      const result = await runAppAction({ action: 'click', selector, nth: step.nth, ...base })
+      const result = await runAppAction({
+        action: 'click',
+        selector,
+        nth: step.nth,
+        ...(step.humanize !== undefined ? { humanize: step.humanize } : {}),
+        ...(step.detectRisk !== undefined ? { detectRisk: step.detectRisk } : {}),
+        ...base,
+      })
       return { ok: true, output: result.output }
     }
     case 'type': {
@@ -118,6 +125,8 @@ async function cdpStep(step: DriveStep, ctx: AdapterContext): Promise<AdapterSte
         nth: step.nth,
         text: step.text ?? '',
         clear: step.clear === true,
+        ...(step.humanize !== undefined ? { humanize: step.humanize } : {}),
+        ...(step.detectRisk !== undefined ? { detectRisk: step.detectRisk } : {}),
         ...base,
       })
       return { ok: true, output: result.output }
@@ -128,6 +137,8 @@ async function cdpStep(step: DriveStep, ctx: AdapterContext): Promise<AdapterSte
         ...(step.selector ? { selector: step.selector } : {}),
         nth: step.nth,
         key: requireString(step.key, 'key'),
+        ...(step.humanize !== undefined ? { humanize: step.humanize } : {}),
+        ...(step.detectRisk !== undefined ? { detectRisk: step.detectRisk } : {}),
         ...base,
       })
       return { ok: true, output: result.output }

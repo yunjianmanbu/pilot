@@ -1,10 +1,10 @@
 import './locale-zh.mjs'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { NotificationCenter } from '../src/renderer/src/components/NotificationCenter'
+import { NotificationCenter, noticeTargetLabel } from '../src/renderer/src/components/NotificationCenter'
 import { QualityBellPanel } from '../src/renderer/src/components/QualityBell'
 import { QualityDialog } from '../src/renderer/src/components/QualityDialog'
-import type { NoticeEntry } from '../src/renderer/src/notifications'
+import type { NoticeEntry, NoticeTarget } from '../src/renderer/src/notifications'
 import { defaultMetricSet, scoreMetrics } from '../src/shared/quality'
 import type { QualityCandidate, QualityState } from '../src/shared/types'
 
@@ -138,6 +138,62 @@ describe('NotificationCenter badge', () => {
     expect(html).not.toContain('产出质量')
     expect(html).not.toContain('立即评估')
     expect(html).not.toContain('notice-tabs')
+  })
+
+  it('带目标的那一条可点，并且指名会跳到哪一页', () => {
+    const html = renderCenter({
+      open: true,
+      notices: [notice({ source: 'update', target: { kind: 'update' } })],
+    })
+    expect(html).toContain('is-clickable')
+    expect(html).toContain('打开更新')
+  })
+
+  it('每种目标渲染出来的按钮都带上它自己的跳转名字，不会一律写成同一句', () => {
+    const targets: NoticeTarget[] = [
+      { kind: 'session', sessionId: 's1' },
+      { kind: 'schedules' },
+      { kind: 'todos' },
+      { kind: 'memory' },
+      { kind: 'accounts' },
+      { kind: 'quality' },
+      { kind: 'settings' },
+      { kind: 'update' },
+    ]
+    for (const target of targets) {
+      const html = renderCenter({ open: true, notices: [notice({ target })] })
+      const label = noticeTargetLabel(target)
+      expect(html).toContain(`aria-label="${label}"`)
+      expect(html).toContain(`title="${label}"`)
+      expect(html).toMatch(/<button[^>]*class="notice-item[^"]*is-clickable/)
+    }
+  })
+
+  it('说不出去哪看的提醒保持纯文本，不可点', () => {
+    const html = renderCenter({ open: true, notices: [notice({ message: '已复制' })] })
+    expect(html).not.toContain('is-clickable')
+  })
+
+  it('待审批那一条给了路：可点跳去等待审批的会话', () => {
+    const html = renderCenter({ open: true, pendingApprovals: 2, onOpenApprovals: noop })
+    expect(html).toContain('notice-pending is-clickable')
+    expect(html).toContain('跳到等待审批的会话')
+  })
+
+  it('每个跳转目标都有名字，且不会混成同一句', () => {
+    const targets: NoticeTarget[] = [
+      { kind: 'session', sessionId: 's1' },
+      { kind: 'schedules' },
+      { kind: 'todos' },
+      { kind: 'memory' },
+      { kind: 'accounts' },
+      { kind: 'quality' },
+      { kind: 'settings' },
+      { kind: 'update' },
+    ]
+    const labels = targets.map(noticeTargetLabel)
+    for (const label of labels) expect(label.length).toBeGreaterThan(0)
+    expect(new Set(labels).size).toBe(labels.length)
   })
 })
 

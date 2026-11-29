@@ -60,6 +60,8 @@ export const LOCAL_ONLY_PREFIXES: readonly string[] = [
   'reflect.',
   // 模块自检能扫本机源码树，`moduleCheck.accept(selfModify)` 会直接改源码。
   'moduleCheck.',
+  // 自愈记录带本机错误原文与文件路径；确认后会在电脑上开一个改源码的修复会话。
+  'selfHeal.',
 ]
 
 /** 挂载本机目录、写长期记忆、改全局设置：单条功能，不按前缀放行。 */

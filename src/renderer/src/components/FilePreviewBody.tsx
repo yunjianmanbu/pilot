@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { FilePreview } from '../../../shared/types'
+import type { DocExportFormat } from '../../../shared/doc-export'
 import {
   clampZoom,
   isDocumentKind,
@@ -12,6 +13,8 @@ import { DocumentPreview } from './DocumentPreview'
 import { Markdown } from './Markdown'
 import { PopoutIcon } from '../icons'
 import { t } from '../i18n'
+import { documentHtmlFrom, exportBaseName, exportHtmlDocument } from '../export-document'
+import { stripIpcWrapper } from '../ui'
 
 /** Folder a previewed document lives in, decoded from its `pilot-media:` base. */
 function documentFolder(preview: FilePreview): string {
@@ -34,6 +37,7 @@ export function FilePreviewBody({
   workspacePath,
   onOpenWindow,
   onOpenExternal,
+  onNotice,
 }: {
   preview: FilePreview
   /**
@@ -50,6 +54,8 @@ export function FilePreviewBody({
    * an encrypted PDF, an oversized scan).
    */
   onOpenExternal?: () => void
+  /** Where "exported to …" goes. Failures stay inline, right above the file. */
+  onNotice?: (message: string) => void
 }) {
   const url = preview.url ?? ''
   const [zoom, setZoom] = useState(1)
@@ -102,6 +108,44 @@ export function FilePreviewBody({
   }, [zoomable])
 
   const folder = preview.baseUrl ? documentFolder(preview) : undefined
+
+  // Export only exists for markdown: it is the one format the app itself writes
+  // (reports, plans, notes), and the one where the preview really is the paper.
+  const docRef = useRef<HTMLDivElement>(null)
+  const [exporting, setExporting] = useState<DocExportFormat | null>(null)
+  const [exportError, setExportError] = useState('')
+  const [exportNote, setExportNote] = useState('')
+
+  const runExport = async (format: DocExportFormat): Promise<void> => {
+    const html = documentHtmlFrom(docRef.current)
+    if (!html.trim()) {
+      setExportError(t('没有可导出的内容'))
+      return
+    }
+    setExporting(format)
+    setExportError('')
+    setExportNote('')
+    try {
+      const saved = await exportHtmlDocument({
+        html,
+        format,
+        title: exportBaseName(preview.path),
+        baseName: exportBaseName(preview.path),
+        ...(workspacePath ? { workspace: workspacePath } : {}),
+      })
+      // `null` is the user cancelling the save dialog, not a failure.
+      if (saved) {
+        onNotice?.(t('已导出到 {v1}', { v1: saved }))
+        if (preview.truncated) setExportNote(t('预览已截断，导出内容不完整'))
+      }
+    } catch (reason) {
+      const message =
+        reason instanceof Error ? stripIpcWrapper(reason.message) : String(reason)
+      setExportError(t('导出失败：{v1}', { v1: message }))
+    } finally {
+      setExporting(null)
+    }
+  }
 
   return (
     <div className="preview-body">
@@ -167,7 +211,45 @@ export function FilePreviewBody({
             {t('新窗口')}
           </button>
         ) : null}
+        {preview.kind === 'markdown' ? (
+          <>
+            <button
+              type="button"
+              className="preview-window-button"
+              title={t('导出为 PDF，版面与当前预览一致')}
+              disabled={exporting !== null}
+              onClick={() => void runExport('pdf')}
+            >
+              {exporting === 'pdf' ? t('导出中…') : t('导出 PDF')}
+            </button>
+            <button
+              type="button"
+              className="preview-window-button"
+              title={t('导出为 Word（.docx），可在 Word / WPS 里继续编辑')}
+              disabled={exporting !== null}
+              onClick={() => void runExport('docx')}
+            >
+              {exporting === 'docx' ? t('导出中…') : t('导出 Word')}
+            </button>
+          </>
+        ) : null}
       </div>
+
+      {exportError ? (
+        <div className="preview-export-error" role="status">
+          {exportError}
+        </div>
+      ) : null}
+
+      {/*
+        预览只读前 20 万字符（`workspace.ts` 的 limit）。文档比这更长时导出的
+        就是截断版，必须明说，否则用户会以为文件坏了。
+      */}
+      {!exportError && exportNote ? (
+        <div className="preview-export-note" role="status">
+          {exportNote}
+        </div>
+      ) : null}
 
       <div
         className={`preview-surface${zoomable ? ' zoomable' : ''}`}
@@ -212,7 +294,7 @@ export function FilePreviewBody({
         ) : null}
 
         {preview.kind === 'markdown' ? (
-          <div className="preview-doc">
+          <div className="preview-doc" ref={docRef}>
             <Markdown content={preview.content} baseDir={folder} />
           </div>
         ) : null}

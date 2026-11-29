@@ -1,9 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type {
-  ScheduleKind,
-  ScheduledTask,
-  ScheduledTaskInput,
-} from '../../../shared/types'
+import type { ScheduledTask, ScheduledTaskInput } from '../../../shared/types'
+import { describeCron } from '../../../shared/cron'
 import {
   CheckIcon,
   ChevronIcon,
@@ -15,19 +12,14 @@ import {
   WrenchIcon,
   XIcon,
 } from '../icons'
-import { SelectMenu } from './SelectMenu'
+import { ScheduleFrequency, type FrequencyValue } from './ScheduleFrequency'
 import { t } from '../i18n'
 
-const KIND_OPTIONS: Array<{ value: ScheduleKind; label: string }> = [
-  { value: 'once', label: t('稍后一次') },
-  { value: 'interval', label: t('每隔一段时间') },
-  { value: 'daily', label: t('每天固定时间') },
-]
-
-const KIND_SHORT: Record<ScheduleKind, string> = {
+const KIND_SHORT: Record<ScheduledTask['kind'], string> = {
   once: t('一次'),
   interval: t('间隔'),
   daily: t('每天'),
+  cron: t('周期'),
 }
 
 function formatLocal(iso: string | undefined): string {
@@ -43,6 +35,7 @@ function formatLocal(iso: string | undefined): string {
 }
 
 function kindHint(task: ScheduledTask): string {
+  if (task.kind === 'cron' && task.cron) return describeCron(task.cron)
   if (task.kind === 'interval') return t('每 {v1} 分钟', { v1: task.intervalMinutes ?? 0 })
   if (task.kind === 'daily') {
     const time = t('每天 {v1}', { v1: task.timeOfDay ?? '' })
@@ -86,11 +79,14 @@ export function SessionSchedulePanel({
   const [formOpen, setFormOpen] = useState(false)
   const [tasks, setTasks] = useState<ScheduledTask[] | null>(null)
   const [content, setContent] = useState('')
-  const [kind, setKind] = useState<ScheduleKind>('once')
-  const [delayMinutes, setDelayMinutes] = useState('30')
-  const [intervalMinutes, setIntervalMinutes] = useState('60')
-  const [timeOfDay, setTimeOfDay] = useState('09:00')
-  const [startDate, setStartDate] = useState('')
+  const [frequency, setFrequency] = useState<FrequencyValue>({
+    mode: 'daily',
+    delayMinutes: 20,
+    cron: '0 9 * * *',
+    timeOfDay: '09:00',
+    startDate: '',
+    error: '',
+  })
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -142,37 +138,36 @@ export function SessionSchedulePanel({
       setError(t('先写清楚到点要做什么'))
       return null
     }
-    if (kind === 'once') {
-      const delay = Number(delayMinutes)
-      if (!Number.isFinite(delay) || delay < 1) {
+    if (frequency.mode === 'once') {
+      if (frequency.delayMinutes < 1) {
         setError(t('延迟至少 1 分钟'))
         return null
       }
-      return { content: text, kind, delayMinutes: Math.round(delay) }
+      return { content: text, kind: 'once', delayMinutes: frequency.delayMinutes }
     }
-    if (kind === 'interval') {
-      const interval = Number(intervalMinutes)
-      if (!Number.isFinite(interval) || interval < 5) {
-        setError(t('间隔至少 5 分钟'))
+    if (frequency.error || !frequency.cron) {
+      setError(frequency.error || t('cron 表达式不合法'))
+      return null
+    }
+    // 「每天 + 起始日期」走旧的 daily 语义：cron 表达不了「从哪天起」。
+    if (frequency.mode === 'daily' && frequency.startDate) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(frequency.startDate)) {
+        setError(t('起始日期格式要像 2026-11-25'))
         return null
       }
-      return { content: text, kind, intervalMinutes: Math.round(interval) }
+      return {
+        content: text,
+        kind: 'daily',
+        timeOfDay: frequency.timeOfDay,
+        startDate: frequency.startDate,
+      }
     }
-    if (!/^\d{2}:\d{2}$/.test(timeOfDay)) {
-      setError(t('时间格式要像 09:30'))
-      return null
-    }
-    if (startDate && !/^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
-      setError(t('起始日期格式要像 2026-11-25'))
-      return null
-    }
-    return { content: text, kind, timeOfDay, ...(startDate ? { startDate } : {}) }
+    return { content: text, kind: 'cron', cron: frequency.cron }
   }
 
   const resetForm = () => {
     setFormOpen(false)
     setContent('')
-    setStartDate('')
     setError('')
   }
 
@@ -305,64 +300,8 @@ export function SessionSchedulePanel({
                 }}
               />
             </div>
+            <ScheduleFrequency onChange={setFrequency} disabled={busy === 'new'} />
             <div className="schedule-controls">
-              <SelectMenu
-                value={kind}
-                options={KIND_OPTIONS}
-                onChange={(value) => {
-                  setKind(value as ScheduleKind)
-                  setError('')
-                }}
-                ariaLabel={t('频率')}
-              />
-              {kind === 'once' ? (
-                <label className="schedule-param">
-                  <input
-                    className="todo-add-input"
-                    type="number"
-                    min={1}
-                    value={delayMinutes}
-                    onChange={(event) => setDelayMinutes(event.target.value)}
-                  />
-                  <span>{t('分钟后')}</span>
-                </label>
-              ) : kind === 'interval' ? (
-                <label className="schedule-param">
-                  <input
-                    className="todo-add-input"
-                    type="number"
-                    min={5}
-                    value={intervalMinutes}
-                    onChange={(event) => setIntervalMinutes(event.target.value)}
-                  />
-                  <span>{t('分钟一次')}</span>
-                </label>
-              ) : (
-                <>
-                  <label className="schedule-param">
-                    <input
-                      className="todo-add-input"
-                      type="time"
-                      value={timeOfDay}
-                      onChange={(event) => setTimeOfDay(event.target.value)}
-                    />
-                    <span>{t('每天')}</span>
-                  </label>
-                  <label className="schedule-param">
-                    <input
-                      className="todo-add-input"
-                      type="date"
-                      value={startDate}
-                      title={t('留空表示从今天开始每天执行')}
-                      onChange={(event) => {
-                        setStartDate(event.target.value)
-                        setError('')
-                      }}
-                    />
-                    <span>{t('从哪天起')}</span>
-                  </label>
-                </>
-              )}
               <button
                 type="button"
                 className="button primary schedule-save"

@@ -118,6 +118,75 @@ describe('schedule_task actions', () => {
     })
   })
 
+  it('infers kind=cron when the model only gives an expression', async () => {
+    const { host, requests } = fakeHost()
+    const result = await executePilotTool(
+      SCHEDULE_TASK,
+      { action: 'add', content: '每天 9 点写晨报', cron: '0 9 * * *' },
+      host,
+      signal,
+    )
+    expect(requests[0]).toEqual({
+      action: 'add',
+      input: { content: '每天 9 点写晨报', kind: 'cron', cron: '0 9 * * *' },
+    })
+    expect(result.output).toContain('已创建定时任务')
+  })
+
+  it('infers daily and interval from their own time fields', async () => {
+    const { host, requests } = fakeHost()
+    await executePilotTool(
+      SCHEDULE_TASK,
+      { action: 'add', content: '写晨报', timeOfDay: '08:30' },
+      host,
+      signal,
+    )
+    await executePilotTool(
+      SCHEDULE_TASK,
+      { action: 'add', content: '同步进度', intervalMinutes: 90 },
+      host,
+      signal,
+    )
+    expect(requests).toEqual([
+      { action: 'add', input: { content: '写晨报', kind: 'daily', timeOfDay: '08:30' } },
+      { action: 'add', input: { content: '同步进度', kind: 'interval', intervalMinutes: 90 } },
+    ])
+  })
+
+  it('refuses kind=cron without an expression', async () => {
+    const { host, requests } = fakeHost()
+    await expect(
+      executePilotTool(SCHEDULE_TASK, { action: 'add', content: '每天 9 点', kind: 'cron' }, host, signal),
+    ).rejects.toThrow('cron')
+    expect(requests).toEqual([])
+  })
+
+  it('lets an unknown kind fall back to the cron expression instead of becoming one-off', async () => {
+    const { host, requests } = fakeHost()
+    await executePilotTool(
+      SCHEDULE_TASK,
+      { action: 'add', content: '每周一发', kind: 'weekly', cron: '0 9 * * 1' },
+      host,
+      signal,
+    )
+    expect(requests[0]).toEqual({
+      action: 'add',
+      input: { content: '每周一发', kind: 'cron', cron: '0 9 * * 1' },
+    })
+  })
+
+  it('tells the model when it created a fallback one-off task without any time', async () => {
+    const { host } = fakeHost()
+    const result = await executePilotTool(
+      SCHEDULE_TASK,
+      { action: 'add', content: '整理待办' },
+      host,
+      signal,
+    )
+    expect(result.output).toContain('10 分钟后执行一次')
+    expect(result.output).toContain('cron')
+  })
+
   it('adds interval and daily tasks with their own time fields', async () => {
     const { host, requests } = fakeHost()
     await executePilotTool(
@@ -197,6 +266,18 @@ describe('schedule_task actions', () => {
       action: 'update',
       taskId: '3f2a1b9c',
       input: { enabled: false },
+    })
+    // 非法 kind 不再静默变成 once：只改 cron 时仍要落到周期任务。
+    await executePilotTool(
+      SCHEDULE_TASK,
+      { action: 'update', taskId: '3f2a1b9c', kind: 'weekly', cron: '0 9 * * 1' },
+      host,
+      signal,
+    )
+    expect(requests[1]).toEqual({
+      action: 'update',
+      taskId: '3f2a1b9c',
+      input: { cron: '0 9 * * 1', kind: 'cron' },
     })
     expect(result.output).toContain('已更新定时任务')
   })

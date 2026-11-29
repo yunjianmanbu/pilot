@@ -5,8 +5,14 @@ import type { ProjectInstructionFile } from '../shared/types'
 import { resolveExisting } from './workspace'
 
 const INSTRUCTION_FILES = ['PILOT.md', 'AGENTS.md'] as const
-const MAX_FILE_BYTES = 24 * 1024
-const MAX_TOTAL_CHARS = 32_000
+/**
+ * How much of each instruction file reaches the model. Exported so the guard
+ * rail around it has one source of truth: pilot/scripts/verify-instructions.mjs
+ * parses these two constants, and tests/instructions-size.test.ts imports them
+ * to assert the repository's own AGENTS.md stays inside the cap.
+ */
+export const MAX_FILE_BYTES = 24 * 1024
+export const MAX_TOTAL_CHARS = 32_000
 
 export interface LoadedProjectInstruction extends ProjectInstructionFile {
   content: string

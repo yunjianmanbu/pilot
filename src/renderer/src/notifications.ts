@@ -1,9 +1,12 @@
+import type { NoticeTopic } from '../../shared/types'
+
 /**
  * 通知中心的数据层。
  *
- * 会话里的提示以 toast 的形式出现 4.5 秒就消失，用户离开座位就永远看不到了。
- * 这里把它们留成一份有上限的历史：顶栏铃铛的未读数、面板里的列表都只读这份数组，
- * 归约逻辑做成纯函数，渲染层不自己算未读，测试也不用起 React。
+ * 所有提示都只投递到这里，不再浮在界面上：以前每条提示同时弹一个 toast，
+ * 它固定在右下角，正好压住设置弹窗的保存按钮。现在只留这份有上限的历史，
+ * 顶栏铃铛的未读数、面板里的列表都只读这份数组，归约逻辑做成纯函数，
+ * 渲染层不自己算未读，测试也不用起 React。
  */
 
 export type NoticeLevel = 'info' | 'warn' | 'error'
@@ -14,8 +17,48 @@ export type NoticeLevel = 'info' | 'warn' | 'error'
  */
 export type NoticeSource = 'app' | 'session' | 'notice' | 'approval' | 'update' | 'quality'
 
+/**
+ * 「这条通知说的是哪一页」。有目标的那一条在面板里可点，点了关掉面板并跳到
+ * 那个页面；说不出该去哪的通知（已复制、设置已保存）不带目标，保持纯文本。
+ *
+ * 这里只写「去哪」，不写怎么去：跳转动作由 App 提供，数据层不认识路由。
+ */
+export type NoticeTarget =
+  | { kind: 'session'; sessionId: string }
+  | { kind: 'schedules' }
+  | { kind: 'accounts' }
+  | { kind: 'quality' }
+  | { kind: 'todos' }
+  | { kind: 'memory' }
+  /** 用户画像：跟着人走的长期偏好，运行中模型补充条目后可以去这一页看。 */
+  | { kind: 'user-profile' }
+  | { kind: 'settings' }
+  | { kind: 'update' }
+
+/**
+ * 后台任务（`RunEvent.notice` 的 topic）落到哪一页。
+ *
+ * 只有说得出「去哪看」的那个才带目标：定时任务去定时任务页，产出质量去裁决
+ * 面板，进化/自检/自主优化去设置面板。反思只产出一份会话内的报告，没有独立
+ * 页面，因此保持纯文本——点了跳不动比跳错页更糟。
+ */
+export function noticeTargetForTopic(topic?: NoticeTopic): NoticeTarget | undefined {
+  switch (topic) {
+    case 'schedule':
+      return { kind: 'schedules' }
+    case 'quality':
+      return { kind: 'quality' }
+    case 'evolve':
+    case 'supervisor':
+    case 'module-check':
+      return { kind: 'settings' }
+    default:
+      return undefined
+  }
+}
+
 export interface NoticeEntry {
-  /** 与 toast 共用同一个自增 id，方便对账「屏幕上那条」与「列表里这条」。 */
+  /** 与内部自增 id 共用同一个序号，重开 App 前用于去重与渲染 key。 */
   id: number
   message: string
   level: NoticeLevel
@@ -23,6 +66,8 @@ export interface NoticeEntry {
   at: number
   source: NoticeSource
   read: boolean
+  /** 省略表示这条通知没有对应页面，点了不会跳转。 */
+  target?: NoticeTarget
 }
 
 /**
@@ -39,6 +84,13 @@ export function pushNotice(list: NoticeEntry[], entry: NoticeEntry): NoticeEntry
 
 export function unreadCount(list: NoticeEntry[]): number {
   return list.reduce((total, entry) => (entry.read ? total : total + 1), 0)
+}
+
+/** 只标一条：点了某条通知并跳走后，那条不该继续算未读。 */
+export function markNoticeRead(list: NoticeEntry[], id: number): NoticeEntry[] {
+  const found = list.find((entry) => entry.id === id)
+  if (!found || found.read) return list
+  return list.map((entry) => (entry.id === id ? { ...entry, read: true } : entry))
 }
 
 export function markAllRead(list: NoticeEntry[]): NoticeEntry[] {

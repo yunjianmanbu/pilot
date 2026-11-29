@@ -13,6 +13,7 @@ import type { CheckpointService } from './checkpoints'
 import type { CompanionServer } from './companion/server'
 import type { CompanionModeControl } from './companion/mode-control'
 import type { CompanionStatus } from '../shared/types'
+import type { createEvolveControls } from '../core/evolve'
 import type { Engine } from '../core/engine'
 import type { FeedbackBox } from './feedback'
 import type { ModuleCheckService } from './module-check'
@@ -20,6 +21,7 @@ import type { MailNotifier } from './notify/mail-notify'
 import type { PersonalEvolutionService } from './personal'
 import type { AgentScheduler } from './scheduler'
 import type { ReflectService } from './reflect/service'
+import type { SelfHealService } from './self-heal'
 import type { resolveSelfSource } from './self-source-git'
 import type { Store } from './store'
 import type { SupervisorService } from './supervisor'
@@ -37,6 +39,8 @@ export const appState = {
   checkpoints: undefined as unknown as CheckpointService,
   feedback: undefined as unknown as FeedbackBox,
   updater: undefined as unknown as UpdaterService,
+  /** 自升级循环控制面：手机面板与桌面「自循环进化」页签共用同一份实例。 */
+  evolve: undefined as unknown as ReturnType<typeof createEvolveControls>,
   companion: null as CompanionServer | null,
   /**
    * 桌面端「网页服务」开关的协调器：手机连接的 `enabled` 与设置里的
@@ -48,6 +52,8 @@ export const appState = {
   guestEngine: null as Engine | null,
   scheduler: null as AgentScheduler | null,
   reflect: null as ReflectService | null,
+  /** 自愈服务：由失败的那一轮提出提案，用户确认后开修复会话。 */
+  selfHeal: null as SelfHealService | null,
   /** 邮件通知：把运行事件翻成一封「发给自己」的信；设置里的邮箱与事件开关都读同一份 store。 */
   mailNotifier: null as MailNotifier | null,
   moduleCheck: undefined as unknown as ModuleCheckService,

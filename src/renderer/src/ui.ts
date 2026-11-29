@@ -13,6 +13,8 @@ export type MainView =
   | 'todos'
   | 'scheduled'
   | 'memory'
+  /** 用户画像：跨工作区、跟着人走的长期偏好，存在 userData 里。 */
+  | 'user-profile'
   | 'tools'
   | 'models'
   | 'preferences'
@@ -21,16 +23,23 @@ export type MainView =
   | 'knowledge'
   | 'links'
   | 'documents'
+  /** 浏览器多账号登录态：每个账号一份独立 profile 加一个固定调试端口。 */
+  | 'accounts'
 
 /**
- * 左下角三个全局资源页是否隐藏会话顶栏。
+ * 除会话页之外，左下角入口打开的每一页都隐藏会话顶栏。
  *
- * 它们自带标题、统计条与筛选条，顶栏那一排（工作区、会话标题、会话模型、执行模式、
- * 会话操作）对全局页没有任何意义；隐藏之后页面从系统工具栏下沿一直铺到底，
- * 检索结果多显示一整行。
+ * 顶栏那一排（工作区、会话标题、会话模型、执行模式、会话操作）说的都是「当前
+ * 这一轮会话」：待办、定时任务、记忆、用户画像、工具、插件、模型、偏好，以及知识 /
+ * 链接 / 办公文档三个全局资源页，都自带 `page-head` 标题、统计与筛选，顶栏对它们没有
+ * 意义——一在就把内容顶下去 55px，列表少显示一行，而且空着的那排控件会让人以为
+ * 还在会话里。所以只给 `chat` 留顶栏，其余一律整条不渲染。
+ *
+ * 隐藏不会丢掉「我在哪一页」：每一页自己的 `.page-eyebrow` + `<h1>` 就是标题，
+ * 左侧边栏底部入口同步高亮（`footer-nav-item.is-active`）。
  */
 export function hidesSessionTopbar(view: MainView): boolean {
-  return view === 'knowledge' || view === 'links' || view === 'documents'
+  return view !== 'chat'
 }
 
 export interface ToolView {
@@ -38,7 +47,7 @@ export interface ToolView {
   name: string
   args: Record<string, unknown>
   risk: ToolRisk
-  status: 'running' | 'waiting' | 'ok' | 'error' | 'denied'
+  status: 'running' | 'waiting' | 'ok' | 'error' | 'denied' | 'interrupted'
   result?: ToolResult
   durationMs?: number
   /**
@@ -239,7 +248,12 @@ function attachToolResult(
   isError?: boolean,
 ): void {
   tool.result = result
-  tool.status = isError || !result.ok ? 'error' : 'ok'
+  // 用户暂停/停止打断的调用不是失败：红色报错会让人以为任务出了故障。
+  tool.status = result.interrupted
+    ? 'interrupted'
+    : isError || !result.ok
+      ? 'error'
+      : 'ok'
   // 结果自带耗时优先；已存的（含估算值）不被一次没带耗时的结果抹掉。
   if (result.durationMs != null) {
     tool.durationMs = result.durationMs
@@ -452,10 +466,23 @@ export function buildTranscript(messages: StoredMessage[]): UIMessage[] {
 
     if (message.role === 'tool') {
       const tool = message.toolCallId ? tools.get(message.toolCallId) : undefined
+      // 旧记录：中断标记是后来才加的，之前落盘的是 `ERROR: Run cancelled`。
+      // 不认这种写法的话，翻看历史会话依然是一片红色报错。
+      const legacyCancelled = /^ERROR: Run cancelled\b/.test(message.content)
+      const interrupted = message.interrupted === true || legacyCancelled
+      const legacyOutput = legacyCancelled
+        ? message.content
+            .trim()
+            .replace(/^ERROR: Run cancelled\b/, '')
+            .trim()
+            .replace(/^\(no output\)$/, '')
+            .trim()
+        : ''
       const result: ToolResult = {
         ok: !message.isError,
-        output: message.content,
-        ...(message.isError ? { error: message.content } : {}),
+        output: legacyCancelled ? legacyOutput : message.content,
+        ...(message.isError && !interrupted ? { error: message.content } : {}),
+        ...(interrupted ? { interrupted: true } : {}),
         // Saved with the message by the loop; without it a replayed step would
         // show a name and an outcome but no duration.
         ...(typeof message.durationMs === 'number' ? { durationMs: message.durationMs } : {}),
@@ -478,7 +505,7 @@ export function buildTranscript(messages: StoredMessage[]): UIMessage[] {
           name: message.name ?? 'tool',
           args: {},
           risk: inferRisk(message.name ?? ''),
-          status: message.isError ? 'error' : 'ok',
+          status: interrupted ? 'interrupted' : message.isError ? 'error' : 'ok',
           result,
           ...(result.durationMs != null
             ? { durationMs: result.durationMs }
@@ -951,6 +978,8 @@ export function toolStatusLabel(status: ToolView['status']): string {
       return t("失败")
     case 'denied':
       return t("已拒绝")
+    case 'interrupted':
+      return t("已中断")
   }
 }
 

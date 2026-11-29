@@ -80,4 +80,51 @@ describe('model streaming', () => {
     expect(reasoning).toEqual(['pondering'])
     expect(response.content).toBe('ok')
   })
+
+  it('reports the latency facts only it can see: first delta, thinking span, attempt count', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        sseResponse([
+          'data: {"choices":[{"delta":{"reasoning_content":"pondering"}}]}\n\n',
+          'data: {"choices":[{"delta":{"reasoning_content":" more"}}]}\n\n',
+          'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n',
+          'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+          'data: [DONE]\n\n',
+        ]),
+      ),
+    )
+    const response = await client().complete({
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+    })
+    // Durations are wall-clock and can be 0 on a fast machine, so only their
+    // presence and the derived counts are asserted.
+    expect(response.metrics).toBeDefined()
+    expect(response.metrics?.firstTokenMs).toBeGreaterThanOrEqual(0)
+    expect(response.metrics?.firstTextMs).toBeGreaterThanOrEqual(0)
+    expect(response.metrics?.reasoningMs).toBeGreaterThanOrEqual(0)
+    expect(response.metrics?.reasoningChars).toBe('pondering more'.length)
+    expect(response.metrics?.attempts).toBe(1)
+  })
+
+  it('reports no first-token wait when the answer carries no deltas at all', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        sseResponse([
+          'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+          'data: [DONE]\n\n',
+        ]),
+      ),
+    )
+    const response = await client().complete({
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+    })
+    // Absent, not zero: an empty response must not look like an instant one.
+    expect(response.metrics?.firstTokenMs).toBeUndefined()
+    expect(response.metrics?.reasoningChars).toBe(0)
+    expect(response.metrics?.attempts).toBe(1)
+  })
 })

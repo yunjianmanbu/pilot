@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { BrowserAccountView } from '../../../shared/browser-accounts'
 import type {
   DynamicToolInfo,
   FileNode,
@@ -23,6 +24,13 @@ import {
   type ResourceTab,
 } from '../session-resources'
 import {
+  clearAccountsSnapshot,
+  clearSessionResources,
+  invalidateSessionResources,
+  readSessionResources,
+} from '../session-resources-cache'
+import { invalidateResourceLoads, loadSessionResource } from '../session-resources-load'
+import {
   ArrowUpRightIcon,
   BookmarkIcon,
   ChevronDownIcon,
@@ -39,6 +47,7 @@ import {
   RefreshIcon,
   SearchIcon,
   TrashIcon,
+  UsersIcon,
   WrenchIcon,
   XIcon,
 } from '../icons'
@@ -50,8 +59,13 @@ import { Markdown } from './Markdown'
 import { formatRelative } from '../ui'
 import { t, getLocale } from '../i18n'
 import { useEscapeClose } from './useEscapeClose'
+import {
+  SessionAccountsList,
+  SessionAccountsPreview,
+  useSessionAccounts,
+} from './SessionAccountsResource'
 
-const PAIR_LIMIT = 60
+
 
 function formatBytes(size?: number): string {
   if (size === undefined) return ''
@@ -66,6 +80,7 @@ function tabLabel(tab: ResourceTab): string {
   if (tab === 'knowledge') return t('会话知识库')
   if (tab === 'memory') return t('会话记忆')
   if (tab === 'artifacts') return t('新增/修改文件')
+  if (tab === 'accounts') return t('会话账号')
   return t('工作区文件')
 }
 
@@ -75,6 +90,7 @@ function tabIcon(tab: ResourceTab, size = 13): ReactNode {
   if (tab === 'knowledge') return <HistoryIcon width={size} height={size} />
   if (tab === 'memory') return <BookmarkIcon width={size} height={size} />
   if (tab === 'artifacts') return <FileIcon width={size} height={size} />
+  if (tab === 'accounts') return <UsersIcon width={size} height={size} />
   return <FilesIcon width={size} height={size} />
 }
 
@@ -190,6 +206,7 @@ function FilePreviewPane({
       </div>
       <FilePreviewBody
         preview={preview}
+        onNotice={onNotice}
         {...(workspace ? { workspacePath: workspace.path } : {})}
         {...(workspace
           ? {
@@ -226,6 +243,7 @@ export function SessionResourcesPanel({
   onAddMemory,
   onDeleteMemory,
   onOpenMemoryPanel,
+  onOpenAccounts,
   onClose,
   onError,
   onNotice,
@@ -246,6 +264,8 @@ export function SessionResourcesPanel({
   onDeleteMemory?: (memoryId: string) => Promise<void>
   /** Open the full workspace memory page from the empty state. */
   onOpenMemoryPanel?: () => void
+  /** Jump to the accounts page ("登录一次，后面都在对话里用”). */
+  onOpenAccounts?: () => void
   onClose: () => void
   onError: (message: string) => void
   onNotice: (message: string) => void
@@ -277,6 +297,12 @@ export function SessionResourcesPanel({
 
   const [previewLoading, setPreviewLoading] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
+  // 工具清单单独一版计数器：`tools.changed` 只该重拉工具两类，
+  // 不该把已经算好的链接、知识库、产出文件一起丢掉。
+  const [toolsTick, setToolsTick] = useState(0)
+  // 账号页只记「选中哪一个”，不存账号本身：账号库才是唯一真相，
+  // 否则账号页解了绑定，这里还会展示一个已经不属于本会话的号。
+  const [activeAccountId, setActiveAccountId] = useState<string | null>(null)
   // 抽屉默认宽 920px；展开后铺满整个界面宽度，代码和表格才有足够宽度。
   // 选择记在 localStorage：关掉抽屉再打开时保持用户上次选的那档宽度。
   const [expanded, setExpanded] = useState(() => readResourcesExpanded())
@@ -289,6 +315,13 @@ export function SessionResourcesPanel({
 
   const sessionId = session?.id ?? null
   const workspacePath = workspace?.path ?? null
+  // 快照按会话版本失效：抽屉关掉再打开只要这个值没变，就不重算。
+  const sessionUpdatedAt = session?.updatedAt ?? ''
+  // 但跑着的会话每存一条消息就会刷新 `updatedAt`：拿它直接驱动重拉，等于每条消息
+  // 都把链接、知识库、产出文件全量解析一遍。运行中只拉一次（打开那一刻），
+  // 这一轮结束（`running` 变 false）再按最终版本重拉。
+  const sessionRunning = session?.running ?? false
+  const resourceVersion = sessionRunning ? '' : sessionUpdatedAt
 
   const refresh = useCallback(() => {
     setFilePreview(null)
@@ -298,8 +331,31 @@ export function SessionResourcesPanel({
     setDynamicTools(null)
     setPairs(null)
     setArtifacts(null)
+    // 缓存也要一起作废，否则重拉前会被旧快照顶回去；在飞的请求同样作废，
+    // 否则它回来时写回的还是刷新前那份。
+    clearSessionResources(sessionId)
+    clearAccountsSnapshot()
+    invalidateResourceLoads()
     setRefreshKey((value) => value + 1)
-  }, [])
+  }, [sessionId])
+  // 切会话时在绘制前就把数字换成新会话的那一份：命中缓存就直接显示（来回切换不重算），
+  // 没命中才留空等下面的 effect 拉。`updatedAt` 变化不动这里——那时旧数字还能用，
+  // 清一下再填会看得见的闪，交给后台重拉覆盖。
+  const lastSessionId = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (lastSessionId.current === sessionId) return
+    lastSessionId.current = sessionId
+    const cached = readSessionResources(sessionId, resourceVersion)
+    setLinks(cached?.links ?? null)
+    setTools(cached?.tools ?? null)
+    setDynamicTools(cached?.dynamicTools ?? null)
+    setPairs(cached?.knowledge?.pairs ?? null)
+    setPairTotal(cached?.knowledge?.total ?? 0)
+    setArtifacts(cached?.artifacts ?? null)
+    setFilePreview(null)
+    setArtifactPreview(null)
+  }, [sessionId, resourceVersion])
+
   // 展开态下 Esc 先收回 920px 抽屉，再按一次才关闭面板：全屏宽度时
   // 一下 Esc 就把整个面板关掉太容易丢上下文。收回同样计入偏好。
   useEscapeClose(expanded ? () => applyExpanded(false) : onClose)
@@ -335,12 +391,14 @@ export function SessionResourcesPanel({
     setNodes([])
   }, [workspacePath])
 
-  // Links, tools, knowledge and artifacts each fetch once per session, on demand.
+  // 五类资源在**抽屉打开时**就并行要，而不是等切到对应 tab：分类上的数量要
+  // 在打开那一刻就有。载入走 `loadSessionResource`：命中跨打开缓存就同步返回
+  // （关掉再打开、来回切会话都不发请求），未命中才发一次 IPC 并写回缓存。
+  // App 那边还会在会话切好之后预取一遍，所以第一次打开通常也已经是现成数字。
   useEffect(() => {
-    if (tab !== 'links' || !sessionId || links) return
+    if (!sessionId) return
     let cancelled = false
-    window.pilot
-      .sessionLinks(sessionId)
+    loadSessionResource('links', { sessionId, resourceVersion, workspacePath })
       .then((list) => {
         if (!cancelled) setLinks(list)
       })
@@ -350,13 +408,12 @@ export function SessionResourcesPanel({
     return () => {
       cancelled = true
     }
-  }, [tab, sessionId, links, onError])
+  }, [sessionId, resourceVersion, workspacePath, refreshKey, onError])
 
   useEffect(() => {
-    if (tab !== 'tools' || !sessionId || tools) return
+    if (!sessionId) return
     let cancelled = false
-    window.pilot
-      .toolsCatalog(sessionId)
+    loadSessionResource('tools', { sessionId, resourceVersion, workspacePath })
       .then((list) => {
         if (!cancelled) setTools(list)
       })
@@ -366,40 +423,45 @@ export function SessionResourcesPanel({
     return () => {
       cancelled = true
     }
-  }, [tab, sessionId, tools, onError])
+  }, [sessionId, resourceVersion, workspacePath, refreshKey, toolsTick, onError])
 
   // The catalog says what a run may call; the dynamic list is what the user can
   // still enable, promote or delete, so the tools tab loads both.
   useEffect(() => {
-    if (tab !== 'tools' || !workspacePath || dynamicTools) return
+    if (!workspacePath) return
     let cancelled = false
-    window.pilot
-      .listTools(workspacePath)
+    loadSessionResource('dynamicTools', { sessionId: sessionId ?? '', resourceVersion, workspacePath })
       .then((list) => {
         if (!cancelled) setDynamicTools(list)
       })
       .catch(() => {
+        // 动态工具清单读不到不影响其余分类，工具 tab 显示空列表即可。
         if (!cancelled) setDynamicTools([])
       })
     return () => {
       cancelled = true
     }
-  }, [tab, workspacePath, dynamicTools, refreshKey])
+  }, [workspacePath, sessionId, resourceVersion, refreshKey, toolsTick])
 
   useEffect(() => {
-    if (tab !== 'tools' || !workspacePath) return undefined
+    if (!workspacePath) return undefined
     return window.pilot.onEvent((event) => {
       if (event.type !== 'tools.changed' || event.workspacePath !== workspacePath) return
       setDynamicTools(null)
       setTools(null)
+      // 只作废工具那两类，别把已经算好的链接与知识库一起丢掉。
+      invalidateSessionResources(sessionId, ['tools', 'dynamicTools'])
+      // 在飞的请求也可能是变更前的清单，一并丢掉。
+      invalidateResourceLoads()
+      // 清单空了必须重拉，否则工具 tab 会一直停在空列表上。
+      setToolsTick((value) => value + 1)
     })
-  }, [tab, workspacePath])
+  }, [workspacePath, sessionId])
 
   useEffect(() => {
-    if (tab !== 'knowledge' || !sessionId || pairs) return
+    if (!sessionId) return
     let cancelled = false
-    window.pilot
-      .knowledgePairs(sessionId, '', PAIR_LIMIT)
+    loadSessionResource('knowledge', { sessionId, resourceVersion, workspacePath })
       .then((result) => {
         if (cancelled) return
         setPairs(result.pairs)
@@ -411,13 +473,12 @@ export function SessionResourcesPanel({
     return () => {
       cancelled = true
     }
-  }, [tab, sessionId, pairs, onError])
+  }, [sessionId, resourceVersion, workspacePath, refreshKey, onError])
 
   useEffect(() => {
-    if (tab !== 'artifacts' || !sessionId || artifacts) return
+    if (!sessionId) return
     let cancelled = false
-    window.pilot
-      .getSessionArtifacts(sessionId)
+    loadSessionResource('artifacts', { sessionId, resourceVersion, workspacePath })
       .then((list) => {
         if (!cancelled) setArtifacts(list)
       })
@@ -427,7 +488,7 @@ export function SessionResourcesPanel({
     return () => {
       cancelled = true
     }
-  }, [tab, sessionId, artifacts, onError])
+  }, [sessionId, resourceVersion, workspacePath, refreshKey, onError])
 
   // A change bar row names one file: preview it straight away on the artifacts tab.
   const seedKey = artifactSeed?.key
@@ -551,13 +612,32 @@ export function SessionResourcesPanel({
     )
   }, [activeMemoryId, visibleMemoryRows])
 
-  const counts: Record<ResourceTab, number | null> = {
+  // 账号快照也属于「分类上的数字」，因此抽屉一打开就要，不再等切到那个 tab。
+  // 它逐号探端口，是这里唯一贵的一类：成本由 useSessionAccounts 的 30 秒快照
+  // 窗口摊掉，同一窗口内反复开关抽屉不会重探。
+  const accountsEnabled = Boolean(sessionId)
+  const accountsController = useSessionAccounts(sessionId, accountsEnabled, onError, onNotice)
+  const activeAccount = useMemo<BrowserAccountView | null>(() => {
+    const flat = accountsController.groups.flatMap((group) => group.accounts)
+    const first = flat[0]
+    if (!first) return null
+    return flat.find((account) => account.id === activeAccountId) ?? first
+  }, [accountsController.groups, activeAccountId])
+
+  const counts: Record<ResourceTab, number | string | null> = {
     files: null,
     links: links?.length ?? null,
     tools: tools?.length ?? null,
     knowledge: pairs ? pairTotal : null,
     memory: session ? memoryRows.length : null,
     artifacts: artifacts?.length ?? null,
+    // 账号要逐号探端口，比其余几类慢；加载中先给省略号占位，
+    // 不让「会话账号」看起来又成「点了才有」。真正的 0 是「这个会话没绑号」。
+    accounts: sessionId
+      ? accountsController.loading
+        ? '…'
+        : accountsController.groups.reduce((sum, group) => sum + group.accounts.length, 0)
+      : null,
   }
 
   const jumpToMessage = (messageId: string): void => {
@@ -1239,6 +1319,16 @@ export function SessionResourcesPanel({
   }
 
   const renderPreview = (): ReactNode => {
+    if (tab === 'accounts') {
+      return (
+        <SessionAccountsPreview
+          sessionId={sessionId}
+          controller={accountsController}
+          account={activeAccount}
+          onOpenAccounts={() => onOpenAccounts?.()}
+        />
+      )
+    }
     if (tab === 'links') return renderLinksPreview()
     if (tab === 'tools') return renderToolsPreview()
     if (tab === 'knowledge') return renderKnowledgePreview()
@@ -1293,7 +1383,9 @@ export function SessionResourcesPanel({
             ? t('按轮次整理的会话知识库 · 只读预览')
             : tab === 'memory'
               ? t('项目记忆按工作区共享 · 这里只列出本会话用到的条目')
-              : t('只汇总本次会话成功写入的文件 · 只读预览')
+              : tab === 'accounts'
+                ? t('每个会话在每个平台只用一个账号 · 登录态存在各自的目录里')
+                : t('只汇总本次会话成功写入的文件 · 只读预览')
 
   return (
     <div className="resources-panel-shell">
@@ -1404,15 +1496,24 @@ export function SessionResourcesPanel({
 
             {tab === 'files'
               ? renderFilesList()
-              : tab === 'links'
-                ? renderLinksList()
-                : tab === 'tools'
-                  ? renderToolsList()
-                  : tab === 'knowledge'
-                    ? renderKnowledgeList()
-                    : tab === 'memory'
-                      ? renderMemoryList()
-                      : renderArtifactsList()}
+              : tab === 'accounts'
+                ? (
+                    <SessionAccountsList
+                      sessionId={sessionId}
+                      controller={accountsController}
+                      activeId={activeAccount?.id ?? null}
+                      onSelect={(account) => setActiveAccountId(account.id)}
+                    />
+                  )
+                : tab === 'links'
+                  ? renderLinksList()
+                  : tab === 'tools'
+                    ? renderToolsList()
+                    : tab === 'knowledge'
+                      ? renderKnowledgeList()
+                      : tab === 'memory'
+                        ? renderMemoryList()
+                        : renderArtifactsList()}
           </div>
           <div className="resources-preview">{renderPreview()}</div>
         </div>

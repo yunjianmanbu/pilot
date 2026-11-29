@@ -5,7 +5,8 @@ import type { ModelClient } from './loop'
 const MAX_TRANSCRIPT_CHARS = 60_000
 const MAX_SUMMARY_CHARS = 8_000
 
-const SYSTEM_PROMPT = `You compact an ongoing coding-agent conversation so the agent can keep working without losing important state.
+/** 上下文压缩的系统提示词；导出给「设置 → 提示词」展示单一来源的全文。 */
+export const SUMMARIZE_SYSTEM_PROMPT = `You compact an ongoing coding-agent conversation so the agent can keep working without losing important state.
 
 Return a compact plain-text summary with these sections (omit an empty section):
 1. Goal: the newest user task only — the last user message in the transcript. This summary is re-injected into a session that may already have moved on, so a task that an earlier message opened and a later one replaced must NOT be written here. Lines marked RUNTIME are the agent system talking to itself while it runs, not the user: never treat one as a new goal.
@@ -75,7 +76,7 @@ export async function summarizeConversation(
   try {
     const response = await client.complete({
       messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'system', content: SUMMARIZE_SYSTEM_PROMPT },
         { role: 'user', content: instruction },
       ],
       tools: [],

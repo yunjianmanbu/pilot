@@ -136,6 +136,7 @@ export async function runShellTool(
           output: result.output,
           ...(result.error ? { error: result.error } : {}),
           ...(result.durationMs !== undefined ? { durationMs: result.durationMs } : {}),
+          ...(result.interrupted ? { interrupted: true } : {}),
           metadata: result.metadata,
         }
       }
@@ -155,6 +156,7 @@ export async function runShellTool(
           output: result.output,
           ...(result.error ? { error: result.error } : {}),
           ...(result.durationMs !== undefined ? { durationMs: result.durationMs } : {}),
+          ...(result.interrupted ? { interrupted: true } : {}),
           metadata: result.metadata,
         }
       }

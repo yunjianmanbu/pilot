@@ -533,6 +533,50 @@ export function ContinueBar({
   )
 }
 
+/** 排队项里引用路径只显最后一段：完整路径太长，需要时用 title 看全。 */
+function queuedName(path: string): string {
+  return path.replace(/\\/g, '/').split('/').filter(Boolean).pop() || path
+}
+
+/** 带图片或参照的排队项不能插进已跑起来的那一轮：steering 只传文本。 */
+function hasAttachments(task: QueuedTask): boolean {
+  return (task.images?.length ?? 0) + (task.references?.length ?? 0) > 0
+}
+
+/**
+ * 排队项的附件摘要。以前队列里只看得见文字，用户以为图片丢了；
+ * 这里把份数摆出来，图片本身不展开（data URL 进了 DOM 会拖慢列表）。
+ */
+function QueueAttachments({ task }: { task: QueuedTask }) {
+  const images = task.images?.length ?? 0
+  const references = task.references ?? []
+  if (images === 0 && references.length === 0) return null
+  const shown = references.slice(0, 2)
+  return (
+    <span
+      className="queue-attach"
+      title={[
+        images > 0 ? t("附图 {v1} 张", { v1: images }) : '',
+        ...references,
+      ]
+        .filter(Boolean)
+        .join('\n')}
+    >
+      {images > 0 ? (
+        <span className="queue-attach-chip">{t("{v1} 张图", { v1: images })}</span>
+      ) : null}
+      {shown.map((path) => (
+        <span className="queue-attach-chip" key={path} title={path}>
+          {queuedName(path)}
+        </span>
+      ))}
+      {references.length > shown.length ? (
+        <span className="queue-attach-chip">+{references.length - shown.length}</span>
+      ) : null}
+    </span>
+  )
+}
+
 export function QueuePanel({
   queue,
   running,
@@ -616,12 +660,18 @@ export function QueuePanel({
                 {task.content}
               </button>
             )}
+            <QueueAttachments task={task} />
             {running ? (
               <button
                 type="button"
                 className="queue-action"
+                disabled={hasAttachments(task)}
                 onClick={() => onInsert(task.id)}
-                title={t("插入当前任务，在下一步生效")}
+                title={
+                  hasAttachments(task)
+                    ? t("带图片或参照的排队任务只能等当前任务结束后自动开始")
+                    : t("插入当前任务，在下一步生效")
+                }
               >
                 {t("插入")}
               </button>

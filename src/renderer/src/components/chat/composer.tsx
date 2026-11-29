@@ -50,6 +50,10 @@ import {
   saveComposerDraft,
   type ComposerDraftState,
 } from './composer-state'
+import { supportsFieldSizing } from './field-sizing'
+
+// 一次判定，模块级缓存：支持的平台此后每次按键都不再碰 DOM。
+const FIELD_SIZING_SUPPORTED = supportsFieldSizing()
 
 // Seeded prompts must only fill the composer once: remounting ChatView (view
 // switch) restores the draft instead of replaying a stale seed. Seed keys are
@@ -175,7 +179,13 @@ export function Composer({
     }
   }, [session?.id])
 
+  // 高度跟随内容。支持 `field-sizing: content` 的平台由 CSS 自己算，这里什么都不做
+  // ——读 `scrollHeight` 会强制同步重排，而模型输出期间页面上正积压着一批待布局
+  // 的节点，那一次重排要把它们一起算掉，按键就卡在会话有多长上（1500 条消息的
+  // 会话实测：脏布局下每键 4.8ms → 0.9ms）。老浏览器（web 构建上的 Safari 等）
+  // 仍然走下面的手动测量。
   useEffect(() => {
+    if (FIELD_SIZING_SUPPORTED) return
     const element = textareaRef.current
     if (!element) return
     element.style.height = 'auto'
@@ -201,7 +211,9 @@ export function Composer({
     stripIpcWrapper(error instanceof Error ? error.message : String(error))
 
   const pickImages = async () => {
-    if (picking || running) return
+    // 运行中也允许选图：附件随下一条消息走，而运行中发消息本来就会排队。
+    // 之前把按钮置灰，用户只能等任务结束才能贴图，看到的是「先别动」而不是「可以排队」。
+    if (picking) return
     setPicking(true)
     try {
       const picked = await window.pilot.pickImages()
@@ -218,7 +230,7 @@ export function Composer({
   }
 
   const pickFiles = async () => {
-    if (filing || running) return
+    if (filing) return
     const workspacePath = session?.workspacePath || ''
     if (!workspacePath) {
       onNotice(t("当前会话没有工作区，无法上传文件"))
@@ -245,11 +257,8 @@ export function Composer({
 
   const attachFiles = async (files: File[]) => {
     if (files.length === 0) return
-    if (running) {
-      onNotice(t("任务结束后可添加文件"))
-      return
-    }
     const notices: string[] = []
+    if (running) notices.push(t("当前任务运行中：这些文件会随下一条排队消息发送"))
     const imageFiles = files.filter((file) => isImageUpload(file))
     const otherFiles = files.filter((file) => !isImageUpload(file))
     setFiling(true)
@@ -365,9 +374,17 @@ export function Composer({
       onOpenSettings()
       return
     }
+    // 插入当前任务只能带文本：附件进不了已跑起来的那一轮。这里直接把投递方式
+    // 改成排队并说清楚，而不是让主进程默默把附件丢掉或用弹窗拦下来。
+    const attach = images.length > 0 || references.length > 0
+    const effective = running && delivery === 'insert' && attach ? 'queue' : delivery
+    if (effective !== delivery) {
+      setDelivery('queue')
+      onNotice(t("带图片或参照的消息只能排队：当前任务结束后自动开始"))
+    }
     setSubmitting(true)
     try {
-      const sent = await onSend(text, delivery, { images, references })
+      const sent = await onSend(text, effective, { images, references })
       if (sent) {
         if (text) rememberInput(text)
         historyIndex.current = -1
@@ -519,8 +536,12 @@ export function Composer({
               type="button"
               className="composer-attach"
               onClick={() => void pickImages()}
-              disabled={running || picking}
-              title={running ? t("任务结束后可添加图片") : t("添加图片")}
+              disabled={picking}
+              title={
+                running
+                  ? t("运行中：图片会随下一条排队消息发送")
+                  : t("添加图片")
+              }
             >
               {picking ? <i className="spinner tiny" /> : <ImageIcon width={14} height={14} />}
               {t("图片")}</button>
@@ -528,10 +549,10 @@ export function Composer({
               type="button"
               className="composer-attach"
               onClick={() => void pickFiles()}
-              disabled={running || filing || !session?.workspacePath}
+              disabled={filing || !session?.workspacePath}
               title={
                 running
-                  ? t("任务结束后可添加文件")
+                  ? t("运行中：文件会随下一条排队消息作为参照发送")
                   : t("上传文件到工作区，作为参照发送；也可以直接拖进来或粘贴")
               }
             >
@@ -541,8 +562,12 @@ export function Composer({
               type="button"
               className="composer-attach"
               onClick={() => setRefOpen(true)}
-              disabled={running || !session}
-              title={running ? t("任务结束后可参照其他项目") : t("参照其他项目")}
+              disabled={!session}
+              title={
+                running
+                  ? t("运行中：参照项目会随下一条排队消息发送")
+                  : t("参照其他项目")
+              }
             >
               <FileIcon width={14} height={14} />
               {t("参照")}{references.length > 0 ? <span className="attach-count">{references.length}</span> : null}

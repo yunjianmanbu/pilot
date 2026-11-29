@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ScheduleKind, ScheduledTask, ScheduledTaskGroup } from '../../../shared/types'
+import { describeCron } from '../../../shared/cron'
 import { CheckIcon, ClockIcon, RefreshIcon, TodoIcon, TrashIcon } from '../icons'
 import { formatRelative } from '../ui'
 import { t } from '../i18n'
@@ -8,6 +9,7 @@ const KIND_LABELS: Record<ScheduleKind, string> = {
   once: t('一次'),
   interval: t('间隔'),
   daily: t('每天'),
+  cron: t('cron'),
 }
 
 function formatLocal(iso: string | undefined): string {
@@ -23,6 +25,7 @@ function formatLocal(iso: string | undefined): string {
 }
 
 function kindHint(task: ScheduledTask): string {
+  if (task.kind === 'cron' && task.cron) return describeCron(task.cron)
   if (task.kind === 'interval') return t('每 {v1} 分钟', { v1: task.intervalMinutes ?? 0 })
   if (task.kind === 'daily') return t('每天 {v1}', { v1: task.timeOfDay ?? '' })
   return KIND_LABELS[task.kind]
@@ -49,7 +52,9 @@ export function runTimeline(task: ScheduledTask): string[] {
     const at = formatLocal(run.at) || run.at
     return run.status === 'failed'
       ? t('{v1} 失败', { v1: at })
-      : t('{v1} 已触发', { v1: at })
+      : run.status === 'skipped'
+        ? t('{v1} 已跳过', { v1: at })
+        : t('{v1} 已触发', { v1: at })
   })
 }
 
@@ -138,6 +143,11 @@ export function AllScheduledPanel({
           </small>
           {task.lastStatus === 'failed' ? (
             <small className="schedule-row-error">{task.lastError || t('上次执行失败')}</small>
+          ) : null}
+          {task.lastStatus === 'skipped' ? (
+            <small className="schedule-row-error">
+              {task.runs?.[0]?.detail || t('上一次到点没执行，已跳过')}
+            </small>
           ) : null}
           {timeline.length > 0 ? (
             <small className="schedule-row-runs">

@@ -16,6 +16,7 @@
  * 3. `manual` 的问题、以及 24h 内已经动过一次的同一问题，永远不进自动队列。
  */
 import type { SelfCheckStatus } from './self-check'
+import type { SelfHealRecord } from './self-heal'
 
 export const SUPERVISOR_HISTORY_LIMIT = 20
 export const SUPERVISOR_MIN_INTERVAL_MINUTES = 15
@@ -35,7 +36,7 @@ export const SUPERVISOR_REFLECTION_MAX_OBSERVATIONS = 3
 
 export type SupervisorSeverity = 'low' | 'medium' | 'high'
 
-export type SupervisorFindingSource = 'runs' | 'health' | 'module' | 'reflect'
+export type SupervisorFindingSource = 'runs' | 'health' | 'module' | 'reflect' | 'heal'
 
 export interface SupervisorFinding {
   /** 稳定 id：`<来源>.<规则>`，用于冷却与去重。 */
@@ -163,11 +164,33 @@ export interface SupervisorReflectionSample {
   suggestion: string
 }
 
+/**
+ * 一条自愈记录的统计口径（主进程从 store 拍平后传入）。
+ *
+ * 只传「失败分类 + 结果 + 工作区」：自愈记录里带错误原文与文件路径，
+ * 全量喂给分析层会让信号变成日志堆，而且同一句错误反复出现时
+ * 真正的结论是「同一类失败在反复」，不是一个新发现。
+ */
+export interface SupervisorHealSample {
+  id: string
+  at: string
+  kind: string
+  status: string
+  workspace: string
+  /** 已尝试修几次；到上限还没修好就是「反复修不好」。 */
+  attempts: number
+}
+
 export interface SupervisorAnalysisInput {
   runs: SupervisorRunSample[]
   health?: SupervisorHealthSample[]
   moduleRisks?: SupervisorModuleRisk[]
   reflections?: SupervisorReflectionSample[]
+  /**
+   * 自愈记录：一次「失败 → 自动修 → 修成了/没修成」就是一条素材。
+   * 它比单纯的运行失败更靠近根因，所以失败分类（kind）直接当作信号维度。
+   */
+  selfHeal?: SupervisorHealSample[]
 }
 
 export interface SupervisorAnalysis {
@@ -476,12 +499,14 @@ export function analyzeSupervisor(
   const health = analyzeHealthFindings(input.health ?? [])
   const module = analyzeModuleFindings(input.moduleRisks ?? [])
   const reflect = analyzeReflectionFindings(input.reflections ?? [], now)
+  const heal = analyzeHealFindings(input.selfHeal ?? [], now)
 
   const findings = [
     ...runs.findings,
     ...health.findings,
     ...module.findings,
     ...reflect.findings,
+    ...heal.findings,
   ].sort((a, b) => SEVERITY_WEIGHT[b.severity] - SEVERITY_WEIGHT[a.severity])
   const penalty = findings.reduce((sum, item) => sum + SEVERITY_PENALTY[item.severity], 0)
   const score = Math.max(0, Math.min(100, 100 - penalty))
@@ -492,7 +517,13 @@ export function analyzeSupervisor(
       : `发现 ${findings.length} 项信号（高 ${high} 项），得分 ${score}/100。`
 
   return {
-    signals: [...runs.signals, ...health.signals, ...module.signals, ...reflect.signals],
+    signals: [
+      ...runs.signals,
+      ...health.signals,
+      ...module.signals,
+      ...reflect.signals,
+      ...heal.signals,
+    ],
     findings,
     score,
     note,
@@ -725,6 +756,127 @@ function analyzeReflectionFindings(
   return { findings, signals }
 }
 
+/** 自愈记录的分析窗口：与运行记录同一尺度，跨天的旧失败不重复计分。 */
+export const SUPERVISOR_HEAL_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+
+/** 同一类失败一周内出现这么多次，就不是偶发，而是结构性缺陷。 */
+const HEAL_REPEAT_THRESHOLD = 3
+
+/** 把落盘的自愈记录压成分析层要的统计口径。 */
+export function healSamples(records: SelfHealRecord[]): SupervisorHealSample[] {
+  return records.map((record) => ({
+    id: record.id,
+    at: record.at,
+    kind: record.kind,
+    status: record.status,
+    workspace: record.workspace,
+    attempts: record.attempts,
+  }))
+}
+
+/**
+ * 自愈记录的健康分析。
+ *
+ * 与四个老来源的分工：运行记录只说「这一轮失败了」，自愈记录多一层「修了没有」
+ * 与「修了几次」。因此这里只看两个真问题：
+ *
+ * 1. `heal.unfixed` —— 同类失败反复出现，且自动修没把它收卷。这说明报错背后
+ *    是结构性缺陷（契约不一致、缺依赖、测试本身写错），而不是手气不好。
+ * 2. `heal.rejected` —— 用户反复拒绝同一类修复。这往往意味着提案里的方案
+ *    不可接受（比如想改权限、想绕测试），此时该改的是提案策略，不是代码。
+ *
+ * 其余情况（修好了、还在跑、只有一两次）只进信号行，不生成待办：一个刚失败
+ * 一次就报「结构性问题」的规则会让人把整个面板当噪声。
+ */
+function analyzeHealFindings(
+  records: SupervisorHealSample[],
+  now: Date = new Date(),
+): {
+  findings: SupervisorFinding[]
+  signals: SupervisorSignal[]
+} {
+  const findings: SupervisorFinding[] = []
+  const signals: SupervisorSignal[] = []
+  const from = now.getTime() - SUPERVISOR_HEAL_WINDOW_MS
+  const fresh = records.filter((item) => {
+    const at = Date.parse(item.at)
+    return Number.isFinite(at) && at >= from
+  })
+
+  if (fresh.length === 0) {
+    signals.push({ id: 'heal.records', label: '自愈', value: '无近期记录', level: 'ok' })
+    return { findings, signals }
+  }
+
+  const healed = fresh.filter((item) => item.status === 'healed')
+  const unfixed = fresh.filter((item) => item.status === 'failed')
+  const pending = fresh.filter((item) => item.status === 'pending' || item.status === 'running')
+  const declined = fresh.filter((item) => item.status === 'declined')
+
+  signals.push({
+    id: 'heal.records',
+    label: '自愈',
+    value:
+      pending.length > 0
+        ? `${healed.length} 修好 / ${unfixed.length} 未成 / ${pending.length} 待处理`
+        : `${healed.length} 修好 / ${unfixed.length} 未成`,
+    level: unfixed.length >= HEAL_REPEAT_THRESHOLD ? 'alert' : unfixed.length > 0 ? 'warn' : 'ok',
+  })
+
+  // 按失败分类分组：同一类反复失败才值得动手，单次失败只是样本。
+  const byKind = new Map<string, SupervisorHealSample[]>()
+  for (const item of fresh) {
+    const bucket = byKind.get(item.kind)
+    if (bucket) bucket.push(item)
+    else byKind.set(item.kind, [item])
+  }
+
+  for (const [kind, items] of byKind) {
+    const attempts = items.reduce((sum, item) => sum + item.attempts, 0)
+    const failures = items.filter((item) => item.status === 'failed').length
+    if (failures >= HEAL_REPEAT_THRESHOLD && attempts >= HEAL_REPEAT_THRESHOLD) {
+      findings.push(
+        finding({
+          id: `heal.unfixed.${kind}`,
+          source: 'heal',
+          severity: failures >= HEAL_REPEAT_THRESHOLD * 2 ? 'high' : 'medium',
+          title: `${kind} 类失败反复出现且自动修未能收卷`,
+          detail: `近 7 天 ${items.length} 条记录里 ${failures} 条修完仍失败（共尝试 ${attempts} 次），涉及工作区：${[
+            ...new Set(items.map((item) => item.workspace)),
+          ].join('、')}。`,
+          suggestion:
+            '把这几条自愈记录当同一件事看：找出共同的报错前缀与失败位置，修契约或补测试，而不是继续逐条重试。',
+          evidence: items
+            .filter((item) => item.status === 'failed')
+            .slice(0, 3)
+            .map((item) => `${item.at.slice(0, 16)} ${item.workspace} · 尝试 ${item.attempts} 次`),
+          // 反复修不好往往需要人判断取舍（改设计还是改测试），默认不自动开工。
+          manual: true,
+        }),
+      )
+    }
+    // 用户一直拒的是「方案」而不是「失败」：据此事给建议，不要自动改代码。
+    const rejected = items.filter((item) => item.status === 'declined').length
+    if (rejected >= HEAL_REPEAT_THRESHOLD) {
+      findings.push(
+        finding({
+          id: `heal.rejected.${kind}`,
+          source: 'heal',
+          severity: 'low',
+          title: `${kind} 类修复提案被反复忽略`,
+          detail: `近 7 天同类自愈提案有 ${rejected} 条被你忽略，共 ${declined.length} 条忽略记录。`,
+          suggestion:
+            '检查提案里的修复步骤是否触碰了不该动的边界（权限、测试口径、版本号）：如果是，改提案规则而不是改代码。',
+          evidence: [],
+          manual: true,
+        }),
+      )
+    }
+  }
+
+  return { findings, signals }
+}
+
 /**
  * 自动会话的首条指令。
  *
@@ -745,6 +897,12 @@ export function buildSupervisorPrompt(item: SupervisorFinding): string {
     // 反思结论是模型自评，不是可复算的测量值：不加这一条，自动会话容易为了「满足建议」而重构。
     lines.push(
       '- 这一项来自反思结论，是推论而非测量：先用日志、测试或源码证据核实，核实不成立就停下并说明。',
+    )
+  }
+  if (item.source === 'heal') {
+    // 自愈记录是真实失败：证据已在手上，要求改成「先找出共同根因」，别逐条重试。
+    lines.push(
+      '- 这一项来自自愈记录（真实运行失败）：先把几条失败归成同一个根因再改，不要逐条重试同类改法。',
     )
   }
   lines.push(

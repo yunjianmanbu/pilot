@@ -3,6 +3,7 @@ import { realpath, stat } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { normalizeModelTag } from '../shared/model-label'
+import { nextCronRun, requireCron } from '../shared/cron'
 import type { BillingAccount } from './billing'
 import { resolveLocale, AppLocale } from '../shared/i18n'
 import type { ApprovalMode, EvolutionCycle, EvolutionPolicy, EvolutionPolicyVersion, EvolutionState, JudgeProvider, JudgeProviderInput, MemoryCategory, MemoryEntry, ModelResource, ModelResourceInput, ModelSettingsView, MessageSearchFilter, MessageSearchHit, ProfileEvidence, ProfileExplanation, ProfileReview, ProfileStrategy, ProfileVersion, QualityCandidate, QualityState, QuickCommand, QuickCommandInput, ReviewReport, ReviewScope, RunFeedback, RunRecord, ScheduleKind, ScheduledTask, ScheduledTaskGroup, ScheduledTaskInput, Session, SessionKind, SessionSummary, SettingsUpdate, SettingsView, StoredMessage, TodoGroup, TodoItem, TodoPriority, WorkspaceDetail, WorkspaceSummary } from '../shared/types'
@@ -14,6 +15,7 @@ import {
   type ReflectionFindingStatus,
   type ReflectionReport,
 } from '../shared/reflect'
+import { MAX_SELF_HEAL_RECORDS, type SelfHealRecord } from '../shared/self-heal'
 import { pruneProfiles } from '../core/profile-archive'
 import { BENCHMARK_SUITE_VERSION } from './agent/profile-benchmark-suite'
 import { MEMORY_ENTRY_MAX_CHARS, MEMORY_STORE_LIMIT, inferMemoryCategory } from '../shared/memory'
@@ -111,6 +113,31 @@ export class Store {
    * remote user never sees the host's sessions, memory or settings.
    */
   private readonly root: string | null
+  /**
+   * 会话从库里消失时的旁路通知。
+   *
+   * 有几样东西是**会话资源**：检查点、定时任务、待办，都由 store 自己清；浏览器
+   * 账号绑定存在另一份文件里（全局账号库），所以由装配方挂一个回调把它一起
+   * 摘掉。删除会话、移除工作区、单工作区超过上限时的敦古裁剪都会走这里：
+   * 漏了哪条路，账号页就会显示指向不存在会话的幽灵绑定。
+   */
+  private sessionsDropped: ((ids: string[]) => void) | null = null
+
+  /** 由宿主在装配时挂上（账号库不在 core 里，store 不知道它的存在）。 */
+  onSessionsDropped(handler: (ids: string[]) => void): void {
+    this.sessionsDropped = handler
+  }
+
+  private notifySessionsDropped(ids: Iterable<string>): void {
+    const list = Array.from(ids)
+    if (list.length === 0 || !this.sessionsDropped) return
+    try {
+      this.sessionsDropped(list)
+    } catch {
+      // 旁路清理失败不能把删会话本身搞成失败。
+    }
+  }
+
   private state: PersistedState = defaults()
   private loaded = false
   private saving: Promise<void> = Promise.resolve()
@@ -508,6 +535,8 @@ export class Store {
       // 反思报告是「最近若干份快照」，不写进 core 就等于重启即丢；
       // reflectLastScheduledAt 同理，丢了会让定时触发每次启动都重跑一次。
       reflectionReports: this.state.reflectionReports,
+      // 自愈记录同理：它是进化素材，重启后还要能在面板里复盘。
+      selfHealRecords: this.state.selfHealRecords,
       reflectLastScheduledAt: this.state.reflectLastScheduledAt,
       scheduled: this.state.scheduled,
       quickCommands: this.state.quickCommands,
@@ -1040,6 +1069,8 @@ export class Store {
       autoContinue: this.state.settings.autoContinue,
       autoContinueLimit: this.state.settings.autoContinueLimit,
       screenshotFeedback: this.state.settings.screenshotFeedback,
+      requireExplicitBind: this.state.settings.requireExplicitBind,
+      scheduledSkipMissed: this.state.settings.scheduledSkipMissed,
       testTargets: [...this.state.settings.testTargets],
       testCaptchaMode: this.state.settings.testCaptchaMode,
       hasTestCaptcha: Boolean(this.getTestCaptcha()),
@@ -1083,6 +1114,7 @@ export class Store {
       checkpointIgnore: [...this.state.settings.checkpointIgnore],
       checkpointScope: this.state.settings.checkpointScope,
       notifyDesktop: this.state.settings.notifyDesktop,
+      openAtLogin: this.state.settings.openAtLogin,
       reflectEnabled: this.state.settings.reflectEnabled,
       reflectModelId: this.state.settings.reflectModelId,
       reflectTriggers: { ...this.state.settings.reflectTriggers },
@@ -1291,6 +1323,7 @@ export class Store {
       this.state.activeWorkspace = this.state.workspaces[0]?.path ?? null
     }
     await this.save()
+    this.notifySessionsDropped(removedIds)
   }
 
   /**
@@ -1534,6 +1567,7 @@ export class Store {
       this.state.scheduled = this.state.scheduled.filter(
         (task) => !removeIds.has(task.sessionId),
       )
+      this.notifySessionsDropped(removeIds)
     }
     await this.save()
     return this.session(session.id)!
@@ -1566,6 +1600,7 @@ export class Store {
       this.state.activeSession = this.sessions(this.state.activeWorkspace ?? '')[0]?.id ?? null
     }
     await this.save()
+    this.notifySessionsDropped([id])
   }
 
   async addMessage(sessionId: string, message: StoredMessage): Promise<void> {
@@ -1959,14 +1994,23 @@ export class Store {
       timeOfDay?: string
       startDate?: string
       delayMinutes?: number
+      cron?: string
     },
     from = new Date(),
   ): {
     nextRunAt: string
+    cron?: string
     intervalMinutes?: number
     timeOfDay?: string
     startDate?: string
   } {
+    // cron 是新任务的标准形态：表达式是唯一真相，每次触发后按它重算下一次。
+    if (kind === 'cron') {
+      const cron = requireCron(input.cron)
+      const next = nextCronRun(cron, from)
+      if (!next) throw new Error(`这个 cron 表达式在 5 年内不会触发：${cron}`)
+      return { cron, nextRunAt: next.toISOString() }
+    }
     if (kind === 'daily') {
       const timeOfDay = cleanTimeOfDay(input.timeOfDay)
       if (!timeOfDay) throw new Error('请选择每天执行的时间')
@@ -1999,13 +2043,16 @@ export class Store {
     const content = input.content.replace(/\s+/g, ' ').trim().slice(0, 4_000)
     if (!content) throw new Error('定时任务内容不能为空')
     const kind: ScheduleKind =
-      input.kind === 'interval' || input.kind === 'daily' ? input.kind : 'once'
+      input.kind === 'interval' || input.kind === 'daily' || input.kind === 'cron'
+        ? input.kind
+        : 'once'
     const schedule = this.scheduleNext(kind, input)
     const task: ScheduledTask = {
       id: randomUUID(),
       sessionId,
       content,
       kind,
+      ...(schedule.cron ? { cron: schedule.cron } : {}),
       ...(schedule.intervalMinutes !== undefined
         ? { intervalMinutes: schedule.intervalMinutes }
         : {}),
@@ -2034,13 +2081,17 @@ export class Store {
       task.content = content
     }
     const nextKind: ScheduleKind =
-      input.kind === 'interval' || input.kind === 'daily'
+      input.kind === 'interval' || input.kind === 'daily' || input.kind === 'cron'
         ? input.kind
         : input.kind === 'once'
           ? 'once'
-          : task.kind
+          : // 只给表达式不给 kind：意图就是换成这个 cron 节奏，攒成旧 kind 会被静默忽略。
+            typeof input.cron === 'string' && input.cron.trim()
+            ? 'cron'
+            : task.kind
     const scheduleChanged =
       input.kind !== undefined ||
+      input.cron !== undefined ||
       input.delayMinutes !== undefined ||
       input.intervalMinutes !== undefined ||
       input.timeOfDay !== undefined ||
@@ -2049,6 +2100,7 @@ export class Store {
       // 改动时间时要按目标 kind 重新算；没给的字段从现有任务里继承，否则
       // 「只把起始日期往后挪一天」会因为缺 timeOfDay 被当成非法输入。
       const schedule = this.scheduleNext(nextKind, {
+        ...(input.cron !== undefined ? { cron: input.cron } : task.cron !== undefined ? { cron: task.cron } : {}),
         ...(input.delayMinutes !== undefined ? { delayMinutes: input.delayMinutes } : {}),
         ...(input.intervalMinutes !== undefined ? { intervalMinutes: input.intervalMinutes } : {}),
         ...(input.timeOfDay !== undefined
@@ -2064,9 +2116,11 @@ export class Store {
       })
       task.kind = nextKind
       task.nextRunAt = schedule.nextRunAt
+      delete task.cron
       delete task.intervalMinutes
       delete task.timeOfDay
       delete task.startDate
+      if (schedule.cron) task.cron = schedule.cron
       if (schedule.intervalMinutes !== undefined) task.intervalMinutes = schedule.intervalMinutes
       if (schedule.timeOfDay) task.timeOfDay = schedule.timeOfDay
       if (schedule.startDate) task.startDate = schedule.startDate
@@ -2125,6 +2179,37 @@ export class Store {
     } else {
       const schedule = this.scheduleNext(task.kind, task)
       task.nextRunAt = schedule.nextRunAt
+      if (schedule.cron) task.cron = schedule.cron
+      if (schedule.intervalMinutes !== undefined) task.intervalMinutes = schedule.intervalMinutes
+      if (schedule.timeOfDay) task.timeOfDay = schedule.timeOfDay
+      if (schedule.startDate) task.startDate = schedule.startDate
+    }
+    await this.save()
+    return { ...task }
+  }
+
+  /**
+   * 记一次「错过就跳过」。
+   *
+   * 和 completeScheduledRun 的区别在语义：那次调度从未发生（没排队、不算失败），
+   * 所以历史里记 skipped，面板上不能算进「连续失败」；一次性任务同样就此停用。
+   */
+  async skipScheduledRun(taskId: string, reason: string): Promise<ScheduledTask | null> {
+    const task = this.scheduledTask(taskId)
+    if (!task) return null
+    const at = now()
+    task.lastStatus = 'skipped'
+    delete task.lastError
+    task.runs = [
+      { at, status: 'skipped' as const, ...(reason ? { detail: reason.slice(0, 400) } : {}) },
+      ...(task.runs ?? []),
+    ].slice(0, MAX_SCHEDULED_RUNS)
+    if (task.kind === 'once') {
+      task.enabled = false
+    } else {
+      const schedule = this.scheduleNext(task.kind, task)
+      task.nextRunAt = schedule.nextRunAt
+      if (schedule.cron) task.cron = schedule.cron
       if (schedule.intervalMinutes !== undefined) task.intervalMinutes = schedule.intervalMinutes
       if (schedule.timeOfDay) task.timeOfDay = schedule.timeOfDay
       if (schedule.startDate) task.startDate = schedule.startDate
@@ -2576,6 +2661,42 @@ export class Store {
         .map((item) => ({ content: String((item as { content?: unknown }).content ?? '') })),
     )
     return 0
+  }
+
+  /** 自愈记录，新的在前。 */
+  selfHealRecords(): SelfHealRecord[] {
+    return [...this.state.selfHealRecords]
+  }
+
+  /**
+   * 落一条自愈记录。同一 id 再次写入视为更新（修复会话结束时改状态），
+   * 所以先按 id 去重再插到最前面：记录是账本，状态变化不该产生两份。
+   */
+  async addSelfHealRecord(record: SelfHealRecord): Promise<SelfHealRecord[]> {
+    const rest = this.state.selfHealRecords.filter((entry) => entry.id !== record.id)
+    this.state.selfHealRecords = [record, ...rest].slice(0, MAX_SELF_HEAL_RECORDS)
+    await this.writeSnapshot()
+    return this.selfHealRecords()
+  }
+
+  /** 只改状态相关的字段，避免调用方漏带计划/诊断。 */
+  async updateSelfHealRecord(
+    id: string,
+    patch: Partial<Pick<SelfHealRecord, 'status' | 'healSessionId' | 'attempts' | 'finishedAt' | 'outcome' | 'diagnose' | 'plan' | 'files'>>,
+  ): Promise<SelfHealRecord | null> {
+    const index = this.state.selfHealRecords.findIndex((entry) => entry.id === id)
+    if (index < 0) return null
+    const next: SelfHealRecord = { ...this.state.selfHealRecords[index]!, ...patch }
+    this.state.selfHealRecords = this.state.selfHealRecords.map((entry, at) =>
+      at === index ? next : entry,
+    )
+    await this.writeSnapshot()
+    return next
+  }
+
+  async clearSelfHealRecords(): Promise<void> {
+    this.state.selfHealRecords = []
+    await this.writeSnapshot()
   }
 
   /** 反思报告是快照日志：按 id 去重后追加，不覆盖本机更早的报告。 */

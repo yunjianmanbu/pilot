@@ -1,0 +1,1605 @@
+/* ── Files drawer ──────────────────────────────────────────────────────── */
+
+.drawer-backdrop {
+  position: fixed;
+  inset: 38px 0 0;
+  z-index: 45;
+  /* 遮罩跟着主题走：深色压黑、浅色压暖灰，不再写死一档颜色。 */
+  background: var(--scrim);
+  animation: fade-in 0.15s ease;
+}
+
+.files-drawer {
+  position: fixed;
+  top: 38px;
+  right: 0;
+  bottom: 0;
+  z-index: 46;
+  width: 430px;
+  max-width: calc(100vw - 44px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  box-shadow: var(--float-shadow);
+  animation: slide-in-right 0.18s ease;
+}
+
+.drawer-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 15px 16px 12px;
+}
+
+.drawer-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 3px;
+  color: var(--muted);
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+
+.drawer-head h2 {
+  margin: 0;
+  font-size: calc(15px * var(--font-scale));
+  font-weight: 650;
+}
+
+.drawer-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.file-breadcrumb {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 7px 12px;
+  overflow-x: auto;
+  background: var(--panel);
+  scrollbar-width: none;
+}
+
+.file-breadcrumb::-webkit-scrollbar {
+  display: none;
+}
+
+.crumb-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  color: var(--faint);
+  flex: none;
+}
+
+.crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: calc(10px * var(--font-scale));
+  white-space: nowrap;
+}
+
+.crumb:hover {
+  background: var(--hover-strong);
+  color: var(--text-soft);
+}
+
+.crumb.is-current {
+  color: var(--text-soft);
+  font-weight: 600;
+}
+
+.drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.drawer-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 32px 20px;
+  color: var(--muted);
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+.file-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.file-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-soft);
+  text-align: left;
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+.file-row:hover {
+  background: var(--hover);
+}
+
+.file-icon {
+  display: grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  flex: none;
+  border-radius: 4px;
+  color: var(--faint);
+}
+
+/* 列表里的分类图标统一用中性灰：形状（文件夹 / 文档 / 链接 / 扳手 / 时钟）
+   已经足够区分类型，再叠一层分类色会让本来就窄的一列发花，也与界面其余
+   图标不一致。 */
+.file-icon.dir {
+  color: var(--muted);
+  background: var(--hover);
+}
+
+.file-icon.file {
+  color: var(--muted);
+  background: var(--hover);
+}
+
+.file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.file-row.is-dir .file-name {
+  color: var(--text-soft);
+  font-weight: 500;
+}
+
+.file-size {
+  flex: none;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: calc(10px * var(--font-scale));
+}
+
+.file-chevron {
+  flex: none;
+  color: var(--faint);
+}
+
+.file-preview {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elev);
+}
+
+/* ── Preview body (drawer + standalone window) ─────────────────────────── */
+
+.preview-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Zoom and "open in a window" live on their own row so the file itself keeps
+   the whole remaining area, in the drawer and in the standalone window. */
+.preview-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  background: var(--panel);
+}
+
+.preview-tools-gap {
+  flex: 1;
+}
+
+.preview-tools-hint {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: calc(10px * var(--font-scale));
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* 导出失败/成功的一行提示：贴在工具栏下沿，不遮文件内容，也不弹窗。 */
+.preview-export-error {
+  flex: none;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--bad);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+/* 提示类一行：与失败提示同一条位置，但用中性色，不抢错误的位置。 */
+.preview-export-note {
+  flex: none;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.preview-zoom-step {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: calc(13px * var(--font-scale));
+  line-height: 1;
+}
+
+.preview-zoom-step:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--accent-soft);
+  border-color: var(--line);
+}
+
+.preview-zoom-step:disabled {
+  color: var(--faint);
+}
+
+.preview-zoom-step:focus-visible,
+.preview-zoom-value:focus-visible,
+.preview-window-button:focus-visible {
+  outline: 1px solid var(--line-strong);
+  outline-offset: 1px;
+}
+
+.preview-zoom-value {
+  min-width: 46px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: calc(10px * var(--font-scale));
+  font-variant-numeric: tabular-nums;
+}
+
+.preview-zoom-value:hover {
+  color: var(--text);
+  background: var(--accent-soft);
+  border-color: var(--line-strong);
+}
+
+.preview-window-button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: calc(10px * var(--font-scale));
+  white-space: nowrap;
+}
+
+.preview-window-button:hover {
+  color: var(--text);
+  background: var(--accent-soft);
+  border-color: var(--line-strong);
+}
+
+.preview-surface {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  background: var(--code-bg);
+  /* Set inline by FilePreviewBody; declared here so the token is defined even
+     before the first render (theme-tokens.test.ts checks every reference). */
+  --preview-zoom: 1;
+}
+
+/* One zoom factor for every renderer: text, markdown and images scale through
+   the CSS zoom property, so no per-kind font-size or transform bookkeeping. */
+.preview-surface.zoomable > * {
+  zoom: var(--preview-zoom, 1);
+}
+
+/* Wrapper for whatever drew the document, so the engine note and the pager
+   share one column and the pager keeps its own flex sizing. */
+.doc-rendered {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Which engine laid the document out, or why the built-in parser did. */
+.doc-render-note {
+  flex: none;
+  margin: 0;
+  overflow: hidden;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text-soft);
+  font-size: calc(10px * var(--font-scale));
+  line-height: 1.5;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.preview-doc {
+  padding: 18px 22px 44px;
+  background: var(--bg-elev);
+  min-height: 100%;
+}
+
+.preview-doc .markdown {
+  max-width: 900px;
+  margin: 0 auto;
+}
+
+.preview-doc-html {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 240px;
+}
+
+.preview-doc-html iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  /* A page without its own background would otherwise show the dark code
+     backdrop behind its default black text. */
+  background: #fbfbfb;
+}
+
+/* ── Standalone document window ─────────────────────────────────────────── */
+
+.doc-window {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--page);
+}
+
+.doc-window-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.doc-window-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.doc-window-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.doc-window-error {
+  margin: 18px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--stop);
+  font-size: calc(11.5px * var(--font-scale));
+  line-height: 1.55;
+}
+
+/* ── In-app document preview (PDF / Word / Excel / PowerPoint) ───────────── */
+
+.doc-state {
+  flex: 1;
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 26px 22px;
+  text-align: center;
+  color: var(--text-soft);
+  font-size: calc(11.5px * var(--font-scale));
+  line-height: 1.6;
+}
+
+.doc-state p {
+  margin: 0;
+  max-width: 420px;
+}
+
+.doc-state-title {
+  color: var(--text);
+  font-size: calc(12px * var(--font-scale));
+}
+
+/* Parser message, kept apart so the explanation stays readable. */
+.doc-state-detail {
+  color: var(--text-soft);
+  opacity: 0.75;
+  font-family: var(--mono);
+  font-size: calc(10.5px * var(--font-scale));
+  word-break: break-word;
+}
+
+.doc-open-external {
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(11px * var(--font-scale));
+  cursor: pointer;
+}
+
+.doc-open-external:hover {
+  background: var(--accent-soft);
+}
+
+/* Escape hatches while the office application is still laying the file out:
+   the spinner line is already centred, so the buttons sit in one centred row. */
+.doc-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.doc-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--text);
+  border-radius: 50%;
+  animation: doc-spin 0.8s linear infinite;
+}
+
+@keyframes doc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Shared pager: PDF pages and PowerPoint slides both step through one unit. */
+.doc-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.doc-toolbar button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(13px * var(--font-scale));
+  line-height: 1;
+  cursor: pointer;
+}
+
+.doc-toolbar button:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.doc-toolbar button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.doc-toolbar-label {
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.doc-toolbar-hint {
+  margin-left: auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-soft);
+  opacity: 0.7;
+  font-size: calc(10px * var(--font-scale));
+}
+
+.doc-note {
+  margin: 0;
+  padding: 6px 12px;
+  border-top: 1px solid var(--line);
+  color: var(--text-soft);
+  opacity: 0.75;
+  font-size: calc(10px * var(--font-scale));
+  line-height: 1.5;
+}
+
+/* PDF: one page on a canvas, centred with a page-like shadow. */
+.doc-pdf {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--code-bg);
+}
+
+.doc-canvas-holder {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 14px 16px 28px;
+  overflow: auto;
+}
+
+.doc-pdf-canvas {
+  display: block;
+  max-width: 100%;
+  background: #ffffff;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.28);
+}
+
+/* Painter message, under the page rather than on top of it. */
+.doc-pdf-error {
+  margin: 0;
+  padding: 0 16px 12px;
+}
+
+/* Word: mammoth markup inside a script-less frame. */
+.doc-docx {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.doc-frame-holder {
+  flex: 1;
+  min-height: 240px;
+  display: flex;
+}
+
+.doc-docx-frame {
+  flex: 1;
+  width: 100%;
+  border: 0;
+  background: #ffffff;
+}
+
+/* Excel: sticky header row and gutter, both readable on a dark theme. */
+.doc-sheets {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.doc-sheet-tabs {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  padding: 6px 8px 0;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.doc-sheet-tabs button {
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 4px 4px 0 0;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: calc(10.5px * var(--font-scale));
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.doc-sheet-tabs button.active {
+  border-color: var(--line);
+  background: var(--bg-elev);
+  color: var(--text);
+}
+
+.doc-sheet-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-elev);
+}
+
+.doc-sheet {
+  border-collapse: collapse;
+  font-size: calc(11px * var(--font-scale));
+  white-space: nowrap;
+}
+
+.doc-sheet th,
+.doc-sheet td {
+  max-width: 320px;
+  overflow: hidden;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  text-align: left;
+  text-overflow: ellipsis;
+}
+
+.doc-sheet thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  color: var(--text-soft);
+  font-weight: 500;
+}
+
+.doc-sheet-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--panel);
+  color: var(--text-soft);
+  opacity: 0.8;
+  font-weight: 400;
+  text-align: right;
+}
+
+.doc-sheet thead .doc-sheet-gutter {
+  z-index: 2;
+}
+
+/* PowerPoint: an outline on a page-shaped surface, never the real layout. */
+.doc-slides {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--code-bg);
+}
+
+.doc-slide-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 16px 28px;
+}
+
+.doc-slide {
+  max-width: 820px;
+  margin: 0 auto;
+  border-radius: 3px;
+  background: #ffffff;
+  color: #1f2328;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.28);
+  overflow: auto;
+}
+
+.doc-slide-body {
+  padding: 26px 30px;
+  font-size: calc(13px * var(--font-scale));
+  line-height: 1.6;
+}
+
+.doc-slide-body p {
+  margin: 0 0 0.6em;
+}
+
+.doc-slide-body img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0.6em 0;
+}
+
+.doc-slide-empty {
+  color: #6b7280;
+  font-style: italic;
+}
+
+.doc-slide-notes {
+  max-width: 820px;
+  margin: 12px auto 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--text-soft);
+  font-size: calc(10.5px * var(--font-scale));
+  line-height: 1.55;
+}
+
+.doc-slide-notes p {
+  margin: 0 0 0.4em;
+}
+
+.doc-slide-notes-title {
+  color: var(--text);
+  opacity: 0.8;
+}
+
+.preview-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--panel);
+}
+
+.preview-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.preview-meta {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  background: var(--panel);
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: calc(10px * var(--font-scale));
+}
+
+.preview-meta .icon-text-button {
+  margin-left: auto;
+  font-size: calc(10px * var(--font-scale));
+}
+
+.preview-truncated {
+  color: var(--amber);
+}
+
+.preview-code {
+  margin: 0;
+  padding: 13px 15px 30px;
+  min-width: max-content;
+  color: var(--code-text);
+  font-family: var(--mono);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.58;
+  tab-size: 2;
+  white-space: pre;
+}
+
+.preview-media {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px;
+  min-height: 100%;
+}
+
+.preview-media img,
+.preview-media video {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 6px;
+  background: #000;
+}
+
+.preview-media.audio audio {
+  width: 100%;
+}
+
+.preview-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: color-mix(in srgb, var(--bg-elev) 82%, transparent);
+  color: var(--muted);
+  font-size: calc(11.5px * var(--font-scale));
+  backdrop-filter: blur(2px);
+  z-index: 2;
+}
+
+.drawer-foot {
+  flex: none;
+  padding: 8px 14px;
+  color: var(--faint);
+  font-size: calc(10px * var(--font-scale));
+  background: var(--panel);
+}
+
+/* ── 会话资源抽屉 ───────────────────────────────────────────────────────
+   一个抽屉装五类资源（工作区文件 / 相关链接 / 可用工具 / 会话知识库 /
+   新增修改文件），左列是列表、右列是预览。所以它比文件抽屉宽得多：预览里
+   常常是代码与表格，430px 装不下。窄窗口退回上下分栏。 */
+.resources-drawer {
+  width: min(920px, calc(100vw - 56px));
+  max-width: none;
+}
+
+/* 展开态：宽度铺满整个界面，但顶部那 38px 一定要留出来。
+   桌面端那是原生窗口按钮（最小化/最大化/关闭）的叠加区，抽屉一旦盖上去
+   三按钮就被埋掉，只剩 Alt+F4；网页端那 38px 是面板自己的顶栏（路径、资源
+   条、全屏、设置），盖掉同样丢操作。两端高度一致，统一从 38px 往下铺。 */
+.resources-drawer.is-expanded {
+  top: 38px;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  border-radius: 0;
+  animation: none;
+}
+
+/* 展开后列表跟着视口变宽：固定 380px 在宽屏上只占一小条，长路径全在换行。 */
+.resources-drawer.is-expanded .resources-list {
+  width: clamp(320px, 26vw, 460px);
+}
+
+.resources-tabs {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  padding: 7px 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.resources-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.resources-tab {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: calc(11.5px * var(--font-scale));
+  white-space: nowrap;
+}
+
+.resources-tab:hover {
+  background: var(--hover);
+  color: var(--text-soft);
+}
+
+.resources-tab.is-active {
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.resources-tab-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--hover-strong);
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: calc(9.5px * var(--font-scale));
+  font-variant-numeric: tabular-nums;
+}
+
+.resources-tab.is-active .resources-tab-count {
+  background: var(--panel-3);
+  color: var(--text-soft);
+}
+
+.resources-body {
+  /* 它同时带 drawer-body：那个类把方向设成 column，这里显式改回左右分栏。 */
+  flex-direction: row;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+}
+
+.resources-list {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: 320px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* 预览区是一张浮在抽屉上的卡片：去掉了原来那条竖向分隔线，改用
+   底色档 + 圆角 + 8px 内缩来分层，两侧贴边时也不会看起来像两个表格拼在一起。 */
+.resources-preview {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  margin: 6px 8px 8px 0;
+  border-radius: 12px;
+  background: var(--bg-elev);
+}
+
+.resources-search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 6px 0;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--panel-2);
+  color: var(--faint);
+}
+
+.resources-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(11.5px * var(--font-scale));
+  outline: none;
+}
+
+.resources-empty {
+  margin: 14px 8px;
+}
+
+/* 「会话账号」列表按平台分组：组标题与行内文字对齐，和上一组拉开一点距离。 */
+.file-list .account-group-head {
+  margin: 8px 8px 2px 10px;
+}
+
+/* 列表行：图标 + 两行文字 + 可选的尾部徽标。整行一个按钮，和文件列表一致。 */
+.resource-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-soft);
+  text-align: left;
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+.resource-row:hover {
+  background: var(--hover);
+}
+
+.resource-row.is-active {
+  background: var(--accent-soft);
+}
+
+.resource-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.resource-row-title,
+.resource-row-sub {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.resource-row-title {
+  color: var(--text);
+}
+
+.resource-row-sub {
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.resource-row-badge {
+  flex: none;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: calc(10px * var(--font-scale));
+  white-space: nowrap;
+}
+
+/* 工具行的一句中说明：标题行右侧放来源与风险，描述占满整行宽度最多两行，
+   列表里能直接读到「这个工具做什么」，不必逐条点开右侧预览。 */
+.resource-row-desc {
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+  line-height: 1.45;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tool-row.is-tool,
+.tool-row {
+  align-items: flex-start;
+}
+
+.tool-row .resource-row-main {
+  gap: 3px;
+}
+
+.tool-row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tool-row-head .resource-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tool-row-head .resource-chip {
+  flex: none;
+}
+
+.tool-row .resource-row-desc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.file-icon.link {
+  color: var(--muted);
+  background: var(--hover);
+}
+
+.file-icon.tool {
+  color: var(--muted);
+  background: var(--hover);
+}
+
+.file-icon.knowledge {
+  color: var(--muted);
+  background: var(--hover);
+}
+
+/* 预览里的行内徽标：来源、风险等级、是否开放。 */
+.resource-chip {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--hover-strong);
+  color: var(--muted);
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.resource-chip.risk-read {
+  color: var(--ok);
+  background: var(--green-soft);
+}
+
+.resource-chip.risk-write {
+  color: var(--amber);
+  background: var(--amber-soft);
+}
+
+.resource-chip.risk-exec {
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+.resource-chip.risk-control {
+  color: var(--violet);
+  background: var(--violet-soft);
+}
+
+.resource-chip.ok {
+  color: var(--ok);
+  background: var(--green-soft);
+}
+
+.resource-chip.warn {
+  color: var(--warn);
+  background: var(--amber-soft);
+}
+
+.resource-detail {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 18px;
+  overflow: auto;
+}
+
+.resource-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.resource-detail-title {
+  min-width: 0;
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 620;
+  word-break: break-all;
+}
+
+.resource-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.resource-url {
+  display: block;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--code-bg);
+  color: var(--code-text);
+  font-family: var(--mono);
+  font-size: calc(11px * var(--font-scale));
+  word-break: break-all;
+}
+
+.resource-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.resource-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.resource-section-head {
+  color: var(--faint);
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.resource-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+}
+
+.resource-kv-pair {
+  display: flex;
+  gap: 8px;
+}
+
+.resource-kv dt {
+  flex: none;
+  min-width: 62px;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.resource-kv dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--text-soft);
+  font-size: calc(11px * var(--font-scale));
+  word-break: break-all;
+}
+
+.resource-kv dd.mono {
+  font-family: var(--mono);
+}
+
+.resource-context {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: calc(11.5px * var(--font-scale));
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.resource-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.resource-targets code {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--panel-2);
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.resource-code {
+  margin: 0;
+  max-height: 260px;
+  padding: 9px 10px;
+  border-radius: 7px;
+  background: var(--code-bg);
+  color: var(--code-text);
+  font-family: var(--mono);
+  font-size: calc(10.5px * var(--font-scale));
+  overflow: auto;
+}
+
+.resource-note {
+  padding-left: 8px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+  line-height: 1.5;
+}
+
+/* 动态工具的启停 / 提升 / 删除排成一行，用中键距与正文分开。 */
+.resource-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.resource-hint {
+  margin: auto;
+  padding: 28px 18px;
+  color: var(--faint);
+  font-size: calc(11.5px * var(--font-scale));
+  text-align: center;
+}
+
+/* 知识库预览是两段正文，让它自己滚而不是整列跟着滚。 */
+.knowledge-preview .preview-doc {
+  max-height: none;
+}
+
+@media (max-width: 860px) {
+  .resources-drawer {
+    width: 100vw;
+  }
+
+  .resources-body {
+    flex-direction: column;
+  }
+
+  .resources-list {
+    width: 100%;
+    flex: 1 1 45%;
+    border-right: 0;
+  }
+
+  .resources-preview {
+    flex: 1 1 55%;
+    margin: 6px 8px 8px;
+    border-radius: 12px;
+  }
+}
+
+/* 提示浮层的样式已删除：所有提示现在只进顶栏铃铛（见 .notice-*）。原先固定
+   在右下角的 .toast-stack（z-index 240）会盖住设置弹窗的保存按钮。 */
+
+/* ── Responsive ────────────────────────────────────────────────────────── */
+
+@media (max-width: 1180px) {
+  .panel-page {
+    padding: 24px 26px 60px;
+  }
+
+  .memory-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .memory-aside {
+    position: static;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .aside-tip {
+    grid-column: 1 / -1;
+  }
+
+  .evolution-flow {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .evolution-flow > div:nth-child(3) {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .evolution-flow > div:nth-child(4) {
+    border-top: 1px solid var(--line);
+  }
+
+  .stat-strip {
+    display: none;
+  }
+}
+
+@media (max-width: 1040px) {
+  .sidebar {
+    width: 264px;
+  }
+
+  .messages-inner {
+    padding: 22px 22px 10px;
+  }
+
+  .composer-dock {
+    padding: 8px 22px 16px;
+  }
+
+  .topbar-model {
+    display: none;
+  }
+
+  .key-hint {
+    display: none;
+  }
+
+  .profile-version.large {
+    font-size: calc(12px * var(--font-scale));
+  }
+
+  .runs-head,
+  .runs-row {
+    grid-template-columns: minmax(0, 1fr) 76px 46px 62px 38px;
+  }
+
+  .runs-head > span:nth-child(4),
+  .runs-row > span:nth-child(4) {
+    display: none;
+  }
+}
+
+@media (max-width: 920px) {
+  .topbar-workspace {
+    display: none;
+  }
+
+  .topbar-divider {
+    display: none;
+  }
+
+  /* 窗口只剩几百像素时，标题栏让位给品牌与窗口控制按钮。 */
+  .resource-meters {
+    display: none;
+  }
+
+  .quick-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .sample-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .page-head {
+    flex-direction: column;
+  }
+
+  .files-drawer {
+    width: 100%;
+    max-width: none;
+  }
+
+  .field-grid.three {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-height: 720px) {
+  .welcome {
+    min-height: 42vh;
+    padding-top: 10px;
+  }
+
+  .welcome-mark {
+    width: 66px;
+    height: 66px;
+    border-radius: 12px;
+    margin-bottom: 12px;
+  }
+
+  .welcome h1 {
+    font-size: calc(24px * var(--font-scale));
+  }
+
+  .welcome-features {
+    margin-top: 16px;
+  }
+}
+
+/* ── 无障碍：读屏专用文本与动效降级 ─────────────────────────────────────── */
+
+/*
+ * 视觉隐藏，但仍留在可访问性树里。
+ *
+ * `display: none` 与 `visibility: hidden` 会让读屏彻底读不到，所以 live region
+ * 一律用这套 clip 写法。`position: absolute` 是必须的：播报区一旦进入文档流，
+ * `.messages-scroll` 的 scrollHeight 就把它算进去，`followLatest` 的「是否已在
+ * 底部」判断会跟着漂。
+ */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/*
+ * 系统开启「减少动效」后的降级，分三层，别只做第一层：
+ *
+ * 1. 全量压掉过渡与动画时长——位移、缩放、淡入都不再播放；
+ * 2. 反转处理几处「靠动画本身表达信息」的元素：全量压缩会把它们的动画瞬间
+ *    跑完并停在最后一帧（旋转环停在 360°、三个点停在某个偏移），看起来像
+ *    坏掉。它们都还有颜色、缺口或文字在表达同一件事，改成静态形态即可读懂；
+ * 3. 滚动不滑。`scroll-behavior` 与 JS 的 `scrollTo({ behavior: 'smooth' })`
+ *    都不受上面 animation / transition 规则约束，CSS 侧在这里关掉，JS 侧
+ *    统一走 a11y/reduced-motion.ts（`scrollBehaviorNow()`）。
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    transition-delay: 0s !important;
+  }
+
+  html {
+    scroll-behavior: auto;
+  }
+
+  /*
+   * 这份清单是源码里全部 `animation: … infinite` 的宿主（共 13 处，
+   * `.spinner` 的 .small / .tiny 变体共用同一个类名已覆盖）。`tests/a11y-styles.test.ts`
+   * 会逐条比对：新增一个循环动画而忘了登记，那条测试直接失败。
+   */
+  .spinner,
+  .live-dot,
+  .run-dot,
+  .status-running .status-dot,
+  .status-waiting .status-dot,
+  .session-plan-dot.is-active,
+  .stream-caret,
+  .typing-dots i,
+  .approval-pulse,
+  .is-spinning,
+  .doc-spinner,
+  .loop-stage.active .loop-stage-dot,
+  .chat-stage.is-switching::after {
+    animation: none !important;
+  }
+
+  /* 三个点分开站在不同亮度上，比全亮成一条更容易看出「正在输出」。 */
+  .typing-dots i {
+    opacity: 0.5;
+  }
+
+  .typing-dots i:nth-child(2) {
+    opacity: 0.75;
+  }
+
+  /* 切换进度条失去扫光效果后会什么都不显：改成右侧一段静态短条，仍提示正在切。 */
+  .chat-stage.is-switching::after {
+    left: auto;
+    right: 0;
+    width: 32%;
+    opacity: 0.5;
+    transform: none;
+  }
+}
+

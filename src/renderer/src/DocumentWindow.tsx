@@ -19,6 +19,7 @@ export function DocumentWindow({ workspace, path }: { workspace: string; path: s
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [reloadKey, setReloadKey] = useState(0)
+  const [notice, setNotice] = useState('')
 
   // Paint with the same palette as the app: the settings live in the store the
   // main window writes, and this window must not read the disk itself.
@@ -94,11 +95,13 @@ export function DocumentWindow({ workspace, path }: { workspace: string; path: s
       </header>
       <main className="doc-window-body">
         {error ? <div className="doc-window-error">{error}</div> : null}
+        {notice ? <div className="preview-export-error">{notice}</div> : null}
         {!error && preview ? (
           <FilePreviewBody
             key={preview.path}
             preview={preview}
             workspacePath={workspace}
+            onNotice={setNotice}
             onOpenExternal={() => {
               void window.pilot.openFile(workspace, path).catch(() => undefined)
             }}

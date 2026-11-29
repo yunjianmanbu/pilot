@@ -1,0 +1,1705 @@
+/* ── Design tokens ─────────────────────────────────────────────────────── */
+
+/*
+ * Palette rules: the neutral ladder follows IntelliJ IDEA's Islands gray scale
+ * (a slightly blue-shifted neutral rather than pure gray): #191A1C canvas,
+ * #26282C cards, #383B42 the deepest card, #2B2E34 floating surfaces. There are
+ * only two themes — `:root` for dark and `:root[data-theme='light']` for light -
+ * so no preset layer ever re-tints the ladder. Text stays neutral in both modes
+ * and the layer order (page < card < deepest card, floating between card and
+ * deepest) is preserved. Status colors stay muted so errors and warnings remain
+ * distinguishable.
+ */
+:root {
+  /* 字号设置：标准为 1；大/特大只改这一个乘数，字体声明统一走 calc。 */
+  --font-scale: 1;
+  color-scheme: dark;
+  --bg: #1d1e21;
+  /* 页面画布：比卡片再沉一档，卡片才有浮起来的位置（IDEA 的 island 感）。 */
+  --page: #1a1b1f;
+  --bg-elev: #222429;
+  --panel: #2a2c31;
+  --panel-2: #32353a;
+  --panel-3: #3c3f46;
+  --panel-hover: #444951;
+  /* 悬浮底色：模态、抽屉、下拉、吐司共用，落在卡片与最深卡片之间；
+     浅色档才不会白压白，深色档也不靠阴影分层。 */
+  --surface: #2f3239;
+  --surface-border: transparent;
+  --float-shadow: 0 22px 52px rgba(0, 0, 0, 0.55);
+  --scrim: rgba(9, 10, 12, 0.5);
+  /* 悬停态：半透明叠色，落在任何一级底色上都留同样的视觉台阶，
+     所以换主题、换强调色都不必回头改 :hover。 */
+  --hover: rgba(223, 225, 230, 0.07);
+  --hover-strong: rgba(223, 225, 230, 0.11);
+  --border: transparent;
+  --border-strong: transparent;
+  --text: #d1d5da;
+  /* 真正要画出来的细线。--border / --border-strong 恒为 transparent 是刻意的
+     无描边设计（卡片层次靠底色差），需要可见分隔线的地方用这四个。
+     注意：`border: 1px solid var(--border)` 这种整圈描边要保留——它是为了
+     让「有强调色描边」和「没有」两种状态的盒子尺寸一致；只有单边线
+     （border-top/right/…）、虚线空态框、hover 时的描边、以及用 background
+     画的 1px 线（滚动条滑块、divider）必须换成 --line，否则那一层直接消失。
+     --border-strong 名字看着更重，实际同样是 transparent，已经全部改成
+     --line-strong，theme-tokens.test.ts 里守着「不得再被引用」。
+     对比度高/低档由 gen-appearance-css.mjs 按档缩放这里的不透明度。 */
+  --line: rgba(255, 255, 255, 0.1);
+  --line-strong: rgba(255, 255, 255, 0.2);
+  --text-soft: #bbbfc6;
+  --muted: #aaaeb7;
+  /* Tertiary text sits on --panel-3 (#3C3F46) in cards and rows; 4.5:1 there
+     needs a lighter gray than the old near-black ladder did, while staying
+     under --muted to preserve the tier. */
+  --faint: #a7abb3;
+  --accent: #d0d2da;
+  --accent-strong: #e8eaef;
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-faint: color-mix(in srgb, var(--accent) 6%, transparent);
+  --accent-ink: #191a1c;
+  /* Status colours follow IDEA's syntax/notification scale (blue/yellow/red/
+     green 90-100) instead of the older desaturated set, so diffs, badges and
+     syntax highlighting match the editor the theme is modelled on. */
+  --blue: #70a1ff;
+  --blue-soft: rgba(112, 161, 255, 0.14);
+  --amber: #ed9b1f;
+  --amber-soft: rgba(237, 155, 31, 0.14);
+  --red: #ff747b;
+  --red-soft: rgba(255, 116, 123, 0.14);
+  --green: #63ba80;
+  --green-soft: rgba(99, 186, 128, 0.14);
+  /* 状态语义别名：历史上模板里写过 --ok/--warn/--bad/--success/--warning/…
+     这些名字，但从未定义，于是永远落到写死的兜底色上，不跟随配色与明暗。
+     现在统一指向真实功能色，值仍在 --green/--amber/--red 上定义一次。 */
+  --ok: var(--green);
+  --warn: var(--amber);
+  --bad: var(--red);
+  --violet: #a38bff;
+  --violet-soft: rgba(163, 139, 255, 0.14);
+  /* Function colors stay independent of the selected accent: knowledge, files,
+     pause, stop and resume remain recognizable in every palette. */
+  --knowledge: #60b8ae;
+  --knowledge-soft: rgba(96, 184, 174, 0.14);
+  /* 执行过程里的步骤图标（见 .glyph-*）：一个动作一个色相，沿色相环按动作族
+     排一圈——命令红 → 版本橙 → 写入琥珀 → 记忆金 → 计划黄绿 → 待办绿 →
+     列目录绿 → 检索青绿 → 说明青 → 网络天蓝 → 读文件蓝 → 定时靛 → 思考紫 →
+     派活紫 → 进化品红 → 图像粉 → 驱动玫红。17 类把圆周等分，相邻两类
+     一律隔 21.2°（以前最挤的一对只隔 11°，
+     14px 并排时读不出差别），间隔由 tests/process-icons.test.tsx 锁定，改色时
+     会先红。形状负责「哪一类」，色相负责「同一类里的位置」，两者叠加才够分。 */
+  --kind-exec: #ec8f89;
+  --kind-git: #ecb289;
+  --kind-write: #ecd589;
+  --kind-memory: #dfec89;
+  --kind-plan: #bcec89;
+  --kind-todo: #99ec89;
+  --kind-list: #89ec9b;
+  --kind-search: #89ecbe;
+  --kind-note: #89ece1;
+  --kind-net: #89d4ec;
+  --kind-read: #89b1ec;
+  --kind-schedule: #898eec;
+  --kind-think: #a789ec;
+  --kind-delegate: #ca89ec;
+  --kind-evolve: #ec89eb;
+  --kind-image: #ec89c8;
+  --kind-drive: #ec89a5;
+  --file: var(--blue);
+  --file-soft: var(--blue-soft);
+  --pause: var(--amber);
+  --pause-soft: var(--amber-soft);
+  --stop: var(--red);
+  --stop-soft: var(--red-soft);
+  --resume: var(--green);
+  --resume-soft: var(--green-soft);
+  --review: var(--violet);
+  --review-soft: var(--violet-soft);
+  --code-bg: #181a1c;
+  --code-text: #cacdd2;
+  --code-border: #3f4249;
+  /* 代码块语法高亮：直接复用功能色，随配色、明暗、对比度、饱和度一起变。 */
+  --syn-comment: var(--faint);
+  --syn-string: var(--green);
+  --syn-number: var(--amber);
+  --syn-keyword: var(--violet);
+  --syn-function: var(--blue);
+  /* 多处样式引用 --font-mono 但从未定义，只能靠每处自带的兜底串。 */
+  --font-mono: var(--mono);
+  --backdrop: rgba(0, 0, 0, 0.72);
+  --shadow: 0 16px 44px rgba(0, 0, 0, 0.55);
+  --shadow-soft: 0 6px 20px rgba(0, 0, 0, 0.4);
+  --sidebar-bg: #1f2126;
+  --sidebar-bg-2: #27292e;
+  --sidebar-text: #d1d5da;
+  --sidebar-muted: #9fa3ab;
+  --sidebar-line: rgba(223, 225, 230, 0.07);
+  --sidebar-line-strong: rgba(223, 225, 230, 0.12);
+  --sidebar-line-soft: rgba(223, 225, 230, 0.04);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --sidebar-accent-line: color-mix(in srgb, var(--accent) 30%, transparent);
+  --sidebar-accent-faint: color-mix(in srgb, var(--accent) 6%, transparent);
+  --sidebar-field: rgba(223, 225, 230, 0.05);
+  --sidebar-field-hover: rgba(223, 225, 230, 0.08);
+  --sidebar-hover: rgba(223, 225, 230, 0.06);
+  --sidebar-count: rgba(223, 225, 230, 0.07);
+  --sidebar-scroll: rgba(223, 225, 230, 0.14);
+  --sidebar-scroll-hover: rgba(223, 225, 230, 0.24);
+  --sidebar-focus: color-mix(in srgb, var(--accent) 50%, transparent);
+  --sidebar-primary-from: #e8eaef;
+  --sidebar-primary-to: #c2c4cc;
+  --sidebar-primary-ink: #000000;
+  --sidebar-primary-glow: color-mix(in srgb, var(--accent) 16%, transparent);
+  /* IDEA expUI 的圆角只有几档：卡片 "arc": 8，菜单/输入框更小，
+     选中下划线 tabSelectionArc: 4。全文件的写死值已收摧到这三档 + 胶囊。 */
+  --radius: 12px;
+  --radius-card: 8px;
+  --radius-control: 8px;
+  --radius-small: 4px;
+  /* IDEA 界面默认用 JetBrains Sans / Inter 这一档几何无衬线，14px 偏大，
+     编辑器与工具窗都是 13px；中文回落到系统黑体。 */
+  --font: 'JetBrains Sans', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  --mono: 'JetBrains Mono', 'Cascadia Code', 'SFMono-Regular', Consolas, 'Liberation Mono',
+    monospace;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #fbfbfb;
+  /* 浅色页面底色压到 IDEA Islands Light 的 gray-150 一档，白色卡片和浮层
+     才有东西可浮。 */
+  --page: #e5e6eb;
+  --bg-elev: #f3f4f6;
+  --panel: #fbfbfb;
+  --panel-2: #f3f4f6;
+  --panel-3: #eaecf0;
+  --panel-hover: #e0e2e7;
+  --surface: #fbfbfb;
+  --surface-border: transparent;
+  --float-shadow: 0 20px 48px rgba(24, 26, 28, 0.16);
+  --scrim: rgba(24, 26, 28, 0.24);
+  --hover: rgba(24, 26, 28, 0.055);
+  --hover-strong: rgba(24, 26, 28, 0.095);
+  --border: transparent;
+  --border-strong: transparent;
+  --text: #2a2c2f;
+  --text-soft: #37393d;
+  --muted: #63676e;
+  --faint: #63666d;
+  --accent: #4a4e58;
+  --accent-strong: #25282d;
+  --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
+  --accent-faint: color-mix(in srgb, var(--accent) 5%, transparent);
+  --accent-ink: #ffffff;
+  /* 浅底上的功能色取 IDEA 的 -70/-80 档：同色相、深一档才够 4.5:1。 */
+  --blue: #1a57ce;
+  --blue-soft: rgba(26, 87, 206, 0.1);
+  --amber: #985b06;
+  --amber-soft: rgba(152, 91, 6, 0.1);
+  --red: #b3323e;
+  --red-soft: rgba(179, 50, 62, 0.09);
+  --green: #207845;
+  --green-soft: rgba(32, 120, 69, 0.1);
+  --violet: #653ecb;
+  --violet-soft: rgba(101, 62, 203, 0.1);
+  --knowledge: #20766f;
+  --knowledge-soft: rgba(32, 118, 111, 0.1);
+  /* 步骤图标色：同色相、压到白底 ≥4.5:1 的最亮一档。不能统一取一个亮度——
+     黄绿那一段天生更亮，统一 L 会掉到 2.4:1，14px 图标就糊了，所以每类各自
+     找到恰好达标的那一档（结果见 tests/process-icons.test.tsx 的对比度断言）。 */
+  --kind-exec: #d91f12;
+  --kind-git: #bf590f;
+  --kind-write: #90720c;
+  --kind-memory: #6f7d0a;
+  --kind-plan: #4a840b;
+  --kind-todo: #20890b;
+  --kind-list: #0b8922;
+  --kind-search: #0b864d;
+  --kind-note: #0b8477;
+  --kind-net: #0d80a5;
+  --kind-read: #1262d9;
+  --kind-schedule: #121cd9;
+  --kind-think: #4e12d9;
+  --kind-delegate: #9412d9;
+  --kind-evolve: #d011ce;
+  --kind-image: #d91291;
+  --kind-drive: #d9124b;
+  --file: var(--blue);
+  --file-soft: var(--blue-soft);
+  --pause: var(--amber);
+  --pause-soft: var(--amber-soft);
+  --stop: var(--red);
+  --stop-soft: var(--red-soft);
+  --resume: var(--green);
+  --resume-soft: var(--green-soft);
+  --review: var(--violet);
+  --review-soft: var(--violet-soft);
+  --code-bg: #f3f4f6;
+  --code-text: #2b2e32;
+  --code-border: #ced0d6;
+  --backdrop: rgba(0, 0, 0, 0.3);
+  --line: rgba(0, 0, 0, 0.1);
+  --line-strong: rgba(0, 0, 0, 0.2);
+  /* 浅色下功能色本身在纸质底板上就到不了 4.5:1（--amber 在 #f3efe5 上只有
+     4.0），所以语法高亮在这边改用同色相、深一档的字面值。它们不再随后继的
+     饱和度档变化，但每一档对比度都算过（tests/theme-tokens.test.ts 对 11 套
+     配色 × 3 档对比度 × 3 档饱和度逐条断言）。 */
+  --syn-comment: #5f6269;
+  --syn-string: #2a6e47;
+  --syn-number: #875817;
+  --syn-keyword: #6c4ebb;
+  --syn-function: #2f5eb9;
+  --shadow: 0 16px 44px rgba(24, 26, 28, 0.14);
+  --shadow-soft: 0 6px 20px rgba(24, 26, 28, 0.08);
+  --sidebar-bg: #f3f4f6;
+  --sidebar-bg-2: #fbfbfb;
+  --sidebar-text: #2a2c2f;
+  --sidebar-muted: #63676e;
+  --sidebar-line: #e3e5e8;
+  --sidebar-line-strong: #c3c5cb;
+  --sidebar-line-soft: rgba(25, 26, 28, 0.04);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-soft: color-mix(in srgb, var(--accent) 11%, transparent);
+  --sidebar-accent-line: color-mix(in srgb, var(--accent) 28%, transparent);
+  --sidebar-accent-faint: color-mix(in srgb, var(--accent) 5%, transparent);
+  --sidebar-field: #ffffff;
+  --sidebar-field-hover: #eef0f3;
+  --sidebar-hover: #eef0f3;
+  --sidebar-count: rgba(25, 26, 28, 0.06);
+  --sidebar-scroll: rgba(25, 26, 28, 0.18);
+  --sidebar-scroll-hover: rgba(25, 26, 28, 0.3);
+  --sidebar-focus: color-mix(in srgb, var(--accent) 45%, transparent);
+  --sidebar-primary-from: #25282d;
+  --sidebar-primary-to: #4a4e58;
+  --sidebar-primary-ink: #ffffff;
+  --sidebar-primary-glow: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+/* ── Keyboard focus ────────────────────────────────────────────────────── */
+
+/*
+ * 兜底焦点环：组件自己没写 :focus-visible 时也要留一个看得见的环（审批卡、
+ * 工具卡、命令面板都是键盘路径）。组件规则带类名，特异性更高，仍可覆盖。
+ */
+:focus-visible {
+  outline: 2px solid var(--sidebar-focus);
+  outline-offset: 2px;
+}
+
+/* ── Base ──────────────────────────────────────────────────────────────── */
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+  background: var(--page);
+  color: var(--text);
+  font-family: var(--font);
+  /* IDEA 的工具窗与编辑器都是 13px / 行高 1.5；旧版 14px / 1.55 偏大且松散。 */
+  font-size: calc(13px * var(--font-scale));
+  line-height: 1.5;
+  letter-spacing: 0.005em;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+button,
+[role='button'] {
+  transition:
+    filter 0.15s ease,
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease,
+    box-shadow 0.15s ease,
+    transform 0.15s ease;
+}
+
+/*
+ * Universal hover floor: every real control gets a visible step even when it
+ * has a transparent background or only an icon. Specific rules below may add
+ * a background, border or lift on top; this just guarantees there is never a
+ * dead button. Dark themes brighten, light themes darken.
+ */
+button:not(:disabled):hover,
+[role='button']:not([aria-disabled='true']):hover {
+  filter: brightness(1.08);
+}
+
+:root[data-theme='light'] button:not(:disabled):hover,
+:root[data-theme='light'] [role='button']:not([aria-disabled='true']):hover {
+  filter: brightness(0.94);
+}
+
+/* Tags describe state, they are not controls: keep them flat and use the
+   default cursor even when the row around them is interactive. */
+.titlebar-tag,
+.session-badge,
+.plan-badge,
+.todo-badge,
+.active-chip,
+.retired-chip,
+.tools-chip,
+.project-instruction-chip,
+.attachment-chip,
+.running-pill {
+  cursor: default;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border: 3px solid transparent;
+  border-radius: 8px;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--faint);
+  background-clip: content-box;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.mono {
+  font-family: var(--mono);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.positive {
+  color: var(--green) !important;
+}
+
+.negative {
+  color: var(--red) !important;
+}
+
+.rotate-90 {
+  transform: rotate(90deg);
+}
+
+.rotate-180 {
+  transform: rotate(180deg);
+}
+
+/* ── Spinners and tiny indicators ─────────────────────────────────────── */
+
+.spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+  flex: none;
+}
+
+.spinner.small {
+  width: 12px;
+  height: 12px;
+  border-width: 1.6px;
+}
+
+.spinner.tiny {
+  width: 9px;
+  height: 9px;
+  border-width: 1.4px;
+}
+
+.live-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  animation: pulse 1.6s ease-in-out infinite;
+  flex: none;
+}
+
+.key-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--faint);
+  flex: none;
+}
+
+.key-dot.ok {
+  background: var(--green);
+  box-shadow: 0 0 0 3px var(--green-soft);
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+@keyframes blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes slide-in-right {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes typing {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.35;
+  }
+  30% {
+    transform: translateY(-3px);
+    opacity: 1;
+  }
+}
+
+/* ── App shell ─────────────────────────────────────────────────────────── */
+
+.app {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--page);
+}
+
+.app-splash,
+.app-fatal {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: radial-gradient(circle at 50% 30%, var(--accent-faint), transparent 55%), var(--bg);
+  color: var(--accent);
+}
+
+.app-splash .spinner {
+  margin-top: 10px;
+}
+
+.splash-brand {
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 700;
+  letter-spacing: 0.32em;
+  color: var(--text-soft);
+}
+
+.app-fatal h1 {
+  color: var(--text);
+  font-size: calc(22px * var(--font-scale));
+  margin: 6px 0 0;
+}
+
+.app-fatal p {
+  color: var(--muted);
+  max-width: 520px;
+  text-align: center;
+  margin: 0 0 10px;
+}
+
+.titlebar {
+  height: 38px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 170px 0 18px;
+  background: var(--bg);
+  /* 下边线由 .app-shell 的 border-top 负责：Windows 上右上角三按钮是原生
+     titleBarOverlay，会盖住标题栏自身底部的 1px，那条线在右侧就断了。 */
+  -webkit-app-region: drag;
+  user-select: none;
+  position: relative;
+  z-index: 20;
+}
+
+.app[data-platform='darwin'] .titlebar {
+  padding-left: 84px;
+  padding-right: 20px;
+}
+
+/*
+ * 网页端（`pilot serve` 托管的面板）没有最小化/最大化/关闭这三个原生按钮：
+ * 上面为它们预留的 170px 右空白变成一条死白边，右上角的路径与资源条被推得
+ * 离边缘很远。这里把两侧一起收回到常规内边距，内容自然右移贴到边缘；macOS
+ * 的红绿灯留白同理（浏览器标签页里也没有红绿灯）。
+ *
+ * 必须写在 darwin 规则之后：两条选择器特异性相同，靠顺序覆盖。
+ */
+.app[data-host='server'] .titlebar {
+  padding-left: 18px;
+  padding-right: 18px;
+}
+
+.titlebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--accent);
+  font-size: calc(11.5px * var(--font-scale));
+  font-weight: 700;
+  letter-spacing: 0.2em;
+}
+
+.titlebar-tag {
+  color: var(--faint);
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 600;
+  letter-spacing: 0.16em;
+}
+
+.titlebar-icon {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  margin-right: 4px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  /* 标题栏整体是拖拽区，按钮要退成 no-drag 才收得到点击。 */
+  -webkit-app-region: no-drag;
+}
+
+.titlebar-icon:hover {
+  background: var(--hover-strong);
+  color: var(--text);
+}
+
+.titlebar-icon.is-active {
+  background: var(--hover-strong);
+  color: var(--accent);
+}
+
+/* 待确认的进化草稿：进化收进设置后，这个计数只能挂在齿轮上。 */
+.titlebar-icon-badge {
+  position: absolute;
+  top: 2px;
+  right: 1px;
+  min-width: calc(13px * var(--font-scale));
+  height: calc(13px * var(--font-scale));
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: calc(9px * var(--font-scale));
+  font-weight: 700;
+  line-height: calc(13px * var(--font-scale));
+  text-align: center;
+  pointer-events: none;
+}
+
+.titlebar-icon {
+  position: relative;
+}
+
+.titlebar-path {
+  margin-left: auto;
+  max-width: 46%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: right;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.app-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  /* 整宽下边线：标题栏右上角的原生窗口按钮不会盖到这里。 */
+  border-top: 1px solid var(--line);
+}
+
+.main-area {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  background: var(--page);
+}
+
+/* ── Buttons ───────────────────────────────────────────────────────────── */
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 600;
+  line-height: 1.2;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease,
+    transform 0.12s ease;
+  white-space: nowrap;
+}
+
+.button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.button:disabled {
+  opacity: 0.45;
+}
+
+.button.primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: transparent;
+}
+
+.button.primary:hover:not(:disabled) {
+  background: var(--accent-strong);
+}
+
+.button.ghost {
+  background: var(--panel-3);
+  color: var(--text-soft);
+}
+
+.button.ghost:hover:not(:disabled) {
+  background: var(--panel-hover);
+  color: var(--text);
+}
+
+.button.danger {
+  background: var(--red-soft);
+  border-color: transparent;
+  color: var(--red);
+}
+
+.button.danger:hover:not(:disabled) {
+  background: var(--red);
+  color: var(--bg);
+}
+
+.button.danger.ghost {
+  background: var(--red-soft);
+}
+
+.button.danger.ghost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red) 20%, transparent);
+  color: var(--red);
+}
+
+.button.small {
+  padding: 6px 11px;
+  font-size: calc(12px * var(--font-scale));
+  border-radius: 8px;
+}
+
+.button.tiny {
+  padding: 4px 9px;
+  font-size: calc(11.5px * var(--font-scale));
+  border-radius: 6px;
+}
+
+.button.large {
+  padding: 11px 20px;
+  font-size: calc(14px * var(--font-scale));
+  border-radius: 8px;
+}
+
+.danger-text {
+  color: var(--red);
+}
+
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  /* IDEA 工具窗的图标按钮是 26×26，圆角 6px；旧版 27/7 在 26px 行里会顶边。 */
+  width: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  transition: background 0.15s ease, color 0.15s ease;
+  flex: none;
+}
+
+.icon-button:hover:not(:disabled) {
+  background: var(--hover-strong);
+  color: var(--text);
+}
+
+.icon-button.danger:hover:not(:disabled) {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.icon-button.is-selected {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.icon-text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.icon-text-button:hover:not(:disabled) {
+  background: var(--hover-strong);
+  color: var(--text);
+}
+
+.icon-text-button:disabled {
+  opacity: 0.6;
+}
+
+/* ── Sidebar ───────────────────────────────────────────────────────────── */
+
+.sidebar {
+  width: 300px;
+  flex: none;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--sidebar-bg);
+  color: var(--sidebar-text);
+  border-right: 1px solid var(--sidebar-line);
+  position: relative;
+  z-index: 15;
+}
+
+.sidebar :focus-visible {
+  outline-color: var(--sidebar-accent);
+}
+
+.sidebar-top {
+  flex: none;
+  /* 顶部不再有品牌块：上内边距兼作视觉起点，
+     第一排按钮（新建任务 + 打开目录 + 刷新）就是侧栏的开始。 */
+  padding: 12px 14px 12px;
+}
+
+.sidebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.sidebar-primary {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 8px;
+  background: linear-gradient(135deg, var(--sidebar-primary-from), var(--sidebar-primary-to));
+  color: var(--sidebar-primary-ink);
+  font-size: calc(12.5px * var(--font-scale));
+  font-weight: 700;
+  box-shadow: 0 6px 16px var(--sidebar-primary-glow);
+  transition: filter 0.15s ease, transform 0.12s ease;
+}
+
+.sidebar-primary:hover {
+  filter: brightness(1.07);
+}
+
+.sidebar-primary:active {
+  transform: translateY(1px);
+}
+
+.sidebar-icon-btn {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--sidebar-field);
+  color: var(--sidebar-text);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.sidebar-icon-btn:hover {
+  background: var(--sidebar-field-hover);
+  border-color: var(--sidebar-line-strong);
+  color: var(--sidebar-text);
+}
+
+.search-wrap {
+  position: relative;
+  display: block;
+  margin-top: 12px;
+}
+
+.search-icon {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--sidebar-muted);
+  pointer-events: none;
+}
+
+.search-wrap input {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px 0 34px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--sidebar-field);
+  color: var(--sidebar-text);
+  outline: none;
+  font-size: calc(12px * var(--font-scale));
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.search-wrap input::placeholder {
+  color: var(--sidebar-muted);
+}
+
+.search-wrap input:focus {
+  border-color: var(--sidebar-focus);
+  background: var(--sidebar-field-hover);
+}
+
+.filter-row {
+  display: flex;
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.select-menu {
+  /* 下拉的配色全部走这组变量：默认跟随主面板，侧栏用 .filter-menu 覆盖。 */
+  --select-line: var(--line);
+  --select-line-strong: var(--line-strong);
+  --select-bg: var(--panel-2);
+  --select-bg-hover: var(--panel-3);
+  --select-text: var(--text);
+  --select-muted: var(--faint);
+  --select-focus: var(--accent);
+  --select-list-bg: var(--surface);
+  --select-active: var(--hover);
+  --select-selected: var(--accent);
+  --select-scroll: var(--hover-strong);
+  position: relative;
+  min-width: 0;
+}
+
+.filter-menu {
+  flex: 1;
+  /* 侧栏面板比主面板暗一档，控件沿用侧栏自己的描边与底色。 */
+  --select-line: var(--sidebar-line);
+  --select-line-strong: var(--sidebar-line-strong);
+  --select-bg: var(--sidebar-field);
+  --select-bg-hover: var(--sidebar-field-hover);
+  --select-text: var(--sidebar-text);
+  --select-muted: var(--sidebar-muted);
+  --select-focus: var(--sidebar-focus);
+  --select-list-bg: var(--sidebar-bg-2);
+  --select-active: var(--sidebar-field-hover);
+  --select-selected: var(--sidebar-accent);
+  --select-scroll: var(--sidebar-scroll);
+}
+
+.filter-menu-sort {
+  flex: none;
+  /* 侧栏只有 300px：排序控件要放得下「最近活动」四个字，
+     同时把剩余宽度让给工作区筛选。84px 是 11.5px 字号下不省略的最小值。 */
+  width: 86px;
+}
+
+.select-trigger {
+  width: 100%;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--select-bg);
+  color: var(--select-text);
+  font: inherit;
+  font-size: calc(12.5px * var(--font-scale));
+  text-align: left;
+  outline: none;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.select-trigger:hover:not(:disabled) {
+  background: var(--select-bg-hover);
+  border-color: var(--select-line-strong);
+}
+
+.select-trigger[aria-expanded='true'] {
+  border-color: var(--select-focus);
+  background: var(--select-bg-hover);
+}
+
+.select-trigger:focus-visible {
+  border-color: var(--select-focus);
+  box-shadow: 0 0 0 3px var(--accent-faint);
+}
+
+.select-trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.select-value {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.select-chevron {
+  flex: none;
+  color: var(--select-muted);
+  transition: transform 0.15s ease;
+}
+
+.select-menu.is-open .select-chevron {
+  transform: rotate(180deg);
+}
+
+.select-list {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  min-width: 100%;
+  width: max-content;
+  max-width: 240px;
+  max-height: 272px;
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid var(--select-line-strong);
+  border-radius: 8px;
+  background: var(--select-list-bg);
+  box-shadow: var(--float-shadow);
+  animation: select-pop 0.12s ease;
+}
+
+.select-list.align-end {
+  left: auto;
+  right: 0;
+}
+
+/*
+ * 下拉列表被 portal 到 body 上时脱离了 .select-menu 的变量作用域，这里补回默认
+ * 配色；层级要高于弹框遮罩（100），否则弹框里展开会看不见。
+ */
+.select-list.is-floating {
+  --select-line: var(--line);
+  --select-line-strong: var(--line-strong);
+  --select-bg: var(--panel-2);
+  --select-bg-hover: var(--panel-3);
+  --select-text: var(--text);
+  --select-muted: var(--faint);
+  --select-focus: var(--accent);
+  --select-list-bg: var(--surface);
+  --select-active: var(--hover);
+  --select-selected: var(--accent);
+  --select-scroll: var(--hover-strong);
+  z-index: 260;
+}
+
+.select-list.drop-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+  animation-name: select-pop-up;
+}
+
+.select-list::-webkit-scrollbar-thumb {
+  background: var(--select-scroll);
+  background-clip: content-box;
+}
+
+.select-list::-webkit-scrollbar-thumb:hover {
+  background: var(--select-scroll);
+  background-clip: content-box;
+}
+
+.select-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--select-text);
+  font-size: calc(12.5px * var(--font-scale));
+  text-align: left;
+  cursor: pointer;
+}
+
+.filter-menu .select-trigger {
+  height: 32px;
+  padding: 0 8px 0 9px;
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+.filter-menu .select-option {
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+.select-option.is-active {
+  background: var(--select-active);
+}
+
+.select-option.is-selected {
+  color: var(--select-selected);
+}
+
+.select-option.is-option-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.select-option:disabled:hover {
+  background: transparent;
+}
+
+.select-option-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 两行选项：第一行名称，第二行模型名；右侧短标签单独占位。 */
+.select-option-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.select-option-main .select-option-label {
+  flex: none;
+}
+
+.select-option-detail {
+  color: var(--select-muted);
+  font-size: calc(11px * var(--font-scale));
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.select-option-note {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--select-line);
+  border-radius: 4px;
+  color: var(--select-muted);
+  font-size: calc(10.5px * var(--font-scale));
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.select-check {
+  flex: none;
+  opacity: 0;
+}
+
+.select-option.is-selected .select-check {
+  opacity: 1;
+}
+
+@keyframes select-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes select-pop-up {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.session-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 10px 12px;
+}
+
+.session-list::-webkit-scrollbar-thumb {
+  background: var(--sidebar-scroll);
+  background-clip: content-box;
+}
+
+.session-list::-webkit-scrollbar-thumb:hover {
+  background: var(--sidebar-scroll-hover);
+  background-clip: content-box;
+}
+
+.session-group {
+  margin-bottom: 7px;
+}
+
+.session-group-header {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 3px;
+  border: 1px solid var(--sidebar-line-soft);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--sidebar-text) 3.5%, transparent);
+}
+
+.session-group-header:hover {
+  background: var(--sidebar-hover);
+}
+
+.session-group.is-current .session-group-header {
+  border-color: color-mix(in srgb, var(--sidebar-accent) 22%, transparent);
+  background: var(--sidebar-accent-faint);
+}
+
+.session-group-head {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 4px 7px 9px;
+  border: 0;
+  background: transparent;
+  color: var(--sidebar-text);
+  font-size: calc(11.5px * var(--font-scale));
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  text-align: left;
+  cursor: pointer;
+}
+
+.session-group-head:disabled {
+  cursor: default;
+  opacity: 1;
+}
+
+.session-group-chevron {
+  flex: none;
+  opacity: 0.7;
+  transition: transform 0.15s ease;
+}
+
+.session-group.collapsed .session-group-chevron {
+  transform: rotate(-90deg);
+}
+
+.session-group-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.session-group-active {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--sidebar-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sidebar-accent) 14%, transparent);
+}
+
+.session-group-count {
+  flex: none;
+  min-width: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--sidebar-count);
+  color: var(--sidebar-muted);
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 600;
+  line-height: calc(16px * var(--font-scale));
+  text-align: center;
+}
+
+.session-group-add {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sidebar-muted);
+  font-size: calc(15px * var(--font-scale));
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.7;
+  transition: background 0.12s ease, color 0.12s ease, opacity 0.12s ease;
+}
+
+.session-group-add:hover,
+.session-group-add:focus-visible {
+  background: var(--sidebar-field-hover);
+  color: var(--sidebar-text);
+  opacity: 1;
+}
+
+.session-group-items {
+  margin: 4px 0 0 9px;
+  padding-left: 13px;
+  border-left: 1px solid color-mix(in srgb, var(--sidebar-text) 9%, transparent);
+}
+
+.session-group.collapsed .session-group-items {
+  display: none;
+}
+
+.session-item {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: stretch;
+  margin-bottom: 3px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--sidebar-text);
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.session-item:hover {
+  background: var(--sidebar-hover);
+}
+
+.session-item.is-active {
+  /* 选中态靠填充色认，不再额外描一圈边：侧栏里的线越少，列表越像一列
+     可以点的条目，而不是一堆小卡片。 */
+  background: var(--sidebar-accent-soft);
+}
+
+.session-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 30px 9px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.session-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(12.5px * var(--font-scale));
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.session-title-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.run-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 0 3px var(--green-soft);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+.session-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--sidebar-muted);
+  font-size: calc(10.5px * var(--font-scale));
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.session-time {
+  flex: none;
+}
+
+/* 待办数与排队数靠右：左侧是时间与计划进度，右侧是「我还欠多少」。 */
+.session-meta-tail {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin-left: auto;
+  padding-left: 4px;
+}
+
+.session-sep {
+  opacity: 0.5;
+}
+
+.session-queue {
+  color: var(--violet);
+}
+
+.session-project {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--sidebar-accent);
+}
+
+.session-delete {
+  position: absolute;
+  right: 4px;
+  top: 6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sidebar-muted);
+  opacity: 0;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.session-item:hover .session-delete,
+.session-item:focus-within .session-delete {
+  opacity: 1;
+}
+
+.session-delete:hover {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.session-empty {
+  padding: 26px 14px;
+  text-align: center;
+  color: var(--sidebar-muted);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.7;
+}
+
+.sidebar-footer {
+  position: relative;
+  flex: none;
+  padding: 10px 14px 14px;
+  border-top: 1px solid var(--sidebar-line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* 底部快捷入口一排 4 列：300px 侧栏去掉左右内边距还剩 272px，每列约 64px，
+   两个汉字与角标放得下。入口从 11 个涨到 13 个后第四行只剩两格，收起态只铺三行，
+   溢出的一律收到第 12 格的「更多」里；点「更多」不再就地铺第四行（会把底栏撑高、
+   把会话列表挤上去），而是向上弹出浮层，底栏高度始终是三行。 */
+.footer-nav {
+  position: relative;
+  display: grid;
+  /* 一排最多 4 个：入口多于 4 个时自动换行，比压成一行更好认。 */
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 6px;
+}
+
+/* 「更多 / 收起」与普通入口同一行高，只是图标换成折叠箭头，颜色淡一格。 */
+.footer-nav-toggle {
+  color: var(--sidebar-muted);
+}
+
+.footer-nav-toggle:hover {
+  color: var(--sidebar-text);
+}
+
+/* 展开后箭头掉头朝上：收起态朝下表示「还有更多」。 */
+.footer-nav-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+/* 「更多」的浮层：贴着底栏向上弹出，覆盖会话列表尾部而不改变侧栏布局。
+   列数与底栏一致（每列宽 =（容器宽 - 3 个间隙）/ 4），面板宽度随实际列数收缩，
+   这样只折叠了 2 个入口时不会横铺一条半空的长条。 */
+.footer-nav-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  /* 列宽跟底栏网格对齐：容器宽减 3 个 4px 间隙后四等分。 */
+  --popover-col: calc((100% - 12px) / 4);
+  /* 默认铺满底栏的 4 列；折叠数少于 4 时由 Sidebar 用内联 style 覆盖成实际列数。
+     写在这里而不是只在 var() 里留 fallback，是为了让 token 检查能看见它已定义。 */
+  --popover-columns: 4;
+  width: calc(
+    var(--popover-columns, 4) * var(--popover-col) +
+      (var(--popover-columns, 4) - 1) * 4px + 16px
+  );
+  display: grid;
+  grid-template-columns: repeat(var(--popover-columns, 4), minmax(0, 1fr));
+  gap: 4px;
+  padding: 8px;
+  /* 入口特别多时浮层自己滚，不把面板拉出视口顶部。 */
+  max-height: min(60vh, 320px);
+  overflow-y: auto;
+  border: 1px solid var(--sidebar-line-strong);
+  border-radius: 12px;
+  background: var(--sidebar-bg-2);
+  box-shadow: var(--shadow-soft);
+}
+
+/* 浮层里的格子沿用底栏样式，只是底色换成面板色，避免与浮层背景混在一起。 */
+.footer-nav-popover .footer-nav-item:hover {
+  background: var(--sidebar-hover);
+}
+
+.footer-nav-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 2px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--sidebar-muted);
+  font-size: calc(10px * var(--font-scale));
+  line-height: 1;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.footer-nav-item:hover {
+  background: var(--sidebar-hover);
+  color: var(--sidebar-text);
+}
+
+.footer-nav-item.is-active {
+  background: var(--sidebar-accent-soft);
+  color: var(--sidebar-accent);
+}
+
+.footer-nav-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.footer-badge {
+  min-width: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--sidebar-count);
+  color: var(--sidebar-muted);
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 600;
+  line-height: calc(14px * var(--font-scale));
+  text-align: center;
+}
+
+.footer-nav-item.is-active .footer-badge {
+  background: color-mix(in srgb, var(--sidebar-accent) 18%, transparent);
+  color: var(--sidebar-accent);
+}
+
+.footer-links {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 2px;
+}
+
+.footer-version {
+  color: var(--sidebar-muted);
+  font-family: var(--mono);
+  font-size: calc(10px * var(--font-scale));
+  letter-spacing: 0.02em;
+}
+
+.link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--sidebar-muted);
+  font-size: calc(10.5px * var(--font-scale));
+  text-align: left;
+}
+
+.link-btn:hover,
+.link-btn.is-active {
+  color: var(--sidebar-text);
+  text-decoration: underline;
+}
+
+.footer-update-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--sidebar-accent);
+  box-shadow: 0 0 0 3px var(--sidebar-accent-soft);
+}
+
+.section-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: calc(10.5px * var(--font-scale));
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--faint);
+  text-transform: none;
+}
+

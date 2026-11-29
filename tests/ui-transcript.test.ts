@@ -6,6 +6,7 @@ import {
   processParts,
   recentProcessParts,
   runsWithAnswer,
+  toolStatusLabel,
 } from '../src/renderer/src/ui'
 
 function plan(): Plan {
@@ -396,5 +397,66 @@ describe('buildTranscript plan snapshots', () => {
     const answer = blocks.find((block) => block.kind === 'assistant')
     expect(process ? Object.hasOwn(process, 'plan') : false).toBe(false)
     expect(answer?.kind === 'assistant' ? answer.plan?.items.length : undefined).toBe(2)
+  })
+})
+
+describe('a paused tool call replays as interrupted', () => {
+  it('keeps the interrupted flag instead of showing a red failure', () => {
+    // 用户在手机上按了暂停，正在跑的命令被 abort。这条结果落盘时带 interrupted，
+    // 重开会话 / 换到桌面端后必须还是「已中断」，不能变回红色「失败」。
+    const blocks = buildTranscript([
+      assistant({
+        id: 'a-paused',
+        content: '',
+        toolCalls: [{ id: 'call-paused', name: 'run_shell', arguments: { command: 'pnpm build' } }],
+      }),
+      {
+        id: 'tool-paused',
+        role: 'tool',
+        content: '［已中断］用户暂停或停止了这一轮，「run_shell」没有执行完，也没有输出；如果还需要结果，请重新调用。',
+        toolCallId: 'call-paused',
+        name: 'run_shell',
+        interrupted: true,
+        createdAt: '2026-01-01T00:00:05.000Z',
+        runId: 'run-1',
+      },
+    ])
+
+    const process = blocks.find((block) => block.kind === 'process')
+    if (!process || process.kind !== 'process') throw new Error('missing process block')
+    const tool = process.tools[0]
+    expect(tool?.status).toBe('interrupted')
+    expect(tool?.result?.interrupted).toBe(true)
+    expect(toolStatusLabel(tool?.status ?? 'ok')).toBe('已中断')
+    expect(toolStatusLabel('error')).toBe('失败')
+  })
+
+  it('treats a stored `ERROR: Run cancelled` result as interrupted', () => {
+    // interrupted 标记是后来才加的：更早暂停落盘的消息只有 `ERROR: Run cancelled`
+    // 与一行 `(no output)`，还带着 isError。历史会话回放时不能再染红。
+    const blocks = buildTranscript([
+      assistant({
+        id: 'a-legacy',
+        content: '',
+        toolCalls: [{ id: 'call-legacy', name: 'run_shell', arguments: { command: 'pnpm build' } }],
+      }),
+      {
+        id: 'tool-legacy',
+        role: 'tool',
+        content: 'ERROR: Run cancelled\n\n(no output)',
+        toolCallId: 'call-legacy',
+        name: 'run_shell',
+        isError: true,
+        createdAt: '2026-01-01T00:00:06.000Z',
+        runId: 'run-1',
+      },
+    ])
+
+    const process = blocks.find((block) => block.kind === 'process')
+    if (!process || process.kind !== 'process') throw new Error('missing process block')
+    const tool = process.tools[0]
+    expect(tool?.status).toBe('interrupted')
+    expect(tool?.result?.interrupted).toBe(true)
+    expect(tool?.result?.output).toBe('')
   })
 })

@@ -24,6 +24,7 @@ import {
   isProtectedRule,
 } from '../../shared/profile-diff'
 import type { Store } from '../store'
+import { healSignalText } from '../../shared/self-heal'
 import type { ModelClient, ModelRequest } from './loop'
 import {
   ProfileBenchmark,
@@ -90,7 +91,7 @@ const EXPLANATION_RULE = [
   '- reason: one sentence explaining that recommendation in plain language.',
 ].join('\n')
 
-const OPTIMIZER_SYSTEM = [
+export const OPTIMIZER_SYSTEM = [
   'You maintain the operating profile of Pilot, a coding agent that reads, analyses and edits repositories on the user\'s machine.',
   'You receive recent run outcomes, user feedback, saved project memory and the active profile.',
   'Write a small, concrete update that addresses the evidence you were given.',
@@ -112,7 +113,7 @@ const OPTIMIZER_SYSTEM = [
   '{"promptAddendum":"...","rationale":"...","explanation":{"headline":"...","changes":["..."],"impact":"...","risks":["..."],"recommend":"enable|observe","reason":"..."},"maxSteps"?:20-500,"temperature"?:0-1}',
 ].join('\n')
 
-const REVIEWER_SYSTEM = [
+export const REVIEWER_SYSTEM = [
   'You are an independent reviewer of an operating-profile change for a coding agent.',
   'Judge whether the proposed rules are concrete, evidence-grounded and safe. A change must not weaken safety, credential handling, evidence verification or approval rules.',
   'Score with this priority: (1) execution effectiveness — does the change make the agent finish the requested work with a real verification; (2) stability — does it reduce failed, retried, abandoned or silently unverified runs; (3) economy — fewer wasted steps and tokens; (4) process and explanation style, which carries the least weight.',
@@ -126,7 +127,7 @@ const REVIEWER_SYSTEM = [
   '{"score":0-100,"pass":true|false,"notes":"short explanation","risks":["..."]}',
 ].join('\n')
 
-const GLOBAL_OPTIMIZER_SYSTEM = [
+export const GLOBAL_OPTIMIZER_SYSTEM = [
   'You maintain the GLOBAL operating profile of Pilot, a coding agent used across unrelated repositories.',
   'You receive a workspace profile the user wants to promote, plus aggregate evidence from every workspace.',
   'Rewrite it into a small set of durable cross-project rules.',
@@ -148,7 +149,7 @@ const GLOBAL_OPTIMIZER_SYSTEM = [
   '{"promptAddendum":"...","rationale":"...","explanation":{"headline":"...","changes":["..."],"impact":"...","risks":["..."],"recommend":"enable|observe","reason":"..."},"maxSteps"?:20-500,"temperature"?:0-1}',
 ].join('\n')
 
-const GLOBAL_REVIEWER_SYSTEM = [
+export const GLOBAL_REVIEWER_SYSTEM = [
   'You are an independent reviewer of a GLOBAL operating-profile change for a coding agent. It will apply to every workspace.',
   'Judge whether the proposed rules are concrete, evidence-grounded, safe and genuinely cross-project.',
   'Score with this priority: (1) execution effectiveness across workspaces; (2) stability — fewer failed, retried or abandoned runs; (3) economy; (4) process and explanation style, which carries the least weight. Safety is a hard veto, not a trade-off.',
@@ -165,7 +166,7 @@ const GLOBAL_REVIEWER_SYSTEM = [
  * Turns one profile change into a decision the owner of the machine can make
  * without reading rules, score numbers or agent jargon.
  */
-const EXPLAINER_SYSTEM = [
+export const EXPLAINER_SYSTEM = [
   'You explain a change to a coding agent\'s behaviour to the person who owns this computer.',
   'That person may never have read code, logs or prompts, and will decide whether to accept the change. They are not a developer.',
   'You receive the rules that were added, rewritten or removed, the settings that changed, the reviewer verdict and the run evidence. You do not judge the change; you restate it in their words.',
@@ -195,7 +196,7 @@ const LOCALIZER_SYSTEM = [
   '{"promptAddendum":"...","rationale":"..."}',
 ].join('\n')
 
-const META_OPTIMIZER_SYSTEM = [
+export const META_OPTIMIZER_SYSTEM = [
   'You maintain the SELF-EVOLUTION LOOP of Pilot, a local coding agent. Your job is to improve how the loop evolves the agent, not to write operating rules for the agent itself.',
   'You receive the current loop policy, statistics from previous evolution cycles (accepted, rejected, failed, rolled back, reviewer scores) and aggregate run outcomes.',
   'Propose a small, evidence-grounded adjustment to the loop policy. Prefer one or two fields. If the loop is already working well, keep the policy unchanged and say so.',
@@ -223,7 +224,7 @@ const META_OPTIMIZER_SYSTEM = [
   '{"policy":{"autoApply":true,"minRuns":6,"reviewScore":80,"cooldownRuns":6,"evidenceRuns":40,"watchRuns":8,"regressionDelta":15,"metaEvery":5,"focus":"..."},"rationale":"..."}',
 ].join('\n')
 
-const META_REVIEWER_SYSTEM = [
+export const META_REVIEWER_SYSTEM = [
   'You independently review a change to the SELF-EVOLUTION LOOP policy of a coding agent.',
   'Give the highest weight to measured execution outcomes and stability — success rate, repeated failures, regressions and rollbacks. Support process or stylistic preferences least.',
   'Reject the change when it weakens independent review, evidence requirements, safety checks, the regression watch or rollback; when it makes the loop run unboundedly; when it is unsupported by the supplied cycle evidence; or when it overfits one cycle, workspace or failure.',
@@ -238,7 +239,7 @@ const META_REVIEWER_SYSTEM = [
 /** Minimum judge score for a loop-policy change; below it the draft stays inactive. */
 const META_REVIEW_SCORE = 80
 
-const REFLECTION_SYSTEM = [
+export const REFLECTION_SYSTEM = [
   'You are Pilot\'s reflection layer. You read one completed run — especially its tool failures, policy denials and final error — and extract durable lessons that would improve future runs.',
   'For each failure, identify the likely root cause and the concrete behavior that would prevent it next time: a different command, a narrower path, an earlier check, a different tool, or a question to ask before acting.',
   'Each lesson must be specific, actionable and likely to remain true next week. Do not restate the task, describe the answer, or give generic advice.',
@@ -292,6 +293,9 @@ export class EvolutionService {
         ? (selectParentProfile(this.store.workspaceDetail(workspacePath).profiles) ?? active)
         : parentOverride
     const memory = this.store.memory(workspacePath)
+    // 自愈记录是唯一带「修没修好」的来源：运行记录只能说这一轮失败了，
+    // 这里才能看出同一类失败反复修也没收卷。只送诊断与结论，不送错误原文。
+    const healText = healSignalText(this.store.selfHealRecords(), 6)
     const response = await this.makeClient().complete({
       messages: [
         { role: 'system', content: OPTIMIZER_SYSTEM },
@@ -315,7 +319,12 @@ export class EvolutionService {
             'Recent runs (newest first):',
             evidenceText(runs),
             '',
-            'Return the JSON proposal now.',
+            'Recent self-heal outcomes (a run failed, the agent was asked to fix the code, and this is whether it worked):',
+            healText || '(none)',
+            '',
+            'When one kind of failure keeps coming back after a repair attempt, propose a rule that prevents that failure. Never propose anything that skips verification, hides an error or turns a failure into a pass.',
+            '',
+            'Return the JSON proposal now.'
           ]
             .filter(Boolean)
             .join('\n'),

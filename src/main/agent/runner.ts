@@ -8,9 +8,11 @@ import type {
   ApprovalMode,
   ApprovalRequest as SharedApprovalRequest,
   CheckpointTrigger,
+  ControlReason,
   MessageOptions,
   Plan,
   ProfileExplanation,
+  QueuedTask,
   ReviewRoot,
   RunEvent,
   RunRecord,
@@ -22,6 +24,7 @@ import type {
   ToolCall,
   ToolResult,
 } from '../../shared/types'
+import { browserAccountService } from '../browser/service'
 import type { CheckpointService } from '../checkpoints'
 import {
   loadGlobalInstructions,
@@ -42,7 +45,7 @@ import { autonomyAuditEntry } from '../app-audit'
 import { writeAppLog } from '../app-state'
 import { shellInterpreterLabel } from '../shell'
 import { listDirectoryTree, resolveExisting } from '../workspace'
-import { sanitizeImages, sanitizeReferences } from './attachments'
+import { MAX_QUEUED_IMAGE_CHARS, sanitizeImages, sanitizeReferences } from './attachments'
 import { detectCheckCommands } from './checks'
 import { createDeltaCoalescer, type DeltaCoalescer } from './delta-buffer'
 import {
@@ -51,12 +54,18 @@ import {
   createClassifierMemo,
 } from './classifier'
 import { collapseCompletedTurns, estimateTokens, summaryMessageContent, truncateMiddle } from './context'
+import {
+  CONTINUE_PROMPT,
+  PLAN_CONTINUE_PROMPT,
+  continuationPrompt,
+  type ContinuationContext,
+} from './continuation-prompt'
 import { EvolutionService, formatToolFailures, type ProfileJudge } from './evolution'
 import { QualityService } from './quality'
 import { HookService } from './hooks'
 import { extractContinueDirective } from './hook-rules'
 import { effectiveContextTokens, subagentContextTokens } from '../../shared/modelLimits'
-import { planStepBudget } from '../../shared/step-budget'
+import { carriedSteps, planStepBudget } from '../../shared/step-budget'
 import { McpService, saveMcpServer } from './mcp'
 import { runExploreSubagent } from './explore'
 import { runAgentLoop, type ApprovalRequest, type LoopEvent, type ToolPolicyResult } from './loop'
@@ -70,9 +79,11 @@ import { commandLine } from './permissions'
 import { settlePlan, shouldResetPlan } from './plan'
 import { createScheduleTaskBridge } from './schedule-bridge'
 import { moveQueuedTask, sameQueueOrder, type QueueMoveDirection } from './queue-order'
-import { shouldPromoteQueue, insertMustQueue } from './queue-policy'
+import { canPromoteQueuedTask, shouldPromoteQueue, insertMustQueue } from './queue-policy'
 import { buildSystemPrompt, wantsSelfUpdate } from './prompt'
 import { looksLikeCorrection, selectMemories } from './memory'
+import { userProfileService } from '../user-profile-service'
+import type { UserProfileKind, UserProfilePromptView } from '../../shared/user-profile'
 import {
   buildFixPrompt,
   buildReviewSystemPrompt,
@@ -155,11 +166,6 @@ interface PendingApproval {
   timer?: NodeJS.Timeout
 }
 
-const CONTINUE_PROMPT =
-  '从上次中断的地方继续完成当前任务。先检查工作区当前状态，不要重复已经完成或已经验证过的步骤，直接推进剩余工作。'
-
-const PLAN_CONTINUE_PROMPT =
-  '继续完成当前计划中尚未完成的条目。先检查工作区现状，不要重复已完成的工作；每完成一部分就更新计划，最后按交付契约汇报结果、验证、使用方式和未验证项。'
 const AUTO_CONTINUE_DELAY_MS = 5_000
 /**
  * Streaming text is coalesced for this long before it is broadcast. Keeps the
@@ -172,10 +178,32 @@ function now(): string {
   return new Date().toISOString()
 }
 
+/** 队列最多保留的条数；超出时丢掉最旧的一条（与「最近发生的最相关」一致）。 */
+const MAX_QUEUE_ITEMS = 20
+
+/**
+ * 消息正文为空、只带了附件的指令。
+ *
+ * 发送与从队列取出一条消息时必须用同一份规则：排队项可以是纯附件（用户拖了一张
+ * 图就发了），此时模型需要一个能执行的指令，否则会收到空 prompt。
+ */
+function attachmentInstruction(
+  text: string,
+  images: string[],
+  references: string[],
+): string {
+  if (text) return text
+  return images.length > 0
+    ? '请查看这张图片，并说明你看到的内容。'
+    : references.length > 0
+      ? '请读取我参照的文件，并说明你看到的内容。'
+      : text
+}
+
 function storedUser(
   content: string,
   runId: string,
-  control = false,
+  control: boolean | ControlReason = false,
   options: MessageOptions = {},
 ): StoredMessage {
   const images = options.images ?? []
@@ -187,6 +215,8 @@ function storedUser(
     createdAt: now(),
     runId,
     ...(control ? { control: true } : {}),
+    // 字符串形式就是原因：渲染端据此说明「为什么要续跑」，而不是笼统写「中断」。
+    ...(typeof control === 'string' ? { controlReason: control } : {}),
     ...(images.length > 0 ? { images } : {}),
     ...(references.length > 0 ? { references } : {}),
   }
@@ -326,6 +356,8 @@ function toStoredMessages(
       ...(message.toolCallId ? { toolCallId: message.toolCallId } : {}),
       ...(message.name ? { name: message.name } : {}),
       ...(message.isError ? { isError: true } : {}),
+      // 暂停打断的结果也要落盘：不然重开会话时它又被当成红色失败。
+      ...(message.interrupted ? { interrupted: true } : {}),
       // Carried so a replayed execution box can print each step's duration.
       ...(typeof message.durationMs === 'number' ? { durationMs: message.durationMs } : {}),
       ...(reasoning ? { reasoning } : {}),
@@ -437,12 +469,51 @@ export function shouldRequirePlan(prompt: string): boolean {
  */
 export { matchScheduledTask } from './schedule-bridge'
 
+export interface SelfHealProposal {
+  sessionId: string
+  runId: string
+  workspacePath: string
+  error: unknown
+  cancelled?: boolean
+  paused?: boolean
+  /** 模型侧致命错误（密钥/余额/模型权限）：改代码不会改变结果，不提案。 */
+  fatal?: boolean
+  sessionKind?: string
+  toolErrors?: number
+  evidence?: string[]
+}
+
+/** 自愈钩子：runner 只在两个点上叫它——一轮失败、一轮结束。 */
+export interface SelfHealHook {
+  propose(input: SelfHealProposal): Promise<unknown> | void
+  settle(sessionId: string, status: RunStatus, detail: string): Promise<void> | void
+}
+
 export class AgentRunner {
   private readonly active = new Map<string, ActiveRun>()
   private readonly pendingApprovals = new Map<string, PendingApproval>()
   private readonly evolving = new Set<string>()
   private readonly autoContinueAttempts = new Map<string, number>()
   private readonly autoContinueTimers = new Map<string, NodeJS.Timeout>()
+  /**
+   * 延时已到、正在把续跑拉起来的那一小段。timer 一旦被删，active 还没有被
+   * 续跑占住，这中间如果队列推进，两边就换了个位置：排队任务先跑，上一轮就
+   * 再也没人接了。所以这个窗口也得算「续跑待跑」。
+   */
+  private readonly autoContinueClaims = new Set<string>()
+  /**
+   * 最近几条失败的工具调用（名称 + 错误首行），只服务于自愈提案的证据段落。
+   * 按运行清空：它描述的是「这一轮为什么失败」，不是长期账本。
+   */
+  private recentToolFailures: string[] = []
+  /** 宿主注入的自愈钩子：失败时提提案，修复会话结束时回写结论。 */
+  private selfHeal: SelfHealHook | null = null
+  /**
+   * 上一轮因步数上限结束时已用掉的步数，按会话记。续跑用它抬高天花板，
+   * 否则同一个大任务会被同一个数字反复切开（「又中断了一次」）。
+   * 用户主动发新指令、或这一轮正常完成时清除。
+   */
+  private readonly stepCarry = new Map<string, number>()
   private readonly classifierBlocks = new Map<
     string,
     { consecutive: number; total: number }
@@ -496,6 +567,14 @@ export class AgentRunner {
       packageRoot: this.packageRoot,
       onEvent: (event) => this.emit(event),
     })
+  }
+
+  /**
+   * 注入自愈钩子。用注入而不是直接 import 服务实例：提案要开一个新会话，
+   * 而「开会话」与「发消息」在本进程里只有宿主知道完整上下文。
+   */
+  useSelfHeal(hook: SelfHealHook): void {
+    this.selfHeal = hook
   }
 
   /**
@@ -671,35 +750,27 @@ export class AgentRunner {
     this.autoContinueAttempts.delete(sessionId)
 
     if (this.active.has(sessionId)) {
-      // Queue entries only carry text; attachments stay with the finished run.
-      if (images.length > 0 || references.length > 0) {
-        throw new Error('任务执行中无法附带图片或参照项目，请等当前任务结束后再发送')
-      }
       const live = this.active.get(sessionId)
+      // 附件属于「下一轮」的输入：插进当前 run 的 steering 只带文本，图片与
+      // 参照会被模型忽略，而用户已经看到消息写进了对话。带附件的消息一律排队，
+      // 附件随队列项一起存，等这一轮收尾后按序开始。
+      const attach = images.length > 0 || references.length > 0
       // 这一轮已经被用户暂停/停止了，只剩收尾：插进去的消息会跟着旧 run 一起
       // 消失，用户看到的是「发了却没执行」。降级成排队任务，等这一轮收尾后按序跑。
-      if (delivery === 'insert' && insertMustQueue(live)) {
-        const task = { id: randomUUID(), content: text, createdAt: now() }
-        const queue = [...session.queue, task].slice(-20)
-        await this.store.setQueue(sessionId, queue)
-        this.emit({ type: 'queue.changed', sessionId, queue })
-        this.emit({ type: 'session.changed', sessionId })
-        this.emit({
-          type: 'notice',
-          level: 'info',
-          message: '这一轮已暂停/停止，消息改为排队，等这一轮收尾后按序开始。',
-        })
-        return { queued: true }
-      }
-      if (delivery === 'insert') {
+      if (delivery === 'insert' && !attach && !insertMustQueue(live)) {
         await this.insertIntoRun(sessionId, text)
         return { queued: false }
       }
-      const task = { id: randomUUID(), content: text, createdAt: now() }
-      const queue = [...session.queue, task].slice(-20)
-      await this.store.setQueue(sessionId, queue)
-      this.emit({ type: 'queue.changed', sessionId, queue })
-      this.emit({ type: 'session.changed', sessionId })
+      await this.enqueue(sessionId, text, images, references)
+      if (delivery === 'insert') {
+        this.emit({
+          type: 'notice',
+          level: 'info',
+          message: attach
+            ? '图片与参照只能随新任务发送：消息已排队，当前任务结束后自动开始。'
+            : '这一轮已暂停/停止，消息改为排队，等这一轮收尾后按序开始。',
+        })
+      }
       return { queued: true }
     }
 
@@ -711,11 +782,7 @@ export class AgentRunner {
     }
     // Attachments can carry the whole message: files and images on their own
     // still need an instruction the model can act on.
-    const instruction =
-      text ||
-      (images.length > 0
-        ? '请查看这张图片，并说明你看到的内容。'
-        : '请读取我参照的文件，并说明你看到的内容。')
+    const instruction = attachmentInstruction(text, images, references)
     const ctx = this.newContext(session, session.approvalMode, instruction)
     this.active.set(sessionId, ctx)
     try {
@@ -793,7 +860,10 @@ export class AgentRunner {
     return this.resumeSession(sessionId)
   }
 
-  private async resumeSession(sessionId: string): Promise<{ queued: boolean }> {
+  private async resumeSession(
+    sessionId: string,
+    reason: ControlReason = 'resume',
+  ): Promise<{ queued: boolean }> {
     // 暂停后这一轮还在收尾（写盘、审计、快照）。以前这里直接抛“任务还在
     // 运行”，用户看到的是自己刚点过暂停却续不上；收尾通常几百毫秒内结束。
     if (this.active.has(sessionId)) {
@@ -809,14 +879,19 @@ export class AgentRunner {
     }
     this.ensureReady(sessionId)
     await this.store.setPaused(sessionId, null)
-    const instruction = session.pauseInstruction?.trim() || CONTINUE_PROMPT
-    const ctx = this.newContext(session, session.approvalMode, instruction)
+    // 续跑提示带上上一轮的步数与计划剩余项：模型否则会从头再摸一遍工作区。
+    // 用户在暂停时留了指令就用那条做基底（不能丢），上下文只往回追上。
+    const prompt = continuationPrompt(
+      session.pauseInstruction?.trim() || CONTINUE_PROMPT,
+      this.continuationContext(sessionId, session.workspacePath),
+    )
+    const ctx = this.newContext(session, session.approvalMode, prompt)
     this.active.set(sessionId, ctx)
     try {
-      const stored = storedUser(CONTINUE_PROMPT, ctx.runId, true)
+      const stored = storedUser(prompt, ctx.runId, reason)
       await this.store.addMessage(sessionId, stored)
       this.emit({ type: 'session.changed', sessionId })
-      void this.execute(ctx, CONTINUE_PROMPT, stored)
+      void this.execute(ctx, prompt, stored)
     } catch (error) {
       this.active.delete(sessionId)
       this.store.setRunning(sessionId, false)
@@ -834,6 +909,28 @@ export class AgentRunner {
   }
 
   /**
+   * 续跑提示需要的已知进度：上一轮用了多少步、计划还剩几项。
+   *
+   * 只读最近一条同会话 run 记录；没有记录（首次续跑、记录被清理）时返回空上下文，
+   * 提示退回原样。
+   */
+  private continuationContext(sessionId: string, workspacePath: string): ContinuationContext {
+    const previous = this.store
+      .runs(workspacePath)
+      .filter((run) => run.sessionId === sessionId)
+      .sort((left, right) => right.startedAt.localeCompare(left.startedAt))[0]
+    const open = (this.store.session(sessionId)?.plan?.items ?? []).filter(
+      (item) => item.status !== 'done',
+    )
+    return {
+      steps: previous?.steps,
+      status: previous?.status,
+      openItems: open.length,
+      nextItem: open[0]?.text,
+    }
+  }
+
+  /**
    * Continue a finished run with a specific instruction, used by the stop
    * hook's `CONTINUE:` directive. Same guards as resumeSession; nothing has to
    * be paused because the run completed and the hook decided it is not done.
@@ -842,13 +939,15 @@ export class AgentRunner {
     const session = this.store.session(sessionId)
     if (!session) throw new Error('Session not found')
     if (!session.workspacePath) throw new Error('Session has no workspace')
-    if (this.active.has(sessionId) || session.queue.length > 0) return
+    // 队列非空不影响续跑：没做完的那一轮优先，排队任务等它结束（闸门在
+    // promoteNext 里，这里只看「是不是已经有 run 在跑」）。
+    if (this.active.has(sessionId)) return
     this.ensureReady(sessionId)
     await this.store.setPaused(sessionId, null)
     const ctx = this.newContext(session, session.approvalMode, instruction)
     this.active.set(sessionId, ctx)
     try {
-      const stored = storedUser(instruction, ctx.runId, true)
+      const stored = storedUser(instruction, ctx.runId, 'stop-hook')
       await this.store.addMessage(sessionId, stored)
       this.emit({ type: 'session.changed', sessionId })
       void this.execute(ctx, instruction, stored)
@@ -868,15 +967,20 @@ export class AgentRunner {
     const session = this.store.session(sessionId)
     if (!session) throw new Error('Session not found')
     if (!session.workspacePath) throw new Error('Session has no workspace')
-    if (this.active.has(sessionId) || session.queue.length > 0) return
+    // 同 continueWithInstruction：队列里的活不拦住计划续跑。
+    if (this.active.has(sessionId)) return
     this.ensureReady(sessionId)
-    const ctx = this.newContext(session, session.approvalMode, instruction)
+    const prompt = continuationPrompt(
+      instruction,
+      this.continuationContext(sessionId, session.workspacePath),
+    )
+    const ctx = this.newContext(session, session.approvalMode, prompt)
     this.active.set(sessionId, ctx)
     try {
-      const stored = storedUser(instruction, ctx.runId, true)
+      const stored = storedUser(prompt, ctx.runId, 'plan')
       await this.store.addMessage(sessionId, stored)
       this.emit({ type: 'session.changed', sessionId })
-      void this.execute(ctx, instruction, stored)
+      void this.execute(ctx, prompt, stored)
     } catch (error) {
       this.active.delete(sessionId)
       this.store.setRunning(sessionId, false)
@@ -1033,23 +1137,35 @@ export class AgentRunner {
     const timer = this.autoContinueTimers.get(sessionId)
     if (timer) clearTimeout(timer)
     this.autoContinueTimers.delete(sessionId)
+    this.autoContinueClaims.delete(sessionId)
+  }
+
+  /** 这个会话是否已经排上了续跑（延迟中或正在拉起），队列必须给它让路。 */
+  private hasPendingAutoContinue(sessionId: string): boolean {
+    return this.autoContinueTimers.has(sessionId) || this.autoContinueClaims.has(sessionId)
   }
 
   /**
    * After a failed/interrupted/max-steps run, give the agent one more attempt
-   * on the same session. This is opt-in, capped, and never runs while the user
-   * has queued work waiting.
+   * on the same session. This is opt-in and capped.
+   *
+   * 上一轮没做完时续跑优先于排队任务：队列已经排上的活会原地等，而不是反过来
+   * 把没做完的那一轮挤掉。闸门在 queue-policy.canPromoteQueuedTask。
    */
   private scheduleAutoContinue(
     sessionId: string,
     reason: string,
-    options: { planInstruction?: string; instruction?: string } = {},
+    options: {
+      planInstruction?: string
+      instruction?: string
+      controlReason?: ControlReason
+    } = {},
   ): boolean {
     const settings = this.store.settings()
     if (!settings.autoContinue || !this.store.getApiKey()) return false
     if (this.active.has(sessionId) || this.autoContinueTimers.has(sessionId)) return false
     const session = this.store.session(sessionId)
-    if (!session || session.queue.length > 0) return false
+    if (!session) return false
     const attempted = this.autoContinueAttempts.get(sessionId) ?? 0
     if (attempted >= settings.autoContinueLimit) {
       this.emit({
@@ -1061,15 +1177,29 @@ export class AgentRunner {
     }
     this.autoContinueAttempts.set(sessionId, attempted + 1)
     const attempt = attempted + 1
+    const queued = session.queue.length
     this.emit({
       type: 'notice',
       level: 'warn',
-      message: `${reason}，将在 5 秒后自动继续（第 ${attempt}/${settings.autoContinueLimit} 次）。`,
+      message:
+        `${reason}，将在 5 秒后自动继续（第 ${attempt}/${settings.autoContinueLimit} 次）` +
+        (queued > 0 ? `；排队中的 ${queued} 条任务会等这一轮续跑结束再按序开始。` : '。'),
     })
     const timer = setTimeout(() => {
       this.autoContinueTimers.delete(sessionId)
       const current = this.store.session(sessionId)
-      if (!current || this.active.has(sessionId)) return
+      if (!current) return
+      if (this.active.has(sessionId)) {
+        // 这 5 秒里用户自己开了新任务或手动执行了某条排队任务：那是显式意图，
+        // 让出这一次续跑，但把额度退回去，别让一次让路白白消耗尝试次数。
+        this.autoContinueAttempts.delete(sessionId)
+        this.emit({
+          type: 'notice',
+          level: 'info',
+          message: '已经开始了另一轮任务，本次自动继续让出。',
+        })
+        return
+      }
       if (!this.store.settings().autoContinue) {
         this.emit({
           type: 'notice',
@@ -1079,20 +1209,29 @@ export class AgentRunner {
         this.autoContinueAttempts.delete(sessionId)
         return
       }
+      this.autoContinueClaims.add(sessionId)
       const continuation = options.planInstruction
         ? this.continueFromPlan(sessionId, options.planInstruction)
         : options.instruction
           ? // A stop-hook directive is a plain instruction for the same session,
             // so it skips the generic resume prompt.
             this.continueWithInstruction(sessionId, options.instruction)
-          : this.resumeSession(sessionId)
-      void continuation.catch((error) => {
-        this.emit({
-          type: 'notice',
-          level: 'warn',
-          message: `自动继续失败：${error instanceof Error ? error.message : String(error)}`,
+          : this.resumeSession(sessionId, options.controlReason ?? 'failure')
+      void continuation
+        .catch((error) => {
+          this.emit({
+            type: 'notice',
+            level: 'warn',
+            message: `自动继续失败：${error instanceof Error ? error.message : String(error)}`,
+          })
         })
-      })
+        .finally(() => {
+          this.autoContinueClaims.delete(sessionId)
+          // 续跑没拉起来（会话已被别的任务占住、没有可续的断点等）：队列按序
+          // 接手，否则排队任务会一直挂着等一个不会出现的续跑。续跑成功时
+          // active 已经占住，这一步会被 promoteNext 自己的闸门挡掉。
+          void this.promoteNext(sessionId).catch(() => undefined)
+        })
     }, AUTO_CONTINUE_DELAY_MS)
     timer.unref?.()
     this.autoContinueTimers.set(sessionId, timer)
@@ -1168,6 +1307,12 @@ export class AgentRunner {
     if (!session) throw new Error('Session not found')
     const task = session.queue.find((item) => item.id === taskId)
     if (!task) throw new Error('Queued task not found')
+    const attach = (task.images?.length ?? 0) + (task.references?.length ?? 0) > 0
+    if (attach && this.active.has(sessionId)) {
+      // steering 只带文本：插进当前 run 会把附件丢掉。任务留在队列里，等这一轮
+      // 收尾后自动开始，附件跟着它一起跑。
+      throw new Error('这条排队任务带附件，只能等当前任务结束后自动开始')
+    }
     const queue = session.queue.filter((item) => item.id !== taskId)
     await this.store.setQueue(sessionId, queue)
     this.emit({ type: 'queue.changed', sessionId, queue })
@@ -1198,13 +1343,55 @@ export class AgentRunner {
       // 手动执行一条排队任务 = 用这个消息替代暂停中的继续，清掉暂停态以免两条
       // “下一步做什么”同时挂在同一个会话上。
       if (fresh.paused) await this.store.setPaused(sessionId, null)
-      const ctx = this.newContext(fresh, fresh.approvalMode, task.content)
+      const images = sanitizeImages(task.images)
+      const references = await this.resolveReferences(
+        fresh.workspacePath,
+        sanitizeReferences(task.references),
+      )
+      const instruction = attachmentInstruction(task.content, images, references)
+      const ctx = this.newContext(fresh, fresh.approvalMode, instruction)
       this.active.set(sessionId, ctx)
-      const stored = storedUser(task.content, ctx.runId)
+      const stored = storedUser(task.content, ctx.runId, false, { images, references })
       await this.store.addMessage(sessionId, stored)
       this.emit({ type: 'session.changed', sessionId })
-      void this.execute(ctx, task.content, stored)
+      void this.execute(ctx, instruction, stored)
     }
+  }
+
+  /**
+   * 追加一条排队任务。
+   *
+   * 附件随队列项持久化，所以这里要把图片总量搂在 `MAX_QUEUED_IMAGE_CHARS` 以内：
+   * 会话 JSON 整份进手机端中继包，几条满额图片的排队消息就能把它撑破。
+   */
+  private async enqueue(
+    sessionId: string,
+    text: string,
+    images: string[],
+    references: string[],
+  ): Promise<void> {
+    const session = this.store.session(sessionId)
+    if (!session) throw new Error('Session not found')
+    const queuedChars = session.queue.reduce(
+      (total, task) =>
+        total + (task.images ?? []).reduce((sum, image) => sum + image.length, 0),
+      0,
+    )
+    const addedChars = images.reduce((sum, image) => sum + image.length, 0)
+    if (queuedChars + addedChars > MAX_QUEUED_IMAGE_CHARS) {
+      throw new Error('排队中的图片太多，请等当前任务结束后再添加图片')
+    }
+    const task: QueuedTask = {
+      id: randomUUID(),
+      content: text,
+      createdAt: now(),
+      ...(images.length > 0 ? { images } : {}),
+      ...(references.length > 0 ? { references } : {}),
+    }
+    const queue = [...session.queue, task].slice(-MAX_QUEUE_ITEMS)
+    await this.store.setQueue(sessionId, queue)
+    this.emit({ type: 'queue.changed', sessionId, queue })
+    this.emit({ type: 'session.changed', sessionId })
   }
 
   private async insertIntoRun(sessionId: string, text: string): Promise<void> {
@@ -1583,6 +1770,17 @@ export class AgentRunner {
       // review, so it runs without the active global or workspace profile.
       const profile = review ? null : this.store.activeProfile(workspacePath)
       const globalProfile = review ? null : this.store.activeGlobalProfile()
+      // 用户画像跟着「人」而不是工作区走（userData/user-profile.json）。先学本轮
+      // 原话再注入，这样「以后都简短点」这一类指令在当前这一轮就开始生效；
+      // 续跑消息是拼出来的控制文本，不从中学习。画像读写失败不得影响运行。
+      const userProfiles =
+        review === null && this.userDataDir ? userProfileService(this.userDataDir) : null
+      if (userProfiles && !userStored?.control) {
+        await userProfiles.learnFromPrompt(prompt).catch(() => null)
+      }
+      const userProfile: UserProfilePromptView | null = userProfiles
+        ? await userProfiles.view().catch(() => null)
+        : null
       const run: RunRecord = {
         id: ctx.runId,
         sessionId,
@@ -1675,6 +1873,7 @@ export class AgentRunner {
               memory: injectedMemory,
               profile,
               globalProfile,
+              userProfile,
               globalInstructions,
               // Thinking text follows the app/UI language; the answer keeps
               // following the user's language.
@@ -1798,6 +1997,39 @@ export class AgentRunner {
 
       const host: ToolHost = {
         root: workspacePath,
+        sessionId,
+        browserAccounts: this.userDataDir
+          ? {
+              snapshot: () => {
+                const service = browserAccountService(this.userDataDir ?? '')
+                // 工作区列表随增删变化，每次取快照时刷新，否则新工作区 tmp 下的
+                // 登录态目录永远不会被发现。
+                service.setWorkspacePaths(this.store.workspaces().map((item) => item.path))
+                return service.snapshot()
+              },
+              // 设置里的「必须显式绑定」在这里合并，工具层不用每次自己传；
+              // 工具显式给了值仍以工具为准（例如点名开某个号的入口）。
+              resolve: (request) =>
+                browserAccountService(this.userDataDir).resolve({
+                  ...request,
+                  requireExplicitBind:
+                    request.requireExplicitBind ?? settings.requireExplicitBind === true,
+                }),
+              open: (accountId, options) =>
+                browserAccountService(this.userDataDir).openById(accountId, options),
+              close: (accountId) => browserAccountService(this.userDataDir).closeById(accountId),
+              save: (input) => browserAccountService(this.userDataDir).store.upsert(input),
+              remove: (id, options) =>
+                browserAccountService(this.userDataDir).store.remove(id, options),
+              bind: (sessionId, accountId) =>
+                browserAccountService(this.userDataDir).store.bind(sessionId, accountId),
+              check: (accountId) => browserAccountService(this.userDataDir).checkAuth(accountId),
+              acquireLease: (accountId, sessionId, options) =>
+                browserAccountService(this.userDataDir).acquireLease(accountId, sessionId, options),
+              releaseLease: (accountId, sessionId) =>
+                browserAccountService(this.userDataDir).releaseLease(accountId, sessionId),
+            }
+          : undefined,
         ...(review ? { roots: review.roots } : {}),
         ...(referenceRoots.length > 0 ? { referenceRoots } : {}),
         ...(autonomy.active ? { fullAutonomy: true } : {}),
@@ -1865,8 +2097,7 @@ export class AgentRunner {
                 }
               },
             }),
-        remember: async (content, reason) => {
-          const entry = await this.store.addMemory(
+        remember: async (content, reason) => {          const entry = await this.store.addMemory(
             workspacePath,
             content,
             'agent',
@@ -1882,6 +2113,22 @@ export class AgentRunner {
           })
           return { id: entry.id }
         },
+        // 画像写入走与用户原话抽取同一套去重与容量规则；harness 里与 remember
+        // 并列，因为两者只差在「这是项目事实还是关于这个人的偏好」。
+        ...(userProfiles
+          ? {
+              rememberPreference: async (input: {
+                kind: UserProfileKind
+                content: string
+                evidence?: string
+              }) => {
+                const saved = await userProfiles.addFact({ ...input, source: 'agent' })
+                if (!saved.fact) throw new Error('Preference was not stored')
+                this.emit({ type: 'user-profile.changed' })
+                return { id: saved.fact.id, existing: saved.existing }
+              },
+            }
+          : {}),
         updatePlan: (update: PlanUpdate) => {
           planTouched = true
           const plan = { goal: update.goal, items: update.items, updatedAt: now() }
@@ -2075,16 +2322,39 @@ export class AgentRunner {
       // one-line fix does not. `stepBudget` then extends the allowance while the
       // run keeps producing new evidence and asks for a close-out when it stalls,
       // so a static cap no longer truncates work that is still making progress.
+      // 续跑继承上一轮实际用掉的步数。设置里的最大步数是**单轮阀门**，不是任务
+      // 总量；用户没喊停就说明他要的是接着做完，而不是每 200 步被切开一次。
+      // 只对控制消息续跑（resume / plan / stop-hook）生效：用户主动发一条新
+      // 指令时，上一轮碰巧以 max_steps 收尾与他这次的请求无关，不能拿它抬预算。
+      const previousRun =
+        userStored?.control === true
+          ? this.store
+              .runs(workspacePath)
+              .filter((run) => run.sessionId === sessionId && run.id !== ctx.runId)
+              .sort((left, right) => right.startedAt.localeCompare(left.startedAt))[0]
+          : undefined
       const profileSteps = profile?.strategy.maxSteps
+      // 任务档与设置取小：两者都是用户可见的限制，任一更紧就按它算。
+      const configuredSteps =
+        profileSteps && profileSteps > 0
+          ? Math.min(settings.maxSteps > 0 ? settings.maxSteps : profileSteps, profileSteps)
+          : settings.maxSteps
+      const carrySteps = carriedSteps({
+        continuation: userStored?.control === true,
+        status: previousRun?.status,
+        steps: previousRun?.steps,
+        // 继承上限就是设置里的单轮阀门：续跑最多把天花板翻一倍，而不是在上一轮
+        // 的额度上再叠一层（200 → 400 → 600 … 的复利会把上一轮漂移掉的步数
+        // 当成这一轮的应得额度，最终一路顶到硬天花板）。
+        cap: configuredSteps,
+      })
       const budget = planStepBudget({
         prompt,
-        configured:
-          profileSteps && profileSteps > 0
-            ? Math.min(settings.maxSteps > 0 ? settings.maxSteps : profileSteps, profileSteps)
-            : settings.maxSteps,
+        configured: configuredSteps,
         analysis: analysisRun,
         review: Boolean(review),
         planItems: session.plan?.items.length ?? 0,
+        carrySteps,
       })
       const maxSteps = budget.ceiling
       const temperature = review ? 0.1 : profile?.strategy.temperature ?? settings.temperature
@@ -2387,6 +2657,50 @@ export class AgentRunner {
         toolMs: Math.round(result.timings.toolMs),
         approvalMs: Math.round(result.timings.approvalMs),
         summarizeMs: Math.round(result.timings.summarizeMs),
+        // Latency split. `modelMs` alone cannot tell a slow provider from one
+        // that queued before streaming, and a long run's wall time is mostly
+        // thinking: record the wait for the first byte and the reasoning span
+        // next to it, per call and in aggregate.
+        modelCalls: result.calls.calls,
+        retries: Math.max(0, result.calls.attempts - result.calls.calls),
+        // Written only when a client actually measured them: a test double
+        // reporting nothing must leave the field absent, not claim "0 ms",
+        // otherwise an average over the history is pulled toward zero.
+        ...(result.calls.calls > result.calls.callsWithoutMetrics
+          ? {
+              reasoningMs: Math.round(result.timings.reasoningMs),
+              reasoningChars: result.calls.reasoningChars,
+              ...(result.timings.firstTokenMsSum > 0
+                ? {
+                    // Averaged over the calls that reported a first token, not
+                    // over every call: a client without metrics would otherwise
+                    // pull the mean toward zero.
+                    firstTokenMsAvg: Math.round(
+                      result.timings.firstTokenMsSum /
+                        Math.max(1, result.calls.calls - result.calls.callsWithoutMetrics),
+                    ),
+                    firstTokenMsMax: Math.round(result.timings.firstTokenMsMax),
+                  }
+                : {}),
+            }
+          : {}),
+        // In-run policy events. Each one costs context or steps, so a run that
+        // compacted eight times or extended its budget twice explains its own
+        // cost profile without re-reading the transcript.
+        ...(result.diagnostics.summarizeCalls > 0
+          ? { summarizeCalls: result.diagnostics.summarizeCalls }
+          : {}),
+        ...(result.summarizeFailures > 0 ? { summarizeFailures: result.summarizeFailures } : {}),
+        ...(result.diagnostics.contextCompactions > 0
+          ? {
+              contextCompactions: result.diagnostics.contextCompactions,
+              contextDroppedMessages: result.diagnostics.contextDroppedMessages,
+            }
+          : {}),
+        ...(result.diagnostics.stepExtensions > 0
+          ? { stepExtensions: result.diagnostics.stepExtensions }
+          : {}),
+        ...(result.diagnostics.reflections > 0 ? { reflections: result.diagnostics.reflections } : {}),
         checkpointMs: Math.round(checkpointMs),
         toolCalls,
         toolErrors,
@@ -2394,6 +2708,19 @@ export class AgentRunner {
         checked: result.checked,
         ...(finalError ? { error: finalError } : {}),
       })
+      // 使用习惯只做累加：每轮写一次，成本固定，不随历史增长而变慢。失败静默——
+      // 画像少记一轮不等于这一轮运行失败。
+      if (userProfiles) {
+        void userProfiles
+          .recordRun({
+            workspace: basename(workspacePath),
+            prompt,
+            steps,
+            toolCalls,
+            newSession: ctx.checkpointMessageCount === 0,
+          })
+          .catch(() => undefined)
+      }
       this.store.setRunning(sessionId, false)
       this.store.setRunInfo(sessionId, null)
       // 暂停请求可能落在收尾窗口里（模型刚答完、还没写盘）：这时 finalStatus
@@ -2415,6 +2742,31 @@ export class AgentRunner {
           code: 'AGENT_ERROR',
           message: finalError ?? 'Agent run failed',
         })
+        // 自愈提案：失败已完整落盘、事件也发完了，才开始诊断。它只提一份
+        // 待确认的提案，不动代码；用户点确认才开修复会话。
+        // fatal 必须按同一套判定传进去：密钥 / 余额 / 模型权限这类错误改代码
+        // 不会改变结果，真跑里它曾被当作 runtime 提案，弹框让用户「先看日志
+        // 定位抛错的那一行」，照做只会白烧一轮。
+        void Promise.resolve(
+          this.selfHeal?.propose({
+            sessionId,
+            runId: ctx.runId,
+            workspacePath,
+            error: finalError ?? 'Agent run failed',
+            cancelled: ctx.stoppedByUser === true,
+            paused: ctx.paused === true,
+            fatal: isFatalProviderError(finalError ?? result.error?.message),
+            sessionKind: review ? 'review' : 'coding',
+            toolErrors,
+            evidence: this.recentToolFailures.slice(-5),
+          }),
+        ).catch((error) => {
+          this.emit({
+            type: 'notice',
+            level: 'warn',
+            message: `自愈提案未生成：${error instanceof Error ? error.message : String(error)}`,
+          })
+        })
       } else {
         this.emit({
           type: 'run.completed',
@@ -2435,6 +2787,11 @@ export class AgentRunner {
           durationMs: Date.now() - new Date(startedAt).getTime(),
         })
       }
+
+      // 修复会话结束时回写自愈结论。服务只认自己跟踪的会话，其它会话是空操作。
+      void Promise.resolve(this.selfHeal?.settle(sessionId, finalStatus, finalContent)).catch(
+        () => undefined,
+      )
 
       if (!ctx.controller.signal.aborted) {
         // The stop hook sees the final assistant message so rules and hooks can
@@ -2544,9 +2901,11 @@ export class AgentRunner {
           planContinues
             ? '计划还有未完成项'
             : finalStatus === 'max_steps'
-              ? '达到步数上限'
+              ? `达到单轮步数上限（设置里的 ${settings.maxSteps} 步）`
               : '任务执行失败',
-          planContinues ? { planInstruction: PLAN_CONTINUE_PROMPT } : {},
+          planContinues
+            ? { planInstruction: PLAN_CONTINUE_PROMPT, controlReason: 'plan' }
+            : { controlReason: finalStatus === 'max_steps' ? 'step-limit' : 'failure' },
         )
       // A stop hook that printed `CONTINUE: ...` gets one more turn, under the
       // same auto-continue cap, and only when nothing else already scheduled a
@@ -2559,6 +2918,7 @@ export class AgentRunner {
         !ctx.controller.signal.aborted &&
         this.scheduleAutoContinue(sessionId, 'stop hook 要求继续', {
           instruction: stopDirective,
+          controlReason: 'stop-hook',
         })
       const continued = autoScheduled || stopScheduled
       // 暂停/停止由用户发起时队列必须原地等（见 queue-policy）：否则暂停后点
@@ -2652,7 +3012,7 @@ export class AgentRunner {
         !ctx.paused &&
         !ctx.controller.signal.aborted &&
         !/token/i.test(message) &&
-        this.scheduleAutoContinue(sessionId, '运行时出错')
+        this.scheduleAutoContinue(sessionId, '运行时出错', { controlReason: 'failure' })
       if (fatalError) {
         this.autoContinueAttempts.delete(sessionId)
         this.clearAutoContinue(sessionId)
@@ -2851,7 +3211,19 @@ export class AgentRunner {
         })
         return
       case 'tool.result':
-        if (!event.result.ok) countError()
+        if (!event.result.ok) {
+          countError()
+          // 自愈的证据：失败的工具调用只留名称与错误首行，完整输出太长也夹着日志噪声。
+          const failureText =
+            (typeof event.result.error === 'string' && event.result.error) ||
+            (typeof event.result.output === 'string' ? event.result.output.slice(0, 200) : '')
+          if (failureText) {
+            this.recentToolFailures.push(
+              `${event.call.name}: ${String(failureText).replace(/\s+/g, ' ').slice(0, 200)}`,
+            )
+            if (this.recentToolFailures.length > 5) this.recentToolFailures.shift()
+          }
+        }
         this.emit({
           ...base,
           type: 'tool.result',
@@ -3066,12 +3438,20 @@ export class AgentRunner {
   }
 
   private async promoteNext(sessionId: string): Promise<void> {
-    if (this.active.has(sessionId)) return
     const session = this.store.session(sessionId)
-    if (!session || session.queue.length === 0) return
-    // 会话停在「等用户继续」的状态时队列不自动开始。这是用户按暂停/停止后的
-    // 显式意图，任何收尾竞态都不该越过它；入口在队列面板的「执行」按钮上。
-    if (session.paused) return
+    if (!session) return
+    // active 检查放在最前面：用户点「继续」拉起的那一轮同样占着 active，
+    // 队列必须等它跑完，而不是和续跑抢同一个会话。
+    if (
+      !canPromoteQueuedTask({
+        active: this.active.has(sessionId),
+        queued: session.queue.length,
+        paused: session.paused,
+        autoContinuePending: this.hasPendingAutoContinue(sessionId),
+      })
+    ) {
+      return
+    }
     if (!this.store.getApiKey()) {
       this.emit({
         type: 'notice',
@@ -3082,18 +3462,36 @@ export class AgentRunner {
     }
     const task = session.queue[0]
     if (!task) return
+    // 附件在出队前解析：参照项目的路径可能已经不存在。此时不能把整条消息
+    // 丢掉，也不该让它永远卡在队首每次收尾都报错，退成纯文字执行并说清楚。
+    let images: string[] = []
+    let references: string[] = []
+    try {
+      images = sanitizeImages(task.images)
+      references = await this.resolveReferences(
+        session.workspacePath,
+        sanitizeReferences(task.references),
+      )
+    } catch {
+      this.emit({
+        type: 'notice',
+        level: 'warn',
+        message: '排队任务的附件已失效，这一条只按文字执行。',
+      })
+    }
+    const instruction = attachmentInstruction(task.content, images, references)
     const queue = session.queue.slice(1)
     await this.store.setQueue(sessionId, queue)
     this.emit({ type: 'queue.changed', sessionId, queue })
     const fresh = this.store.session(sessionId)
     if (!fresh) return
-    const ctx = this.newContext(fresh, fresh.approvalMode, task.content)
+    const ctx = this.newContext(fresh, fresh.approvalMode, instruction)
     this.active.set(sessionId, ctx)
     try {
-      const stored = storedUser(task.content, ctx.runId)
+      const stored = storedUser(task.content, ctx.runId, false, { images, references })
       await this.store.addMessage(sessionId, stored)
       this.emit({ type: 'session.changed', sessionId })
-      void this.execute(ctx, task.content, stored)
+      void this.execute(ctx, instruction, stored)
     } catch (error) {
       this.active.delete(sessionId)
       this.emit({
@@ -3186,6 +3584,7 @@ export class AgentRunner {
   async shutdown(): Promise<void> {
     for (const timer of this.autoContinueTimers.values()) clearTimeout(timer)
     this.autoContinueTimers.clear()
+    this.autoContinueClaims.clear()
     for (const ctx of this.active.values()) {
       ctx.controller.abort()
       for (const callId of [...ctx.pendingApprovals]) {

@@ -20,6 +20,8 @@ import { createInterface } from 'node:readline'
 import { stat } from 'node:fs/promises'
 import { createEngine, createGuestEngine, checkpointBridge, changesBridge } from '../core/engine'
 import { createEvolutionControls } from '../core/evolution'
+import { createEvolveControls, findEvolveRoot } from '../core/evolve'
+import { evolveRepoPath, prepareEvolveRepo } from '../main/evolve-repo'
 import { appState } from '../main/app-state'
 import { bridgeEmit } from '../main/companion/handlers/bridge'
 import { broadcast } from '../main/diagnostics'
@@ -183,6 +185,33 @@ async function serve(options: ServeOptions): Promise<void> {
   appState.scheduler = scheduler
   appState.reflect = reflect
   appState.feedback = new FeedbackBox(dataDir)
+  /**
+   * 一条「让 Pilot 自己动手」的普通会话：自检修复与自升级候选共用。
+   * 走的是和用户手写任务完全相同的路径（普通会话、沙箱、审批），不另开特权通道。
+   */
+  const startSelfModifySession = async (
+    workspacePath: string,
+    prompt: string,
+  ): Promise<{ sessionId: string; queued?: boolean }> => {
+    const created = await store.createSession(workspacePath)
+    try {
+      await runner.sendMessage(created.id, prompt, 'queue')
+      return { sessionId: created.id }
+    } catch (error) {
+      // A missing model key is recoverable: keep the confirmed list in the queue.
+      const message = error instanceof Error ? error.message : ''
+      if (!/API key/i.test(message)) throw error
+      const current = store.session(created.id)
+      await store.setQueue(created.id, [
+        ...(current?.queue ?? []),
+        { id: `mc_${Date.now()}`, content: prompt, createdAt: new Date().toISOString() },
+      ])
+      const queue = store.session(created.id)?.queue ?? []
+      publish({ type: 'queue.changed', sessionId: created.id, queue })
+      return { sessionId: created.id, queued: true }
+    }
+  }
+
   const moduleCheck = new ModuleCheckService({
     userDataDir: dataDir,
     // 无桌面会话的宿主没有额外的内置源码副本：安装目录本身就是它的源码树。
@@ -191,26 +220,7 @@ async function serve(options: ServeOptions): Promise<void> {
       return existsSync(bundled) ? bundled : installRoot()
     },
     emit: publish,
-    startSession: async (workspacePath, prompt) => {
-      // Same path as a user-written task: ordinary session, sandbox and approvals.
-      const created = await store.createSession(workspacePath)
-      try {
-        await runner.sendMessage(created.id, prompt, 'queue')
-        return { sessionId: created.id }
-      } catch (error) {
-        // A missing model key is recoverable: keep the confirmed list in the queue.
-        const message = error instanceof Error ? error.message : ''
-        if (!/API key/i.test(message)) throw error
-        const current = store.session(created.id)
-        await store.setQueue(created.id, [
-          ...(current?.queue ?? []),
-          { id: `mc_${Date.now()}`, content: prompt, createdAt: new Date().toISOString() },
-        ])
-        const queue = store.session(created.id)?.queue ?? []
-        publish({ type: 'queue.changed', sessionId: created.id, queue })
-        return { sessionId: created.id, queued: true }
-      }
-    },
+    startSession: startSelfModifySession,
   })
   await moduleCheck.load()
   appState.moduleCheck = moduleCheck
@@ -249,6 +259,18 @@ async function serve(options: ServeOptions): Promise<void> {
   // 方法面与桌面 UpdaterService 相同，这里只做一次窄化转换。
   appState.updater = updater as unknown as UpdaterService
 
+  /**
+   * 自升级仓库的探测起点，每次调用现算：用户可能之后才登记仓库，
+   * 自举目录也可能刚刚才被拉下来。
+   */
+  const evolveSourceStarts = (): string[] => [
+    installRoot(),
+    process.cwd(),
+    ...store.workspaces().map((item) => item.path),
+    // 服务器模式的自举目录：与桌面端同一套（userData/evolve-repo）。
+    evolveRepoPath(dataDir),
+  ]
+
   companion = new CompanionServer({
     store,
     runner,
@@ -286,6 +308,36 @@ async function serve(options: ServeOptions): Promise<void> {
     // the store, so they work headless; the personal fork has no pristine source
     // tree here and answers with a message that says so (`capabilities.personal`).
     evolution: createEvolutionControls({ store, runner, publish }),
+    // 自升级循环：从源码运行的服务器（`pilot serve` 在仓库里起）也有脚本，
+    // 所以手机在服务器模式下同样能触发一轮、合并与发布。安装目录里没有脚本时
+    // `available=false`，手机拿到的是一句原因，而不是一排点了必失败的按钮。
+    evolve: createEvolveControls({
+      // 同桌面端：启动时现算（用户可能之后才登记仓库），起点包含已登记工作区。
+      root: () => findEvolveRoot(evolveSourceStarts()),
+      // 没命中就从官方地址拉一份：headless 服务器没人看着，更需要自己把源码备好。
+      prepare: async (onNote) => {
+        const repo = await prepareEvolveRepo({
+          packaged: existsSync(join(installRoot(), 'resources')),
+          appPath: installRoot(),
+          resourcesPath: join(installRoot(), 'resources'),
+          userDataPath: dataDir,
+          // 已经命中别处的源码树（从仓库里跑的服务器）：不再多拉一份克隆。
+          currentRoot: findEvolveRoot(evolveSourceStarts()) ?? '',
+          onChange: (note) => {
+            onNote?.(note)
+            log(`evolve: ${note}`)
+          },
+        })
+        return { ready: repo.ready, note: repo.note, deps: repo.deps }
+      },
+      publish,
+      // 候选树是 worktree：先登记成工作区，手机上才能在会话页里看到它改了什么。
+      addWorkspace: async (path) => {
+        await store.addWorkspace(path, { activate: false })
+        publish({ type: 'workspace.changed', workspacePath: path })
+      },
+      startSession: startSelfModifySession,
+    }),
     dataDir,
     assetsDir,
     deviceName: hostname(),

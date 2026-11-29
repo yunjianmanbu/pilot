@@ -12,10 +12,9 @@ import { describe, expect, it } from 'vitest'
  * referenced without being defined, or when a status token reintroduces a
  * literal fallback.
  */
-const CSS = readFileSync(
-  fileURLToPath(new URL('../src/renderer/src/styles.css', import.meta.url)),
-  'utf8',
-)
+import { readStylesSource } from './helpers/styles-source'
+
+const CSS = readStylesSource()
 
 const DEFINED = new Set(
   [...CSS.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((match) => match[1] as string),

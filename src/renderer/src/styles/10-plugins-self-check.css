@@ -1,0 +1,1606 @@
+/* ── Plugin market and plugin assistant ──────────────────────────────────── */
+
+.page-tabs,
+.plugins-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 16px 0 18px;
+  padding-bottom: 10px;
+}
+
+.page-tab,
+.plugins-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: calc(12px * var(--font-scale));
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.page-tab:hover,
+.plugins-tab:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.page-tab.is-active,
+.plugins-tab.is-active {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.page-tab-badge,
+.plugins-tab-badge {
+  min-width: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: calc(10px * var(--font-scale));
+  line-height: calc(16px * var(--font-scale));
+  text-align: center;
+}
+
+.page-tabs-refresh,
+.plugins-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-left: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+}
+
+.page-tabs-refresh:hover:not(:disabled),
+.plugins-refresh:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.plugins-alert,
+.plugins-notice {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.plugins-notice {
+  margin-top: 0;
+  margin-bottom: 14px;
+  border-style: solid;
+}
+
+.plugins-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.plugins-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 12px;
+}
+
+/* Section title above a group of cards (bundled plugins vs. market scaffolds). */
+.plugins-section-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.plugins-section-head h3 {
+  margin: 0;
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 600;
+  color: var(--text);
+}
+
+.plugins-card {
+  padding: 15px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.plugins-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.plugins-card h3 {
+  margin: 0 0 6px;
+  font-size: calc(13.5px * var(--font-scale));
+  font-weight: 600;
+  color: var(--text);
+}
+
+.plugins-id {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 400;
+}
+
+.plugins-meta,
+.plugins-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.plugins-summary {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: calc(11.5px * var(--font-scale));
+  line-height: 1.7;
+}
+
+.plugins-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin-top: 11px;
+}
+
+.plugins-facts > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.plugins-facts span {
+  color: var(--faint);
+  font-size: calc(10px * var(--font-scale));
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.plugins-facts code {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: calc(10.5px * var(--font-scale));
+  word-break: break-word;
+}
+
+.plugins-actions {
+  margin-top: 13px;
+}
+
+.plugins-signature {
+  margin-top: 10px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: calc(10.5px * var(--font-scale));
+  line-height: 1.6;
+}
+
+.plugins-dir {
+  margin-top: 8px;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: calc(10px * var(--font-scale));
+  word-break: break-all;
+}
+
+.plugins-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.plugins-toolbar-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 240px;
+}
+
+.plugins-invalid {
+  padding: 11px 13px;
+  border: 1px solid var(--amber, var(--border));
+  border-radius: 8px;
+  background: var(--amber-soft, var(--panel-2));
+  color: var(--muted);
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+.plugins-invalid ul {
+  margin: 7px 0 0;
+  padding-left: 18px;
+  line-height: 1.8;
+}
+
+.plugins-keys {
+  margin-top: 6px;
+  padding-top: 16px;
+}
+
+.plugins-keys h3 {
+  margin: 0 0 10px;
+  font-size: calc(12.5px * var(--font-scale));
+  font-weight: 600;
+}
+
+.plugins-keys-empty {
+  margin: 0;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.7;
+}
+
+.plugins-key-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+
+/* 列表项已有 8px 间隙，边界靠底色 + 圆角表达，不再每行描一圈。 */
+.plugins-key-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.plugins-key-list li > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.plugins-key-list strong {
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+.plugins-key-list code {
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: calc(10px * var(--font-scale));
+}
+
+.plugins-key-list span {
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.plugins-trust-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.plugins-key-input {
+  font-family: var(--font-mono);
+  font-size: calc(10.5px * var(--font-scale));
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.plugins-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.plugins-step {
+  display: flex;
+  gap: 10px;
+  padding: 12px 13px;
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.plugins-step > span {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: calc(10.5px * var(--font-scale));
+  line-height: calc(20px * var(--font-scale));
+  text-align: center;
+}
+
+.plugins-step strong {
+  display: block;
+  margin-bottom: 3px;
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+.plugins-step p {
+  margin: 0;
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+  line-height: 1.6;
+}
+
+.plugins-form,
+.plugins-result {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 13px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.plugins-result {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.plugins-result h3 {
+  margin: 0;
+  font-size: calc(12.5px * var(--font-scale));
+  font-weight: 600;
+}
+
+.plugins-path-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.plugins-path-row .text-input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.plugins-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.6;
+}
+
+.plugins-checkbox input {
+  flex: none;
+  margin: 0;
+}
+
+.plugins-template-hint {
+  flex-basis: 100%;
+  padding: 11px 13px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+}
+
+.plugins-template-hint strong {
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+.plugins-template-hint p {
+  margin: 4px 0 0;
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+  line-height: 1.6;
+}
+
+.plugins-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  flex-basis: 100%;
+}
+
+.plugins-form-hint {
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+/* ── Conversational plugin authoring ─────────────────────────────────────── */
+
+.plugins-chat-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plugins-chat-intro strong {
+  font-size: calc(13px * var(--font-scale));
+}
+
+.plugins-chat-intro p {
+  margin: 0;
+  color: var(--muted);
+  font-size: calc(11.5px * var(--font-scale));
+  line-height: 1.7;
+}
+
+/* 对话区自己滞动，输入框永远留在视口内。 */
+.plugins-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 120px;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.plugins-chat-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plugins-chat-empty > p {
+  margin: 0;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.plugins-chat-samples {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.plugins-chat-samples .button {
+  justify-content: flex-start;
+  height: auto;
+  padding: 7px 11px;
+  text-align: left;
+  white-space: normal;
+  line-height: 1.6;
+}
+
+.plugins-turn {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.plugins-turn-role {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: calc(10px * var(--font-scale));
+  line-height: 1.6;
+}
+
+.plugins-turn-user .plugins-turn-role {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.plugins-turn-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.plugins-turn-body > p {
+  margin: 0;
+  font-size: calc(11.5px * var(--font-scale));
+  line-height: 1.75;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.plugins-typing {
+  color: var(--faint);
+  font-style: italic;
+}
+
+.plugins-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.plugins-composer textarea {
+  min-height: 74px;
+  line-height: 1.7;
+  resize: vertical;
+}
+
+.plugins-composer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.plugins-fold {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.plugins-fold > summary {
+  cursor: pointer;
+  font-size: calc(11.5px * var(--font-scale));
+  font-weight: 600;
+}
+
+.plugins-fold-note {
+  margin: 8px 0 12px;
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+  line-height: 1.7;
+}
+
+.plugins-fold .plugins-steps {
+  margin-bottom: 12px;
+}
+
+.plugins-draft {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+
+.plugins-draft-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.plugins-draft-head > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.plugins-draft-head strong {
+  font-size: calc(12.5px * var(--font-scale));
+}
+
+.plugins-draft-head code {
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.plugins-draft-meta {
+  color: var(--faint);
+  font-size: calc(10px * var(--font-scale));
+}
+
+.plugins-draft-routes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plugins-draft-route {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--surface);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.plugins-draft-route code {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.plugins-draft-route span {
+  color: var(--muted);
+}
+
+.plugins-draft-route em {
+  color: var(--faint);
+  font-style: normal;
+}
+
+.plugins-chip {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--muted) !important;
+  font-family: var(--font-mono);
+  font-size: calc(9.5px * var(--font-scale));
+}
+
+.plugins-warn-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--warn);
+  font-size: calc(10.5px * var(--font-scale));
+  line-height: 1.7;
+}
+
+.plugins-draft-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+
+.plugins-draft-code {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plugins-draft-code pre {
+  max-height: 260px;
+  margin: 0;
+  overflow: auto;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: calc(10px * var(--font-scale));
+  line-height: 1.6;
+}
+
+@media (max-width: 720px) {
+  .plugins-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .plugins-trust-form {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+.settings-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-inline .text-input {
+  flex: 1;
+  min-width: 0;
+}
+/* ── Borderless cards and buttons ────────────────────────────────────────
+ * Cards, panels and buttons no longer draw a hairline. Their hierarchy comes
+ * from the surface ladder instead: page < panel < panel-2 < panel-3, with the
+ * floating surface above. Inputs keep an accent focus ring; status colours
+ * stay on text, icons and tinted fills so meaning survives without a stroke.
+ *
+ * 因此 `--border` / `--border-strong` 恒为 transparent（theme-contrast.test.ts
+ * 也断言了这一点）。文件里剩下的 `border: 1px solid var(--border)` 是刻意的占位：
+ * 保留 1px 宽度，让有/无强调色描边时盒子尺寸不变，视觉上什么都不画。
+ * 真正要看得见的线（分隔线、表格行、hr、边框）一律用 `--line` /
+ * `--line-strong`；`color-mix(…, var(--border))` 则是拿透明当目标做淡色叠层，
+ * 等价于按百分比降低强调色的 alpha，不要把它们改掉。
+ */
+.topbar-update,
+.topbar-update:hover,
+.topbar-update.downloading,
+.topbar-update.ready,
+.run-error-card,
+.approval-card,
+.review-card,
+.review-card.review-pass,
+.review-card.review-fail,
+.review-verdict-card,
+.review-verdict-card.verdict-pass,
+.review-verdict-card.verdict-needs_work,
+.review-verdict-card.verdict-blocked,
+.review-boundary-note,
+.review-error,
+.review-gate,
+.review-scope-option,
+.review-scope-option.is-active,
+.review-scope-option:hover,
+.decision-card,
+.decision-enable,
+.decision-observe,
+.benchmark-card,
+.benchmark-card.benchmark-pass,
+.benchmark-card.benchmark-fail,
+.change-note,
+.relay-warning,
+.composer-warning,
+.continue-bar,
+.continue-bar.is-paused,
+.schedule-seed,
+.active-profile-card,
+.system-evolution,
+.personal-evolution,
+.personal-upgrade,
+.personal-upgrade.manual,
+.personal-upgrade.validation.failed,
+.sandbox-state,
+.sandbox-state.ok,
+.workspace-row,
+.workspace-row:hover,
+.workspace-row.is-active,
+.toggle-row,
+.toggle-row.is-on,
+.toggle-row.is-on .toggle-switch,
+.appearance-mode,
+.appearance-mode.is-on,
+.feedback-kind,
+.feedback-kind.is-active,
+.feedback-kind:hover,
+.tools-error,
+.companion-offline-card,
+.knowledge-level,
+.knowledge-level:hover,
+.knowledge-level.is-active,
+.knowledge-scope,
+.knowledge-scope:hover,
+.knowledge-open,
+.knowledge-open:hover,
+.queue-action,
+.queue-action:hover,
+.todo-add-btn,
+.todo-add-btn:hover:not(:disabled),
+.composer-attach,
+.composer-attach:hover:not(:disabled),
+.process-more,
+.process-more:hover,
+.composer-stop,
+.composer-stop:hover,
+.composer-pause,
+.composer-pause:hover,
+.sidebar-icon-btn,
+.sidebar-icon-btn:hover,
+.select-trigger,
+.select-trigger:hover,
+.select-trigger[aria-expanded='true'],
+.select-list,
+.filter-running,
+.filter-running.is-active,
+.session-item.is-active,
+.session-group-header,
+.policy-chips span,
+.quick-commands-restore:hover:not(:disabled) {
+  border-color: transparent;
+}
+
+/* 虚线空态框是这套无描边设计里唯一的例外：.decision-empty 明明声明了
+ * `border-style: dashed`，但它同时带着 .decision-card，被上面那块覆盖把
+ * border-color 清零，于是虚线框完全不可见。显式掉回头声明一次。 */
+.decision-empty {
+  border-color: var(--line);
+}
+
+/* A hovered tonal control steps up one surface tier instead of lighting an edge. */
+.appearance-mode:hover,
+.feedback-kind:hover,
+.feedback-kind.is-active,
+.review-scope-option:hover,
+.queue-action:hover,
+.todo-add-btn:hover:not(:disabled),
+.composer-attach:hover:not(:disabled),
+.composer-stop:hover,
+.composer-pause:hover,
+.process-more:hover,
+.sidebar-icon-btn:hover,
+.select-trigger:hover,
+.select-trigger[aria-expanded='true'] {
+  background: var(--panel-3);
+}
+
+.knowledge-level:hover,
+.knowledge-level.is-active,
+.knowledge-scope:hover,
+.knowledge-open:hover {
+  background: var(--knowledge-soft);
+}
+
+.quick-commands-restore:hover:not(:disabled) {
+  background: var(--panel-hover);
+}
+
+/* The composer is a card too: focus reads as a ring, not a border. */
+.composer:focus-within {
+  border-color: transparent;
+}
+
+.composer.is-running {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--accent) 3%, var(--panel));
+}
+
+/* ── 产出质量小铃铛 ─────────────────────────────────────────────
+   铃铛本身是 topbar 的一个图标按钮，未读数用角标；弹层复用卡片色与
+   --surface 悬浮层，和其他下拉保持同一套层级。 */
+.quality-bell {
+  position: relative;
+}
+
+.quality-bell-button {
+  position: relative;
+}
+
+.quality-bell-button.alert {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.quality-bell-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--bg);
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 700;
+  line-height: calc(14px * var(--font-scale));
+  text-align: center;
+}
+
+/* ── 通知中心（顶栏铃铛） ────────────────────────────────────────
+   弹层复用 .quality-pop 的浮层参数；里面自己的表格与列表只用分隔线和等宽时间。
+   产出质量的裁决面板现在由顶栏三个点菜单打开的弹窗渲染，同样要去掉浮层外壳，
+   否则会出现两层边框、两次内边距。 */
+.notice-pending {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: calc(11.5px * var(--font-scale));
+  line-height: 1.5;
+}
+
+.notice-pending svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+/* 待审批那一条也是入口：既然说了「有几个在等」，就把路也给出来。
+   压回与不可点那一段相同的观感，只在 hover / 聚焦时露出手感。 */
+button.notice-pending {
+  width: 100%;
+  border: 0;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.notice-pending > span {
+  flex: 1;
+  min-width: 0;
+}
+
+button.notice-pending:hover {
+  filter: brightness(1.12);
+}
+
+button.notice-pending:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.notice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.notice-item {
+  padding: 7px 2px;
+  border-bottom: 1px solid var(--line);
+}
+
+/* 有目标的那一条：整条是一个按钮，点击跳去对应页面。
+   按钮默认带浏览器自己的边框与背景，这里压回与纯文本项一致的观感，
+   只在 hover/聚焦时才露出可点：右侧那个箭头就是唯一的常驻提示。 */
+.notice-item.is-clickable {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.notice-item.is-clickable > .notice-item-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.notice-item.is-clickable > svg {
+  flex: none;
+  color: var(--faint);
+}
+
+.notice-item.is-clickable:hover {
+  background: var(--hover);
+}
+
+.notice-item.is-clickable:hover > svg {
+  color: var(--accent);
+}
+
+.notice-item.is-clickable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.notice-item:last-child {
+  border-bottom: 0;
+}
+
+.notice-item-body {
+  display: block;
+  min-width: 0;
+}
+
+.notice-item-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+.notice-source {
+  font-size: calc(10.5px * var(--font-scale));
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.notice-item.level-warn .notice-source {
+  color: var(--amber);
+}
+
+.notice-item.level-error .notice-source {
+  color: var(--red);
+}
+
+.notice-time {
+  flex: none;
+  font-size: calc(10.5px * var(--font-scale));
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.notice-item.is-unread .notice-text {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.notice-text {
+  display: block;
+  margin: 0;
+  font-size: calc(11.5px * var(--font-scale));
+  line-height: 1.55;
+  color: var(--text-soft);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 质量面板在弹窗里是内容而不是浮层：去掉它自己的背景、投影与内边距。
+   弹窗本身已提供遮罩、圆角与滚动，再套一层就是双层边框。 */
+.quality-modal .quality-pop {
+  position: static;
+  width: auto;
+  max-height: none;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.quality-modal {
+  max-width: 470px;
+}
+
+.quality-modal-body {
+  /* 面板自己的头部已有标题与按钮，这里只留一圈内边距。 */
+  padding: 16px 18px 18px;
+}
+
+.quality-modal-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.quality-modal-empty p {
+  margin: 0;
+}
+
+.quality-pop-close {
+  width: 26px;
+  height: 26px;
+  margin-left: 2px;
+}
+
+.quality-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  width: 380px;
+  max-height: 70vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--float-shadow);
+  text-align: left;
+}
+
+.quality-pop-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.quality-pop-head strong {
+  display: block;
+  font-size: calc(13px * var(--font-scale));
+}
+
+.quality-pop-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: calc(11px * var(--font-scale));
+  color: var(--muted);
+}
+
+.quality-pop-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.quality-metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.quality-metric {
+  display: grid;
+  grid-template-columns: 1fr 90px 28px;
+  align-items: center;
+  gap: 8px;
+  font-size: calc(11px * var(--font-scale));
+  color: var(--text-soft);
+}
+
+.quality-metric-label em {
+  margin-left: 5px;
+  font-style: normal;
+  color: var(--faint);
+}
+
+.quality-metric-track {
+  height: 5px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+
+.quality-metric-fill {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--accent);
+}
+
+.quality-metric-fill.tone-pass {
+  background: var(--green);
+}
+
+.quality-metric-fill.tone-warn {
+  background: var(--accent);
+}
+
+.quality-metric-fill.tone-bad {
+  background: var(--red);
+}
+
+.quality-metric-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.quality-pop-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.quality-empty {
+  margin: 0;
+  font-size: calc(12px * var(--font-scale));
+  color: var(--muted);
+}
+
+.quality-candidate {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.quality-candidate.status-awaiting_user {
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+}
+
+.quality-candidate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: calc(12px * var(--font-scale));
+}
+
+.quality-score {
+  margin-left: 6px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.quality-score.tone-pass {
+  color: var(--green);
+}
+
+.quality-score.tone-warn {
+  color: var(--accent);
+}
+
+.quality-score.tone-bad {
+  color: var(--red);
+}
+
+.quality-delta {
+  margin-left: 5px;
+  font-size: calc(11px * var(--font-scale));
+  color: var(--muted);
+}
+
+.quality-status {
+  font-size: calc(11px * var(--font-scale));
+  color: var(--muted);
+}
+
+.quality-status.status-awaiting_user {
+  color: var(--accent);
+}
+
+.quality-status.status-failed {
+  color: var(--red);
+}
+
+.quality-reason,
+.quality-verdict,
+.quality-failure {
+  margin: 0;
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.5;
+  color: var(--text-soft);
+}
+
+.quality-verdict {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.quality-failure {
+  color: var(--red);
+}
+
+.quality-candidate-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.quality-log {
+  font-size: calc(11px * var(--font-scale));
+  color: var(--faint);
+}
+
+.quality-log summary {
+  cursor: pointer;
+}
+
+.quality-log p {
+  margin: 4px 0 0;
+  line-height: 1.5;
+}
+
+.quality-pop-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: calc(10px * var(--font-scale));
+  line-height: 1.5;
+  color: var(--faint);
+}
+
+.quality-target {
+  color: var(--muted);
+}
+
+/* ── Module self-check page ───────────────────────────────────────────── */
+
+.module-check-page .page-head {
+  align-items: flex-start;
+}
+
+.module-check-section {
+  padding: 18px 0 4px;
+}
+
+.module-check-section:last-of-type {
+  border-bottom: none;
+}
+
+.module-check-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.module-check-section-head h2 {
+  margin: 0 0 6px;
+  font-size: calc(15px * var(--font-scale));
+  font-weight: 650;
+}
+
+.module-check-section-head p {
+  margin: 0;
+  max-width: 620px;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.65;
+}
+
+.module-check-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.module-check-interval {
+  min-width: 118px;
+}
+
+.module-check-meta {
+  margin: 14px 0 18px;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.module-check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 8px;
+  margin: 14px 0 18px;
+}
+
+.module-check-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  cursor: pointer;
+}
+
+.module-check-card:hover {
+  background: var(--panel-2);
+}
+
+.module-check-card.is-active {
+  border-color: var(--accent);
+  background: var(--panel-2);
+}
+
+.module-check-card input {
+  margin-top: 2px;
+  flex: none;
+}
+
+.module-check-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.module-check-card-body strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: calc(11.5px * var(--font-scale));
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+
+.module-check-card-body span {
+  color: var(--faint);
+  font-size: calc(10px * var(--font-scale));
+}
+
+.module-check-risks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 14px 0 8px;
+}
+
+.module-check-risk {
+  padding: 13px 15px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.module-check-risk.is-picked {
+  border-color: var(--accent);
+}
+
+.module-check-risk.is-manual {
+  border-style: dashed;
+  border-color: var(--line-strong);
+  opacity: 0.92;
+}
+
+/* 手动标记 + 已选中时强调色优先：两条规则特异性相同，只靠源码顺序决定胜者。 */
+.module-check-risk.is-picked.is-manual {
+  border-color: var(--accent);
+}
+
+.module-check-risk-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  flex-wrap: wrap;
+}
+
+.module-check-risk-head input {
+  flex: none;
+}
+
+.module-check-risk-title {
+  color: var(--text);
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 620;
+}
+
+.module-check-risk-module {
+  color: var(--faint);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.severity-chip {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 650;
+}
+
+.severity-chip.is-high {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.severity-chip.is-medium {
+  background: var(--amber-soft, rgba(217, 152, 44, 0.16));
+  color: var(--amber, #d9982c);
+}
+
+.severity-chip.is-low {
+  background: var(--panel-3);
+  color: var(--muted);
+}
+
+.module-check-risk-detail {
+  margin: 9px 0 0;
+  color: var(--text-soft);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.7;
+}
+
+.module-check-risk-fix {
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.7;
+}
+
+.module-check-risk-fix strong {
+  margin-right: 7px;
+  color: var(--accent);
+  font-size: calc(10.5px * var(--font-scale));
+  font-weight: 700;
+}
+
+.module-check-evidence {
+  margin: 9px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.module-check-evidence code {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--panel-3);
+  color: var(--text-soft);
+  font-size: calc(10.5px * var(--font-scale));
+}
+
+.module-check-manual-note {
+  margin-top: 9px;
+  color: var(--red);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.module-check-error {
+  margin-bottom: 14px;
+  padding: 10px 13px;
+  border: 1px solid var(--red-soft);
+  border-radius: 8px;
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: calc(12px * var(--font-scale));
+}
+
+.module-check-accepted {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 4px;
+  padding: 10px 13px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text-soft);
+  font-size: calc(12px * var(--font-scale));
+}
+
+/* 「自改」是一个显式勾选的开关：默认关闭、样式上明显区别于普通按钮。 */
+.module-check-selfmodify {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  color: var(--text-soft);
+  font-size: calc(11px * var(--font-scale));
+  cursor: pointer;
+  user-select: none;
+}
+
+.module-check-selfmodify input {
+  margin: 0;
+}
+
+.module-check-selfmodify:has(input:checked) {
+  border-color: var(--red);
+  color: var(--red);
+  border-style: solid;
+}
+
+.module-check-proposal {
+  margin: 10px 0 16px;
+  color: var(--text-soft);
+  font-size: calc(12px * var(--font-scale));
+}
+
+.module-check-proposal summary {
+  cursor: pointer;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.module-check-proposal-body {
+  max-height: 320px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text-soft);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.module-check-note {
+  margin: 10px 0 16px;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.7;
+}
+

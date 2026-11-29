@@ -4,6 +4,7 @@ import {
   markAllRead,
   noticeClock,
   noticeStamp,
+  noticeTargetForTopic,
   pushNotice,
   unreadCount,
   type NoticeEntry,
@@ -38,6 +39,21 @@ describe('pushNotice', () => {
     expect(list).toHaveLength(NOTICE_LIMIT)
     expect(list[0]?.message).toBe(`提醒 ${NOTICE_LIMIT + 5}`)
     expect(list[list.length - 1]?.message).toBe('提醒 6')
+  })
+})
+
+describe('noticeTargetForTopic', () => {
+  it('后台任务的 topic 落到说得出去哪看的那一页', () => {
+    expect(noticeTargetForTopic('schedule')).toEqual({ kind: 'schedules' })
+    expect(noticeTargetForTopic('quality')).toEqual({ kind: 'quality' })
+    expect(noticeTargetForTopic('evolve')).toEqual({ kind: 'settings' })
+    expect(noticeTargetForTopic('supervisor')).toEqual({ kind: 'settings' })
+    expect(noticeTargetForTopic('module-check')).toEqual({ kind: 'settings' })
+  })
+
+  it('反思没有独立页面，宁可不可点也不跳错页', () => {
+    expect(noticeTargetForTopic('reflect')).toBeUndefined()
+    expect(noticeTargetForTopic(undefined)).toBeUndefined()
   })
 })
 

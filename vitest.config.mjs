@@ -18,9 +18,18 @@
  * observed single-file runtime and does not relax a single assertion. The
  * companion tests keep their own tighter waits (8s per WebSocket frame, 30s for
  * the sandbox probe), so a genuine hang still fails quickly and loudly.
+ *
+ * `include: tests` — the default glob picks up every test file under the
+ * project root, and `tmp/` lives there too: a UI session started with a
+ * relative `PILOT_USER_DATA_DIR=./tmp/<name>` leaves a user-data directory
+ * holding a full copy of this tree, tests included. The default glob then runs
+ * those stale copies against a different `src/` and reports failures nobody can
+ * fix (50 of them, once). Every real suite lives in `tests/`, so pin the glob
+ * there instead of making the copies special.
  */
 export default {
   test: {
+    include: ['tests/**/*.test.{ts,tsx}'],
     maxWorkers: 8,
     testTimeout: 15_000,
   },

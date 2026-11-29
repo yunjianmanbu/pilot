@@ -14,6 +14,7 @@ export type ResourceTab =
   | 'knowledge'
   | 'memory'
   | 'artifacts'
+  | 'accounts'
 
 export const RESOURCE_TABS: ResourceTab[] = [
   'files',
@@ -22,7 +23,113 @@ export const RESOURCE_TABS: ResourceTab[] = [
   'knowledge',
   'memory',
   'artifacts',
+  'accounts',
 ]
+
+/**
+ * 本会话绑定的浏览器账号，按平台分组。
+ *
+ * 绑定粒度是「会话 × 平台 = 一个账号」，所以正常每组只有一条；分组而不是
+ * 平铺一个列表，是因为要看见的正是「这个平台这次用哪个号」。旧数据里同平台
+ * 多号的情况会留在一个组里，由 `sessionAmbiguities` 提示用户收敛。
+ *
+ * 泛型约束只要求账号模型的最小字段，这样调用方传完整的 `BrowserAccountView`
+ * 或测试里的替身都能用，返回值仍保留原类型。
+ */
+export interface SessionAccountGroup<T> {
+  platform: string
+  platformLabel: string
+  accounts: T[]
+}
+
+export function sessionAccountGroups<
+  T extends { platform: string; platformLabel: string; sessions: string[] },
+>(accounts: T[], sessionId: string | null | undefined): SessionAccountGroup<T>[] {
+  if (!sessionId) return []
+  const groups = new Map<string, SessionAccountGroup<T>>()
+  for (const account of accounts) {
+    if (!account.sessions.includes(sessionId)) continue
+    const existing = groups.get(account.platform)
+    if (existing) {
+      existing.accounts.push(account)
+      continue
+    }
+    groups.set(account.platform, {
+      platform: account.platform,
+      platformLabel: account.platformLabel,
+      accounts: [account],
+    })
+  }
+  return [...groups.values()].sort((a, b) =>
+    a.platformLabel.localeCompare(b.platformLabel, 'zh-CN'),
+  )
+}
+
+/**
+ * 账号库里已登记、但没绑到本会话的账号。
+ *
+ * 「我明明登录过，会话账号里却没有」的第二个来源：登录态已收编进账号库，只是没绑
+ * 到眼前这个会话。只按绑定关系过滤的话，它在抽屉里既不属已绑组、也不算「未登记
+ * 目录」，于是彻底消失，用户只能到「账号」页碰运气。这里把它列出来当候选，
+ * 由用户点一下绑上来。
+ *
+ * 已绑在别的会话的也算在内：那个绑定不影响本会话要不要用同一个号，只是要在副标题
+ * 里说清它现在是别人的。
+ */
+export function unboundSessionAccounts<
+  T extends { platform: string; platformLabel: string; sessions: string[] },
+>(accounts: T[], sessionId: string | null | undefined): T[] {
+  if (!sessionId) return []
+  return accounts
+    .filter((account) => !account.sessions.includes(sessionId))
+    .sort((a, b) => {
+      // 一个会话都没绑的排前面：点了不用担心抢走别人的号。
+      const busyA = a.sessions.length > 0 ? 1 : 0
+      const busyB = b.sessions.length > 0 ? 1 : 0
+      if (busyA !== busyB) return busyA - busyB
+      const platform = a.platformLabel.localeCompare(b.platformLabel, 'zh-CN')
+      if (platform !== 0) return platform
+      return a.platform.localeCompare(b.platform)
+    })
+}
+
+/**
+ * 账号此刻处于哪一步。做成枚举而不是直接给中文：会话页那条账号条和会话资源
+ * 抽屉说的是同一件事，文字必须同源，否则同一个状态在两处会叫两个名字。
+ *
+ * 租约优先于其他状态：窗口在跑、也没被别人认领，但另一个会话正在里面操作。
+ * `running && !owned` 单独一档——端口上那个窗口可能根本不是本账号的，把它
+ * 当成「已打开」会让用户以为内容会发到自己这个号里。
+ */
+export type SessionAccountState =
+  | 'busy-elsewhere'
+  | 'waiting'
+  | 'uninitialized'
+  | 'open'
+  | 'port-taken'
+
+export function accountState(
+  account: {
+    lease?: { sessionId: string } | null
+    running: boolean
+    owned: boolean
+    profileExists: boolean
+  },
+  sessionId = '',
+): SessionAccountState {
+  if (account.lease && account.lease.sessionId !== sessionId) return 'busy-elsewhere'
+  if (!account.running) return account.profileExists ? 'waiting' : 'uninitialized'
+  return account.owned ? 'open' : 'port-taken'
+}
+
+/** 状态到界面文案的原文；两种界面都走 `t(ACCOUNT_STATE_TEXT[state])`。 */
+export const ACCOUNT_STATE_TEXT: Record<SessionAccountState, string> = {
+  'busy-elsewhere': '别的会话正在用',
+  waiting: '待打开',
+  uninitialized: '未初始化',
+  open: '已打开',
+  'port-taken': '端口被别的窗口占着',
+}
 
 export interface LinkParts {
   scheme: string

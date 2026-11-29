@@ -43,6 +43,7 @@ function sourceText(source: SupervisorFinding['source']): string {
   if (source === 'runs') return t('运行记录')
   if (source === 'health') return t('内视')
   if (source === 'reflect') return t('反思')
+  if (source === 'heal') return t('自愈记录')
   return t('源码自检')
 }
 
@@ -61,6 +62,7 @@ function signalLabel(id: string, fallback: string): string {
   if (id === 'health.state') return t('内视异常')
   if (id === 'module.risks') return t('源码风险')
   if (id === 'reflect.findings') return t('反思发现')
+  if (id === 'heal.records') return t('自愈记录')
   return fallback
 }
 

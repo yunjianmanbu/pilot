@@ -78,7 +78,8 @@ export interface QualityServiceOptions {
   packageTimeoutMs?: number
 }
 
-const EVALUATION_SYSTEM = [
+/** 质量评分系统提示词；导出给「设置 → 提示词」展示单一来源的全文。 */
+export const EVALUATION_SYSTEM = [
   'You are the evaluation model of a coding agent. You receive measurable quality signals from recent runs and must judge how good the agent\'s output quality is right now.',
   'Answer with one JSON object only: {"reviewScore": <0-100 integer>, "verdict": "<one or two sentences>"}.',
   'The numbers you receive are computed from real run records. Do not re-estimate them, contradict them or invent measurements. Your score is your overall judgement of output quality that those numbers cannot capture: correctness of what was produced, whether the user got what they asked for, and whether the work is reusable.',

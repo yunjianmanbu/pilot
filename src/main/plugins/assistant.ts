@@ -139,7 +139,8 @@ async function handle(line) {
 }
 `
 
-const SYSTEM_PROMPT = `你是 Pilot 桌面端的插件工程师。用户描述业务需求，你产出一个可以直接放进
+/** 插件草稿生成器的系统提示词；导出给「设置 → 提示词」展示单一来源的全文。 */
+export const ASSISTANT_SYSTEM_PROMPT = `你是 Pilot 桌面端的插件工程师。用户描述业务需求，你产出一个可以直接放进
 <workspace>/.pilot/plugins/<id>/ 运行的插件（plugin.json + index.mjs）。
 
 只输出一个 JSON 对象，不要 Markdown 围栏，不要任何额外说明。结构固定为：
@@ -194,7 +195,7 @@ export function buildDraftMessages(input: DraftPluginOptions): DraftMessage[] {
   if (prompt.length > MAX_DRAFT_PROMPT_CHARS) {
     throw new Error(`需求描述太长了（${prompt.length} > ${MAX_DRAFT_PROMPT_CHARS} 字符）`)
   }
-  const messages: DraftMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }]
+  const messages: DraftMessage[] = [{ role: 'system', content: ASSISTANT_SYSTEM_PROMPT }]
   for (const item of sanitizeHistory(input.history)) {
     messages.push({ role: item.role, content: item.content })
   }

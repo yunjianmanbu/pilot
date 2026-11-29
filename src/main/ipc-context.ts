@@ -19,15 +19,17 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { ipcMain, session, IpcMainInvokeEvent } from 'electron'
 
 /**
- * Channels a standalone document window may call: read one file, read the
- * palette it should paint with, close itself, and open a link. Everything else
- * stays reserved for the main window, so the preview bundle can never start a
- * run or change a setting. The check is the sender identity, not a filename.
+ * Channels a standalone document window may call: read one file, export that
+ * file to PDF / Word, read the palette it should paint with, close itself, and
+ * open a link. Everything else stays reserved for the main window, so the
+ * preview bundle can never start a run or change a setting. The check is the
+ * sender identity, not a filename.
  */
 const DOCUMENT_CHANNELS = new Set([
   'pilot:file-preview',
   'pilot:file-open',
   'pilot:file-render',
+  'pilot:doc-export',
   'pilot:doc-state',
   'pilot:doc-close',
   'pilot:open-link',
@@ -188,6 +190,10 @@ export function createIpcContext() {
     get companion() {
       return appState.companion
     },
+    /** 自升级循环控制面：桌面面板与手机面板读同一份 running / 候选 / 输出。 */
+    get evolve() {
+      return appState.evolve
+    },
     get companionMode() {
       return appState.companionMode
     },
@@ -238,6 +244,9 @@ export function createIpcContext() {
     },
     get reflect() {
       return appState.reflect
+    },
+    get selfHeal() {
+      return appState.selfHeal
     },
     get supervisor() {
       return appState.supervisor

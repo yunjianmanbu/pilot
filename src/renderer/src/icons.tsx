@@ -309,6 +309,20 @@ export const UsersIcon = (props: IconProps) => (
   </Base>
 )
 
+/**
+ * 用户画像：一个头肩剪影，左右对称，与「两个人」的 UsersIcon 区分开。
+ *
+ * 侧栏底部已有十几个入口，图标得在第一眼分清：记忆是书签（直角三角缺
+ * 口），模型是芯片（方框引脚），画像必须是「一个人」，所以这里用居中单人
+ * 剪影而不是再加一对人形。
+ */
+export const ProfileIcon = (props: IconProps) => (
+  <Base {...props}>
+    <circle cx="12" cy="8.4" r="3.6" />
+    <path d="M5 20.2a7 7 0 0 1 14 0" />
+  </Base>
+)
+
 /** 执行过程中的一段说明文字：对话气泡。 */
 export const MessageIcon = (props: IconProps) => (
   <Base {...props}>

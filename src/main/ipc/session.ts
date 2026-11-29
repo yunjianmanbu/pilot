@@ -13,6 +13,7 @@ import { knowledgePairsFor } from '../search'
 import { listDirectory, MAX_UPLOAD_BYTES, previewFile, resolveExisting } from '../workspace'
 import { renderDocumentPdf } from '../office-render'
 import { listSessionChanges, revertSessionFile } from '../changes'
+import { browserAccountService } from '../browser/service'
 import { localizeChanges, localizeMain } from '../localize'
 import { parseUploadBatch } from '../../shared/uploads'
 import { normalizeCheckpointScope } from '../../shared/checkpoint-ignore'
@@ -30,6 +31,9 @@ import type {
 } from '../../shared/types'
 
 export function registerSessionIpc(ctx: IpcContext): void {
+  /** 账号库是会话资源的一部分：会话删除、副本继承都要动它。 */
+  const browserAccounts = (): ReturnType<typeof browserAccountService> =>
+    browserAccountService(app.getPath('userData'))
 
 
   /**
@@ -197,6 +201,8 @@ export function registerSessionIpc(ctx: IpcContext): void {
     if (ctx.runner.isRunning(sessionId)) await ctx.runner.cancelRun(sessionId)
     await ctx.store.deleteSession(sessionId)
     await ctx.checkpoints.removeSession(sessionId)
+    // 账号绑定属于会话资源，但由 store.onSessionsDropped 统一释放（同一回调
+    // 也盖住手机端删会话、移除工作区与会话超上限敦古），这里不重复调用。
   })
 
   ctx.handle(
@@ -244,7 +250,10 @@ export function registerSessionIpc(ctx: IpcContext): void {
     if (ctx.runner.isRunning(sessionId)) {
       throw new Error('请先等待当前任务结束（或暂停）再创建副本')
     }
-    return ctx.store.forkSession(sessionId)
+    const fork = await ctx.store.forkSession(sessionId)
+    // 副本接着用同一批平台账号：每平台仍只一个，原会话的绑定不受影响。
+    await browserAccounts().store.inheritSessions(sessionId, fork.id)
+    return fork
   })
 
   ctx.handle('pilot:session-artifacts', (sessionId: string) => {

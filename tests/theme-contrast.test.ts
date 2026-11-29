@@ -16,10 +16,9 @@ import { describe, expect, it } from 'vitest'
  * and holding them to 4.5:1 would leave no room between `--faint` and `--muted`.
  * Gradients, rings and glows are not text and are not checked either.
  */
-const CSS = readFileSync(
-  fileURLToPath(new URL('../src/renderer/src/styles.css', import.meta.url)),
-  'utf8',
-)
+import { readStylesSource } from './helpers/styles-source'
+
+const CSS = readStylesSource()
 
 type Variables = Record<string, string>
 

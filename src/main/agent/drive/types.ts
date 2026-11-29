@@ -81,6 +81,10 @@ export interface DriveStep {
   nth?: number
   text?: string
   clear?: boolean
+  /** click/type/press: 是否像人手一样操作（默认按目标 URL 自动判定）。 */
+  humanize?: boolean
+  /** click/type/press: 动作后是否巡检风控信号（默认同样按目标 URL 自动判定）。 */
+  detectRisk?: boolean
   key?: string
   expression?: string
   timeoutMs?: number

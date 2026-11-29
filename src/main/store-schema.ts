@@ -9,6 +9,7 @@
 import { basename, isAbsolute, relative, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { normalizeCheckpointIgnore, normalizeCheckpointScope } from '../shared/checkpoint-ignore'
+import { cleanCron } from '../shared/cron'
 import { MODEL_TAG_MAX_LENGTH, modelTagLength, normalizeModelTag } from '../shared/model-label'
 import { isLocaleSetting, LocaleSetting } from '../shared/i18n'
 import { isFontSizePreference, isThemeMode } from '../shared/theme'
@@ -24,6 +25,11 @@ import { DEFAULT_SERVER_PORT, normalizeServerPort } from '../shared/server-mode'
 import { normalizeConfiguredSteps } from '../shared/step-budget'
 import { DEFAULT_EVOLUTION_POLICY, normalizeEvolutionPolicy } from '../shared/evolution'
 import { emptyQualityState, normalizeQualityPublishTarget, sanitizeQualityState } from '../shared/quality'
+import {
+  MAX_SELF_HEAL_RECORDS,
+  sanitizeSelfHealRecord,
+  type SelfHealRecord,
+} from '../shared/self-heal'
 import {
   DEFAULT_REFLECTION_TOPICS,
   MAX_REFLECTION_REPORTS,
@@ -100,6 +106,20 @@ export interface PersistedSettings {
   autoContinue: boolean
   autoContinueLimit: number
   screenshotFeedback: boolean
+  /**
+   * 没显式绑定账号时不自动选号。
+   *
+   * 默认关：平台只有一个号时自动用它，省掉每次点名。开了之后哪怕只有一个号也先问
+   * 一句——发内容是撤不回来的动作，碰上「多个号里碰巧选错」的代价远比多点一下高。
+   */
+  requireExplicitBind: boolean
+  /**
+   * 错过很久的那一次定时任务直接跳过，不补跑。
+   *
+   * 默认关：关机/睡眠错过的那次，开机后补跑一次（多数人希望「今天这次仍然发生」）。
+   * 开了之后只跳过「晚了超过 5 分钟」的那些，正常抖动照旧执行。
+   */
+  scheduledSkipMissed: boolean
   /** 允许动态工具访问的测试目标（http/https 源或前缀）。 */
   testTargets: string[]
   testCaptchaMode: TestCaptchaMode
@@ -220,6 +240,8 @@ export interface PersistedSettings {
    * 之后即使两个字段再次为空也不再回填，避免把用户的主动清空反复填回来。
    */
   reflectMailboxRestored: boolean
+  /** 开机自启：登录系统后自动拉起 Pilot，手机随时能连上。 */
+  openAtLogin: boolean
   hooksEnabled: boolean
   mcpEnabled: boolean
   relayUrl: string
@@ -260,6 +282,8 @@ export interface PersistedState {
   scheduled: ScheduledTask[]
   /** 反思报告历史（新的在前，上限 MAX_REFLECTION_REPORTS）。 */
   reflectionReports: ReflectionReport[]
+  /** 自愈记录（新的在前，上限 MAX_SELF_HEAL_RECORDS）。进化的素材之一。 */
+  selfHealRecords: SelfHealRecord[]
   /** 上一次排定触发被处理的时间，避免到点后每轮 tick 重复跑。 */
   reflectLastScheduledAt: string | null
   /** null = built-in quick prompts; an explicit array (including []) is customized. */
@@ -324,6 +348,8 @@ export function defaults(): PersistedState {
       // Screenshots are attached as images unless the user opts out (some
       // OpenAI-compatible endpoints reject image content parts).
       screenshotFeedback: true,
+      requireExplicitBind: false,
+      scheduledSkipMissed: false,
       testTargets: [],
       testCaptchaMode: 'off',
       testCaptchaCipher: null,
@@ -392,6 +418,7 @@ export function defaults(): PersistedState {
       reflectSmtpPasswordCipher: null,
       reflectSmtpPasswordPlain: false,
       reflectMailboxRestored: false,
+      openAtLogin: false,
       hooksEnabled: false,
       mcpEnabled: false,
       // 官方不提供公共中继；默认只走局域网，用户自行部署后填写地址。
@@ -415,6 +442,7 @@ export function defaults(): PersistedState {
     sessions: [],
     scheduled: [],
     reflectionReports: [],
+    selfHealRecords: [],
     reflectLastScheduledAt: null,
     quickCommands: null,
     activeWorkspace: null,
@@ -1163,6 +1191,8 @@ export function sanitizeSession(value: unknown): Session | null {
       ...(typeof message['toolCallId'] === 'string' ? { toolCallId: message['toolCallId'] } : {}),
       ...(typeof message['name'] === 'string' ? { name: message['name'] } : {}),
       ...(message['isError'] === true ? { isError: true } : {}),
+      // 用户暂停/停止打断的调用：不存的话重开会话又会被当成红色失败。
+      ...(message['interrupted'] === true ? { interrupted: true } : {}),
       // 每步耗时：缺了它，重开会话后执行过程框每行只剩工具名。这条是字段白名单，
       // 不在这里放行的话，落盘的值读回来时会被卸掉。
       ...(typeof message['durationMs'] === 'number' && Number.isFinite(message['durationMs'])
@@ -1355,7 +1385,12 @@ function sanitizeScheduledRuns(value: unknown): ScheduledRunEntry[] | undefined 
   for (const entry of value) {
     if (!entry || typeof entry !== 'object') continue
     const record = entry as Record<string, unknown>
-    if (record['status'] !== 'queued' && record['status'] !== 'failed') continue
+    if (
+      record['status'] !== 'queued' &&
+      record['status'] !== 'failed' &&
+      record['status'] !== 'skipped'
+    )
+      continue
     const at =
       typeof record['at'] === 'string' && Number.isFinite(Date.parse(record['at']))
         ? record['at']
@@ -1381,7 +1416,9 @@ export function sanitizeScheduledTask(value: unknown): ScheduledTask | null {
     typeof record['content'] === 'string' ? record['content'].trim().slice(0, 4_000) : ''
   if (!content) return null
   const kind: ScheduleKind =
-    record['kind'] === 'interval' || record['kind'] === 'daily' ? record['kind'] : 'once'
+    record['kind'] === 'interval' || record['kind'] === 'daily' || record['kind'] === 'cron'
+      ? record['kind']
+      : 'once'
   const nextRunAt =
     typeof record['nextRunAt'] === 'string' && Number.isFinite(Date.parse(record['nextRunAt']))
       ? record['nextRunAt']
@@ -1394,12 +1431,16 @@ export function sanitizeScheduledTask(value: unknown): ScheduledTask | null {
   const timeOfDay = kind === 'daily' ? cleanTimeOfDay(record['timeOfDay']) : null
   if (kind === 'daily' && !timeOfDay) return null
   const startDate = kind === 'daily' ? cleanStartDate(record['startDate']) : null
+  // cron 任务没有合法表达式就无法推算下一次，宁可丢掉这条记录也不用错的时间去触发。
+  const cron = kind === 'cron' ? cleanCron(record['cron']) : null
+  if (kind === 'cron' && !cron) return null
   const runs = sanitizeScheduledRuns(record['runs'])
   return {
     id: record['id'],
     sessionId: record['sessionId'],
     content,
     kind,
+    ...(cron ? { cron } : {}),
     ...(intervalMinutes !== undefined ? { intervalMinutes } : {}),
     ...(timeOfDay ? { timeOfDay } : {}),
     ...(startDate ? { startDate } : {}),
@@ -1410,7 +1451,9 @@ export function sanitizeScheduledTask(value: unknown): ScheduledTask | null {
         ? record['createdAt']
         : now(),
     ...(typeof record['lastRunAt'] === 'string' ? { lastRunAt: record['lastRunAt'] } : {}),
-    ...(record['lastStatus'] === 'queued' || record['lastStatus'] === 'failed'
+    ...(record['lastStatus'] === 'queued' ||
+    record['lastStatus'] === 'failed' ||
+    record['lastStatus'] === 'skipped'
       ? { lastStatus: record['lastStatus'] }
       : {}),
     ...(typeof record['lastError'] === 'string'
@@ -1679,6 +1722,9 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
       clampNumber(settingsRaw['autoContinueLimit'], fallback.settings.autoContinueLimit, 1, 10),
     ),
     screenshotFeedback: settingsRaw['screenshotFeedback'] !== false,
+    // 新设置，缺失时的默认值必须是「不收紧」：老存档的行为不能因为读一次就变了。
+    requireExplicitBind: settingsRaw['requireExplicitBind'] === true,
+    scheduledSkipMissed: settingsRaw['scheduledSkipMissed'] === true,
     testTargets: normalizeTestTargets(settingsRaw['testTargets']),
     testCaptchaMode:
       settingsRaw['testCaptchaMode'] === 'fixture' || settingsRaw['testCaptchaMode'] === 'header'
@@ -1827,6 +1873,7 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
     checkpointIgnore: normalizeCheckpointIgnore(settingsRaw['checkpointIgnore']),
     checkpointScope: normalizeCheckpointScope(settingsRaw['checkpointScope']),
     notifyDesktop: settingsRaw['notifyDesktop'] !== false,
+    openAtLogin: settingsRaw['openAtLogin'] === true,
     hooksEnabled: settingsRaw['hooksEnabled'] === true,
     mcpEnabled: settingsRaw['mcpEnabled'] === true,
     relayUrl: normalizeRelayUrl(settingsRaw['relayUrl']) ?? '',
@@ -1893,6 +1940,12 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
     .map(sanitizeReflectionReport)
     .filter((report): report is ReflectionReport => Boolean(report))
     .slice(0, MAX_REFLECTION_REPORTS)
+  // 自愈记录是账本：一条失败对应一条记录，状态会随修复会话推进而更新，
+  // 所以只截断长度，不按 id 去重。
+  const selfHealRecords = (Array.isArray(record['selfHealRecords']) ? record['selfHealRecords'] : [])
+    .map(sanitizeSelfHealRecord)
+    .filter((entry): entry is SelfHealRecord => Boolean(entry))
+    .slice(0, MAX_SELF_HEAL_RECORDS)
   // A missing field means "never customized" (null), while an empty array is
   // an explicit choice to show no quick prompts.
   const quickSeen = new Set<string>()
@@ -1920,6 +1973,7 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
     evolutionCycles,
     quality,
     reflectionReports,
+    selfHealRecords,
     reflectLastScheduledAt:
       typeof record['reflectLastScheduledAt'] === 'string' && record['reflectLastScheduledAt']
         ? record['reflectLastScheduledAt']

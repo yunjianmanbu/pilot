@@ -1,5 +1,6 @@
 // 工具执行侧的共享 helper：根目录别名解析、复盘根目录注入、drive 提示词、定时任务文案。
 import type { AgentToolDefinition, ReviewRoot, ScheduledTask, ScheduledTaskInput } from '../../../shared/types'
+import { describeCron } from '../../../shared/cron'
 import { join } from 'node:path'
 import type { DriveHints } from '../drive'
 import type { LearningSummary } from '../learning'
@@ -94,6 +95,7 @@ export function driveHints(root: string, args: Record<string, unknown>): DriveHi
 }
 
 export function scheduleWhen(task: ScheduledTask): string {
+  if (task.kind === 'cron' && task.cron) return describeCron(task.cron)
   if (task.kind === 'interval') return `每 ${task.intervalMinutes ?? 0} 分钟`
   if (task.kind === 'daily') {
     const time = `每天 ${task.timeOfDay ?? ''}`
@@ -115,6 +117,8 @@ export function formatScheduleLine(task: ScheduledTask): string {
     parts.push(task.lastError ? `上次失败：${task.lastError}` : '上次失败')
   } else if (task.lastStatus === 'queued') {
     parts.push('上次已触发')
+  } else if (task.lastStatus === 'skipped') {
+    parts.push('上次到点未执行，已跳过')
   }
   return `${parts.join(' · ')} · id ${task.id.slice(0, 8)}\n  ${task.content}`
 }
@@ -124,8 +128,32 @@ export function formatScheduleList(tasks: ScheduledTask[]): string {
   return tasks.map((task, index) => `${index + 1}. ${formatScheduleLine(task)}`).join('\n')
 }
 
+/** 只认四个合法 kind；没传或写错（如 "weekly"）时返回 null，交给调用方按字段推断。 */
+export function explicitKindArg(value: unknown): ScheduledTaskInput['kind'] | null {
+  return value === 'once' || value === 'interval' || value === 'daily' || value === 'cron'
+    ? value
+    : null
+}
+
 export function scheduleKindArg(value: unknown): ScheduledTaskInput['kind'] {
-  return value === 'interval' || value === 'daily' ? value : 'once'
+  return explicitKindArg(value) ?? 'once'
+}
+
+/**
+ * 模型经常只给时间字段而不给 kind：带 cron 表达式就是周期任务，带 delayMinutes
+ * 就是一次性，带 timeOfDay 就是每天。什么都没给时退回旧行为（10 分钟后执行一次），
+ * 再由工具输出提示可以改成 cron——不能把「20 分钟后」当成缺表达式的周期任务拒掉。
+ */
+export function inferScheduleKind(args: Record<string, unknown>): ScheduledTaskInput['kind'] {
+  const explicit = explicitKindArg(args['kind'])
+  if (explicit) return explicit
+  const cron = typeof args['cron'] === 'string' ? args['cron'].trim() : ''
+  if (cron) return 'cron'
+  if (typeof args['delayMinutes'] === 'number') return 'once'
+  const timeOfDay = typeof args['timeOfDay'] === 'string' ? args['timeOfDay'].trim() : ''
+  if (timeOfDay) return 'daily'
+  if (typeof args['intervalMinutes'] === 'number') return 'interval'
+  return 'once'
 }
 
 export function minutesArg(value: unknown, fallback: number): number {

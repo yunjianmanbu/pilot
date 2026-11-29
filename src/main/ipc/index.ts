@@ -7,12 +7,17 @@
  * reimplementation of every feature.
  */
 import { createIpcContext, type IpcContext } from '../ipc-context'
+import { registerBrowserAccountIpc } from './browser'
 import { registerCompanionIpc } from './companion'
+import { registerEvolveIpc } from './evolve'
+import { registerExportIpc } from './export'
 import { registerGlobalLibraryIpc } from './global-resources'
 import { registerPackIpc } from './pack'
 import { registerPersonalIpc } from './personal'
 import { registerSessionIpc } from './session'
+import { registerSelfHealIpc } from './self-heal'
 import { registerSettingsIpc } from './settings'
+import { registerUserProfileIpc } from './user-profile'
 import { registerWorkIpc } from './work'
 
 export function registerAllIpc(ctx: IpcContext = createIpcContext()): IpcContext {
@@ -21,7 +26,12 @@ export function registerAllIpc(ctx: IpcContext = createIpcContext()): IpcContext
   registerWorkIpc(ctx)
   registerSettingsIpc(ctx)
   registerCompanionIpc(ctx)
+  registerBrowserAccountIpc(ctx)
   registerPackIpc(ctx)
   registerPersonalIpc(ctx)
+  registerUserProfileIpc(ctx)
+  registerEvolveIpc(ctx)
+  registerExportIpc(ctx)
+  registerSelfHealIpc(ctx)
   return ctx
 }

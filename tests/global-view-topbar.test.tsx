@@ -4,9 +4,11 @@ import { describe, expect, it } from 'vitest'
 import { hidesSessionTopbar, type MainView } from '../src/renderer/src/ui'
 
 /**
- * 左下角三个全局资源页（知识 / 链接 / 办公文档）要独占右侧区域：
- * 会话顶栏里那排控件（工作区、会话标题、会话模型、执行模式、会话操作）对全局页没有意义，
- * 顶栏一在，页面就被顶下去 55px、检索结果少显示一整行。
+ * 左下角入口打开的每一页（待办 / 定时 / 记忆 / 工具 / 插件 / 模型 / 偏好，以及
+ * 知识 / 链接 / 办公文档）要独占右侧区域：
+ * 会话顶栏里那排控件（工作区、会话标题、会话模型、执行模式、会话操作）说的都是
+ * 当前这一轮会话，对这些页面没有意义，顶栏一在，页面就被顶下去 55px、列表少显示
+ * 一整行。
  *
  * 这两条断言守的是「整条顶栏不渲染」，而不是「用 CSS 藏起来」——藏起来仍占位，
  * 且 DOM 里还留着会话级的按钮。
@@ -27,13 +29,25 @@ const ALL_VIEWS: MainView[] = [
 ]
 
 describe('hidesSessionTopbar', () => {
-  it('三个全局资源页隐藏会话顶栏', () => {
-    expect(ALL_VIEWS.filter(hidesSessionTopbar)).toEqual(['knowledge', 'links', 'documents'])
+  it('只有会话页保留顶栏，其余入口页全部隐藏', () => {
+    expect(ALL_VIEWS.filter((view) => !hidesSessionTopbar(view))).toEqual(['chat'])
   })
 
-  it('会话与其它面板仍保留顶栏（它们要靠顶栏切工作区、看运行状态）', () => {
-    for (const view of ALL_VIEWS.filter((entry) => !hidesSessionTopbar(entry))) {
-      expect(hidesSessionTopbar(view), view).toBe(false)
+  it('左下角入口的每一页都在隐藏名单里', () => {
+    // 逐页列出来，而不是只断言「除 chat 之外」，以免以后新增视图默默继承顶栏。
+    for (const view of [
+      'todos',
+      'scheduled',
+      'memory',
+      'tools',
+      'models',
+      'preferences',
+      'plugins',
+      'knowledge',
+      'links',
+      'documents',
+    ] as MainView[]) {
+      expect(hidesSessionTopbar(view), view).toBe(true)
     }
   })
 })

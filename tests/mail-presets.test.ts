@@ -78,21 +78,21 @@ describe('按已保存的主机反查服务商', () => {
 /**
  * 手机端（pilot-link）是独立仓库，不打包桌面源码，所以预设表有两份副本。
  * 拆仓后本地看不到对方源码时跳过，其余情况逐条比对 id / host / port / security。
+ * 手机端把这张表从反思面板抽到 lib/mail-presets.js 之后，两份都认：先找 lib，
+ * 再回落到旧的面板内联副本，避免下次搬家时这个守卫直接变成失败。
  */
-const MOBILE_PANEL = path.join(
-  __dirname,
-  '..',
-  '..',
-  'pilot-link',
-  'components',
-  'reflect-panel',
-  'reflect-panel.vue',
+const MOBILE_CANDIDATES = [
+  ['lib', 'mail-presets.js'],
+  ['components', 'reflect-panel', 'reflect-panel.vue'],
+].map((parts) => path.join(__dirname, '..', '..', 'pilot-link', ...parts))
+const MOBILE_PANEL = MOBILE_CANDIDATES.find((file) => fs.existsSync(file))
+const hasMobilePanel = Boolean(
+  MOBILE_PANEL && fs.readFileSync(MOBILE_PANEL, 'utf8').includes('export const MAIL_PRESETS = ['),
 )
-const hasMobilePanel = fs.existsSync(MOBILE_PANEL)
 
 describe.skipIf(!hasMobilePanel)('与手机端预设表一致', () => {
   it('id / host / port / security 逐条相同且顺序一致', () => {
-    const source = fs.readFileSync(MOBILE_PANEL, 'utf8')
+    const source = fs.readFileSync(MOBILE_PANEL!, 'utf8')
     const start = source.indexOf('export const MAIL_PRESETS = [')
     expect(start).toBeGreaterThan(-1)
     const end = source.indexOf('/** 第一个地址的域名', start)

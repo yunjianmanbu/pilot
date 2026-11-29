@@ -73,6 +73,8 @@ export const TOOL_DESCRIPTIONS_ZH: Record<string, string> = {
   drive_recipes: '查看已保存的驱动步骤（recipe），能复用就不要再写一遍。',
   drive_run: '按步骤或 recipe 驱动应用，某种接口失败时自动换下一种。',
   run_e2e: '跑项目现有的端到端测试（Playwright、Cypress 等）。',
+  // 浏览器多账号
+  browser_account: '列已登录的浏览器账号、按平台选号并拉起它自己的窗口；同平台多号时必须由用户点名；也能在对话里新建 / 改名 / 删除 / 绑定账号（新建不需要登录，第一次打开时才扫码）。',
   // 工具与技能
   list_tools: '列出本工作区已写的工具、批准状态与运行统计。',
   register_tool: '校验并注册 `.pilot/tools/<name>/` 下的工具，跑通它的自测。',
@@ -90,6 +92,7 @@ export const TOOL_DESCRIPTIONS_ZH: Record<string, string> = {
   explore: '把「哪里用到 X」这类大范围只读调查交给子代理，只回结论与文件行号。',
   subagent: '把一段聚焦的任务交给隔离子代理，它可以读、可以改，并自己跑白名单检查。',
   remember: '记一条长期有效的项目事实，下次会话也能看到。',
+  remember_preference: '记一条跟着人走的长期偏好，换工作区也保留。',
   update_plan: '维护当前任务的可见步骤清单。',
   add_todo: '把待办追加到本次会话的待办面板，留到之后的新消息里做。',
   schedule_task: '用对话创建、查看、暂停或删除定时任务，到点后在本会话自动执行。',

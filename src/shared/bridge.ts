@@ -12,6 +12,7 @@ import type {
   CheckpointRestoreMode,
   CheckpointScope,
   ContributionEvidence,
+  DocExportRequest,
   MessageDelivery,
   MessageOptions,
   MessageSearchFilter,
@@ -29,6 +30,7 @@ import type {
   UpdateState,
 } from '../shared/types'
 import type { WorkspacePackScope } from './workspace-pack'
+import type { UserProfile, UserProfileKind } from './user-profile'
 
 /**
  * `undefined` 在 JSON 里会变成 `null`，而 IPC 里两者并不等价：`options` 位置传
@@ -140,6 +142,10 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     bootstrap: () => invoke('pilot:bootstrap'),
     updateSettings: (input: SettingsUpdate) => invoke('pilot:settings-update', input),
     reflectNow: () => invoke('pilot:reflect-now'),
+    selfHealRecords: () => invoke('pilot:self-heal-records'),
+    confirmSelfHeal: (id: string) => invoke('pilot:self-heal-confirm', id),
+    declineSelfHeal: (id: string) => invoke('pilot:self-heal-decline', id),
+    clearSelfHealRecords: () => invoke('pilot:self-heal-clear'),
     reflectionReports: () => invoke('pilot:reflection-reports'),
     clearReflectionReports: () => invoke('pilot:reflection-reports-clear'),
     setReflectionFindingStatus: (reportId: string, findingId: string, status: string) =>
@@ -158,6 +164,25 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     judgeBalance: (input) => invoke('pilot:judge-balance', input),
     setTheme: (theme: ThemeMode) => invoke('pilot:set-theme', theme),
     previewTheme: (input) => invoke('pilot:preview-theme', input),
+
+    browserAccounts: {
+      list: () => invoke('pilot:browser-accounts'),
+      save: (input) => invoke('pilot:browser-account-save', input),
+      remove: (id: string, deleteProfile?: boolean) =>
+        invoke('pilot:browser-account-remove', { id, deleteProfile }),
+      bind: (sessionId: string, accountId: string, bound?: boolean) =>
+        invoke('pilot:browser-account-bind', { sessionId, accountId, bound }),
+      choose: (sessionId: string, accountId: string) =>
+        invoke('pilot:browser-account-choose', { sessionId, accountId }),
+      open: (
+        id: string,
+        options?: { url?: string; bindSessionId?: string; adopt?: boolean; takeOver?: boolean },
+      ) => invoke('pilot:browser-account-open', { id, ...options }),
+      adopt: (id: string) => invoke('pilot:browser-account-adopt', { id }),
+      close: (id: string) => invoke('pilot:browser-account-close', { id }),
+      release: (id: string, sessionId?: string) =>
+        invoke('pilot:browser-account-release', { id, sessionId }),
+    },
 
     submitFeedback: (input, workspacePath?: string) =>
       invoke('pilot:feedback-submit', input, workspacePath),
@@ -231,6 +256,7 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     toolsCatalog: (sessionId: string) => invoke('pilot:tools-catalog', sessionId),
     toolsCatalogForWorkspace: (workspacePath: string) =>
       invoke('pilot:tools-catalog-workspace', workspacePath),
+    promptsCatalog: () => invoke('pilot:prompts-catalog'),
     getSessionTranscript: (sessionId: string) =>
       invoke('pilot:session-transcript', sessionId),
     sessionReport: (sessionId: string) => invoke('pilot:session-report', sessionId),
@@ -248,6 +274,10 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     supervisorState: () => invoke('pilot:supervisor-state'),
     supervisorRun: () => invoke('pilot:supervisor-run'),
     supervisorSettings: (input) => invoke('pilot:supervisor-settings', input),
+    /** 自升级循环：与手机面板同一份实例（状态、候选、输出尾部）。 */
+    evolveState: () => invoke('pilot:evolve-state'),
+    evolveAction: (name: string, params: Record<string, unknown>) =>
+      invoke('pilot:evolve-action', name, params),
     deleteSession: (sessionId: string) => invoke('pilot:session-delete', sessionId),
     updateSession: (sessionId: string, input: { title?: string; approvalMode?: ApprovalMode }) =>
       invoke('pilot:session-update', sessionId, input),
@@ -366,6 +396,13 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     addMemory: (path: string, content: string) => invoke('pilot:memory-add', path, content),
     deleteMemory: (path: string, memoryId: string) =>
       invoke('pilot:memory-delete', path, memoryId),
+    getUserProfile: () => invoke('pilot:user-profile'),
+    setUserProfileEnabled: (enabled: boolean) =>
+      invoke('pilot:user-profile-enabled', enabled),
+    addUserProfileFact: (input: { kind: UserProfileKind; content: string }) =>
+      invoke('pilot:user-profile-add', input),
+    removeUserProfileFact: (id: string) => invoke('pilot:user-profile-remove', id),
+    clearUserProfileFacts: () => invoke('pilot:user-profile-clear'),
     setFeedback: (sessionId: string, runId: string, rating: 'up' | 'down', note?: string) =>
       invoke('pilot:feedback-set', sessionId, runId, rating, note),
     reflectRun: (sessionId: string, runId: string) =>
@@ -443,6 +480,7 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     listFiles: (path: string, directory: string) =>
       invoke('pilot:files-list', path, directory),
     previewFile: (path: string, file: string) => invoke('pilot:file-preview', path, file),
+    exportDocument: (input: DocExportRequest) => invoke('pilot:doc-export', input),
     revealFile: (path: string, file: string) => invoke('pilot:file-reveal', path, file),
     openFile: (path: string, file: string) => invoke('pilot:file-open', path, file),
     renderFile: (path: string, file: string) => invoke('pilot:file-render', path, file),

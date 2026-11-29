@@ -4,6 +4,7 @@ import {
   STEPS_PER_ITEM_FLOOR,
   UNLIMITED_STEPS_FALLBACK,
   canExtend,
+  carriedSteps,
   countRequestedTasks,
   createProgressState,
   extendLimit,
@@ -84,6 +85,82 @@ describe('planStepBudget', () => {
     const budget = planStepBudget({ prompt: '继续', configured: 200, planItems: 4 })
     expect(budget.taskCount).toBe(4)
   })
+
+  it('raises the ceiling by the steps the previous run already spent', () => {
+    // 续跑不该又从 configured 起算：同一个任务被切成两轮时，用户看到的是
+    // 「同一件事又被同一个数字打断了一次」。
+    const fresh = planStepBudget({ prompt: '从上次中断的地方继续', configured: 200 })
+    const resumed = planStepBudget({
+      prompt: '从上次中断的地方继续',
+      configured: 200,
+      carrySteps: 200,
+    })
+    expect(fresh.ceiling).toBe(200)
+    expect(resumed.ceiling).toBe(400)
+    expect(resumed.initial).toBeLessThanOrEqual(resumed.ceiling)
+  })
+
+  it('keeps the carried ceiling inside the hard cap', () => {
+    const budget = planStepBudget({ prompt: '继续', configured: 3800, carrySteps: 4000 })
+    expect(budget.ceiling).toBe(HARD_CEILING_MAX)
+  })
+
+  it('ignores carried steps for fixed-size review and analysis budgets', () => {
+    const review = planStepBudget({ prompt: '继续', configured: 200, carrySteps: 200, review: true })
+    expect(review.ceiling).toBeLessThanOrEqual(120)
+    const analysis = planStepBudget({
+      prompt: '继续',
+      configured: 200,
+      carrySteps: 200,
+      analysis: true,
+    })
+    expect(analysis.ceiling).toBeLessThanOrEqual(160)
+  })
+})
+
+describe('carriedSteps', () => {
+  it('inherits only a step-capped continuation', () => {
+    expect(carriedSteps({ continuation: true, status: 'max_steps', steps: 200 })).toBe(200)
+  })
+
+  it('inherits nothing for a new instruction, other outcomes or a missing count', () => {
+    // 用户主动发的请求与上一轮的撞顶无关。
+    expect(carriedSteps({ continuation: false, status: 'max_steps', steps: 200 })).toBe(0)
+    expect(carriedSteps({ continuation: true, status: 'completed', steps: 200 })).toBe(0)
+    expect(carriedSteps({ continuation: true, status: 'failed', steps: 200 })).toBe(0)
+    expect(carriedSteps({ continuation: true, status: 'max_steps', steps: 0 })).toBe(0)
+    expect(carriedSteps({ continuation: true, status: 'max_steps' })).toBe(0)
+  })
+
+  it('clamps an unusable count instead of producing NaN', () => {
+    expect(carriedSteps({ continuation: true, status: 'max_steps', steps: -5 })).toBe(0)
+    expect(
+      carriedSteps({ continuation: true, status: 'max_steps', steps: HARD_CEILING_MAX + 500 }),
+    ).toBe(HARD_CEILING_MAX)
+  })
+
+  it('caps the inheritance at one configured allowance instead of compounding', () => {
+    // 复利：第一次续跑 200→400，第二次 400→600 … 最终顶到硬天花板。
+    expect(carriedSteps({ continuation: true, status: 'max_steps', steps: 400, cap: 200 })).toBe(200)
+    expect(carriedSteps({ continuation: true, status: 'max_steps', steps: 120, cap: 200 })).toBe(120)
+    // 设置里填 0（不限）时退回硬天花板，而不是继承 0。
+    expect(carriedSteps({ continuation: true, status: 'max_steps', steps: 300, cap: 0 })).toBe(300)
+  })
+
+  it('does not let a second continuation raise the ceiling twice', () => {
+    const first = planStepBudget({
+      prompt: '继续',
+      configured: 200,
+      carrySteps: carriedSteps({ continuation: true, status: 'max_steps', steps: 200, cap: 200 }),
+    })
+    const second = planStepBudget({
+      prompt: '继续',
+      configured: 200,
+      carrySteps: carriedSteps({ continuation: true, status: 'max_steps', steps: first.ceiling, cap: 200 }),
+    })
+    expect(first.ceiling).toBe(400)
+    expect(second.ceiling).toBe(400)
+  })
 })
 
 describe('progress detection', () => {
@@ -125,6 +202,53 @@ describe('progress detection', () => {
     noteStepObservations(state, [{ name: 'read_file', args: '{"path":"b.ts"}', output: 'new' }])
     expect(state.streak).toBe(0)
   })
+
+  it('counts fresh reads as drift but keeps the stall streak at zero', () => {
+    // 「读了二十个文件、一行没改」在 stall 意义上完美推进，在 drift 意义上一直在看。
+    const state = createProgressState()
+    for (const path of ['a', 'b', 'c']) {
+      const noted = noteStepObservations(state, [
+        { name: 'read_file', args: `{"path":"${path}.ts"}`, output: path, effect: 'read' },
+      ])
+      expect(noted.progress).toBe(true)
+      expect(noted.streak).toBe(0)
+    }
+    expect(state.drift).toBe(3)
+  })
+
+  it('clears drift on a write or a verification run', () => {
+    const state = createProgressState()
+    noteStepObservations(state, [
+      { name: 'read_file', args: '{"path":"a.ts"}', output: 'a', effect: 'read' },
+    ])
+    noteStepObservations(state, [
+      { name: 'read_file', args: '{"path":"b.ts"}', output: 'b', effect: 'read' },
+    ])
+    expect(state.drift).toBe(2)
+    noteStepObservations(state, [
+      { name: 'apply_patch', args: '{"path":"a.ts"}', output: 'patched', effect: 'write' },
+    ])
+    expect(state.drift).toBe(0)
+    noteStepObservations(state, [
+      { name: 'read_file', args: '{"path":"c.ts"}', output: 'c', effect: 'read' },
+    ])
+    expect(state.drift).toBe(1)
+    noteStepObservations(state, [
+      { name: 'run_command', args: '{"command":"pnpm test"}', output: 'ok', effect: 'verify' },
+    ])
+    expect(state.drift).toBe(0)
+  })
+
+  it('does not clear drift on a repeated write with identical output', () => {
+    // 重复贴同一份补丁不是推进：结果一字不差，在漂移意义上仍是原地踏步。
+    const state = createProgressState()
+    const patch = { name: 'apply_patch', args: '{"path":"a.ts"}', output: 'patched', effect: 'write' as const }
+    noteStepObservations(state, [patch])
+    noteStepObservations(state, [{ name: 'read_file', args: '{}', output: 'x', effect: 'read' }])
+    expect(state.drift).toBe(1)
+    noteStepObservations(state, [patch])
+    expect(state.drift).toBe(2)
+  })
 })
 
 describe('extension and close-out', () => {
@@ -142,12 +266,28 @@ describe('extension and close-out', () => {
     expect(canExtend(state, budget, limit)).toBe(false)
   })
 
-  it('refuses to extend when the last step produced nothing new', () => {
+  it('keeps extending after a single step without new evidence', () => {
+    // The step next to the cap is often an `update_plan` or a re-run of the same
+    // verification command: identical signature, no new evidence, still real
+    // work. Only a sustained stall (the same threshold the close-out uses) may
+    // stop the allowance from growing.
     const budget = planStepBudget({ prompt: FIVE_TASKS, configured: 200 })
     const state = createProgressState()
     const observation = { name: 'read_file', args: '{}', output: 'same' }
     noteStepObservations(state, [observation])
     noteStepObservations(state, [observation])
+    expect(state.streak).toBe(1)
+    expect(canExtend(state, budget, budget.initial)).toBe(true)
+  })
+
+  it('refuses to extend once the run is judged as stalled', () => {
+    const budget = planStepBudget({ prompt: FIVE_TASKS, configured: 200 })
+    const state = createProgressState()
+    const observation = { name: 'read_file', args: '{}', output: 'same' }
+    for (let index = 0; index <= budget.stallAfter; index += 1) {
+      noteStepObservations(state, [observation])
+    }
+    expect(shouldStallCloseOut(state, budget)).toBe(true)
     expect(canExtend(state, budget, budget.initial)).toBe(false)
   })
 

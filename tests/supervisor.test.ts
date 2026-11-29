@@ -9,10 +9,12 @@ import {
   SUPERVISOR_REFLECTION_WINDOW_MS,
   analyzeSupervisor,
   buildSupervisorPrompt,
+  healSamples,
   normalizeSupervisorSettings,
   planSupervisorApply,
   trimSupervisorHistory,
   type SupervisorFinding,
+  type SupervisorHealSample,
   type SupervisorReflectionSample,
   type SupervisorRound,
   type SupervisorRunSample,
@@ -95,6 +97,51 @@ function reflection(overrides: Partial<SupervisorReflectionSample> = {}): Superv
     ...overrides,
   }
 }
+
+function heal(overrides: Partial<SupervisorHealSample> = {}): SupervisorHealSample {
+  return {
+    id: 'h1',
+    at: '2026-01-01T23:00:00.000Z',
+    kind: 'test',
+    status: 'pending',
+    workspace: 'pilot',
+    attempts: 0,
+    ...overrides,
+  }
+}
+
+describe('healSamples', () => {
+  it('只带统计口径：分类、状态、工作区与尝试次数', () => {
+    const record = {
+      id: 'heal_1',
+      at: '2026-01-01T00:00:00.000Z',
+      workspacePath: 'E:/code/agent/demo',
+      workspace: 'demo',
+      sessionId: 's1',
+      runId: 'r1',
+      // 错误原文与文件路径不进分析层，只在这里被丢掉。
+      error: 'AssertionError: expected 1 to be 2',
+      kind: 'test' as const,
+      diagnose: '按 test 类失败处理',
+      plan: ['先跑失败的那一条用例'],
+      files: ['src/a.ts'],
+      status: 'failed' as const,
+      attempts: 2,
+      evidence: [],
+      source: 'runner' as const,
+    }
+    expect(healSamples([record])).toEqual([
+      {
+        id: 'heal_1',
+        at: '2026-01-01T00:00:00.000Z',
+        kind: 'test',
+        status: 'failed',
+        workspace: 'demo',
+        attempts: 2,
+      },
+    ])
+  })
+})
 
 describe('analyzeSupervisor', () => {
   it('没有样本时直接说明样本不足，而不是给满分健康结论', () => {
@@ -270,6 +317,69 @@ describe('analyzeSupervisor', () => {
       NOW,
     )
     expect(manualOnly.pick).toBeUndefined()
+  })
+
+  it('自愈记录按失败分类聚合：同类反复修不好才提待办，且必须人工确认', () => {
+    const at = new Date(NOW.getTime() - 60 * 60 * 1000).toISOString()
+    const result = analyzeSupervisor(
+      {
+        runs: [run()],
+        selfHeal: [
+          heal({ id: 'h1', at, kind: 'test', status: 'failed', attempts: 1 }),
+          heal({ id: 'h2', at, kind: 'test', status: 'failed', attempts: 2 }),
+          heal({ id: 'h3', at, kind: 'test', status: 'failed', attempts: 1 }),
+          // 一次修好、一次还在跑：只进信号行，不该变成待办。
+          heal({ id: 'h4', at, kind: 'build', status: 'healed', attempts: 1 }),
+          heal({ id: 'h5', at, kind: 'build', status: 'running', attempts: 1 }),
+        ],
+      },
+      NOW,
+    )
+    const items = result.findings.filter((entry) => entry.source === 'heal')
+    expect(items.map((entry) => entry.id)).toEqual(['heal.unfixed.test'])
+    expect(items[0]?.severity).toBe('medium')
+    expect(items[0]?.manual).toBe(true)
+    expect(items[0]?.evidence).toHaveLength(3)
+    expect(items[0]?.detail).toContain('3 条修完仍失败')
+    expect(result.signals.find((signal) => signal.id === 'heal.records')?.value).toBe(
+      '1 修好 / 3 未成 / 1 待处理',
+    )
+  })
+
+  it('同类修复提案被反复忽略时改提案而不是改代码', () => {
+    const at = new Date(NOW.getTime() - 60 * 60 * 1000).toISOString()
+    const result = analyzeSupervisor(
+      {
+        runs: [run()],
+        selfHeal: [
+          heal({ id: 'h1', at, kind: 'type', status: 'declined' }),
+          heal({ id: 'h2', at, kind: 'type', status: 'declined' }),
+          heal({ id: 'h3', at, kind: 'type', status: 'declined' }),
+        ],
+      },
+      NOW,
+    )
+    const item = result.findings.find((entry) => entry.id === 'heal.rejected.type')
+    expect(item?.severity).toBe('low')
+    expect(item?.manual).toBe(true)
+    expect(item?.suggestion).toContain('改提案规则')
+  })
+
+  it('没有自愈记录时只报一句「无近期记录」，窗口外的旧失败不计分', () => {
+    const none = analyzeSupervisor({ runs: [run()] }, NOW)
+    expect(none.findings.some((entry) => entry.source === 'heal')).toBe(false)
+    expect(none.signals.find((signal) => signal.id === 'heal.records')?.value).toBe('无近期记录')
+
+    const stale = new Date(NOW.getTime() - 8 * 24 * 60 * 60 * 1000).toISOString()
+    const old = analyzeSupervisor({
+      runs: [run()],
+      selfHeal: [
+        heal({ id: 'h1', at: stale, kind: 'test', status: 'failed', attempts: 2 }),
+        heal({ id: 'h2', at: stale, kind: 'test', status: 'failed', attempts: 2 }),
+        heal({ id: 'h3', at: stale, kind: 'test', status: 'failed', attempts: 2 }),
+      ],
+    })
+    expect(old.findings.some((entry) => entry.source === 'heal')).toBe(false)
   })
 })
 

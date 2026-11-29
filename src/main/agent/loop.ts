@@ -32,6 +32,17 @@ import type {
   ToolPolicyResult,
 } from './loop/types'
 import { MAX_USAGE_SAMPLES } from './loop/types'
+import { isReadOnlyShellCommand } from './permissions'
+import { toolRisk } from './tools/risk'
+import {
+  APPLY_PATCH,
+  RUN_COMMAND,
+  RUN_E2E,
+  RUN_SHELL,
+  RUN_TOOL,
+  START_PROCESS,
+  WRITE_FILE,
+} from './tools/spec'
 import {
   MAX_VERIFICATION_REMINDERS,
   canExtend,
@@ -39,8 +50,10 @@ import {
   extendLimit,
   needsItemRotation,
   noteStepObservations,
+  noteStallStep,
   shouldStallCloseOut,
   type StepBudget,
+  type StepEffect,
   type StepObservation,
 } from '../../shared/step-budget'
 
@@ -61,10 +74,52 @@ export type {
 
 const ZERO_USAGE: AgentUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
 const MAX_OUTPUT_CONTINUATIONS = 3
-const CONTINUE_OUTPUT_PROMPT =
+/** 模型输出被长度上限切断后的续写指令；导出给「设置 → 提示词」。 */
+export const CONTINUE_OUTPUT_PROMPT =
   'Your previous message was cut off by the model output limit. Continue from the exact character where it stopped. Do not repeat anything you already wrote and do not add a preamble.'
-const EMPTY_RESPONSE_PROMPT =
+/** 空回答重试指令；导出给「设置 → 提示词」。 */
+export const EMPTY_RESPONSE_PROMPT =
   'Your last turn returned no visible text and no tool call. Reply now with your actual answer, or call the tool you need.'
+
+/** 改了工作区状态的工具：它们的「新结果」才说明任务往前走了。 */
+const WRITE_TOOLS = new Set<string>([WRITE_FILE, APPLY_PATCH])
+/** 真实执行过的验证：跑命令、跑 E2E、起服务、跑动态工具。 */
+const VERIFY_TOOLS = new Set<string>([RUN_COMMAND, RUN_SHELL, RUN_E2E, RUN_TOOL, START_PROCESS])
+
+/**
+ * 一次工具调用对「是不是在做事」的意义。
+ *
+ * 名字判断不了的一律当只读（MCP 工具、子 agent、截图等）：它只影响回显给模型的
+ * 「距上次动手多久」，不影响会不会延展或收尾，宁可惜报不可漏报。
+ */
+function stepEffect(name: string): StepEffect {
+  if (WRITE_TOOLS.has(name)) return 'write'
+  if (VERIFY_TOOLS.has(name)) return 'verify'
+  return 'read'
+}
+
+/**
+ * 只读 shell 命令不算「修改操作」。
+ *
+ * `ls`、`grep -rn`、`git status` 这类探测经常发生在第一次动手之前，把它们算成
+ * 修改操作，会让软计划门仅因为一次查看就打断模型；而同样的命令在权限层
+ * （isReadOnlyShellCommand）本来就被当作自动允许的只读调用。判定沿用同一套：
+ * 带管道、重定向、`;`、`&&` 的命令行一律不算只读，所以 `git status && rm -rf x`
+ * 仍然会被拦下。
+ */
+function isReadOnlyShellCall(call: ToolCall): boolean {
+  if (call.name !== RUN_SHELL) return false
+  const command = typeof call.arguments['command'] === 'string' ? call.arguments['command'] : ''
+  return command.trim() !== '' && isReadOnlyShellCommand(command)
+}
+
+/**
+ * 连续只读多少步后，才在延展时给模型一次「该动手了」的自检提示。
+ *
+ * 取 6：本仓这种「先读十几个文件才敢改」的排查很常见，阈值太小会变成噪音；
+ * 12 步以上又往往已经接近停滞判据，提示来得太晚。
+ */
+const DRIFT_NUDGE_AT = 6
 
 const REPLAYABLE_READS = new Set([
   'read_file',
@@ -154,11 +209,18 @@ function toolMessage(
   // only "exit code 1" and forces blind retries, so keep both parts.
   const output = result.output?.trim()
   const failure = result.error || 'tool execution failed'
-  const body = result.ok
-    ? result.output || '(no output)'
-    : output
-      ? `ERROR: ${failure}\n\n${output}`
-      : `ERROR: ${failure}`
+  // 用户暂停/停止打断的调用不是失败：正文不给 `ERROR:` 前缀，否则续跑时模型会
+  // 把它当成命令失败而盲目重试。
+  const interruptedBody = output
+    ? `［已中断］用户暂停或停止了这一轮，「${call.name}」没有执行完。已产生的输出：\n\n${output}`
+    : `［已中断］用户暂停或停止了这一轮，「${call.name}」没有执行完，也没有输出；如果还需要结果，请重新调用。`
+  const body = result.interrupted
+    ? interruptedBody
+    : result.ok
+      ? result.output || '(no output)'
+      : output
+        ? `ERROR: ${failure}\n\n${output}`
+        : `ERROR: ${failure}`
   const content = truncateMiddle(body, maxChars)
   return {
     role: 'tool',
@@ -166,7 +228,8 @@ function toolMessage(
     name: call.name,
     // Appended after truncation so a long log cannot push the hint out.
     content: hint ? `${content}\n\n${hint}` : content,
-    isError: !result.ok,
+    isError: !result.ok && !result.interrupted,
+    ...(result.interrupted ? { interrupted: true } : {}),
     // Persisted with the message: the stored `createdAt` is the write time, so
     // the execution box would otherwise have no per-step duration to show when
     // it replays a finished run.
@@ -381,6 +444,21 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   let toolMs = 0
   let approvalMs = 0
   let summarizeMs = 0
+  // Latency and volume counters taken from the model client itself. Kept apart
+  // from `modelMs` because that one number hides the split between "the
+  // provider thought for a while" and "the provider queued before it streamed".
+  let reasoningMs = 0
+  let reasoningChars = 0
+  let firstTokenMsSum = 0
+  let firstTokenMsMax = 0
+  let modelCalls = 0
+  let callAttempts = 0
+  let callsWithoutMetrics = 0
+  // Compaction and budget events: each costs context or steps, so they explain
+  // why a run took its shape when the numbers are read months later.
+  let summarizeCalls = 0
+  let contextCompactions = 0
+  let contextDroppedMessages = 0
   /** Per-call usage samples, so a run's cost can be attributed to its steps. */
   const usageSamples: RunUsageSample[] = []
 
@@ -411,7 +489,25 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
     produced,
     filesChanged: changedPaths.size,
     checked: checkRan,
-    timings: { modelMs, toolMs, approvalMs, summarizeMs },
+    timings: {
+      modelMs,
+      toolMs,
+      approvalMs,
+      summarizeMs,
+      reasoningMs,
+      firstTokenMsSum,
+      firstTokenMsMax,
+    },
+    calls: { calls: modelCalls, attempts: callAttempts, reasoningChars, callsWithoutMetrics },
+    diagnostics: {
+      summarizeCalls,
+      contextCompactions,
+      contextDroppedMessages,
+      // The step-budget extension is mutated in the progress state, so the
+      // counter is read from there instead of duplicated here.
+      stepExtensions: progress.extensions,
+      reflections,
+    },
     summarizeFailures,
     ...(lastSummaryText ? { summary: lastSummaryText } : {}),
     ...(error ? { error } : {}),
@@ -500,7 +596,9 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   }
 
   const recordFailure = (call: ToolCall, result: ToolResult): void => {
-    if (result.ok) return
+    // 用户暂停/停止打断的调用不算失败：它会被计入重复失败次数与收尾提示，
+    // 让续跑把「刚才被暂停」误读成「这条命令一直失败」。
+    if (result.ok || result.interrupted) return
     const key = callKey(call)
     failureCounts.set(key, (failureCounts.get(key) ?? 0) + 1)
     failureTotal += 1
@@ -630,7 +728,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
     // of an unchanged file yields the same signature, while a retry that fails
     // differently does not. Collected per step and folded in once, so one step
     // with eight parallel reads counts as one step, not eight stalls.
-    if (stepBudget) {
+    if (stepBudget && !result.interrupted) {
       let args = ''
       try {
         args = JSON.stringify(call.arguments ?? {})
@@ -641,6 +739,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         name: call.name,
         args,
         output: result.ok ? result.output : (result.error ?? ''),
+        effect: stepEffect(call.name),
       })
     }
     if (!result.ok) return
@@ -703,7 +802,8 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       ? await options.policy(tool, call)
       : tool.alwaysAsk
         ? 'ask'
-        : tool.risk === 'read' || tool.risk === 'control'
+        : toolRisk(tool, call.arguments ?? {}) === 'read' ||
+            toolRisk(tool, call.arguments ?? {}) === 'control'
           ? 'auto'
           : 'ask'
     decisionCache.set(call.id, raw)
@@ -717,6 +817,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         output: '',
         error: 'Run cancelled',
         risk: tools.get(call.name)?.risk,
+        interrupted: true,
       }
       await appendResult(call, result)
     }
@@ -736,14 +837,17 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       return
     }
 
-    await emit({ type: 'tool.call', call, risk: tool.risk })
+    // 一次调用的实际风险：同一工具里 list/check 这类只读 action 不该每次都弹审批。
+    const risk = toolRisk(tool, call.arguments ?? {})
+    await emit({ type: 'tool.call', call, risk })
 
     // Soft plan gate: one blocked call, never a hard failure.
     if (
       options.requirePlan &&
       !planSeen &&
       !planGateUsed &&
-      (tool.risk === 'write' || tool.risk === 'exec')
+      (risk === 'write' || risk === 'exec') &&
+      !isReadOnlyShellCall(call)
     ) {
       planGateUsed = true
       const result: ToolResult = {
@@ -751,7 +855,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         output: '',
         error:
           '计划门：这是本轮第一次修改操作。请先调用 update_plan 列出 3-6 个步骤（包含验证步骤），然后再重试这个操作。若任务确实只需一步，可忽略本提示直接重试。',
-        risk: tool.risk,
+        risk,
       }
       await appendResult(call, result)
       await emit({
@@ -773,7 +877,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         error: meta.reason
           ? `Tool call denied by policy: ${meta.reason}`
           : 'Tool call denied by policy',
-        risk: tool.risk,
+        risk,
       }
       await appendFailure(call, result)
       return
@@ -785,7 +889,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
           ok: false,
           output: '',
           error: 'Approval is required, but no approval handler is connected',
-          risk: tool.risk,
+          risk,
         }
         await appendFailure(call, result)
         return
@@ -793,7 +897,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       await emit({
         type: 'tool.approval_required',
         call,
-        risk: tool.risk,
+        risk,
         ...meta,
       })
       const approvalStartedAt = Date.now()
@@ -816,11 +920,18 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         decidedBy: approval.decidedBy,
       })
       if (!approval.approved) {
+        // 暂停/停止会把挂着的审批一起结束，这不是用户拒绝了这次调用。
+        const paused = approval.decidedBy === 'interrupted'
         const result: ToolResult = {
           ok: false,
           output: '',
-          error: approval.reason ? `User denied: ${approval.reason}` : 'User denied this tool call',
-          risk: tool.risk,
+          error: paused
+            ? 'Run cancelled'
+            : approval.reason
+              ? `User denied: ${approval.reason}`
+              : 'User denied this tool call',
+          risk,
+          ...(paused ? { interrupted: true } : {}),
         }
         await appendFailure(call, result)
         return
@@ -838,9 +949,13 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       const result: ToolResult = {
         ok: true,
         output: `[重复读取已省略] 本次运行已用相同参数成功执行过 ${call.name}（调用 ${prior.callId}）。请使用已有结果；如需不同内容，请缩小路径/范围或换参数。`,
-        risk: tool.risk,
+        risk,
         metadata: { cached: true },
       }
+      // The tool was deduplicated, so it never reaches `noteResult`: count the
+      // repeat as a stall step explicitly, or the progress detector sees a run
+      // that reads the same path forever as one with no information at all.
+      if (stepBudget) noteStallStep(progress)
       await appendResult(call, result)
       return
     }
@@ -852,9 +967,12 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
     // after an edit, and blocking it would remove real capability.
     if (
       maxRepeatedFailures > 0 &&
-      tool.risk === 'read' &&
+      risk === 'read' &&
       (failureCounts.get(key) ?? 0) >= maxRepeatedFailures
     ) {
+      // Same argument, same failure, no execution: a stall step like the dedupe
+      // branch above.
+      if (stepBudget) noteStallStep(progress)
       await appendResult(call, repeatedFailureError(call, tool))
       return
     }
@@ -866,7 +984,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
           ok: false,
           output: '',
           error: hook.output || 'Blocked by a pre_tool hook',
-          risk: tool.risk,
+          risk,
         }
         await appendFailure(call, result)
         return
@@ -878,19 +996,23 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
     try {
       result = await options.executeTool({ call, tool, signal: toolSignal })
     } catch (error) {
+      const cancelled = isAbort(error, signal)
       result = {
         ok: false,
         output: '',
-        error: isAbort(error, signal)
+        error: cancelled
           ? 'Run cancelled'
           : error instanceof Error
             ? error.message
             : String(error),
-        risk: tool.risk,
+        risk,
+        ...(cancelled ? { interrupted: true } : {}),
       }
     }
-    result.risk = tool.risk
+    result.risk = risk
     result.durationMs ??= Date.now() - startedAt
+    // 暂停/停止后工具报的失败按中断处理（与并行路径一致）。
+    if (signal?.aborted && !result.ok) result.interrupted = true
     toolMs += result.durationMs
 
     const seeded = historicalReads.get(key)
@@ -910,7 +1032,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       }
     }
 
-    if (result.ok && tool.risk === 'write' && options.postEdit) {
+    if (result.ok && risk === 'write' && options.postEdit) {
       const hookOutput = await options.postEdit(call, tool, result).catch(() => null)
       if (hookOutput) {
         result.output = `${result.output}\n\n${hookOutput}`
@@ -1017,19 +1139,23 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         })
         result.risk = entry.tool.risk
         result.durationMs ??= Date.now() - startedAt
+        // 暂停/停止后工具报的失败按中断处理：用户要的是「停」，不是红色报错。
+        if (signal?.aborted && !result.ok) result.interrupted = true
         entry.result = result
-        if (!result.ok) recordFailure(entry.call, result)
+        recordFailure(entry.call, result)
       } catch (error) {
+        const cancelled = isAbort(error, signal)
         entry.result = {
           ok: false,
           output: '',
-          error: isAbort(error, signal)
+          error: cancelled
             ? 'Run cancelled'
             : error instanceof Error
               ? error.message
               : String(error),
           risk: entry.tool.risk,
           durationMs: Date.now() - startedAt,
+          ...(cancelled ? { interrupted: true } : {}),
         }
         recordFailure(entry.call, entry.result)
       }
@@ -1130,10 +1256,80 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       }
 
       await emit({ type: 'step.started', step })
-      // Observations are folded at the end of the step; reset here so a step that
-      // ends with `continue` (output continuation, empty response) cannot leak
-      // its results into the next step's progress verdict.
+      // The dynamic budget is settled at the start of a step, not at the end of
+      // the previous one. Several branches below `continue` before the tail
+      // (output continuation, empty response, verification gate, per-item
+      // close-out), so tail-only accounting let those steps burn the allowance
+      // without ever asking whether it could be extended — and the run then died
+      // on `max_steps` with no close-out at all.
+      // Collected once and cleared for every run, including the fixed-cap one,
+      // so the array cannot grow across a long run that has no budget.
+      const observedResults = stepObservations
       stepObservations = []
+      if (stepBudget) {
+        // A step that ran no tool says nothing about progress. Counting it as a
+        // stall step turned "the answer was cut off and continued" into
+        // "evidence stopped arriving".
+        const noted =
+          observedResults.length > 0
+            ? noteStepObservations(progress, observedResults)
+            : { progress: false, streak: progress.streak, fresh: 0, drift: progress.drift }
+        if (noted.progress) stallCloseOutSent = false
+        if (
+          !stallCloseOutSent &&
+          shouldStallCloseOut(progress, stepBudget) &&
+          step < maxSteps
+        ) {
+          stallCloseOutSent = true
+          messages.push({
+            role: 'user',
+            internal: true,
+            content:
+              `[停滞检测] 最近 ${noted.streak} 步没有产生新证据（反复读到相同内容或重复执行同一动作）。` +
+              '拆分执行时，这种时候你会换一轮重新提问；这里改用同一条规则：' +
+              '1) 立刻给出当前子任务的结论（含已确认的事实与证据位置）；' +
+              '2) 明确这一项是完成、被阻塞、还是需要你先回答一个问题；' +
+              '3) 若还有未开始的任务项，直接进入下一项，不要留在原地重试。' +
+              `（已连续 ${noted.drift} 步没有写入或验证：如果还需要改代码，现在就动手，不要继续扩大阅读范围。）`,
+          })
+          await emit({
+            type: 'notice',
+            level: 'warn',
+            message: `连续 ${noted.streak} 步没有新证据，已请模型收尾并推进下一项。`,
+          })
+        }
+        // Extend before the cap arrives, not on the step that hits it. The last
+        // step of a run is often a `continue` branch or a repeated verification
+        // command, so asking for fresh evidence exactly there is what ended long
+        // tasks one step short. A run that is still moving gets its allowance
+        // raised while there is still room to use it.
+        const extensionLead = Math.max(1, Math.min(3, Math.round(stepBudget.extension / 2)))
+        if (step >= maxSteps - extensionLead && canExtend(progress, stepBudget, maxSteps)) {
+          const next = extendLimit(maxSteps, stepBudget)
+          if (next > maxSteps) {
+            progress.extensions += 1
+            maxSteps = next
+            await emit({
+              type: 'notice',
+              level: 'info',
+              message:
+                `步数预算自动延展到 ${next}/${stepCeiling} 步（接近原上限，且这次运行仍在推进）。` +
+                (progress.drift > 0 ? `最近 ${progress.drift} 步没有写入或验证。` : ''),
+            })
+            // 模型看不到 notice，只能靠消息：连续只读一段后就把它自己的“漂移时长”
+            // 摆出来，但不因此扣额度或强制收尾——这是提示，不是新的终止条件。
+            if (progress.drift >= DRIFT_NUDGE_AT) {
+              messages.push({
+                role: 'user',
+                internal: true,
+                content:
+                  `[进度自检] 预算已延展到 ${next} 步，但最近 ${progress.drift} 步没有产生任何写入或验证。` +
+                  '调查已经足够就直接动手改并跑验证；还缺关键事实就只补那一个缺口，不要横向扩大阅读面。',
+              })
+            }
+          }
+        }
+      }
       if (options.pullMessages) {
         try {
           for (const message of await options.pullMessages()) messages.push(message)
@@ -1164,6 +1360,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         messagesTokens(messages) + toolsTokens > maxContextTokens * summaryThreshold
       ) {
         const summarizeStartedAt = Date.now()
+        summarizeCalls += 1
         const priorSummaryMessage = messages.find((message) => message.contextSummary)
         const priorSummary = priorSummaryMessage
           ? stripSummaryFraming(priorSummaryMessage.content) || undefined
@@ -1312,6 +1509,8 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         const fit = fitMessages(messages, messageBudget, { keepRecentToolResults })
         if (fit.compacted > 0 || fit.droppedMessages > 0) {
           messages = fit.messages
+          contextCompactions += 1
+          contextDroppedMessages += fit.droppedMessages
           reindexHistoricalReads()
           await emit({
             type: 'context.compacted',
@@ -1327,6 +1526,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       const stepContextTokens = contentTokens(messages)
       let stepReasoning = ''
       const modelStartedAt = Date.now()
+      let stepModelMs = 0
       let response: ModelResponse
       try {
         response = await options.model.complete({
@@ -1345,21 +1545,50 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
           },
         })
       } finally {
-        modelMs += Date.now() - modelStartedAt
+        stepModelMs = Date.now() - modelStartedAt
+        modelMs += stepModelMs
       }
       if (signal?.aborted) throw abortError()
 
+      const metrics = response.metrics
+      modelCalls += 1
+      // A client that reports nothing still consumed an attempt: counting it as
+      // one keeps `attempts - calls` a truthful retry count for every client.
+      callAttempts += metrics?.attempts ?? 1
+      if (metrics) {
+        reasoningMs += metrics.reasoningMs ?? 0
+        reasoningChars += metrics.reasoningChars ?? 0
+        if (metrics.firstTokenMs !== undefined) {
+          firstTokenMsSum += metrics.firstTokenMs
+          firstTokenMsMax = Math.max(firstTokenMsMax, metrics.firstTokenMs)
+        }
+      } else {
+        callsWithoutMetrics += 1
+      }
+
       const stepUsage = normalizeUsage(response.usage)
       usage = addUsage(usage, stepUsage)
+      let sample: RunUsageSample | undefined
       if (usageSamples.length < MAX_USAGE_SAMPLES) {
-        usageSamples.push({
+        sample = {
           step,
           promptTokens: stepUsage.promptTokens,
           cacheHitTokens: stepUsage.cacheHitTokens ?? 0,
           cacheMissTokens: stepUsage.cacheMissTokens ?? 0,
           completionTokens: stepUsage.completionTokens,
           contextTokens: stepContextTokens,
-        })
+          modelMs: stepModelMs,
+          ...(metrics?.firstTokenMs === undefined ? {} : { firstTokenMs: metrics.firstTokenMs }),
+          ...(metrics?.reasoningMs === undefined ? {} : { reasoningMs: metrics.reasoningMs }),
+          ...(metrics
+            ? { reasoningChars: metrics.reasoningChars, attempts: metrics.attempts }
+            : {}),
+          ...(response.finishReason ? { finishReason: response.finishReason } : {}),
+          ...(response.toolCalls && response.toolCalls.length > 0
+            ? { toolCalls: response.toolCalls.length }
+            : {}),
+        }
+        usageSamples.push(sample)
       }
       const content = response.content ?? ''
       const toolCalls = response.toolCalls ?? []
@@ -1544,6 +1773,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       }
 
       continuations = 0
+      const stepToolStartMs = toolMs
       for (let index = 0; index < toolCalls.length; ) {
         if (signal?.aborted) {
           await cancelRemaining(toolCalls.slice(index))
@@ -1563,6 +1793,12 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         }
         await runOne(call)
         index += 1
+      }
+      if (sample) {
+        // Filled in after execution: the model call and its tools belong to the
+        // same step, but the sample is created before the tools run.
+        sample.toolMs = Math.max(0, toolMs - stepToolStartMs)
+        sample.toolErrors = stepFailures
       }
 
       // Failures are the strongest in-run signal that the current approach is
@@ -1653,17 +1889,25 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       // follows has a concrete first action to resume from. Separate from the
       // analysis `wrapUpAt` above: that one says "stop searching", this one says
       // "finish what you are verifying and report".
-      const budgetMargin =
-        options.budgetWrapUp && !stepBudget
-          ? Math.max(1, Math.min(10, Math.round(maxSteps * 0.08)))
-          : 0
+      const budgetMargin = options.budgetWrapUp
+        ? stepBudget
+          ? // With a dynamic budget the reminder is only worth sending once the
+            // allowance really cannot grow: extending is the preferred outcome,
+            // and nagging the model to wrap up while it still can is exactly the
+            // "finished halfway" behaviour this budget exists to remove. Two
+            // steps of margin so the next request still happens after the hint.
+            canExtend(progress, stepBudget, maxSteps)
+            ? 0
+            : Math.max(2, Math.min(4, Math.round(stepBudget.extension / 2)))
+          : Math.max(1, Math.min(10, Math.round(maxSteps * 0.08)))
+        : 0
       const budgetWrapAt = budgetMargin > 0 ? maxSteps - budgetMargin : 0
       if (
-        budgetWrapAt >= 3 &&
+        budgetWrapAt >= 2 &&
         !closeOutSent &&
         wrapUpAt === 0 &&
         step >= budgetWrapAt &&
-        step < maxSteps
+        (step < maxSteps || stepBudget !== undefined)
       ) {
         closeOutSent = true
         messages.push({
@@ -1763,46 +2007,8 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
           })
         }
       }
-      // Dynamic budget: extend only when the step produced new evidence. A run
-      // that keeps finding things is never cut by an arbitrary number; a run
-      // that repeats itself is asked to close out instead of burning the cap.
-      if (stepBudget) {
-        const noted = noteStepObservations(progress, stepObservations)
-        stepObservations = []
-        if (stallCloseOutSent && noted.progress) stallCloseOutSent = false
-        if (
-          !stallCloseOutSent &&
-          shouldStallCloseOut(progress, stepBudget) &&
-          step < maxSteps
-        ) {
-          stallCloseOutSent = true
-          messages.push({
-            role: 'user',
-            internal: true,
-            content:
-              `[停滞检测] 最近 ${noted.streak} 步没有产生新证据（反复读到相同内容或重复执行同一动作）。` +
-              '拆分执行时，这种时候你会换一轮重新提问；这里改用同一条规则：' +
-              '1) 立刻给出当前子任务的结论（含已确认的事实与证据位置）；' +
-              '2) 明确这一项是完成、被阻塞、还是需要你先回答一个问题；' +
-              '3) 若还有未开始的任务项，直接进入下一项，不要留在原地重试。',
-          })
-          await emit({
-            type: 'notice',
-            level: 'warn',
-            message: `连续 ${noted.streak} 步没有新证据，已请模型收尾并推进下一项。`,
-          })
-        }
-        if (step >= maxSteps && canExtend(progress, stepBudget, maxSteps)) {
-          const next = extendLimit(maxSteps, stepBudget)
-          progress.extensions += 1
-          maxSteps = next
-          await emit({
-            type: 'notice',
-            level: 'info',
-            message: `本步有新证据，步数预算自动延展到 ${next}/${stepCeiling} 步。`,
-          })
-        }
-      }
+      // Dynamic budget: extension itself happens at the start of a step (see
+      // above), so every `continue` branch is accounted for.
     }
 
     await emit({

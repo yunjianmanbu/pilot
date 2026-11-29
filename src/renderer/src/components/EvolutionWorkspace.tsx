@@ -3,9 +3,11 @@ import type { SettingsView } from '../../../shared/types'
 import { t } from '../i18n'
 import { type EvolutionTab } from './EvolutionHub'
 import { EvolutionPanel } from './EvolutionPanel'
+import { LoopEvolutionPanel } from './LoopEvolutionPanel'
 import { ModuleCheckPanel } from './ModuleCheckPanel'
 import { ReflectionPanel } from './ReflectionPanel'
 import { SelfCheckPanel } from './SelfCheckPanel'
+import { SelfHealPanel } from './SelfHealPanel'
 import { SupervisorPanel } from './SupervisorPanel'
 
 type EvolutionPanelProps = ComponentProps<typeof EvolutionPanel>
@@ -45,6 +47,12 @@ export function evolutionWorkspaceTabs({
       content: <EvolutionPanel {...rest} />,
     },
     {
+      id: 'loop',
+      label: t("自循环进化"),
+      hint: t("在自己电脑上跑一轮：隔离候选 → 闸门 → 合并 → 发布，随时可退"),
+      content: <LoopEvolutionPanel {...rest} />,
+    },
+    {
       id: 'supervisor',
       label: t("自主优化"),
       hint: t("按信号在护栏内自己开一轮修复会话"),
@@ -63,6 +71,12 @@ export function evolutionWorkspaceTabs({
       label: t("内视"),
       hint: t("内视 Pilot 自身功能模块"),
       content: <SelfCheckPanel onError={rest.onError} />,
+    },
+    {
+      id: 'self-heal',
+      label: t("自愈记录"),
+      hint: t("运行失败后的诊断、修复提案与结果；确认后才开修复会话"),
+      content: <SelfHealPanel onOpenSession={onOpenSession} onError={rest.onError} />,
     },
     {
       id: 'reflect',

@@ -115,6 +115,8 @@ function asStep(value: unknown, index: number): DriveStep {
     if (parsed !== undefined) step[key] = parsed
   }
   if (record['clear'] !== undefined) step.clear = record['clear'] === true
+  if (record['humanize'] !== undefined) step.humanize = record['humanize'] === true
+  if (record['detectRisk'] !== undefined) step.detectRisk = record['detectRisk'] === true
   if (record['args'] !== undefined) {
     if (!Array.isArray(record['args']) || record['args'].length > 40) {
       throw new Error(`steps[${index}].args must be an array of at most 40 strings`)
