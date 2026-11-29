@@ -1,0 +1,144 @@
+name: Package
+
+# 为什么这条工作流存在：macOS 的 dmg / zip 只能在 macOS 上产出，而且 arm64 包
+# 必须带签名才能在 Apple Silicon 上启动（没有 Developer ID 时用 ad-hoc 签名）。
+# 本地没有 macOS 机器时，这里就是唯一的出包路径。
+#
+# 触发方式：
+#   - Actions 页面手动 Run workflow：默认只产出 artifact，勾 publish 才写 Release
+#   - push tag v*：自动把产物上传到同名 Release（tag 与 package.json version
+#     不一致时以 version 为准，避免 tag 写错版本却发出去）
+#
+# 产物文件名由 electron-builder.yml 的 artifactName 决定：
+#   Pilot-<version>-mac-arm64.dmg / -mac-x64.dmg / -mac-arm64.zip / -mac-x64.zip
+#   Pilot-<version>-x64-setup.exe
+#   Pilot-<version>-linux-x64.AppImage / -linux-arm64.AppImage
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: '发布到 GitHub Release（tag = v<package.json version>）'
+        type: boolean
+        default: false
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    # 三个平台并行；单个平台从装依赖、构建到出包约 20-40 分钟
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64 + x64
+            os: macos-latest
+            flags: '--mac -c.electronVersion=43.8.7'
+            artifact: pilot-macos
+          - name: Windows x64
+            os: windows-latest
+            flags: '--win'
+            artifact: pilot-windows
+          - name: Linux x64 + arm64
+            os: ubuntu-latest
+            flags: '--linux'
+            artifact: pilot-linux
+    env:
+      # 仓库里没有 Apple Developer ID：置 false 让 electron-builder 不要去钥匙串
+      # 找签名身份，改由 afterPack 钩子（scripts/after-pack-adhoc-sign.cjs）做
+      # ad-hoc 签名。否则 arm64 包在 Apple Silicon 上一启动就被系统杀掉。
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+
+      # 版本取自 package.json 的 packageManager 字段，与 ci.yml 一致
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Read version
+        id: version
+        shell: bash
+        run: node -e "console.log('version=' + require('./package.json').version)" >> "$GITHUB_OUTPUT"
+
+      # 为什么不用 `pnpm package:mac -- -c.directories.output=release`：pnpm 会把额外
+      # 参数追加到脚本串末尾，连 `--` 一起交给 electron-builder，而 yargs 把 `--` 之后的
+      # 都当成位置参数，覆盖就静默失效（产物仍落在 ../release，artifact 一个都抓不到）。
+      # 所以这里把三条命令拆开写，覆盖参数直接当选项传。
+      # 默认输出目录是 ../release（本地发版流程要用），这里覆盖到仓库内的 release/。
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm prepare:self-source
+          pnpm build:all
+          pnpm exec electron-builder ${{ matrix.flags }} -c.directories.output=release
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.zip.blockmap
+            release/*.exe
+            release/*.AppImage
+            release/*.blockmap
+
+      # 三个平台并行跑，谁先完成谁先建 Release，所以创建用 || true 兜住
+      # 并发下的 422 already_exists，真正的失败由 upload 的退出码暴露。
+      # 
+      # 说明文字必须写成单行变量：跨行的双引号字符串会从第 0 列开始，
+      # 提前结束上面的 block scalar，整个 workflow 被 YAML 判为非法。
+      - name: Publish release assets
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish == true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          tag="v$version"
+          notes="由 GitHub Actions 构建：macOS (arm64 / x64)、Windows (x64)、Linux (x64 / arm64)。"
+          notes="$notes\n\nmacOS 包为 ad-hoc 签名、未公证。首次打开请右键「打开」，或先执行下方命令再启动："
+          notes="$notes\n\n\`\`\`\nxattr -dr com.apple.quarantine /Applications/Pilot.app\n\`\`\`"
+          if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "Pilot $version" --notes "$notes" || true
+          fi
+          shopt -s nullglob
+          files=(release/*.dmg release/*.zip release/*.zip.blockmap release/*.exe release/*.AppImage release/*.blockmap)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "没有可上传的产物" >&2
+            exit 1
+          fi
+          gh release upload "$tag" "${files[@]}" -R "$GITHUB_REPOSITORY" --clobber
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          echo "### ${{ matrix.name }}" >> "$GITHUB_STEP_SUMMARY"
+          if [ -d release ]; then
+            ls -lh release | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "release/ 未生成（打包步骤可能失败）" >> "$GITHUB_STEP_SUMMARY"
+          fi
