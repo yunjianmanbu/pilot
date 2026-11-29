@@ -21,6 +21,13 @@ on:
         description: '发布到 GitHub Release（tag = v<package.json version>）'
         type: boolean
         default: false
+      target:
+        # 只发 Windows 时没必要让 macOS / Linux 各跑一遍（runner 分钟数与下载体积都是三倍）。
+        # 缺省 all：三平台齐发，与 push tag 的行为一致。
+        description: '只构建哪个平台'
+        type: choice
+        options: [all, windows, macos, linux]
+        default: all
   push:
     tags: ['v*']
 
@@ -35,6 +42,9 @@ jobs:
   package:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    # workflow_dispatch 选了单平台（target=windows 等）时，其余 job 直接跳过；
+    # push tag 与 target=all 时三个平台照旧并行。
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == matrix.target
     # 三个平台并行；单个平台从装依赖、构建到出包约 20-40 分钟
     timeout-minutes: 90
     strategy:
@@ -43,14 +53,17 @@ jobs:
         include:
           - name: macOS arm64 + x64
             os: macos-latest
+            target: macos
             flags: '--mac -c.electronVersion=43.8.7'
             artifact: pilot-macos
           - name: Windows x64
             os: windows-latest
+            target: windows
             flags: '--win'
             artifact: pilot-windows
           - name: Linux x64 + arm64
             os: ubuntu-latest
+            target: linux
             flags: '--linux'
             artifact: pilot-linux
     env:
