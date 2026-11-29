@@ -22,7 +22,20 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(HERE, '..', '..')
-const PROJECT = join(ROOT, 'pilot', 'pilot')
+/**
+ * 本脚本同时活在两种布局里：
+ *   主仓库 pilot/scripts/       → 项目根 <root>/pilot/pilot
+ *   独立仓库 <repo>/scripts/    → 项目根就是 <repo>
+ * 只认第一种时，拆仓后的 CI 会在扫描前就 ENOENT（scandir <repo>/pilot/src/renderer/src），
+ * 报的是“目录不存在”而不是“路径算错”。按 package.json 存在与否判定。
+ */
+const PROJECT = [join(ROOT, 'pilot', 'pilot'), resolve(HERE, '..')].find((dir) =>
+  existsSync(join(dir, 'package.json')),
+)
+if (!PROJECT) {
+  console.error('verify-i18n: 找不到项目根（没有 package.json），请在 pilot/pilot 或仓库根运行')
+  process.exit(2)
+}
 const RENDERER = join(PROJECT, 'src', 'renderer', 'src')
 
 const require = createRequire(join(PROJECT, 'package.json'))
