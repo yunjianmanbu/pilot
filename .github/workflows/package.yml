@@ -99,7 +99,6 @@ jobs:
           path: |
             release/*.dmg
             release/*.zip
-            release/*.zip.blockmap
             release/*.exe
             release/*.AppImage
             release/*.blockmap
@@ -125,12 +124,21 @@ jobs:
             gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "Pilot $version" --notes "$notes" || true
           fi
           shopt -s nullglob
-          files=(release/*.dmg release/*.zip release/*.zip.blockmap release/*.exe release/*.AppImage release/*.blockmap)
+          # *.blockmap 已经涵盖 *.zip.blockmap 与 *.dmg.blockmap。两个模式都写会把同一个
+          # 文件放进数组两次，gh 传第二次时拿到 422 ReleaseAsset.name already exists，
+          # 整个上传中止，体积大的 dmg / zip 反而没传上去。
+          files=(release/*.dmg release/*.zip release/*.exe release/*.AppImage release/*.blockmap)
           if [ ${#files[@]} -eq 0 ]; then
             echo "没有可上传的产物" >&2
             exit 1
           fi
-          gh release upload "$tag" "${files[@]}" -R "$GITHUB_REPOSITORY" --clobber
+          printf '待上传：%s\n' "${files[@]}"
+          # 先传安装包本体，再传 blockmap：块映射只是给增量更新用的辅助文件，
+          # 万一它出错不应连累主产物。
+          main=(release/*.dmg release/*.zip release/*.exe release/*.AppImage)
+          if [ ${#main[@]} -gt 0 ]; then gh release upload "$tag" "${main[@]}" -R "$GITHUB_REPOSITORY" --clobber; fi
+          map=(release/*.blockmap)
+          if [ ${#map[@]} -gt 0 ]; then gh release upload "$tag" "${map[@]}" -R "$GITHUB_REPOSITORY" --clobber; fi
 
       - name: Summary
         if: always()
