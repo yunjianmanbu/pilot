@@ -91,6 +91,9 @@ async function devHost(): Promise<DevHost> {
     isPackaged: true,
     channel: 'dev',
     devUpdateDir: localDir,
+    // 这条链路测的是「手机从电脑的 dev 本机目录取包」，与宿主平台无关；
+    // 不声明 supported 的话，Linux CI 上构造阶段就会被平台门控判成 disabled。
+    supported: true,
     onState: () => undefined,
   })
 

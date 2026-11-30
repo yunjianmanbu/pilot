@@ -115,12 +115,16 @@ describe('dev channel', () => {
     expect(state.message).not.toContain('开发版')
   })
 
+  // 下面几条测的是「dev 通道从本机目录取包」这条路径，与平台无关；平台门控由
+  // 上面的 platform gate 用例覆盖。显式传 supported 才能让它们在 Linux CI 上也
+  // 跑到被测分支，而不是在构造时就被平台门控判成 disabled。
   it('reads the local update dir instead of the network as a dev build', async () => {
     const service = new UpdaterService({
       currentVersion: '1.5.2-dev.202611301200',
       userDataDir: 'C:\\tmp\\pilot-update-test',
       isPackaged: true,
       channel: 'dev',
+      supported: true,
       onState: () => undefined,
     })
     // 网络在模块级就被 mock 成抛错：开发版一旦真的去查，这里会红。
@@ -136,9 +140,11 @@ describe('dev channel', () => {
       userDataDir: 'C:\\tmp\\pilot-update-test',
       isPackaged: false,
       channel: 'dev',
+      supported: true,
       onState: () => undefined,
     })
     const state = await service.check()
+    // 没打包就没有安装器可应用：即使平台支持应用内更新，也还是 disabled。
     expect(state.status).toBe('disabled')
   })
 
@@ -169,6 +175,7 @@ describe('dev channel', () => {
         isPackaged: true,
         channel: 'dev',
         devUpdateDir: localDir,
+        supported: true,
         onState: () => undefined,
       })
       // 模块级 net.fetch 抛错：这条路一旦碰到网络就红。
@@ -204,6 +211,7 @@ describe('dev channel', () => {
         isPackaged: true,
         channel: 'dev',
         devUpdateDir: localDir,
+        supported: true,
         onState: () => undefined,
       })
       // 没有 latest.json 时靠扫目录兜底：把 exe 拖进目录就能更新。
