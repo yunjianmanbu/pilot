@@ -140,7 +140,7 @@ export function scheduleKindArg(value: unknown): ScheduledTaskInput['kind'] {
 }
 
 /**
- * 模型经常只给时间字段而不给 kind：带 cron 表达式就是周期任务，带 delayMinutes
+ * 模型经常只给时间字段而不给 kind：带 cron 表达式就是周期任务，带 runAt / delayMinutes
  * 就是一次性，带 timeOfDay 就是每天。什么都没给时退回旧行为（10 分钟后执行一次），
  * 再由工具输出提示可以改成 cron——不能把「20 分钟后」当成缺表达式的周期任务拒掉。
  */
@@ -149,6 +149,8 @@ export function inferScheduleKind(args: Record<string, unknown>): ScheduledTaskI
   if (explicit) return explicit
   const cron = typeof args['cron'] === 'string' ? args['cron'].trim() : ''
   if (cron) return 'cron'
+  const runAt = typeof args['runAt'] === 'string' ? args['runAt'].trim() : ''
+  if (runAt) return 'once'
   if (typeof args['delayMinutes'] === 'number') return 'once'
   const timeOfDay = typeof args['timeOfDay'] === 'string' ? args['timeOfDay'].trim() : ''
   if (timeOfDay) return 'daily'

@@ -180,6 +180,9 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
       ) => invoke('pilot:browser-account-open', { id, ...options }),
       adopt: (id: string) => invoke('pilot:browser-account-adopt', { id }),
       close: (id: string) => invoke('pilot:browser-account-close', { id }),
+      check: (id: string) => invoke('pilot:browser-account-check', { id }),
+      checkAll: (options?: { maxAgeMs?: number }) =>
+        invoke('pilot:browser-account-check-all', options ?? {}),
       release: (id: string, sessionId?: string) =>
         invoke('pilot:browser-account-release', { id, sessionId }),
     },
@@ -201,6 +204,28 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     companionRoots: () => invoke('pilot:companion-roots'),
     addCompanionRoot: (path: string) => invoke('pilot:companion-root-add', path),
     removeCompanionRoot: (path: string) => invoke('pilot:companion-root-remove', path),
+
+    // A 端连接远程执行机：登记表、配对、连接状态与会话转发。
+    remoteHosts: () => invoke('pilot:remote-hosts'),
+    pairRemoteHost: (linkText: string, name?: string) =>
+      invoke('pilot:remote-pair', linkText, name),
+    connectRemoteHost: (id: string) => invoke('pilot:remote-connect', id),
+    disconnectRemoteHost: (id: string) => invoke('pilot:remote-disconnect', id),
+    removeRemoteHost: (id: string) => invoke('pilot:remote-remove', id),
+    remoteSessions: (id: string) => invoke('pilot:remote-sessions', id),
+    remoteWorkspaces: (id: string) => invoke('pilot:remote-workspaces', id),
+    openRemoteSession: (id: string, sessionId: string) =>
+      invoke('pilot:remote-session-open', id, sessionId),
+    sendRemoteMessage: (
+      id: string,
+      sessionId: string,
+      content: string,
+      options?: { images?: unknown; references?: unknown },
+    ) => invoke('pilot:remote-send', id, sessionId, content, options),
+    stopRemoteSession: (id: string, sessionId: string) =>
+      invoke('pilot:remote-stop', id, sessionId),
+    createRemoteSession: (id: string, workspacePath: string) =>
+      invoke('pilot:remote-create-session', id, workspacePath),
 
     pickFolder: (title?: string) => invoke('pilot:pick-folder', title),
     exportWorkspacePack: (workspacePath: string, scope?: Partial<WorkspacePackScope>) =>
@@ -256,6 +281,12 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     toolsCatalog: (sessionId: string) => invoke('pilot:tools-catalog', sessionId),
     toolsCatalogForWorkspace: (workspacePath: string) =>
       invoke('pilot:tools-catalog-workspace', workspacePath),
+    skillsList: (workspacePath: string) => invoke('pilot:skills-list', workspacePath),
+    readSkill: (workspacePath: string, name: string) =>
+      invoke('pilot:skills-read', workspacePath, name),
+    skillsMarket: (workspacePath: string) => invoke('pilot:skills-market', workspacePath),
+    installSkill: (workspacePath: string, name: string, overwrite?: boolean) =>
+      invoke('pilot:skills-install', workspacePath, name, overwrite),
     promptsCatalog: () => invoke('pilot:prompts-catalog'),
     getSessionTranscript: (sessionId: string) =>
       invoke('pilot:session-transcript', sessionId),
@@ -321,6 +352,9 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     forkSession: (sessionId: string) => invoke('pilot:session-fork', sessionId),
     getSessionArtifacts: (sessionId: string) =>
       invoke('pilot:session-artifacts', sessionId),
+    listProcesses: (sessionId?: string) => invoke('pilot:processes-list', sessionId),
+    stopProcess: (processId: string, sessionId?: string) =>
+      invoke('pilot:processes-stop', processId, sessionId),
     reviewSessionChanges: (sessionId: string) =>
       invoke('pilot:changes-list', sessionId),
     revertSessionFile: (sessionId: string, path: string) =>

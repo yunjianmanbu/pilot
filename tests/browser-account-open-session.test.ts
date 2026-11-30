@@ -37,6 +37,7 @@ function account(over: Partial<BrowserAccountView> = {}): BrowserAccountView {
     lastOpenedAt: '',
     authState: 'unknown',
     authCheckedAt: '',
+    authAccountName: '',
     lease: null,
     running: false,
     owned: true,

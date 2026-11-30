@@ -553,6 +553,16 @@ export function BenchmarkCard({
               })}
         </p>
       ) : null}
+      {typeof comparison.discriminatingTasks === 'number' ? (
+        <p className="benchmark-judges">
+          {comparison.discriminatingTasks > 0
+            ? t('区分度：{v1} 组任务真正分开了两个版本，{v2} 组测不出差异（两侧都过、都没过或不稳定）。', {
+                v1: comparison.discriminatingTasks,
+                v2: comparison.undiscriminatingTasks ?? 0,
+              })
+            : t('区分度：本次没有任何一组任务能分开两个版本，结论是「这组题测不出来」，不是「两版能力相同」。')}
+        </p>
+      ) : null}
       {comparison.suiteVersion ? (
         <p className="benchmark-judges">
           {comparison.suiteSaturated

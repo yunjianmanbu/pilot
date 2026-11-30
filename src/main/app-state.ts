@@ -24,6 +24,7 @@ import type { ReflectService } from './reflect/service'
 import type { SelfHealService } from './self-heal'
 import type { resolveSelfSource } from './self-source-git'
 import type { Store } from './store'
+import type { RemoteService } from './remote/remote-service'
 import type { SupervisorService } from './supervisor'
 import type { SuperPilot } from './super-pilot'
 import type { UpdaterService } from './updater'
@@ -33,6 +34,12 @@ export const appState = {
   mainWindow: null as BrowserWindow | null,
   tray: null as Tray | null,
   quitting: false,
+  /**
+   * 退出时等到子进程真的被收完才放行：长驻进程（dev server 等）挂在 Pilot 的
+   * 生命周期上，如果 before-quit 只是 fire-and-forget 地调 shutdown，Electron
+   * 会在 taskkill 完成前就退掉，留下孤儿进程。
+   */
+  processesStopped: false,
   trayHintShown: false,
   store: undefined as unknown as Store,
   runner: undefined as unknown as AgentRunner,
@@ -42,6 +49,8 @@ export const appState = {
   /** 自升级循环控制面：手机面板与桌面「自循环进化」页签共用同一份实例。 */
   evolve: undefined as unknown as ReturnType<typeof createEvolveControls>,
   companion: null as CompanionServer | null,
+  /** A 端（只当界面的电脑）连接的远程执行机；装配前为 null。 */
+  remote: null as RemoteService | null,
   /**
    * 桌面端「网页服务」开关的协调器：手机连接的 `enabled` 与设置里的
    * `serverMode` 共用同一个 CompanionServer，由它统一决定启停与监听选项。

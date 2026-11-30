@@ -1,7 +1,7 @@
 // IPC 依赖面：registerIpc 与 ipc/ 子模块共享的 getter 集合。
 import { appState } from './app-state'
 import type { ReviewSessionScope, RunEvent } from '../shared/types'
-import { log, benchmarkRows, broadcast, collectSelfCheck, toolRegistryFor } from './diagnostics'
+import { log, benchmarkRows, benchmarkRuler, broadcast, collectSelfCheck, toolRegistryFor } from './diagnostics'
 import { isDocumentWindowContents } from './document-window'
 import { isSuperWindowContents } from './super-window'
 import { localizeMain } from './localize'
@@ -172,6 +172,9 @@ export function createIpcContext() {
     get benchmarkRows() {
       return benchmarkRows
     },
+    get benchmarkRuler() {
+      return benchmarkRuler
+    },
     get billing() {
       return appState.billing
     },
@@ -189,6 +192,9 @@ export function createIpcContext() {
     },
     get companion() {
       return appState.companion
+    },
+    get remote() {
+      return appState.remote
     },
     /** 自升级循环控制面：桌面面板与手机面板读同一份 running / 候选 / 输出。 */
     get evolve() {

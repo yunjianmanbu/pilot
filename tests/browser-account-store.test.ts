@@ -305,3 +305,141 @@ describe('账号窗口的租约（同一账号只能一个会话在操作）', (
     expect(renamed.lease?.sessionId).toBe('s1')
   })
 })
+
+describe('旧数据兼容：盘上没有 authAccountName 字段', () => {
+  it('缺字段的账号被补成空串，能正常列出且保留登记名', async () => {
+    const { store, dir } = await freshStore()
+    // 旧版本写入的形状：整份文件没有 authAccountName / authCheckedAt。
+    await writeFile(
+      join(dir, 'browser-accounts.json'),
+      JSON.stringify({
+        version: 1,
+        accounts: [
+          {
+            id: 'xiaohongshu-old1',
+            platform: 'xiaohongshu',
+            label: '爪爪宠记｜宠物店经营笔记',
+            browser: 'edge',
+            profileDir: join(dir, 'browser-profiles', 'xhs-profile-a'),
+            port: 9335,
+            loginUrl: 'https://creator.xiaohongshu.com/',
+            notes: '',
+            sessions: [],
+            createdAt: '2026-11-20T00:00:00.000Z',
+            lastOpenedAt: '',
+            authState: 'signed-in',
+            lease: null,
+          },
+        ],
+      }),
+      'utf8',
+    )
+
+    const listed = await store.list()
+    expect(listed).toHaveLength(1)
+    // 用非空断言：length 已在上一行钉住，但 tsconfig 开了 noUncheckedIndexedAccess。
+    const first = listed[0]!
+    expect(first.label).toBe('爪爪宠记｜宠物店经营笔记')
+    // 关键：昵称归一成空串，而不是 undefined，界面层才能安全 .trim()。
+    expect(first.authAccountName).toBe('')
+    expect(first.authCheckedAt).toBe('')
+  })
+
+  it('旧账号被改名/改端口后，不会被写上 undefined 昵称', async () => {
+    const { store, dir } = await freshStore()
+    const account = await store.upsert({ platform: 'xiaohongshu', label: '旧号' })
+    // 模拟「升级前落的老记录」：直接抹掉盘上的昵称字段。
+    const file = join(dir, 'browser-accounts.json')
+    const parsed = JSON.parse(await readFile(file, 'utf8')) as {
+      accounts: Record<string, unknown>[]
+    }
+    for (const item of parsed.accounts) delete item.authAccountName
+    await writeFile(file, JSON.stringify(parsed), 'utf8')
+
+    const renamed = await store.upsert({ id: account.id, label: '新名字' })
+    expect(renamed.label).toBe('新名字')
+    expect(renamed.authAccountName).toBe('')
+    // 只改名字不能顺手清掉登录态：旧记录里它是 signed-in 之外的 unknown 才该被改。
+    expect(typeof renamed.authAccountName).toBe('string')
+    const reread = await store.get(account.id)
+    expect(reread?.authAccountName).toBe('')
+  })
+})
+
+describe('登录态落盘回显', () => {
+  it('markAuth 把状态、时间和窗口里的昵称写进磁盘，冷启动后还能读到', async () => {
+    const { store, dir } = await freshStore()
+    const a = await store.upsert({ platform: 'xiaohongshu', label: '小红书 A' })
+    await store.markAuth(a.id, 'signed-in', '  耀懒的嘿  ')
+
+    // 先看磁盘字节：这是「重启后还在」的唯一依据。
+    const raw = JSON.parse(await readFile(join(dir, 'browser-accounts.json'), 'utf8'))
+    const saved = raw.accounts.find((item: { id: string }) => item.id === a.id)
+    expect(saved.authState).toBe('signed-in')
+    expect(saved.authAccountName).toBe('耀懒的嘿')
+    expect(saved.authCheckedAt).not.toBe('')
+
+    // 再拿一个全新实例读回（等价冷启动）。
+    const reopened = await new BrowserAccountStore(dir).list()
+    const again = reopened.find((item) => item.id === a.id)
+    expect(again?.authState).toBe('signed-in')
+    expect(again?.authAccountName).toBe('耀懒的嘿')
+    expect(again?.label).toBe('小红书 A')
+  })
+
+  it('这次读不到昵称时保留上次识别到的名字，不抹成空', async () => {
+    const { store } = await freshStore()
+    const a = await store.upsert({ platform: 'xiaohongshu', label: 'A' })
+    await store.markAuth(a.id, 'signed-in', '耀懒的嘿')
+    await store.markAuth(a.id, 'unknown')
+
+    const again = await store.get(a.id)
+    expect(again?.authState).toBe('unknown')
+    expect(again?.authAccountName).toBe('耀懒的嘿')
+  })
+
+  it('空昵称不覆盖已有名字，超长昵称按 40 字截断', async () => {
+    const { store } = await freshStore()
+    const a = await store.upsert({ platform: 'xiaohongshu', label: 'A' })
+    await store.markAuth(a.id, 'signed-in', '耀懒的嘿')
+    await store.markAuth(a.id, 'signed-in', '   ')
+    expect((await store.get(a.id))?.authAccountName).toBe('耀懒的嘿')
+
+    await store.markAuth(a.id, 'signed-in', '名'.repeat(60))
+    expect((await store.get(a.id))?.authAccountName).toBe('名'.repeat(40))
+  })
+
+  it('不存在的 id 调用 markAuth 不抛错也不写坏文件', async () => {
+    const { store, dir } = await freshStore()
+    await store.upsert({ platform: 'xiaohongshu', label: 'A' })
+    await expect(store.markAuth('no-such-id', 'signed-in', '谁')).resolves.toBeUndefined()
+    const raw = JSON.parse(await readFile(join(dir, 'browser-accounts.json'), 'utf8'))
+    expect(raw.accounts).toHaveLength(1)
+    expect(raw.accounts[0].authState).toBe('unknown')
+  })
+
+  it('把登记名改成窗口里的昵称时，会话绑定与登录态都不丢', async () => {
+    const { store, dir } = await freshStore()
+    const a = await store.upsert({ platform: 'xiaohongshu', label: 'xhs-browser-profile' })
+    await store.bind('s1', a.id)
+    await store.markAuth(a.id, 'signed-in', '爪爪宠记｜宠物店经营笔记')
+
+    // 「改名为」按钮走的就是这条 upsert 路径：只传 id / platform / label。
+    const renamed = await store.upsert({
+      id: a.id,
+      platform: 'xiaohongshu',
+      label: '爪爪宠记｜宠物店经营笔记',
+    })
+    expect(renamed.label).toBe('爪爪宠记｜宠物店经营笔记')
+    expect(renamed.sessions).toEqual(['s1'])
+    expect(renamed.authState).toBe('signed-in')
+    expect(renamed.authAccountName).toBe('爪爪宠记｜宠物店经营笔记')
+    expect(renamed.port).toBe(a.port)
+    expect(renamed.profileDir).toBe(a.profileDir)
+
+    // 改完再冷启动读一次：重启后仍是新名字，且会话绑定还在。
+    const again = (await new BrowserAccountStore(dir).list()).find((item) => item.id === a.id)
+    expect(again?.label).toBe('爪爪宠记｜宠物店经营笔记')
+    expect(again?.sessions).toEqual(['s1'])
+  })
+})

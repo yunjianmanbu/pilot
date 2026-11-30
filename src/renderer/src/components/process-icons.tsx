@@ -249,7 +249,8 @@ const GLYPHS: Array<{ match: RegExp; kind: ToolKind; glyph: (size: number) => Re
   },
   {
     // 操作界面上的控件：点、输、等界面状态。跟“读文件”“跑命令”都不同一类。
-    match: /^(app_control|app_targets|list_windows|drive_)/,
+    // pilot_app 动的是本应用自己的界面（改名、切会话、切主题），同一类手势。
+    match: /^(app_control|app_targets|list_windows|drive_|pilot_app)/,
     kind: 'drive',
     glyph: (s) => <CursorIcon width={s} height={s} />,
   },

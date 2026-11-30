@@ -66,7 +66,7 @@ export const TOOL_DESCRIPTIONS_ZH: Record<string, string> = {
   list_processes: '列出本次运行启动过的进程与状态。',
   // 界面与设备
   screenshot: '截图某个窗口或整个屏幕，用来核对界面实际显示。',
-  list_windows: '列出可以截图的窗口及其稳定 id。',
+  list_windows: '列出可以截图的窗口及其稳定 id；Windows 上还给出窗口在屏幕上的矩形与缩放比，供把截图坐标换成点击坐标。',
   app_targets: '列出 Chromium/Electron 应用暴露的调试目标（页面、webview）。',
   app_control: '通过 DevTools 协议驱动应用：执行脚本、点击、输入、等待、截图、读控制台。',
   drive_probe: '先判断应用属于哪类、哪些接口现在可用，再决定用什么方式驱动它。',
@@ -75,6 +75,9 @@ export const TOOL_DESCRIPTIONS_ZH: Record<string, string> = {
   run_e2e: '跑项目现有的端到端测试（Playwright、Cypress 等）。',
   // 浏览器多账号
   browser_account: '列已登录的浏览器账号、按平台选号并拉起它自己的窗口；同平台多号时必须由用户点名；也能在对话里新建 / 改名 / 删除 / 绑定账号（新建不需要登录，第一次打开时才扫码）。',
+  // Pilot 应用自身
+  pilot_app:
+    '操作 Pilot 本身：改名 / 新建 / 切换会话，搜索会话，开工作区，切深色浅色，读铃铛里的通知，导入工作区包；改完界面会跟着刷新。',
   // 工具与技能
   list_tools: '列出本工作区已写的工具、批准状态与运行统计。',
   register_tool: '校验并注册 `.pilot/tools/<name>/` 下的工具，跑通它的自测。',

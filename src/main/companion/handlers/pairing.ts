@@ -112,15 +112,12 @@ export async function buildPairingOffer(
   }
   const url = new URL(baseUrl)
   url.hash = `p=${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}`
-  // 扫码失败的主因是「每模块太小」，不是容错级别：载荷约 530 字符，L 级仍要
-  // v16（81×81 模块），容器 300px 时每模块只剩约 3.2 个像素，浏览器再按比例
-  // 缩小一次就把模块边缘插值成灰边，手机扫码器很难锁格子。三条一起改：
-  //  - 容器加宽到 348px（见 .companion-pair-grid）；
-  //  - 静区从 4 模块降到 2：容器本身是白底 + padding，屏幕对屏幕扫码没有
-  //    纸张边缘，真实静区由卡片补足，省下的两圈全部让给模块尺寸；
-  //  - 源图按 12 倍模块生成，CSS 侧用 image-rendering: pixelated 最近邻缩放，
-  //    边缘不再被插值模糊（同样使用像素取整，不出现宽窄不一的模块）。
-  // 每模块折合约 4.1px，比原来的 3.2px 大 28%，且边缘锐利。
+  // 扫码失败的主因是载荷太密：约 530 字符，即使 L 级也要 v16（81×81 模块）。
+  // 所以做了两件事：一是把二维码本身简化（静区 4 → 2 模块，纠错 M → L），
+  // 二是源图按 12 倍模块生成、CSS 侧用 image-rendering: pixelated 最近邻缩放，
+  // 避免浏览器缩小后把模块边缘插值成灰边。
+  // 显示尺寸保持原来的 208px（见 .companion-pair-grid）：载荷已经简化，不再
+  // 靠加宽容器换模块尺寸；要多看到一些细节就点二维码开全屏那层。
   const qrText = url.toString()
   const errorCorrectionLevel = 'L' as const
   const qrDataUrl = await QRCode.toDataURL(qrText, {

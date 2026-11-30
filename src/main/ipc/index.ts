@@ -9,6 +9,7 @@
 import { createIpcContext, type IpcContext } from '../ipc-context'
 import { registerBrowserAccountIpc } from './browser'
 import { registerCompanionIpc } from './companion'
+import { registerRemoteIpc } from './remote'
 import { registerEvolveIpc } from './evolve'
 import { registerExportIpc } from './export'
 import { registerGlobalLibraryIpc } from './global-resources'
@@ -26,6 +27,7 @@ export function registerAllIpc(ctx: IpcContext = createIpcContext()): IpcContext
   registerWorkIpc(ctx)
   registerSettingsIpc(ctx)
   registerCompanionIpc(ctx)
+  registerRemoteIpc(ctx)
   registerBrowserAccountIpc(ctx)
   registerPackIpc(ctx)
   registerPersonalIpc(ctx)

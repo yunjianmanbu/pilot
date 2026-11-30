@@ -2,9 +2,11 @@ import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AppLogEntry } from '../src/main/app-log'
 import type { UpdateRelease, UpdateState } from '../src/shared/types'
+import type { UpdaterOptions } from '../src/main/updater'
 
 const spawnMock = vi.fn()
 const quitMock = vi.fn()
@@ -45,7 +47,7 @@ describe('updater install', () => {
     if (root) await rm(root, { recursive: true, force: true }).catch(() => undefined)
   })
 
-  async function readyService(relocating: boolean): Promise<{
+  async function readyService(relocating: boolean, extra: Partial<UpdaterOptions> = {}): Promise<{
     service: InstanceType<typeof UpdaterService>
     installer: string
     release: UpdateRelease
@@ -72,6 +74,7 @@ describe('updater install', () => {
       // The install path is Windows-only in production; the test drives it on
       // every platform so the spawn contract stays covered on Linux CI.
       supported: true,
+      ...extra,
     })
     const state: UpdateState = {
       ...service.stateSnapshot(),
@@ -85,6 +88,10 @@ describe('updater install', () => {
     }
     ;(service as unknown as { state: UpdateState }).state = state
     ;(service as unknown as { installerPath: string }).installerPath = installer
+    // 构造器会按真实环境推 relocatingToUserDir（本机 node 可能就在 Program Files
+    // 下），而安装前预演要读这个私有字段算安装目标目录。测试既然在 state 上伪造
+    // 了这个值，就把字段也对齐，否则预演算的是 per-user 目标、断言却按当前目录写。
+    ;(service as unknown as { relocatingToUserDir: boolean }).relocatingToUserDir = relocating
     return { service, installer, release }
   }
 
@@ -126,5 +133,75 @@ describe('updater install', () => {
     expect(args).toEqual(['/S', '--updated', '--force-run'])
     await new Promise((resolve) => setTimeout(resolve, 400))
     expect(quitMock).not.toHaveBeenCalled()
+  })
+
+  /**
+   * 安装前预演要能回答两个问题：「这次安装会停掉几个进程」与「会不会停掉另一份
+   * 安装」。后者非空就是 2026-11-30 那次事故（产品版更新杀掉 Programs\PilotDev）
+   * 的重演条件，因此必须落进日志，并在事后能从 warn 级别里找到。
+   */
+  it('records which processes the installer will stop before spawning it', async () => {
+    const logged: AppLogEntry[] = []
+    // 安装目标目录就是当前可执行文件所在目录；构造一个「同前缀的隔壁目录」来
+    // 复现当年 `Programs\Pilot` 前缀命中 `Programs\PilotDev` 的形状。
+    const base = dirname(process.execPath)
+    const sibling = join(`${base}Dev`, 'PilotDev.exe')
+    const { service } = await readyService(false, {
+      log: (entry) => logged.push(entry),
+      processes: async () => [
+        { pid: 100, path: join(base, 'Pilot.exe') },
+        { pid: 200, path: sibling },
+        { pid: 900, path: join(base, '..', 'explorer.exe') },
+      ],
+    })
+
+    await service.install()
+
+    expect(spawnMock).toHaveBeenCalledTimes(1)
+    const entry = logged.find((item) => item.event === 'install-kill-scope')
+    expect(entry).toBeDefined()
+    expect(entry?.area).toBe('updater')
+    // 另一份安装被捎带时升级为 warn，事后按级别就能筛出来。
+    expect(entry?.level).toBe('warn')
+    expect(entry?.detail).toMatchObject({
+      installDir: base,
+      hitProcesses: 2,
+      includesSelf: false,
+      foreignDirs: [`${base}Dev`],
+    })
+  })
+
+  it('keeps the info level when only its own directory is affected', async () => {
+    const logged: AppLogEntry[] = []
+    const base = dirname(process.execPath)
+    const { service } = await readyService(false, {
+      log: (entry) => logged.push(entry),
+      processes: async () => [
+        { pid: process.pid, path: process.execPath },
+        { pid: 900, path: join(base, '..', 'explorer.exe') },
+      ],
+    })
+
+    await service.install()
+
+    const entry = logged.find((item) => item.event === 'install-kill-scope')
+    expect(entry?.level).toBe('info')
+    expect(entry?.detail).toMatchObject({ hitProcesses: 1, includesSelf: true, foreignDirs: [] })
+  })
+
+  it('stays quiet when the process table cannot be read', async () => {
+    const logged: AppLogEntry[] = []
+    const { service } = await readyService(false, {
+      log: (entry) => logged.push(entry),
+      processes: async () => {
+        throw new Error('PowerShell unavailable')
+      },
+    })
+
+    // 探测失败不能拦住更新：仍然照原样拉起安装器。
+    await service.install()
+
+    expect(spawnMock).toHaveBeenCalledTimes(1)
+    expect(logged).toEqual([])
   })
 })

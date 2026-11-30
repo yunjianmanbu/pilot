@@ -95,6 +95,7 @@ export function sanitizeAccount(raw: unknown, profileRoot: string): BrowserAccou
     lastOpenedAt: text(bag.lastOpenedAt, '', 40),
     authState: authState(bag.authState),
     authCheckedAt: text(bag.authCheckedAt, '', 40),
+    authAccountName: text(bag.authAccountName, '', 40),
     lease: leaseOf(bag.lease),
   }
 }
@@ -221,6 +222,8 @@ export class BrowserAccountStore {
         lastOpenedAt: existing?.lastOpenedAt ?? '',
         authState: existing?.authState ?? 'unknown',
         authCheckedAt: existing?.authCheckedAt ?? '',
+        // 改名、改端口不能顺手丢掉上次认出来的昵称。
+        authAccountName: existing?.authAccountName ?? '',
         // 改名字、改端口不能把「谁在用」顺手抹掉。
         lease: existing?.lease ?? null,
       }
@@ -456,15 +459,21 @@ export class BrowserAccountStore {
   /**
    * 记下一次登录态探测的结论。
    *
-   * 只写状态与时间，不写 reason：reason 里可能带当时的页面地址，而地址里常带
+   * 只写状态、时间与昵称，不写 reason：reason 里可能带当时的页面地址，而地址里常带
    * 一次性票据；界面要显示原因时当场探测一次，别让票据在磁盘上躺很久。
+   *
+   * `accountName` 传 undefined 时保留上一次识别到的名字：某些页面读不到昵称不该把
+   * 已经认出来的名字抹掉。
    */
-  async markAuth(id: string, state: BrowserAuthState): Promise<void> {
+  async markAuth(id: string, state: BrowserAuthState, accountName?: string): Promise<void> {
     await this.mutate((file) => {
       const account = file.accounts.find((item) => item.id === id)
       if (!account) return
       account.authState = state
       account.authCheckedAt = new Date().toISOString()
+      if (typeof accountName === 'string' && accountName.trim()) {
+        account.authAccountName = accountName.trim().slice(0, 40)
+      }
     })
   }
 

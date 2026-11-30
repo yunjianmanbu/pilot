@@ -1,5 +1,5 @@
 /**
- * Pure helpers behind the「会话资源」panel.
+ * Pure helpers behind the「任务资源」panel.
  *
  * Kept outside the component so the URL breakdown and the one-line excerpts can
  * be unit tested: the panel itself never fetches anything, it only shows what
@@ -94,7 +94,7 @@ export function unboundSessionAccounts<
 }
 
 /**
- * 账号此刻处于哪一步。做成枚举而不是直接给中文：会话页那条账号条和会话资源
+ * 账号此刻处于哪一步。做成枚举而不是直接给中文：会话页那条账号条和任务资源
  * 抽屉说的是同一件事，文字必须同源，否则同一个状态在两处会叫两个名字。
  *
  * 租约优先于其他状态：窗口在跑、也没被别人认领，但另一个会话正在里面操作。
@@ -239,7 +239,7 @@ export function writeResourcesExpanded(
 }
 
 /**
- * 「会话记忆」选条目的规则住在 shared/memory.ts：手机端的会话资源页要用
+ * 「会话记忆」选条目的规则住在 shared/memory.ts：手机端的任务资源页要用
  * 同一套规则，而渲染进程的这份模块带着 UI 依赖，手机端拿不到。
  */
 export { sessionMemories, type SessionMemoryRow } from '../../shared/memory'

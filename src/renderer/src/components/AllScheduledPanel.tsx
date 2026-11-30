@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ScheduleKind, ScheduledTask, ScheduledTaskGroup } from '../../../shared/types'
 import { describeCron } from '../../../shared/cron'
-import { CheckIcon, ClockIcon, RefreshIcon, TodoIcon, TrashIcon } from '../icons'
+import { CheckIcon, ClockIcon, PencilIcon, RefreshIcon, TodoIcon, TrashIcon, XIcon } from '../icons'
+import { ScheduleFrequency, frequencyFromTask, type FrequencyValue } from './ScheduleFrequency'
+import { frequencyToInput } from './SessionSchedulePanel'
 import { formatRelative } from '../ui'
 import { t } from '../i18n'
 
@@ -73,6 +75,9 @@ export function AllScheduledPanel({
 }) {
   const [groups, setGroups] = useState<ScheduledTaskGroup[] | null>(null)
   const [busyId, setBusyId] = useState('')
+  /** 正在改时间的任务 id；全量视图里一次只能改一条，否则两个编辑区抢同一个宽度。 */
+  const [editingId, setEditingId] = useState('')
+  const [editFrequency, setEditFrequency] = useState<FrequencyValue | null>(null)
   /** 「启用中」只看还会触发的；「全部」连暂停的也列出来。 */
   const [tab, setTab] = useState<'active' | 'all'>('active')
 
@@ -125,8 +130,27 @@ export function AllScheduledPanel({
     [load, onError],
   )
 
+  /**
+   * 在全量视图里改时间：只动时间字段，内容和执行历史都保留。
+   * 校验复用会话面板那套 `frequencyToInput`，两处的报错口径必须一致。
+   */
+  const saveTime = (sessionId: string, task: ScheduledTask) => {
+    const frequency = editFrequency ?? frequencyFromTask(task)
+    const result = frequencyToInput(task.content, frequency)
+    if ('error' in result) {
+      onError(result.error)
+      return
+    }
+    void run(task.id, async () => {
+      await window.pilot.updateScheduledTask(sessionId, task.id, result.input)
+      setEditingId('')
+      setEditFrequency(null)
+    })
+  }
+
   const renderTask = (group: ScheduledTaskGroup, task: ScheduledTask) => {
     const busy = busyId === task.id
+    const editing = editingId === task.id
     const timeline = runTimeline(task)
     const streak = trailingFailures(task)
     return (
@@ -159,8 +183,57 @@ export function AllScheduledPanel({
               {t('已经连续 {v1} 次失败，先暂停或改一下任务描述再试', { v1: streak })}
             </small>
           ) : null}
+          {editing ? (
+            <div className="schedule-edit">
+              <ScheduleFrequency
+                key={task.id}
+                initial={editFrequency ?? frequencyFromTask(task)}
+                onChange={setEditFrequency}
+                disabled={busy}
+              />
+              <div className="schedule-edit-row">
+                <button
+                  type="button"
+                  className="button primary schedule-save"
+                  disabled={busy}
+                  onClick={() => saveTime(group.sessionId, task)}
+                >
+                  {busy ? <i className="spinner tiny" /> : <CheckIcon width={12} height={12} />}
+                  {t('保存')}
+                </button>
+                <button
+                  type="button"
+                  className="todo-action"
+                  title={t('取消')}
+                  onClick={() => {
+                    setEditingId('')
+                    setEditFrequency(null)
+                  }}
+                >
+                  <XIcon width={12} height={12} />
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
         <div className="schedule-row-actions">
+          <button
+            type="button"
+            className="todo-action"
+            title={t('改时间')}
+            disabled={busy}
+            onClick={() => {
+              if (editing) {
+                setEditingId('')
+                setEditFrequency(null)
+                return
+              }
+              setEditingId(task.id)
+              setEditFrequency(frequencyFromTask(task))
+            }}
+          >
+            <PencilIcon width={12} height={12} />
+          </button>
           <button
             type="button"
             className="button ghost tiny"

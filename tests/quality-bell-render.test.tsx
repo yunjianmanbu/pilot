@@ -1,4 +1,5 @@
 import './locale-zh.mjs'
+import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { NotificationCenter, noticeTargetLabel } from '../src/renderer/src/components/NotificationCenter'
@@ -104,7 +105,7 @@ describe('NotificationCenter badge', () => {
     })
     expect(html).toContain('quality-bell-badge')
     expect(html).toContain('>3<')
-    expect(html).toContain('3 条未读通知')
+    expect(html).toContain('3 项待处理提醒')
     expect(html).toContain('quality-bell-button alert')
     // 铃铛挂在窗口标题栏图标组里；用回 topbar-icon 说明它又被放回会话导航栏了。
     expect(html).toContain('titlebar-icon')
@@ -129,6 +130,24 @@ describe('NotificationCenter badge', () => {
     expect(html).toContain('会话')
     expect(html).toContain('2 个工具调用等待你审批')
     expect(html).toContain('全部已读')
+  })
+
+  it('进化草稿并入铃铛计数，面板里给一条可点的入口', () => {
+    const html = renderCenter({ open: true, pendingDrafts: 2, onOpenDrafts: noop })
+    // 计数合并，不再单独显示在设置按钮上
+    expect(html).toContain('quality-bell-badge')
+    expect(html).toContain('>2<')
+    expect(html).toContain('2 项待处理提醒')
+    // 面板里既要说明数字从哪来，也要能直接跳过去
+    expect(html).toContain('2 项进化草稿待确认')
+    expect(html).toContain('2 项进化草稿等待你确认，在设置里查看。')
+    expect(html).toContain('打开设置里的进化草稿')
+  })
+
+  it('没有跳转回调时草稿只做文字提醒，不伪造按钮', () => {
+    const html = renderCenter({ open: true, pendingDrafts: 1 })
+    expect(html).toContain('notice-pending')
+    expect(html).not.toContain('打开设置里的进化草稿')
   })
 
   it('没有提醒时说明这里会留什么，而不是空面板', () => {
@@ -299,3 +318,21 @@ describe('QualityBellPanel', () => {
     expect(html).not.toContain('现行版本')
   })
 })
+
+/**
+ * 铃铛与设置按钮的计数分工由 App 层决定，组件测试拿不到那一段 JSX，
+ * 所以直接对源码做一条守卫：计数只能出现在铃铛，齿轮上不许再挂一个。
+ */
+describe('titlebar 计数分工', () => {
+  const app = readFileSync(new URL('../src/renderer/src/App.tsx', import.meta.url), 'utf8')
+
+  it('进化草稿计数只交给铃铛，设置按钮不再渲染角标', () => {
+    expect(app).toContain('pendingDrafts={draftProfileCount}')
+    expect(app).not.toContain('titlebar-icon-badge')
+  })
+
+  it('点草稿那条会打开设置，而不是只关掉面板', () => {
+    expect(app).toMatch(/onOpenDrafts=\{\(\) => \{[\s\S]{0,120}openSettings\(\)/)
+  })
+})
+

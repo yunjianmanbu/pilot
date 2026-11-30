@@ -2,11 +2,13 @@ import { app, net } from 'electron'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { accessSync, constants, createReadStream, createWriteStream } from 'node:fs'
-import { access, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { access, copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { finished } from 'node:stream/promises'
 import { gunzipSync } from 'node:zlib'
+import type { AppLogEntry } from './app-log'
 import type { UpdateRelease, UpdateState } from '../shared/types'
 import { isDevChannel, productNameOf, type BuildChannel } from '../shared/build-channel'
 import {
@@ -15,6 +17,9 @@ import {
   parseBlockMap,
   planDelta,
 } from './update/blockmap'
+import { dirOf, installDirOf, planKillScope, type ProcessEntry } from './update/kill-scope'
+import { DEV_UPDATE_DIR_NAME, readDevRelease } from './update/local-source'
+import { listWindowsProcesses } from './update/win-processes'
 import {
   MAX_INSTALLER_BYTES,
   assertReleaseUrl,
@@ -60,10 +65,16 @@ export interface UpdaterOptions {
   userDataDir: string
   isPackaged: boolean
   /**
-   * 产品化版还是开发版。开发版一律不检查在线更新：它装在本机是为了自测，被一份
-   * stable 安装包顶掉就白改代码了。缺省按产品化版（历史调用点与测试）。
+   * 产品化版还是开发版。开发版不检查**在线**更新：它装在本机是为了自测，被一份
+   * stable 安装包顶掉就白改代码了。但它会从本机更新目录取新构建，见 `devUpdateDir`。
+   * 缺省按产品化版（历史调用点与测试）。
    */
   channel?: BuildChannel
+  /**
+   * 开发版的本机更新目录，默认 `<userData>/dev-updates`。`package-dev.mjs` 打完包
+   * 把安装包与 `latest.json` 投放进去，应用和手机端都只读这个目录，不联网。
+   */
+  devUpdateDir?: string
   onState: (state: UpdateState) => void
   /**
    * Overrides the platform gate for tests. Production keeps the default: the
@@ -71,6 +82,13 @@ export interface UpdaterOptions {
    * Windows, a staged bundle swap on macOS).
    */
   supported?: boolean
+  /**
+   * 应用日志入口。注入而不是直接 import，是为了让 updater 不依赖 diagnostics
+   * 的整棵依赖树（它反过来会经由 app-state 引到 updater，绕成环）。
+   */
+  log?: (entry: AppLogEntry) => void
+  /** 进程表来源，默认读本机；测试注入假进程表来覆盖跨通道命中。 */
+  processes?: () => Promise<ProcessEntry[]>
 }
 
 /** Install files the updater can keep as a delta base and later apply. */
@@ -196,6 +214,10 @@ export class UpdaterService {
   private readonly allowedHosts: Set<string>
   private readonly supported: boolean
   private readonly relocatingToUserDir: boolean
+  /** 开发版的本机更新目录；产品化版为 null。非 null 时 check/download 走本地分支。 */
+  private readonly localUpdateDir: string | null
+  private readonly log?: (entry: AppLogEntry) => void
+  private readonly processes?: () => Promise<ProcessEntry[]>
   private state: UpdateState
   private checkPromise: Promise<UpdateState> | null = null
   private downloadPromise: Promise<UpdateState> | null = null
@@ -208,6 +230,8 @@ export class UpdaterService {
     this.onState = options.onState
     this.updateDir = join(options.userDataDir, 'updates')
     this.supported = options.supported ?? supportsInAppUpdate()
+    this.log = options.log
+    this.processes = options.processes
     this.manifestUrl = process.env['PILOT_UPDATE_MANIFEST']?.trim() || DEFAULT_MANIFEST_URL
 
     const hosts = new Set(TRUSTED_HOSTS)
@@ -218,10 +242,20 @@ export class UpdaterService {
     }
     this.allowedHosts = hosts
 
-    // 开发版不联网检查：它装的是一份本机自测包，被 stable 安装包顶掉就等于把正在
-    // 改的代码删了；直接把状态置为「不可用」并说清原因，而不是让它去查一次再报错。
+    // 开发版不请求更新服务器：它装的是一份本机自测包，被 stable 安装包顶掉就等于把
+    // 正在改的代码删了。但「不联网」曾经被写成「完全不能更新」，于是每次改完页面都
+    // 得手工卸载重装。现在 dev 通道改看本机更新目录：`package-dev.mjs` 打完包把安装
+    // 包和清单投放进去，应用只读这个目录（详见 update/local-source.ts）。
+    //
+    // 未打包的 `electron-vite dev` 实例没有安装器可应用，保持「不可用」语义。
     const devBuild = isDevChannel(this.channel)
-    const disabled = devBuild || !this.supported || process.env['PILOT_DISABLE_UPDATER'] === '1'
+    this.localUpdateDir =
+      devBuild && this.isPackaged
+        ? options.devUpdateDir ?? join(options.userDataDir, DEV_UPDATE_DIR_NAME)
+        : null
+    const localUpdate = this.localUpdateDir !== null
+    const devDisabled = devBuild && !localUpdate
+    const disabled = !this.supported || process.env['PILOT_DISABLE_UPDATER'] === '1'
     const elevationRequired = this.isPackaged && installNeedsElevation()
     const perUserDir = perUserProgramDir(this.channel)
     // A protected install (typically C:\Program Files) can be updated into the
@@ -237,22 +271,24 @@ export class UpdaterService {
       !sameDirectory(perUserDir, dirname(process.execPath))
 
     this.state = {
-      status: disabled ? 'disabled' : 'idle',
+      status: disabled || devDisabled ? 'disabled' : 'idle',
       currentVersion: this.currentVersion,
       channel: this.channel,
       release: null,
       progress: 0,
       transferred: 0,
       total: 0,
-      message: devBuild
-        ? '这是开发版，不参与在线更新；要换版本请重新构建并安装。'
-        : !this.supported
-          ? '当前平台暂不支持应用内更新。'
-          : disabled
-            ? '在线更新已被禁用。'
-            : '尚未检查更新。',
+      message: localUpdate
+        ? `开发版不联网：新构建取自本机更新目录 ${this.localUpdateDir}。`
+        : devBuild
+          ? '这是开发版，不参与在线更新；要换版本请重新构建并安装。'
+          : !this.supported
+            ? '当前平台暂不支持应用内更新。'
+            : disabled
+              ? '在线更新已被禁用。'
+              : '尚未检查更新。',
       checkedAt: null,
-      canInstall: this.supported && this.isPackaged && !devBuild,
+      canInstall: this.supported && this.isPackaged && !devDisabled,
       elevationRequired,
       relocatingToUserDir: this.relocatingToUserDir,
     }
@@ -289,7 +325,10 @@ export class UpdaterService {
   }
 
   private async runCheck(): Promise<UpdateState> {
+    // `PILOT_DISABLE_UPDATER` / 不支持的平台对开发版同样生效：本机通道也不能绕过它。
     if (this.state.status === 'disabled') return this.stateSnapshot()
+    // 开发版：只读本机更新目录，一个字节也不上网络。
+    if (this.localUpdateDir) return this.runLocalCheck()
 
     // 检查前的待装快照。检查过程中 status 会被写成 checking，如果查完发现没有比
     // 它更新的版本，必须原样还回去——否则一条「已是最新」会把已经下载并校验过的
@@ -365,6 +404,110 @@ export class UpdaterService {
     return this.stateSnapshot()
   }
 
+  /**
+   * 开发版的检查：只看本机目录里有没有比当前安装更新的构建。
+   *
+   * 三种“非更新”要分开说：目录还不存在、目录里的清单写错、目录里就是个旧包。
+   * 用户改完页面忘了打包时，第一条能把人直接指向该做什么。
+   */
+  private async runLocalCheck(): Promise<UpdateState> {
+    const dir = this.localUpdateDir
+    if (!dir) return this.stateSnapshot()
+
+    const pendingReady: UpdateState | null =
+      this.state.status === 'ready' && this.state.release && this.installerPath
+        ? { ...this.state, release: { ...this.state.release } }
+        : null
+
+    this.publish({
+      status: 'checking',
+      message: '正在检查本机更新目录…',
+      progress: 0,
+      transferred: 0,
+      total: 0,
+    })
+
+    try {
+      const found = await readDevRelease(dir, (path) => this.sha256File(path))
+      const checkedAt = new Date().toISOString()
+      if (found.kind === 'missing') {
+        this.publish({
+          ...(pendingReady ?? { release: null }),
+          status: pendingReady ? 'ready' : 'idle',
+          message: pendingReady
+            ? `${pendingReady.message}（本机更新目录暂无可读构建：${found.reason}）`
+            : `开发版不联网：${found.reason}。先跑 package-dev.mjs 出包（脚本会把安装包自动投放进来），再检查更新。`,
+          checkedAt,
+          progress: pendingReady?.progress ?? 0,
+          transferred: pendingReady?.transferred ?? 0,
+          total: pendingReady?.total ?? 0,
+        })
+        return this.stateSnapshot()
+      }
+      if (found.kind === 'invalid') {
+        this.publish({
+          status: 'error',
+          release: null,
+          message: `本机更新目录不可用：${found.reason}`,
+          checkedAt,
+          progress: 0,
+          transferred: 0,
+          total: 0,
+        })
+        return this.stateSnapshot()
+      }
+
+      const release = found.release
+      if (isNewerVersion(release.version, this.currentVersion)) {
+        const downloaded = pendingReady?.release ?? null
+        if (downloaded && !isNewerVersion(release.version, downloaded.version)) {
+          this.publish({ ...pendingReady!, checkedAt })
+          return this.stateSnapshot()
+        }
+        if (downloaded) this.installerPath = null
+        this.publish({
+          status: 'available',
+          release,
+          message: downloaded
+            ? `本机目录里有新构建 v${release.version}（${formatBytes(release.size)}），比已取到的 v${downloaded.version} 更新。`
+            : `本机目录里有新构建 v${release.version}（${formatBytes(release.size)}，无需联网）。`,
+          checkedAt,
+          progress: 0,
+          transferred: 0,
+          total: release.size,
+        })
+      } else if (pendingReady) {
+        this.publish({ ...pendingReady, checkedAt })
+      } else {
+        this.publish({
+          status: 'up-to-date',
+          release: null,
+          message: `已是最新构建：本机目录里没有比 v${this.currentVersion} 更新的安装包。`,
+          checkedAt,
+        })
+      }
+    } catch (error) {
+      if (pendingReady) {
+        this.publish({
+          ...pendingReady,
+          checkedAt: new Date().toISOString(),
+          message: `${pendingReady.message}（本次检查本机构建失败：${errorMessage(error)}）`,
+        })
+        return this.stateSnapshot()
+      }
+      this.publish({
+        status: 'error',
+        release: null,
+        message: `检查本机构建失败：${errorMessage(error)}`,
+        checkedAt: new Date().toISOString(),
+        progress: 0,
+        transferred: 0,
+        total: 0,
+      })
+    }
+    return this.stateSnapshot()
+  }
+
   private async fetchRelease(): Promise<UpdateRelease> {
     const url = assertReleaseUrl(this.manifestUrl, this.allowedHosts)
     const controller = new AbortController()
@@ -411,10 +554,85 @@ export class UpdaterService {
     if (this.state.status !== 'available' || !release) {
       return Promise.resolve(this.stateSnapshot())
     }
-    this.downloadPromise = this.runDownload(release).finally(() => {
+    this.downloadPromise = (
+      this.localUpdateDir ? this.runLocalDownload(release) : this.runDownload(release)
+    ).finally(() => {
       this.downloadPromise = null
     })
     return this.downloadPromise
+  }
+
+  /**
+   * 开发版的“下载”：从本机更新目录把一个安装包复制进 `updates/`。
+   *
+   * 为什么还复制一份而不直接指向源文件：安装路径、SHA-256 校验、增量基线（下次
+   * 网络通道或其它通道要拿旧包做差量）都依赖 `updates/` 里的固定副本；而且安装
+   * 完成后源目录里可能已经被下一次打包覆写。同盘复制 100–200 MB 是毫秒级的事，
+   * 不值得为了省这一步换个不好推理的路径。
+   */
+  private async runLocalDownload(release: UpdateRelease): Promise<UpdateState> {
+    this.publish({
+      status: 'downloading',
+      release,
+      progress: 0,
+      transferred: 0,
+      total: release.size,
+      message: `正在从本机更新目录取 v${release.version}…`,
+    })
+
+    let source: string
+    try {
+      source = fileURLToPath(new URL(release.url))
+    } catch {
+      this.installerPath = null
+      await this.discardInstaller('本机更新目录里的安装包路径无效，请重新出包。')
+      return this.stateSnapshot()
+    }
+
+    const target = join(this.updateDir, this.installerFilename(release))
+    const temporary = `${target}.part`
+    try {
+      await mkdir(this.updateDir, { recursive: true })
+      await rm(temporary, { force: true })
+      await copyFile(source, temporary)
+      const info = await stat(temporary)
+      if (!info.isFile() || info.size !== release.size) {
+        throw new Error(
+          `安装包大小不一致（清单 ${release.size} 字节，实际 ${info.isFile() ? info.size : 0} 字节）。`,
+        )
+      }
+      const digest = await this.sha256File(temporary)
+      if (digest !== release.sha256.toLowerCase()) {
+        throw new Error('本机安装包 SHA-256 与清单不一致。')
+      }
+      await rm(target, { force: true })
+      await rename(temporary, target)
+      this.installerPath = target
+      // 块映射图只对增量下载有意义，但复制一份能让 `updates/` 里的副本保持一致，
+      // 这样清理与差量基线的判定不需要为本地通道开特例。
+      await copyFile(`${source}.blockmap`, `${target}.blockmap`).catch(() => undefined)
+      await this.pruneDownloads(target)
+      this.publish({
+        status: 'ready',
+        release,
+        progress: 1,
+        transferred: release.size,
+        total: release.size,
+        message: `v${release.version} 已从本机更新目录取到并通过 SHA-256 校验，重启后安装。`,
+      })
+    } catch (error) {
+      await rm(temporary, { force: true }).catch(() => undefined)
+      this.installerPath = null
+      this.publish({
+        status: 'error',
+        release,
+        progress: 0,
+        transferred: 0,
+        total: 0,
+        message: `读取本机安装包失败：${errorMessage(error)}`,
+      })
+    }
+    return this.stateSnapshot()
   }
 
   private async runDownload(release: UpdateRelease): Promise<UpdateState> {
@@ -767,7 +985,7 @@ export class UpdaterService {
       total: release.size,
       message: this.canInstall()
         ? `${readyMessage('，重启后安装。')}`
-        : `${readyMessage('；开发模式下不会执行安装。')}`,
+        : `${readyMessage('；当前环境不会执行安装。')}`,
     })
   }
 
@@ -955,6 +1173,49 @@ export class UpdaterService {
     return this.supported && this.isPackaged
   }
 
+  /**
+   * 安装前预演：这次安装器会 Stop-Process 哪些进程。
+   *
+   * 判据与 NSIS 模板同一行（`ExecutablePath` 以 `$INSTDIR` 字符串为前缀），所以
+   * 这里算出来的就是安装器真会做的事情。**只写日志、不改安装行为**：枚举失败或
+   * 超时直接跳过，不能让一次排障用的探测把用户的更新卡住。
+   *
+   * 为何值得花这一步：产品版增量更新曾把 `Programs\PilotDev` 里的开发版连同它
+   * 正在跑的那一轮一起杀掉，事后只能靠推断复原现场。有了这条日志，`foreignDirs`
+   * 非空就是同类事故重演的直接证据，事后不必再猜。
+   */
+  private async auditKillScope(): Promise<void> {
+    if (!this.log) return
+    // 只有走默认枚举时才要求 Windows 的 PowerShell；注入进程表的测试在任何平台都能跑。
+    const source = this.processes
+    if (!source && process.platform !== 'win32') return
+    // 安装器清理的是**安装目标目录**，不是安装包所在目录（那在 userData\updates 下）。
+    const target = this.relocatingToUserDir
+      ? (perUserProgramDir(this.channel) ?? installDirOf(process.execPath))
+      : installDirOf(process.execPath)
+    let processes: ProcessEntry[]
+    try {
+      processes = await (source ?? listWindowsProcesses)()
+    } catch {
+      return
+    }
+    const scope = planKillScope({ installDir: target, processes, selfPid: process.pid })
+    const foreignDirs = [...new Set(scope.foreign.map((entry) => dirOf(entry.path ?? '')))]
+    this.log({
+      area: 'updater',
+      event: 'install-kill-scope',
+      level: foreignDirs.length ? 'warn' : 'info',
+      detail: {
+        channel: this.channel,
+        installDir: scope.installDir,
+        hitProcesses: scope.hits.length,
+        // 只记目录不记整条路径：路径里带用户名，排障不需要那个精度。
+        foreignDirs,
+        includesSelf: scope.includesSelf,
+      },
+    })
+  }
+
   async install(): Promise<void> {
     if (!this.canInstall()) throw new Error('当前环境不支持自动安装更新。')
     if (this.state.status !== 'ready' || !this.installerPath || !this.state.release) {
@@ -983,6 +1244,9 @@ export class UpdaterService {
       await this.installBundleSwap(installer, release)
       return
     }
+
+    // 先给界面一个进度状态，再算一遍这次安装会停掉谁（只记日志，不影响后面）。
+    await this.auditKillScope()
 
     this.publish({
       status: 'installing',

@@ -31,7 +31,39 @@ export interface BrowserAuthProbe {
   reason: string
   /** 探测时那个页面的地址（读得到才有）。 */
   url?: string
+  /**
+   * 页面上读到的账号名（昵称）。
+   *
+   * 只用于回答「这个窗口里登的到底是谁」：探针按常见选择器取第一个像名字的文本，
+   * 取不到就留空。它不影响登录态判定，识别失败也不该让状态变成未知。
+   */
+  accountName?: string
   checkedAt: string
+}
+
+/** 单个账号检查登录态的结果：新快照 + 这次的探测依据。 */
+export interface BrowserAuthCheckResponse {
+  snapshot: BrowserAccountsSnapshot
+  probe: BrowserAuthProbe
+}
+
+/** 一次检查本机所有已打开账号的结果。 */
+export interface BrowserAuthCheckAllResponse {
+  snapshot: BrowserAccountsSnapshot
+  probes: BrowserAuthProbe[]
+  /** 因为「刚才查过、而且已经认得出昵称」被自动跳过、没有重探的号数。 */
+  skipped?: number
+}
+
+/** `checkAll` 的选项。手动点按钮时不传，永远是「全部重探一遍」。 */
+export interface BrowserAuthCheckAllOptions {
+  /**
+   * 结论多新以内的号可以让位给已有结果，单位毫秒。
+   *
+   * 只对「已经有昵称、且上次不是 unknown」的号生效：自动检查是为了补上用户
+   * 读不懂的那部分（没查过、认不出是谁），而不是替人反复连 CDP。
+   */
+  maxAgeMs?: number
 }
 
 /** 把状态翻译成给人看的短标签。 */
@@ -156,6 +188,13 @@ export interface BrowserAccount {
    */
   authState: BrowserAuthState
   authCheckedAt: string
+  /**
+   * 上一次探测时页面上读到的账号名（昵称）；识别不出时为空串。
+   *
+   * `label` 是登记时人给的名字，可能是目录名（导入来的账号尤其如此），光看它分不清
+   * 同一个平台的两个号。这里存平台自己显示的名字，重启后仍能在卡片上看到。
+   */
+  authAccountName: string
   /**
    * 当前占用者（见 `BrowserAccountLease`）。`null` 表示没人持有。
    *

@@ -186,7 +186,11 @@ export function registerPersonalIpc(ctx: IpcContext): void {
     // ids were compared, so a later rollback cannot reuse stale numbers.
     const comparison = await ctx.runner.evolution.recordBenchmark('workspace', path, profileId, run)
     ctx.broadcast({ type: 'profile.changed', workspacePath: path })
-    return { comparison, rows: ctx.benchmarkRows(run.samples) }
+    return {
+      comparison,
+      rows: ctx.benchmarkRows(run.samples),
+      ruler: ctx.benchmarkRuler(run),
+    }
   })
 
   ctx.handle(
@@ -255,7 +259,11 @@ export function registerPersonalIpc(ctx: IpcContext): void {
     const run = await ctx.runner.evolution.benchmarkGlobal(profileId)
     const comparison = await ctx.runner.evolution.recordBenchmark('global', '', profileId, run)
     ctx.broadcastGlobalProfileChanged()
-    return { comparison, rows: ctx.benchmarkRows(run.samples) }
+    return {
+      comparison,
+      rows: ctx.benchmarkRows(run.samples),
+      ruler: ctx.benchmarkRuler(run),
+    }
   })
 
   ctx.handle(

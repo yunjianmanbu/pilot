@@ -105,7 +105,7 @@ export function UpdatePanel({
         <div className="update-version-row">
           <span className="update-current">{t("当前 v")}{update.currentVersion}</span>
           {update.channel === 'dev' ? (
-            <span className="update-channel dev" title={t("开发版：装在本机的自用构建，不参与在线更新")}>
+            <span className="update-channel dev" title={t("开发版：装在本机的自用构建，更新只从本机更新目录取，不联网")}>
               {t("开发版")}
             </span>
           ) : null}
@@ -152,7 +152,7 @@ export function UpdatePanel({
         {update.status === 'available' ? (
           <button type="button" className="button primary" onClick={onDownloadUpdate}>
             <DownloadIcon width={15} height={15} />
-            {t("下载更新")}</button>
+            {update.channel === 'dev' ? t("取用本机构建") : t("下载更新")}</button>
         ) : null}
         {update.status === 'ready' ? (
           <button
@@ -212,7 +212,13 @@ export function UpdatePanel({
           {t("Pilot 安装在需要管理员权限的目录，安装时 Windows 会弹出授权框，请点「是」。想以后免确认，可把 Pilot 重装到当前用户目录。")}</p>
       ) : null}
       <p className="update-footnote">
-        {t("更新包通过 HTTPS 下载，并与清单中的 SHA-256 校验一致后才会提供安装入口。下载在后台进行， 不会中断当前会话；安装需要你手动确认。")}{t("支持增量更新时只下载变化的数据块；首次更新或服务器不支持时仍下载完整安装包。")}{update.checkedAt ? t(" 上次检查：{v1}。", { v1: formatCheckedAt(update.checkedAt) }) : ''}
+        {update.channel === 'dev'
+          ? t("开发版不请求任何更新服务器：检查、取包与校验都在本机完成。新的构建由 package-dev.mjs 出包后投放到本机更新目录，安装仍需要重启并手动确认。")
+          : t("更新包通过 HTTPS 下载，并与清单中的 SHA-256 校验一致后才会提供安装入口。下载在后台进行， 不会中断当前会话；安装需要你手动确认。")}
+        {update.channel === 'dev'
+          ? ''
+          : t("支持增量更新时只下载变化的数据块；首次更新或服务器不支持时仍下载完整安装包。")}
+        {update.checkedAt ? t(" 上次检查：{v1}。", { v1: formatCheckedAt(update.checkedAt) }) : ''}
       </p>
     </div>
   )

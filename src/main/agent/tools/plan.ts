@@ -109,10 +109,10 @@ export const planTools: AgentToolDefinition[] = [
     risk: 'control',
     source: 'control',
   },
-{
+  {
     name: SCHEDULE_TASK,
     description:
-      "Create, list, pause/resume, edit or delete this session's scheduled tasks (定时任务). A scheduled task fires later (or repeatedly) and sends its content as a normal user message to this session, so the run inherits this workspace, model and approval policy. Use it whenever the user says in conversation that something should happen at a later time or on a repeat (「20 分钟后…」「每天 9 点…」「每隔两小时…」「每周一…」) instead of telling them to open the schedule dialog. All times are the user's local time.\n\nDEFAULT TO kind=cron: write a standard 5-field cron expression (分 时 日 月 周) in `cron`, e.g. \"0 9 * * *\" every day 09:00, \"30 8 * * 1-5\" weekdays 08:30, \"0 */2 * * *\" every 2 hours, \"*/15 * * * *\" every 15 minutes, \"0 20 * * 3\" Wednesday 20:00, \"0 7 1 * *\" the 1st of each month at 07:00. Always tell the user the cron expression you used plus its plain-language meaning. Use kind=daily when the user needs a start date (「从明天开始每天 20:00」: timeOfDay \"20:00\" + startDate), and kind=once with delayMinutes for a single one-off run (「20 分钟后」: delayMinutes 20). Never express a one-off run as cron. Run action=list first to find the short id of a task you want to update or remove.",
+      "Create, list, pause/resume, edit or delete this session's scheduled tasks (定时任务). A scheduled task fires later (or repeatedly) and sends its content as a normal user message to this session, so the run inherits this workspace, model and approval policy. Use it whenever the user says in conversation that something should happen at a later time or on a repeat (「20 分钟后…」「每天 9 点…」「每隔两小时…」「每周一…」) instead of telling them to open the schedule dialog. All times are the user's local time.\n\nCHANGING A TIME (改时间): update the existing task instead of deleting and re-adding it — its id, run history and the user's place in the list survive. For a one-off task send `runAt` (local \"YYYY-MM-DD HH:mm\", must be in the future) instead of recomputing delayMinutes. For a recurring task either send a new `cron`, or send only `timeOfDay` to replace the hour/minute of the existing cron while keeping its day/month/weekday fields (that is how 「工作日 9 点改成 10 点」stays on weekdays instead of silently becoming every day). Use `enabled` false to pause, true to resume.\n\nDEFAULT TO kind=cron: write a standard 5-field cron expression (分 时 日 月 周) in `cron`, e.g. \"0 9 * * *\" every day 09:00, \"30 8 * * 1-5\" weekdays 08:30, \"0 */2 * * *\" every 2 hours, \"*/15 * * * *\" every 15 minutes, \"0 20 * * 3\" Wednesday 20:00, \"0 7 1 * *\" the 1st of each month at 07:00. Always tell the user the cron expression you used plus its plain-language meaning. Use kind=daily when the user needs a start date (「从明天开始每天 20:00」: timeOfDay \"20:00\" + startDate), and kind=once with delayMinutes for a single one-off run (「20 分钟后」: delayMinutes 20). Never express a one-off run as cron. Run action=list first to find the short id of a task you want to update or remove.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -135,7 +135,12 @@ export const planTools: AgentToolDefinition[] = [
           type: 'string',
           enum: ['cron', 'daily', 'once', 'interval'],
           description:
-            'cron (default for anything recurring) = 5-field cron in `cron`; daily = every day at timeOfDay, use it when a startDate is needed; once = a single future run via delayMinutes; interval = every N minutes anchored at creation time (legacy, prefer cron).',
+            'cron (default for anything recurring) = 5-field cron in `cron`; daily = every day at timeOfDay, use it when a startDate is needed; once = a single future run via runAt or delayMinutes; interval = every N minutes anchored at creation time (legacy, prefer cron).',
+        },
+        runAt: {
+          type: 'string',
+          description:
+            'kind=once: absolute local run time, "YYYY-MM-DD HH:mm" (also accepts "YYYY-MM-DDTHH:mm" or ISO). Must be in the future and wins over delayMinutes. This is how you move a one-off task to 「明天 9 点」.',
         },
         cron: {
           type: 'string',
@@ -315,7 +320,11 @@ export async function runPlanTool(
             if (!cron) throw new Error('cron ("分 时 日 月 周") is required for kind=cron')
             input.cron = cron
           }
-          if (kind === 'once') input.delayMinutes = minutesArg(args['delayMinutes'], 10)
+          if (kind === 'once') {
+            const runAt = typeof args['runAt'] === 'string' ? args['runAt'].trim() : ''
+            if (runAt) input.runAt = runAt
+            else input.delayMinutes = minutesArg(args['delayMinutes'], 10)
+          }
           if (kind === 'interval') input.intervalMinutes = minutesArg(args['intervalMinutes'], 60)
           if (kind === 'daily') {
             const timeOfDay = typeof args['timeOfDay'] === 'string' ? args['timeOfDay'].trim() : ''
@@ -330,6 +339,7 @@ export async function runPlanTool(
             args['kind'] === undefined &&
             args['cron'] === undefined &&
             args['delayMinutes'] === undefined &&
+            args['runAt'] === undefined &&
             args['timeOfDay'] === undefined &&
             args['intervalMinutes'] === undefined
           return {
@@ -385,6 +395,11 @@ export async function runPlanTool(
         }
         if (typeof args['delayMinutes'] === 'number') {
           patch.delayMinutes = minutesArg(args['delayMinutes'], 10)
+        }
+        if (typeof args['runAt'] === 'string' && args['runAt'].trim()) {
+          // 给了具体时间点就是一次性任务，并让 runAt 优先于旧的 delayMinutes。
+          patch.runAt = args['runAt'].trim()
+          if (patch.kind === undefined) patch.kind = 'once'
         }
         if (typeof args['intervalMinutes'] === 'number') {
           patch.intervalMinutes = minutesArg(args['intervalMinutes'], 60)

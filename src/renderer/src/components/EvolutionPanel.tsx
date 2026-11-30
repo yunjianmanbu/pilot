@@ -327,7 +327,7 @@ export function EvolutionPanel({
       const report = global
         ? await onBenchmarkGlobal(profile.id)
         : await onBenchmark(profile.id)
-      const { comparison } = report
+      const { comparison, ruler } = report
       const label =
         comparison.verdict === 'better'
           ? t('实测更优')
@@ -336,15 +336,40 @@ export function EvolutionPanel({
             : comparison.verdict === 'inconclusive'
               ? t('实测无明显差异')
               : t('样本不足')
-      window.alert(
-        t('{v1}\n候选 {v2} 胜 / {v3} 负 / {v4} 平\n\n{v5}', {
-          v1: label,
-          v2: comparison.wins,
-          v3: comparison.losses,
-          v4: comparison.ties,
-          v5: comparison.reasons.join('\n'),
-        }),
-      )
+      // 「无明显差异」有两种完全不同的意思：两版真相当，或者这套题根本分不开。
+      // 把尺子的状态直接写在结论下面，读者不用去翻题库版本号。
+      // 每个 t() 只包一句单行文案：换行在外面拼，扫描脚本才能逐条对出英文。
+      const lines = [`${label}`, t('候选 {v1} 胜 / {v2} 负 / {v3} 平', {
+        v1: comparison.wins,
+        v2: comparison.losses,
+        v3: comparison.ties,
+      }), ...comparison.reasons]
+      if (ruler) {
+        lines.push(
+          ruler.separating > 0
+            ? t('尺子：题库 v{v1} 的 {v2}/{v3} 组任务真正分开了两个版本。', {
+                v1: ruler.version,
+                v2: ruler.separating,
+                v3: ruler.pairs,
+              })
+            : t('尺子：题库 v{v1} 的 {v2} 组任务里没有一组能分开两个版本——这是「题测不出来」，不是「两版一样」。', {
+                v1: ruler.version,
+                v2: ruler.pairs,
+              }),
+        )
+        lines.push(
+          ruler.nextTaskIds.length > 0
+            ? t('下一轮换题库 v{v1}：新增 {v2}。', {
+                v1: ruler.nextVersion,
+                v2: ruler.nextTaskIds.join('、'),
+              })
+            : t('题库维持 v{v1}：{v2}', {
+                v1: ruler.nextVersion,
+                v2: ruler.nextReasons[0] ?? t('本轮没有可升级的方向'),
+              }),
+        )
+      }
+      window.alert(lines.join('\n'))
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : String(caught)
       // A missing key is the likeliest reason a benchmark cannot start, and the fix

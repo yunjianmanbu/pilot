@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   KnowledgePair,
   MessageSearchFilter,
@@ -16,6 +16,7 @@ import {
 } from '../knowledge'
 import { formatNumber, formatRelative } from '../ui'
 import { t } from '../i18n'
+import { Highlighted } from '../search-highlight'
 
 type RoleFilter = 'all' | 'user' | 'assistant'
 type RangeFilter = 'all' | '7d' | '30d'
@@ -39,26 +40,6 @@ function pathKey(path: string): string {
 function stamp(value?: string): number {
   const time = value ? new Date(value).getTime() : 0
   return Number.isFinite(time) ? time : 0
-}
-
-function highlight(text: string, query: string): ReactNode {
-  const needle = query.trim()
-  if (!needle) return text
-  const haystack = text.toLowerCase()
-  const target = needle.toLowerCase()
-  const parts: ReactNode[] = []
-  let cursor = 0
-  let at = haystack.indexOf(target)
-  let key = 0
-  while (at >= 0 && key < 60) {
-    if (at > cursor) parts.push(text.slice(cursor, at))
-    parts.push(<mark key={`m-${key}`}>{text.slice(at, at + needle.length)}</mark>)
-    key += 1
-    cursor = at + needle.length
-    at = haystack.indexOf(target, cursor)
-  }
-  if (cursor < text.length) parts.push(text.slice(cursor))
-  return parts.length > 0 ? parts : text
 }
 
 function scopeDescription(scope: KnowledgeScope): string {
@@ -94,7 +75,7 @@ export function KnowledgePanel({
   activeSessionId: string | null
   scope: KnowledgeScope
   /**
-   * 把页面钉死在一个层级上。左下角「全局知识」用它：一个只回答「全部会话」
+   * 把页面钉死在一个层级上。左下角「全局会话」用它：一个只回答「全部会话」
    * 的页面里再摆一层层级切换，只会让人以为选中的是别的东西。
    */
   lockedScope?: KnowledgeScope
@@ -184,7 +165,7 @@ export function KnowledgePanel({
     const timer = window.setTimeout(() => {
       const filter: MessageSearchFilter = {}
       if (scope === 'global' && workspaceFilter) filter.workspacePath = workspaceFilter
-      // 钉死全局层（左下角「全局知识」）时，筛选栏里的会话下拉会叠在项目筛选上；
+      // 钉死全局层（左下角「全局会话」）时，筛选栏里的会话下拉会叠在项目筛选上；
       // 会话 id 优先级高于工作区，因为它已经隐含了所属项目。
       if (scope === 'global' && sessionId) filter.sessionId = sessionId
       if (scope === 'project' && activeWorkspace) filter.workspacePath = activeWorkspace
@@ -290,8 +271,8 @@ export function KnowledgePanel({
         <div>
           <div className="page-eyebrow">
             <HistoryIcon width={13} height={13} />
-            {lockedScope ? t("全局资源") : t("三级知识库")}</div>
-          <h1>{lockedScope === 'global' ? t("全局知识") : t("知识库")}</h1>
+            {lockedScope ? t("会话检索") : t("三级会话记录")}</div>
+          <h1>{lockedScope === 'global' ? t("全局会话") : t("会话记录")}</h1>
           <p>{scopeDescription(scope)}</p>
         </div>
         <div className="stat-strip">
@@ -304,7 +285,7 @@ export function KnowledgePanel({
         </div>
       </div>
 
-      <div className="knowledge-levels" role="tablist" aria-label={t("知识库层级")}
+      <div className="knowledge-levels" role="tablist" aria-label={t("会话层级")}
         hidden={lockedScope !== undefined}
       >
         {(['global', 'project', 'session'] as KnowledgeScope[]).map((level) => (
@@ -441,8 +422,8 @@ export function KnowledgePanel({
           </strong>
           <span>
             {scope === 'project'
-              ? t("先在左上角选择一个工作区，再查看它的项目知识库。")
-              : t("从上方选择一个会话，或打开一个会话后点击顶部的知识库按钮。")}
+              ? t("先在左上角选择一个工作区，再查看它的工作区会话。")
+              : t("从上方选择一个会话，或打开一个会话后在「任务资源」里查看会话记录。")}
           </span>
           {scope === 'session' && activeSessionId ? (
             <button
@@ -495,14 +476,14 @@ export function KnowledgePanel({
               <div className="knowledge-pair-row">
                 <span className="knowledge-role user">{t("我")}</span>
                 <p className="knowledge-pair-text">
-                  {highlight(pair.instruction, needle)}
+                  <Highlighted text={pair.instruction} query={query} />
                 </p>
               </div>
               <div className="knowledge-pair-row">
                 <span className="knowledge-role assistant">Pilot</span>
                 <p className="knowledge-pair-text reply">
                   {pair.reply
-                    ? highlight(pair.reply, needle)
+                    ? <Highlighted text={pair.reply} query={query} />
                     : t("（这一轮还没有回复）")}
                 </p>
               </div>
@@ -535,7 +516,9 @@ export function KnowledgePanel({
               <section className="knowledge-group" key={group.sessionId}>
                 <header className="knowledge-group-head">
                   <div className="knowledge-group-main">
-                    <span className="knowledge-group-title">{group.sessionTitle}</span>
+                    <span className="knowledge-group-title">
+                      <Highlighted text={group.sessionTitle} query={query} />
+                    </span>
                     <span className="knowledge-group-meta">
                       {workspaceName(group.workspacePath)} · {group.hits.length} {t("条命中")}</span>
                   </div>
@@ -560,7 +543,7 @@ export function KnowledgePanel({
                       {hit.role === 'user' ? t("我") : 'Pilot'}
                     </span>
                     <span className="knowledge-snippet">
-                      {highlight(hit.snippet, needle)}
+                      <Highlighted text={hit.snippet} query={query} />
                     </span>
                     <span className="knowledge-time">{formatRelative(hit.createdAt)}</span>
                   </button>
@@ -589,7 +572,7 @@ export function KnowledgePanel({
               <strong>
                 {scope === 'project' ? t("这个工作区还没有会话") : t("还没有可检索的会话")}
               </strong>
-              <span>{t("新建任务并完成对话后，消息会自动进入知识库。")}</span>
+              <span>{t("新建任务并完成对话后，消息会自动进入会话记录。")}</span>
             </div>
           ) : (
             <div className="knowledge-session-list">
@@ -602,7 +585,11 @@ export function KnowledgePanel({
                 >
                   <span className="knowledge-session-main">
                     <span className="knowledge-session-title">
-                      {session.title || t("未命名会话")}
+                      {session.title ? (
+                        <Highlighted text={session.title} query={query} />
+                      ) : (
+                        t("未命名会话")
+                      )}
                     </span>
                     <span className="knowledge-session-meta">
                       {workspaceName(session.workspacePath)} · {session.messageCount} {t("条消息")}</span>

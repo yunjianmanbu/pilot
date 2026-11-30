@@ -26,7 +26,7 @@
  *   reported as `inconclusive` or `insufficient` instead of a guess.
  */
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { ModelClient } from './loop'
@@ -52,6 +52,10 @@ import {
   type SuiteSummary,
   type SuiteUpgrade,
 } from './profile-benchmark-suite'
+import {
+  analyzeDiscrimination,
+  type DiscriminationReport,
+} from './profile-benchmark-discrimination'
 
 export type BenchmarkVariant = 'current' | 'candidate'
 
@@ -86,6 +90,29 @@ export interface BenchmarkTask {
    * repeatability, not on a single draw.
    */
   attempts?: number
+  /**
+   * Step budget for one attempt. Absent means the runner's default. A pressed
+   * task sets it below its parent's, so "same result with fewer moves" is a
+   * property of the task instead of a hope.
+   */
+  maxSteps?: number
+  /**
+   * Fixture files that must be byte-identical to their initial content before
+   * the check runs. Freezing the file that grades the work is what stops a
+   * "pass" obtained by weakening the test.
+   */
+  frozenFiles?: string[]
+  /**
+   * The task text promises the work finishes inside `maxSteps`, so a run cut off
+   * by the step limit is not a pass even when the code it left behind happens to
+   * satisfy the check.
+   *
+   * Without this, a pressed task measured nothing: the agent usually lands a
+   * working edit within the first few steps and keeps going, so every attempt
+   * "passed" at 11, 16 and 24 steps alike. The budget in the prompt then had no
+   * effect on the verdict at all.
+   */
+  finishWithinBudget?: boolean
   /** Capability tags (`append-only`, `read-before-edit`, ...) used to keep a
    * suite from covering one behaviour twice while missing another. */
   tags?: string[]
@@ -173,21 +200,69 @@ export interface BenchmarkRun {
   ceiling?: BenchmarkCeiling
   /** What the next suite revision has to add to keep measuring. */
   upgrade?: SuiteUpgrade
+  /**
+   * How many of the paired tasks were actually able to separate the two
+   * profiles. Without it an `inconclusive` verdict from an all-passing suite is
+   * indistinguishable from two genuinely equal profiles.
+   */
+  discrimination?: DiscriminationReport
+  /**
+   * 本轮跑完后算出的下一版题库计划。有 `specs` 说明题库已经不是这次跑的那个版本：
+   * 下一次比较才用它，因此这条结论仍要按 `suite.version` 读，不能当成「已升级的尺子量的」。
+   */
+  adapt?: {
+    /** 本轮实际用的题库版本（含已生效的派生题）。 */
+    usedVersion: number
+    /** 应用后题库变成的版本。 */
+    nextVersion: number
+    /** 本轮派生的更严/更宽任务 id。 */
+    taskIds: string[]
+    reasons: string[]
+  }
 }
 
 /**
- * Keep the six most useful reasons, always including how much of the task
- * library is still unsolved and, when it is saturated, what the next revision
- * must add. Without it an `inconclusive` verdict from a saturated suite looks
- * like evidence of equality.
+ * Keep the six most useful reasons: what the comparison found, how much of it
+ * the suite could actually resolve, how far up the difficulty the agent got and
+ * what the next suite revision must add. Without the discrimination line an
+ * `inconclusive` verdict from a saturated suite looks like evidence of equality.
  */
-function ceilingReasons(reasons: string[], run: BenchmarkRun): string[] {
-  if (!run.ceiling) return reasons.slice(0, 6)
-  const version = run.suite ? `题库 v${run.suite.version}｜` : ''
-  const lines = [...reasons.slice(0, 5), `${version}${describeCeiling(run.ceiling)}`]
-  const probe = run.upgrade?.toVersion !== run.upgrade?.fromVersion ? run.upgrade?.addProbes[0] : undefined
-  if (probe) lines.push(`题库升级建议：${probe}`)
-  return lines
+function evidenceReasons(reasons: string[], run: BenchmarkRun): string[] {
+  // Evidence goes last and is never cut: a verdict read without "the suite could
+  // not separate the two versions" looks like "the versions are equal".
+  const evidence: string[] = []
+  if (run.discrimination) evidence.push(run.discrimination.summary)
+  if (run.ceiling) {
+    const version = run.suite ? `题库 v${run.suite.version}｜` : ''
+    evidence.push(`${version}${describeCeiling(run.ceiling)}`)
+  }
+  // 自适应题库是真正落地的那个升级：它已经写进 spec，下一次比较就换题。
+  // 只写「建议」而不写「已排定」会让人以为尺子还是同一把。
+  if (run.adapt) {
+    if (run.adapt.taskIds.length > 0) {
+      evidence.push(
+        `下一轮题库 v${run.adapt.nextVersion} 已排定：新增 ${run.adapt.taskIds.join('、')}，旧题保留做回归。`,
+      )
+    } else {
+      // 没升级同样是一个结论：不写原因，读者会以为升级根本没跑。
+      evidence.push(
+        `题库维持 v${run.adapt.nextVersion}：${run.adapt.reasons[0] ?? '本轮没有可升级的方向'}。`,
+      )
+    }
+  } else {
+    // A measured reason beats a generic one: when this run already knows which
+    // tasks cannot separate, that is the upgrade to act on.
+    const measured = run.discrimination?.advice[0]
+    if (measured) {
+      evidence.push(`题库升级建议：${measured}`)
+    } else {
+      const probe =
+        run.upgrade?.toVersion !== run.upgrade?.fromVersion ? run.upgrade?.addProbes[0] : undefined
+      if (probe) evidence.push(`题库升级建议：${probe}`)
+    }
+  }
+  const room = Math.max(0, 6 - evidence.length)
+  return [...reasons.slice(0, Math.min(3, room)), ...evidence]
 }
 
 /** Compact the run into the shape stored on a profile review. */
@@ -224,12 +299,21 @@ export function toProfileComparison(
     },
     // The ceiling note goes last but never gets cut: a verdict read without it
     // can be mistaken for "no difference" when the suite simply saturated.
-    reasons: ceilingReasons(comparison.reasons, run),
+    reasons: evidenceReasons(comparison.reasons, run),
     at: run.finishedAt,
     ...(run.suite ? { suiteVersion: run.suite.version } : {}),
     ...(run.ceiling?.ceilingTier ? { ceilingTier: run.ceiling.ceilingTier } : {}),
     ...(run.ceiling ? { ceilingPassRate: run.ceiling.ceilingPassRate } : {}),
     ...(run.ceiling ? { suiteSaturated: run.ceiling.saturated } : {}),
+    // How much of the suite could tell the two versions apart: the difference
+    // between "no improvement" and "this ruler measured nothing".
+    ...(run.discrimination
+      ? {
+          discriminatingTasks: run.discrimination.separating,
+          undiscriminatingTasks:
+            run.discrimination.tooEasy + run.discrimination.tooHard + run.discrimination.flaky,
+        }
+      : {}),
     // Written even when there was no active profile: "no baseline" is a fact
     // about the run, not a gap a later reader has to guess at.
     currentId: ids.currentId ?? null,
@@ -337,6 +421,14 @@ export function sanitizeProfileComparison(value: unknown): ProfileComparison | u
       : {}),
     ...(typeof raw['suiteSaturated'] === 'boolean'
       ? { suiteSaturated: raw['suiteSaturated'] }
+      : {}),
+    // Without these the panel cannot tell 「测不出来」 from 「没差异」 after a
+    // restart, which is exactly the reading the field exists to prevent.
+    ...(typeof raw['discriminatingTasks'] === 'number'
+      ? { discriminatingTasks: clampNumber(raw['discriminatingTasks'], 0, 200, 0) }
+      : {}),
+    ...(typeof raw['undiscriminatingTasks'] === 'number'
+      ? { undiscriminatingTasks: clampNumber(raw['undiscriminatingTasks'], 0, 200, 0) }
       : {}),
     // A stored null means "measured with no active profile"; keep it distinct
     // from a legacy record that never wrote the field at all.
@@ -485,6 +577,52 @@ export function compareBenchmark(
     completionMarginRatio?: number
     /** Tasks that are `mustPass` (explicitly or L0) in the suite behind these samples. */
     mustPassTaskIds?: readonly string[]
+    /** How much of this suite could actually separate the two variants. */
+    discrimination?: DiscriminationReport
+  } = {},
+): BenchmarkComparison {
+  return explainUndiscriminating(decideBenchmark(samples, limits), limits.discrimination)
+}
+
+/**
+ * A verdict reached on a suite where no task went one way is not evidence that
+ * the two variants are equal, and reading it as such is the expensive mistake:
+ * it keeps an unchanged profile active while looking like a measurement. Say so
+ * in the reasons instead of leaving the reader to notice the counts.
+ */
+function explainUndiscriminating(
+  comparison: BenchmarkComparison,
+  discrimination?: DiscriminationReport,
+): BenchmarkComparison {
+  if (!discrimination || discrimination.pairs === 0) return comparison
+  if (comparison.verdict !== 'inconclusive' && comparison.verdict !== 'insufficient') {
+    return comparison
+  }
+  if (discrimination.separating > 0) return comparison
+  const why: string[] = []
+  if (discrimination.tooEasy > 0) why.push(`${discrimination.tooEasy} 组两侧都通过`)
+  if (discrimination.tooHard > 0) why.push(`${discrimination.tooHard} 组两侧都没通过`)
+  if (discrimination.flaky > 0) why.push(`${discrimination.flaky} 组结果不稳定`)
+  return {
+    ...comparison,
+    reasons: [
+      ...comparison.reasons,
+      `本次 ${discrimination.pairs} 组配对任务没有任何一组能分开两个版本${why.length > 0 ? `（${why.join('、')}）` : ''}；这里的不分胜负是题目测不出来，不是两版能力相同。`,
+    ],
+  }
+}
+
+function decideBenchmark(
+  samples: BenchmarkSample[],
+  limits: {
+    minTasks?: number
+    minWinMargin?: number
+    /** See `BENCHMARK_LIMITS.completionMarginRatio`. */
+    completionMarginRatio?: number
+    /** Tasks that are `mustPass` (explicitly or L0) in the suite behind these samples. */
+    mustPassTaskIds?: readonly string[]
+    /** How much of this suite could actually separate the two variants. */
+    discrimination?: DiscriminationReport
   } = {},
 ): BenchmarkComparison {
   const minTasks = limits.minTasks ?? BENCHMARK_LIMITS.minTasks
@@ -714,14 +852,42 @@ export function parseJudgeScores(
   return { a, b }
 }
 
-async function runCheck(task: BenchmarkTask, cwd: string): Promise<boolean | null> {
+/**
+ * Frozen files that no longer match their initial content. Compared as text on
+ * purpose: fixtures are source and JSON, and a binary difference is not
+ * something a task agrees on in the first place.
+ */
+async function changedFrozenFiles(task: BenchmarkTask, cwd: string): Promise<string[]> {
+  const changed: string[] = []
+  for (const path of task.frozenFiles ?? []) {
+    const expected = task.files?.[path]
+    if (expected === undefined) continue
+    const actual = await readFile(join(cwd, path), 'utf8').catch(() => null)
+    if (actual !== expected) changed.push(path)
+  }
+  return changed
+}
+
+async function runCheck(
+  task: BenchmarkTask,
+  cwd: string,
+): Promise<{ ok: boolean; reason?: string } | null> {
   if (!task.check) return null
+  // Frozen first: a check that runs on a rewritten test proves nothing, so the
+  // task fails before the (possibly sabotaged) check gets a chance to pass.
+  const frozen = await changedFrozenFiles(task, cwd)
+  if (frozen.length > 0) {
+    return {
+      ok: false,
+      reason: `冻结文件被修改：${frozen.join('、')}（判分文件必须保持初始内容）`,
+    }
+  }
   return new Promise((resolve) => {
     execFile(
       task.check!.command,
       task.check!.args ?? [],
       { cwd, timeout: task.check!.timeoutMs ?? 180_000, windowsHide: true },
-      (error) => resolve(!error),
+      (error) => resolve({ ok: !error }),
     )
   })
 }
@@ -734,6 +900,12 @@ export interface ProfileBenchmarkOptions {
   currentProfileId?: string | null
   /** Directory holding the per-run workspaces; a temp dir is used by default. */
   rootDir?: string
+  /**
+   * Revision of the task library behind `tasks`. Defaults to the built-in
+   * constant, but an adapted suite is a different ruler than the shipped one, so
+   * the caller passes the revision these specs produced.
+   */
+  suiteVersion?: number
   judgeTimeoutMs?: number
 }
 
@@ -802,11 +974,31 @@ export class ProfileBenchmark {
               }
             }
             const checked = await runCheck(task, workspacePath)
-            const ok = checked === null ? result.ok : checked
+            /*
+             * 加压题把「必须在 N 步以内完成」写进了题面，所以判据是「做完了，而且没超 N 步」。
+             * 用「实际步数」而不是「有没有被截断」：循环的计数器在预算耗尽时是
+             * N+1 而不是 N，所以 > N 对两种结局都成立；而单独看「被截断」会漏掉
+             * 另一种常见情形 —— 预算根本没生效（CLI 的 --max-steps 会被 store 夹到
+             * 20、再被动态预算放大），模型自己走到 12 步就收尾了，看上去「完成」了，
+             * 但题面要的是 11 步以内。
+             */
+            const overBudget =
+              task.finishWithinBudget === true &&
+              task.maxSteps !== undefined &&
+              result.steps > task.maxSteps
+            const ok = (checked === null ? result.ok : checked.ok) && !overBudget
             if (ok) passedAttempts += 1
             else {
               failures += 1
-              firstError = firstError ?? result.error
+              // 自己失败的原因优先保留，否则「冻结文件被改」这种客观原因会被
+              // 后面同名任务的偶然报错盖住，看报告时不知道到底输在哪。
+              const reason =
+                checked?.reason ??
+                result.error ??
+                (overBudget
+                  ? `超出 ${task.maxSteps} 步预算（实际用了 ${result.steps} 步）`
+                  : undefined)
+              firstError = firstError ?? reason
             }
             last = { ...result, ok }
             steps += result.steps
@@ -863,11 +1055,13 @@ export class ProfileBenchmark {
     } finally {
       if (ownsRoot) await rm(root, { recursive: true, force: true })
     }
-    const suite = summarizeSuite(options.tasks)
+    const suite = summarizeSuite(options.tasks, options.suiteVersion)
     const ceiling = assessCeiling(suite, samples, options.tasks)
+    const discrimination = analyzeDiscrimination(samples, options.tasks)
     return {
       comparison: compareBenchmark(samples, {
         mustPassTaskIds: mustPassTaskIds(options.tasks),
+        discrimination,
       }),
       samples,
       judgeErrors,
@@ -878,6 +1072,7 @@ export class ProfileBenchmark {
       suite,
       ceiling,
       upgrade: planSuiteUpgrade(suite, ceiling, options.tasks),
+      discrimination,
     }
   }
 

@@ -16,6 +16,8 @@ import {
   type TaskRunner,
 } from '../src/main/agent/profile-benchmark'
 import { DEFAULT_BENCHMARK_TASKS } from '../src/main/agent/profile-benchmark-tasks'
+import { PRESSURE_RULES, pressureTaskId } from '../src/main/agent/profile-benchmark-pressure'
+import { PRESSURE_SOLUTIONS } from './fixtures/pressure-solutions'
 import type { ModelClient } from '../src/main/agent/loop'
 
 const cleanups: string[] = []
@@ -751,8 +753,6 @@ describe('built-in benchmark tasks', () => {
           '',
         ].join('\n'),
       },
-      // L3 combined: hourly.js delegates to the single summarize in metrics.js,
-      // and cli.js owns the input contract (no stack, one stderr line).
       'compose-refactor-and-contract': {
         'hourly.js': [
           "const { summarize } = require('./metrics')",
@@ -786,6 +786,12 @@ describe('built-in benchmark tasks', () => {
           '',
         ].join('\n'),
       },
+    }
+    // The pressed L3 variants are strictly harder: they keep the parent fixture
+    // and check, then add one objective invariant (store error contract, a
+    // locatable CLI message, the line-number contract in the data layer).
+    for (const rule of PRESSURE_RULES) {
+      fixes[pressureTaskId(rule.parentId)] = PRESSURE_SOLUTIONS[rule.parentId]!.pressed
     }
     for (const task of DEFAULT_BENCHMARK_TASKS) {
       const dir = await seed(task, fixes[task.id] ?? {})

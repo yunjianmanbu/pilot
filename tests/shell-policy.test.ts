@@ -357,6 +357,36 @@ describe('approval modes', () => {
     expect(evaluate('auto', 'run_shell', { command: 'rm -rf .git' }).action).toBe('deny')
     // Read-only inspection of protected paths remains available.
     expect(evaluate('auto', 'run_command', { command: 'cat .git/config' }).action).toBe('allow')
+    // ... including when the inspection is a composited line, which used to be
+    // refused as a rewrite and never asked for approval.
+    expect(
+      evaluate('auto', 'run_shell', {
+        command: 'cd /e/code/other && ls -la .pilot/learning',
+      }).action,
+    ).toBe('allow')
+    expect(
+      evaluate('auto', 'run_shell', {
+        command: 'find . -maxdepth 3 -name "*.json" | head -20',
+      }).action,
+    ).toBe('allow')
+    // 真实回放（2026-11-30 09:38，工作区外的另一个项目）：用户让会话读外部目录，
+    // 这两条纯只读检查因为命中 .pilot 被判成「改写受保护路径」硬拒，且不弹审批。
+    expect(
+      evaluate('auto', 'run_shell', {
+        command:
+          'cd "E:/code/CMCC/工作日志" && ls -a .pilot/ 2>/dev/null && echo "--- mcp.json ---" && cat .pilot/mcp.json 2>/dev/null || echo "无 mcp.json"',
+      }).action,
+    ).toBe('allow')
+    expect(
+      evaluate('auto', 'run_shell', {
+        command:
+          'cd "E:/code/CMCC/工作日志" && ls -a .pilot/ 2>/dev/null; echo "--- 是否存在 mcp 配置 ---"; test -f .pilot/mcp.json && echo "存在" || echo "不存在"',
+      }).action,
+    ).toBe('allow')
+    // Mutating a protected path stays a hard denial in every mode.
+    expect(
+      evaluate('auto', 'run_shell', { command: 'cd /e/code/other && rm -rf .git' }).action,
+    ).toBe('deny')
   })
 
   it('auto-allows shell commands that are actually sandboxed in manual mode', () => {
@@ -469,6 +499,24 @@ describe('command classification helpers', () => {
     expect(isReadOnlyShellCommand('sed s/a/b/e src/a.txt')).toBe(false)
     expect(isReadOnlyShellCommand('cat a.txt && rm -rf build')).toBe(false)
     expect(isReadOnlyShellCommand('echo "$(whoami)"')).toBe(false)
+  })
+
+  it('treats composited inspection lines as read-only', () => {
+    // Composition is how real inspection is written: `cd` into the target, then
+    // read it, often through a pipe and a harmless redirect.
+    expect(isReadOnlyShellCommand('cd ../other-repo && ls -la')).toBe(true)
+    expect(isReadOnlyShellCommand('ls | head -5')).toBe(true)
+    expect(isReadOnlyShellCommand('git log --oneline | head -5')).toBe(true)
+    expect(isReadOnlyShellCommand('find . -name "*.ts" | head')).toBe(true)
+    expect(isReadOnlyShellCommand('cat a.txt 2>/dev/null && wc -l a.txt')).toBe(true)
+    expect(isReadOnlyShellCommand('grep -rn foo src 2>&1 | head -20')).toBe(true)
+    // A real write, an execution predicate or a substitution is still not read-only.
+    expect(isReadOnlyShellCommand('cd x && rm -rf build')).toBe(false)
+    expect(isReadOnlyShellCommand('cat a.txt > out.txt')).toBe(false)
+    expect(isReadOnlyShellCommand('find . -name x -delete')).toBe(false)
+    expect(isReadOnlyShellCommand('find . -exec rm {} \\;')).toBe(false)
+    expect(isReadOnlyShellCommand('ls 2>&1 | tee out.txt')).toBe(false)
+    expect(isReadOnlyShellCommand('cd x && git commit -m y')).toBe(false)
   })
 
   it('only treats workspace-confined mkdir/rm/mv/cp/sed as safe edits', () => {

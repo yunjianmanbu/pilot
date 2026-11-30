@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, ReactNode, UIEvent } from 'react'
+import type { ReactNode, UIEvent } from 'react'
 import type {
   MessageSearchHit,
   Plan,
+  RemoteHostView,
   SessionSummary,
   UpdateState,
   WorkspaceSummary,
@@ -17,6 +18,7 @@ import {
   FilesIcon,
   FolderIcon,
   GlobeIcon,
+  LayersIcon,
   LinkIcon,
   ListCheckIcon,
   PauseIcon,
@@ -30,12 +32,16 @@ import {
   WrenchIcon,
 } from '../icons'
 import { formatElapsedSince, formatRelative, type MainView } from '../ui'
+import { RemoteHostsGroup } from './RemoteHostsGroup'
 import { SelectMenu } from './SelectMenu'
 import { UpdatePanel } from './UpdatePanel'
 import { t } from '../i18n'
+import { Highlighted, excerptAround } from '../search-highlight'
 
 const COLLAPSED_KEY = 'pilot.collapsed-projects.v1'
 const SORT_KEY = 'pilot.session-sort.v1'
+/** 左下角按钮网格的展开态；默认展开，只有用户明确收起过才写 closed。 */
+export const FOOTER_NAV_OPEN_KEY = 'pilot.footer-nav-open.v1'
 
 type SortMode = 'updated' | 'created'
 
@@ -69,12 +75,25 @@ interface SidebarProps {
   onCheckUpdate: () => void
   onDownloadUpdate: () => void
   onInstallUpdate: () => void
-  onRevealWorkspace: () => void
+  onRevealWorkspace: (path: string) => void
   memoryCount: number
   /** 所有会话里还没发送的待办总数，显示在左下角「待办」按钮上。 */
   todoCount: number
   /** 所有会话里启用中的定时任务总数，显示在左下角「定时」按钮上。 */
   scheduledCount: number
+  /** 已配对的远程执行机（A 端视角），每台在列表里占一个工作区组。 */
+  remoteHosts: RemoteHostView[]
+  /** 每台远程机器上的会话；未连接或还没拉到就是空数组。 */
+  remoteSessions: Record<string, SessionSummary[]>
+  /** 当前正在看的远程会话，用来高亮组与行。 */
+  activeRemote: { hostId: string; sessionId: string } | null
+  /** 正在连接/断开/移除的那台机器，组头按钮据此置灰。 */
+  remoteBusyId: string | null
+  onPairRemote: () => void
+  onConnectRemote: (hostId: string) => void
+  onDisconnectRemote: (hostId: string) => void
+  onRemoveRemote: (host: RemoteHostView) => void
+  onSelectRemoteSession: (hostId: string, session: SessionSummary) => void
 }
 
 function pathKey(path: string): string {
@@ -84,6 +103,19 @@ function pathKey(path: string): string {
 function projectName(path: string): string {
   const parts = path.trim().replace(/[\\/]+$/, '').split(/[\\/]/)
   return parts[parts.length - 1] || path
+}
+
+/**
+ * 会话行里只有标题和工作区路径参与过滤，而路径平时不显示。
+ *
+ * 按路径搜到一条会话时，这一行会一个字都不高亮，看着像搜错了；命中路径时把
+ * 摘要补在时间前面。标题已命中就不再重复（分组头也会自己高亮工作区名）。
+ */
+function sessionPathHit(title: string, workspacePath: string, needle: string): string | null {
+  if (!needle) return null
+  if (title.toLowerCase().includes(needle)) return null
+  if (!workspacePath.toLowerCase().includes(needle)) return null
+  return excerptAround(workspacePath, needle, 44)
 }
 
 function stamp(iso: string): number {
@@ -103,6 +135,40 @@ function readCollapsed(): Set<string> {
 
 function readSort(): SortMode {
   return window.localStorage.getItem(SORT_KEY) === 'created' ? 'created' : 'updated'
+}
+
+/** 只依赖 getItem/setItem，测试可以塞一个内存实现进来验证落盘与冷启动回显。 */
+type StorageLike = Pick<Storage, 'getItem' | 'setItem'>
+
+function defaultStorage(): StorageLike | null {
+  try {
+    return (globalThis as { localStorage?: StorageLike }).localStorage ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 底部菜单是否展开。默认展开：没有写过、读不出来、存的值坏了都按展开处理，
+ * 只有明确写过 'closed' 才收起——首次打开不该把入口藏起来。
+ */
+export function readFooterNavOpen(storage: StorageLike | null = defaultStorage()): boolean {
+  try {
+    return storage?.getItem(FOOTER_NAV_OPEN_KEY) !== 'closed'
+  } catch {
+    return true
+  }
+}
+
+export function persistFooterNavOpen(
+  open: boolean,
+  storage: StorageLike | null = defaultStorage(),
+): void {
+  try {
+    storage?.setItem(FOOTER_NAV_OPEN_KEY, open ? 'open' : 'closed')
+  } catch {
+    // 落盘失败不影响本次会话里的展开/收起。
+  }
 }
 
 function persistCollapsed(value: Set<string>): void {
@@ -205,127 +271,51 @@ export interface FooterNavItem {
   onClick: () => void
 }
 
-/** 底部入口每行 4 格、最多 3 行；溢出时第 12 格让给「更多」。 */
-const FOOTER_NAV_COLUMNS = 4
-const FOOTER_NAV_ROWS = 3
-
-/** 收起态能放下的格数：4 列 × 3 行 = 12。 */
-export const FOOTER_NAV_CAPACITY = FOOTER_NAV_COLUMNS * FOOTER_NAV_ROWS
 
 /**
- * 底部入口的折叠算术。
- * 底栏永远是收起态：超过 12 个入口时最后一格换成「更多」，所以只铺 11 个；
- * 正好 12 个时三行刚好装满，把一格换成「更多」只会藏起一个入口却换不来空间，因此不加按钮。
- * 溢出的入口进浮层（见 FooterNav），所以这里不再需要「展开」这种铺满态。
+ * 底部菜单（整个按钮网格）的收起/展开把手。默认展开，收起后底栏只剩版本行，
+ * 那颗箭头留在版本行最左，点一下再把网格铺回来。
  */
-export function footerNavLayout(total: number): { shown: number; hidden: number; toggle: boolean } {
-  if (total > FOOTER_NAV_CAPACITY) {
-    const shown = FOOTER_NAV_CAPACITY - 1
-    return { shown, hidden: total - shown, toggle: true }
-  }
-  return { shown: total, hidden: 0, toggle: false }
+export function FooterNavFold({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  const label = open ? t("收起底部菜单") : t("展开底部菜单")
+  return (
+    <button
+      type="button"
+      className="footer-nav-fold"
+      aria-expanded={open ? 'true' : 'false'}
+      aria-controls="sidebar-footer-nav"
+      aria-label={label}
+      title={label}
+      onClick={onToggle}
+    >
+      <ChevronDownIcon width={12} height={12} />
+    </button>
+  )
 }
 
 /**
- * 底部入口网格：收起态最多三行。溢出「更多」的入口**不在原位铺开**，
- * 而是渲染到向上弹出的浮层里（`footer-nav-popover`），底栏高度始终不变。
+ * 底部入口网格：所有入口一次性铺开，不再有「更多 / 收起」这一层。
+ * 收起整块底栏由版本行最左那颗把手（FooterNavFold）负责，所以这里不需要
+ * 第二种展开态：一个入口只藏一层，用户不用先点「更多」再找页面。
  */
-export function FooterNav({
-  items,
-  expanded,
-  onToggle,
-}: {
-  items: FooterNavItem[]
-  expanded: boolean
-  onToggle: () => void
-}) {
-  // 网格永远按收起态铺格子；展开只影响那颗浮层，不改变底栏高度。
-  const { shown, hidden, toggle } = footerNavLayout(items.length)
-  const overflow = toggle ? items.slice(shown) : []
-  // 收起时被藏起来的页面照样要能看出来：里面有一页是当前页就点亮「更多」。
-  const hiddenActive = toggle && overflow.some((item) => item.active)
-  // 监听器里要用最新的 onToggle，避免每次渲染都重挂 document 监听。
-  const toggleRef = useRef(onToggle)
-  toggleRef.current = onToggle
-  const btnRef = useRef<HTMLButtonElement>(null)
-  const popoverRef = useRef<HTMLDivElement>(null)
-
-  // 浮层浮在会话列表上方，点别处或按 Esc 必须能关掉，否则它会一直挡着列表。
-  useEffect(() => {
-    if (!expanded) return
-    const inside = (target: Node | null) =>
-      Boolean(target && (btnRef.current?.contains(target) || popoverRef.current?.contains(target)))
-    const onPointerDown = (event: PointerEvent) => {
-      if (inside(event.target as Node | null)) return
-      toggleRef.current()
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') toggleRef.current()
-    }
-    document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [expanded])
-
-  const cell = (item: FooterNavItem, after?: () => void) => (
-    <button
-      key={item.key}
-      type="button"
-      className={`footer-nav-item${item.active ? ' is-active' : ''}`}
-      title={item.title}
-      onClick={() => {
-        item.onClick()
-        after?.()
-      }}
-    >
-      {item.icon}
-      <span className="footer-nav-label">
-        {item.label}
-        {(item.badge ?? 0) > 0 ? <span className="footer-badge">{item.badge}</span> : null}
-      </span>
-    </button>
-  )
-
+export function FooterNav({ items }: { items: FooterNavItem[] }) {
   return (
     <>
-      {items.slice(0, shown).map((item) => cell(item))}
-      {toggle ? (
+      {items.map((item) => (
         <button
+          key={item.key}
           type="button"
-          ref={btnRef}
-          className={`footer-nav-item footer-nav-toggle${
-            hiddenActive || expanded ? ' is-active' : ''
-          }`}
-          title={
-            expanded
-              ? t("收起")
-              : t("展开其余 {v1} 个入口", { v1: hidden })
-          }
-          aria-haspopup="menu"
-          aria-expanded={expanded ? 'true' : 'false'}
-          onClick={onToggle}
+          className={`footer-nav-item${item.active ? ' is-active' : ''}`}
+          title={item.title}
+          onClick={item.onClick}
         >
-          <ChevronDownIcon width={16} height={16} />
-          <span className="footer-nav-label">{t("更多")}</span>
+          {item.icon}
+          <span className="footer-nav-label">
+            {item.label}
+            {(item.badge ?? 0) > 0 ? <span className="footer-badge">{item.badge}</span> : null}
+          </span>
         </button>
-      ) : null}
-      {expanded && toggle ? (
-        <div
-          className="footer-nav-popover"
-          role="group"
-          aria-label={t("更多")}
-          ref={popoverRef}
-          // 面板宽度按实际列数收缩：只有 2 个折叠入口时不该铺出一条空一半的宽条。
-          style={
-            { '--popover-columns': Math.min(FOOTER_NAV_COLUMNS, overflow.length) } as CSSProperties
-          }
-        >
-          {overflow.map((item) => cell(item, () => toggleRef.current()))}
-        </div>
-      ) : null}
+      ))}
     </>
   )
 }
@@ -356,6 +346,15 @@ export function Sidebar({
   memoryCount,
   todoCount,
   scheduledCount,
+  remoteHosts,
+  remoteSessions,
+  activeRemote,
+  remoteBusyId,
+  onPairRemote,
+  onConnectRemote,
+  onDisconnectRemote,
+  onRemoveRemote,
+  onSelectRemoteSession,
 }: SidebarProps) {
   const [query, setQuery] = useState('')
   const [project, setProject] = useState('')
@@ -364,9 +363,30 @@ export function Sidebar({
   const [runningOnly, setRunningOnly] = useState(false)
   const [hits, setHits] = useState<MessageSearchHit[]>([])
   const [searching, setSearching] = useState(false)
-  /** 底部入口展开态：默认只铺三行，点「更多」才露全。 */
-  const [footerExpanded, setFooterExpanded] = useState(false)
+  /** 整块底部菜单的展开态：收起后只剩版本行，把高度还给会话列表。 */
+  const [footerNavOpen, setFooterNavOpen] = useState(readFooterNavOpen)
+  /** 工作区栏的右键菜单：只给「在文件夹中打开」一项，所以就地存坐标与路径。 */
+  const [workspaceMenu, setWorkspaceMenu] = useState<{
+    x: number
+    y: number
+    path: string
+  } | null>(null)
   const searchSeq = useRef(0)
+
+  /** 右键菜单随时可能开在另一栏上，点任何地方或按 Esc 都要能关掉。 */
+  useEffect(() => {
+    if (!workspaceMenu) return
+    const close = () => setWorkspaceMenu(null)
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') close()
+    }
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', close)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [workspaceMenu])
 
   useEffect(() => {
     const needle = query.trim()
@@ -395,8 +415,6 @@ export function Sidebar({
     return () => window.clearTimeout(timer)
   }, [query])
 
-  /** 有当前工作区时，底部才给「打开目录」。 */
-  const current = workspaces.find((workspace) => workspace.path === activeWorkspace) ?? null
   const listRef = useRef<HTMLDivElement>(null)
   /** 用户自己滚到的位置：程序恢复和浏览器夹紧都不许覆盖它。 */
   const listScroll = useRef(0)
@@ -449,6 +467,9 @@ export function Sidebar({
     ? project
     : ''
   const forceExpanded = Boolean(query.trim() || activeProject)
+  // 渲染期要用同一个归一化后的查询词：过滤在 groups 的 useMemo 里做，行内高亮
+  // 和「这一行为什么被留下」的判断要跟它一致。
+  const searchNeedle = query.trim().toLowerCase()
 
   const groups = useMemo(() => {
     const needle = query.trim().toLowerCase()
@@ -494,6 +515,17 @@ export function Sidebar({
     )
   }, [activeProject, query, runningOnly, sessions, sort, workspaceByKey])
 
+  /**
+   * 远程机器不属于某一个本地工作区（对方可能开着好几个），所以按工作区筛选时
+   * 整组隐藏；搜索时只按机器名匹配，不拿它去比对本地会话标题。
+   */
+  const remoteHostsShown = useMemo(() => {
+    if (activeProject) return []
+    const needle = query.trim().toLowerCase()
+    if (!needle) return remoteHosts
+    return remoteHosts.filter((host) => host.deviceName.toLowerCase().includes(needle))
+  }, [activeProject, query, remoteHosts])
+
   // 切换工作区会给会话列表换一批行，内容高度瞬时变化时浏览器会把 scrollTop
   // 夹到新高度内（看起来就是「列表跳回顶部」）。记住用户看的位置，重绘后补回去。
   useLayoutEffect(() => {
@@ -537,6 +569,13 @@ export function Sidebar({
     }
   }
 
+  const toggleFooterNav = () => {
+    setFooterNavOpen((previous) => {
+      persistFooterNavOpen(!previous)
+      return !previous
+    })
+  }
+
   const footerNav: FooterNavItem[] = [
     {
       key: 'todos',
@@ -549,8 +588,8 @@ export function Sidebar({
     },
     {
       key: 'knowledge',
-      label: t("知识"),
-      title: t("全局知识：所有会话的提问与回复，可按项目、会话筛选"),
+      label: t("会话"),
+      title: t("全局会话：所有会话的提问与回复，可按项目、会话筛选"),
       active: view === 'knowledge',
       icon: <BookOpenIcon width={16} height={16} />,
       onClick: () => onView('knowledge'),
@@ -595,6 +634,14 @@ export function Sidebar({
       active: view === 'tools',
       icon: <WrenchIcon width={16} height={16} />,
       onClick: () => onView('tools'),
+    },
+    {
+      key: 'skills',
+      label: t("技能"),
+      title: t("技能：这个工作区里可复用的多步流程，点开可看全文或指定这次用哪一条"),
+      active: view === 'skills',
+      icon: <LayersIcon width={16} height={16} />,
+      onClick: () => onView('skills'),
     },
     {
       key: 'accounts',
@@ -737,19 +784,24 @@ export function Sidebar({
                 onClick={() => onOpenSearchHit(hit)}
               >
                 <span className="search-hit-title">
-                  {hit.role === 'user' ? t("我") : 'Pilot'} · {hit.sessionTitle}
+                  {hit.role === 'user' ? t("我") : 'Pilot'} ·{' '}
+                  <Highlighted text={hit.sessionTitle} query={query} />
                 </span>
-                <span className="search-hit-snippet">{hit.snippet}</span>
+                <span className="search-hit-snippet">
+                  <Highlighted text={hit.snippet} query={query} />
+                </span>
               </button>
             ))}
           </div>
         ) : null}
         {sessions.length === 0 ? (
-          <div className="session-empty">
-            {workspaces.length === 0
-              ? t("还没有工作区。点击上方的文件夹按钮打开一个本地项目。")
-              : t("还没有会话。点击「新建任务」开始。")}
-          </div>
+          remoteHosts.length === 0 ? (
+            <div className="session-empty">
+              {workspaces.length === 0
+                ? t("还没有工作区。点击上方的文件夹按钮打开一个本地项目。")
+                : t("还没有会话。点击「新建任务」开始。")}
+            </div>
+          ) : null
         ) : groups.length === 0 ? (
           <div className="session-empty">{t("没有匹配的会话。")}</div>
         ) : (
@@ -761,7 +813,15 @@ export function Sidebar({
                 key={group.key}
                 className={`session-group${isCollapsed ? ' collapsed' : ''}${isCurrent ? ' is-current' : ''}`}
               >
-                <div className="session-group-header">
+                <div
+                  className="session-group-header"
+                  onContextMenu={(event) => {
+                    // 工作区栏上的右键：只想看它在磁盘哪里，所以只给一项，
+                    // 不弹系统菜单，也不再用底部的「打开目录」（已删）。
+                    event.preventDefault()
+                    setWorkspaceMenu({ x: event.clientX, y: event.clientY, path: group.path })
+                  }}
+                >
                   <button
                     type="button"
                     className="session-group-head"
@@ -771,7 +831,9 @@ export function Sidebar({
                     onClick={() => toggleGroup(group.key)}
                   >
                     <ChevronDownIcon width={12} height={12} className="session-group-chevron" />
-                    <span className="session-group-name">{group.name}</span>
+                    <span className="session-group-name">
+                      <Highlighted text={group.name} query={query} />
+                    </span>
                     {isCurrent ? <i className="session-group-active" title={t("当前工作区")} /> : null}
                     <span className="session-group-count">{group.sessions.length}</span>
                   </button>
@@ -786,7 +848,13 @@ export function Sidebar({
                   </button>
                 </div>
                 <div className="session-group-items">
-                  {group.sessions.map((session) => (
+                  {group.sessions.map((session) => {
+                    const pathHit = sessionPathHit(
+                      session.title,
+                      session.workspacePath,
+                      searchNeedle,
+                    )
+                    return (
                     <div
                       key={session.id}
                       className={`session-item${
@@ -804,7 +872,11 @@ export function Sidebar({
                       >
                         <span className="session-title">
                           <span className="session-title-text">
-                            {session.title || t("未命名会话")}
+                            {session.title ? (
+                              <Highlighted text={session.title} query={query} />
+                            ) : (
+                              t("未命名会话")
+                            )}
                           </span>
                           {session.kind === 'review' ? (
                             <span className="session-badge review" title={t("只读复盘评估")}>
@@ -823,6 +895,14 @@ export function Sidebar({
                           </span>
                         ) : null}
                         <span className="session-meta">
+                          {pathHit ? (
+                            <>
+                              <span className="session-path-hit" title={session.workspacePath}>
+                                <Highlighted text={pathHit} query={query} />
+                              </span>
+                              <span className="session-sep">·</span>
+                            </>
+                          ) : null}
                           <span className="session-time">
                             {session.running && session.runStartedAt
                               ? t("已运行 {v1}", { v1: formatElapsedSince(session.runStartedAt) })
@@ -861,24 +941,50 @@ export function Sidebar({
                         <TrashIcon width={13} height={13} />
                       </button>
                     </div>
-                  ))}
+                    )
+                  })}
                 </div>
               </div>
             )
           })
         )}
+
+        {/* 远程执行机紧跟在本地工作区分组后面：它也是一组「会话」，
+            只是执行位置在另一台电脑上，所以不另开一个面板。 */}
+        {remoteHostsShown.length > 0 ? (
+          <RemoteHostsGroup
+            hosts={remoteHostsShown}
+            sessions={remoteSessions}
+            active={activeRemote}
+            busyId={remoteBusyId}
+            forceExpand={forceExpanded}
+            query={query}
+            onPair={onPairRemote}
+            onConnect={onConnectRemote}
+            onDisconnect={onDisconnectRemote}
+            onRemove={onRemoveRemote}
+            onSelectSession={onSelectRemoteSession}
+          />
+        ) : remoteHosts.length === 0 && !query.trim() && !activeProject ? (
+          /* 一台都没配对时只留一行入口：这个功能不在设置里，得在列表里看得到。 */
+          <div className="remote-add-row">
+            <button type="button" className="remote-add" onClick={onPairRemote}>
+              <PlugIcon width={13} height={13} />
+              {t("接入远程电脑")}
+            </button>
+          </div>
+        ) : null}
       </div>
 
       <div className="sidebar-footer">
-        <nav className="footer-nav" aria-label={t("Pilot 资源")}>
-          <FooterNav
-            items={footerNav}
-            expanded={footerExpanded}
-            onToggle={() => setFooterExpanded((value) => !value)}
-          />
-        </nav>
+        {footerNavOpen ? (
+          <nav id="sidebar-footer-nav" className="footer-nav" aria-label={t("Pilot 资源")}>
+            <FooterNav items={footerNav} />
+          </nav>
+        ) : null}
 
         <div className="footer-links">
+          <FooterNavFold open={footerNavOpen} onToggle={toggleFooterNav} />
           <span className="footer-version" title={`Pilot ${version ? `v${version}` : ''}`.trim()}>
             {version ? `v${version}` : t("版本未知")}
           </span>
@@ -893,10 +999,6 @@ export function Sidebar({
               <i className="footer-update-dot" />
             ) : null}
           </button>
-          {activeWorkspace ? (
-            <button type="button" className="link-btn" onClick={onRevealWorkspace}>
-              {t("打开目录")}</button>
-          ) : null}
         </div>
 
         {updateOpen ? (
@@ -910,6 +1012,33 @@ export function Sidebar({
           />
         ) : null}
       </div>
+
+      {workspaceMenu ? (
+        <div
+          className="sidebar-context-menu"
+          role="menu"
+          style={{ left: workspaceMenu.x, top: workspaceMenu.y }}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          {/* 先告诉用户这是哪个目录的磁盘位置，再给动作：右击工作区时
+              常想知道它在哪，不必先点开文件夹才看到路径。 */}
+          <div className="sidebar-context-path" title={workspaceMenu.path}>
+            {workspaceMenu.path}
+          </div>
+          <button
+            type="button"
+            role="menuitem"
+            className="sidebar-context-item"
+            onClick={() => {
+              onRevealWorkspace(workspaceMenu.path)
+              setWorkspaceMenu(null)
+            }}
+          >
+            <FolderIcon width={13} height={13} />
+            {t("在文件夹中打开")}
+          </button>
+        </div>
+      ) : null}
     </aside>
   )
 }

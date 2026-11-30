@@ -282,6 +282,46 @@ describe('schedule_task actions', () => {
     expect(result.output).toContain('已更新定时任务')
   })
 
+  it('passes a new time through on update without asking for kind', async () => {
+    const { host, requests } = fakeHost([task()])
+    // 只给 timeOfDay：改的是时分，日/月/周由 store 从旧 cron 里继承。
+    await executePilotTool(
+      SCHEDULE_TASK,
+      { action: 'update', taskId: '3f2a1b9c', timeOfDay: '21:15' },
+      host,
+      signal,
+    )
+    expect(requests[0]).toEqual({
+      action: 'update',
+      taskId: '3f2a1b9c',
+      input: { timeOfDay: '21:15' },
+    })
+    // 给具体时间点就是一次性任务；不需要模型自己算 delayMinutes。
+    await executePilotTool(
+      SCHEDULE_TASK,
+      { action: 'update', taskId: '3f2a1b9c', runAt: '2026-12-01 09:00' },
+      host,
+      signal,
+    )
+    expect(requests[1]).toEqual({
+      action: 'update',
+      taskId: '3f2a1b9c',
+      input: { runAt: '2026-12-01 09:00', kind: 'once' },
+    })
+    // 空串 startDate 是明确的「从今天起」，不能当没传而丢掉。
+    await executePilotTool(
+      SCHEDULE_TASK,
+      { action: 'update', taskId: '3f2a1b9c', timeOfDay: '08:00', startDate: '' },
+      host,
+      signal,
+    )
+    expect(requests[2]).toEqual({
+      action: 'update',
+      taskId: '3f2a1b9c',
+      input: { timeOfDay: '08:00', startDate: '' },
+    })
+  })
+
   it('refuses an update with nothing to change and one without an id', async () => {
     const { host, requests } = fakeHost([task()])
     await expect(

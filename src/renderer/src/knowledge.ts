@@ -83,7 +83,7 @@ function stamp(value?: string | number | null): number {
 }
 
 export function knowledgeScopeLabel(scope: KnowledgeScope): string {
-  if (scope === 'global') return t("全局知识库")
-  if (scope === 'project') return t("项目知识库")
-  return t("会话知识库")
+  if (scope === 'global') return t("全局会话")
+  if (scope === 'project') return t("工作区会话")
+  return t("会话记录")
 }

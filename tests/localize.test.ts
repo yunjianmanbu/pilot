@@ -80,6 +80,61 @@ describe('localizeMain', () => {
     )
   })
 
+  it('translates the dev build messages that never touch a server', () => {
+    // 开发版的更新只读本机目录：手机与英文界面拿到的就是这条 message。
+    expect(localizeMain('正在检查本机更新目录…', 'en')).toBe('Checking the local update folder…')
+    expect(localizeMain('本机目录里有新构建 v1.5.3-dev.202611302000（122.7 MB，无需联网）。', 'en')).toBe(
+      'A newer local build v1.5.3-dev.202611302000 is ready (122.7 MB, no network needed).',
+    )
+    expect(
+      localizeMain(
+        '本机目录里有新构建 v1.5.3-dev.202611302000（122.7 MB），比已取到的 v1.5.3-dev.202611301025 更新。',
+        'en',
+      ),
+    ).toBe(
+      'A newer local build v1.5.3-dev.202611302000 is ready (122.7 MB); it is newer than the v1.5.3-dev.202611301025 already fetched.',
+    )
+    expect(
+      localizeMain('已是最新构建：本机目录里没有比 v1.5.3-dev.202611302000 更新的安装包。', 'en'),
+    ).toBe(
+      'Already the newest build: the local update folder has nothing newer than v1.5.3-dev.202611302000.',
+    )
+    expect(localizeMain('正在从本机更新目录取 v1.5.3-dev.202611302000…', 'en')).toBe(
+      'Copying v1.5.3-dev.202611302000 from the local update folder…',
+    )
+    expect(
+      localizeMain('v1.5.3-dev.202611302000 已从本机更新目录取到并通过 SHA-256 校验，重启后安装。', 'en'),
+    ).toBe(
+      'v1.5.3-dev.202611302000 was copied from the local update folder and passed the SHA-256 check; it installs after a restart.',
+    )
+    expect(localizeMain('读取本机安装包失败：本机安装包 SHA-256 与清单不一致。', 'en')).toBe(
+      "Reading the local installer failed: The local installer's SHA-256 does not match the manifest.",
+    )
+  })
+
+  it('translates the reasons the local update folder reports', () => {
+    expect(
+      localizeMain('本机更新目录不可用：latest.json 不是有效的 JSON', 'en'),
+    ).toBe('The local update folder is unusable: latest.json is not valid JSON')
+    expect(
+      localizeMain(
+        '开发版不联网：本机更新目录里还没有开发版安装包（C:\\Users\\me\\AppData\\Roaming\\Pilot Dev\\dev-updates）。先跑 package-dev.mjs 出包（脚本会把安装包自动投放进来），再检查更新。',
+        'en',
+      ),
+    ).toBe(
+      'The dev build stays offline: The local update folder has no dev installer yet (C:\\Users\\me\\AppData\\Roaming\\Pilot Dev\\dev-updates). Run package-dev.mjs first (the script drops the installer in automatically), then check again.',
+    )
+    // 已下载待安装时，前缀是上一条状态，括号里是本次原因：两段都要翻。
+    expect(
+      localizeMain(
+        'v1.5.3-dev.202611302000 已从本机更新目录取到并通过 SHA-256 校验，重启后安装。（本机更新目录暂无可读构建：latest.json 不是有效的 JSON）',
+        'en',
+      ),
+    ).toBe(
+      'v1.5.3-dev.202611302000 was copied from the local update folder and passed the SHA-256 check; it installs after a restart. (no readable build in the local update folder right now: latest.json is not valid JSON)',
+    )
+  })
+
   it('passes unknown and technical text through', () => {
     expect(localizeMain('ENOENT: no such file', 'en')).toBe('ENOENT: no such file')
   })

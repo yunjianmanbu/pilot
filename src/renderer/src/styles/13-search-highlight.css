@@ -1,0 +1,35 @@
+/* ── Search hit highlight ─────────────────────────────────────────────────
+ * 所有搜索入口共用一处命中样式：`<mark class="search-mark">`。
+ * 只依赖既有 token，深浅两个主题都跟着 accent 走，不写死颜色。
+ * 用 accent 而不是 knowledge 绿：绿色在这个界面里已经被「知识库」占用了，
+ * 两种高亮同时出现时不该长成一个样。
+ */
+mark.search-mark {
+  padding: 0 1px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  color: inherit;
+  font-weight: 600;
+  /* 命中处不继承祖先的 letter-spacing / 小写化，避免和未命中段对不齐。 */
+  letter-spacing: inherit;
+}
+
+/* 侧栏和资源抽屉的行是按压/选中色，命中块要压在这之上仍看得清。 */
+.session-item.is-active mark.search-mark,
+.resource-row.is-active mark.search-mark,
+.palette-item.is-active mark.search-mark {
+  background: color-mix(in srgb, var(--accent) 34%, transparent);
+}
+
+/* 运行日志的详情是一段 JSON，命中处只提亮底色即可，别再加粗挤乱等宽字体。 */
+.diag-log-detail mark.search-mark,
+.diag-log-area mark.search-mark {
+  font-weight: inherit;
+}
+
+@media (forced-colors: active) {
+  mark.search-mark {
+    /* 强制配色模式下背景色会被系统覆盖，用边框保证命中仍然可见。 */
+    outline: 1px solid;
+  }
+}

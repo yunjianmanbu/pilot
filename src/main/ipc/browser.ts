@@ -151,4 +151,22 @@ export function registerBrowserAccountIpc(ctx: IpcContext): void {
     const closed = await service.close(account)
     return { closed, ...(closed ? {} : { hint: `端口 ${account.port} 上没有正在运行的浏览器` }) }
   })
+
+  // 检查登录态：回答「这个窗口里登的到底还是不是这个号」。
+  // 探测结论会写进账号库（authState / authCheckedAt / authAccountName），所以这里
+  // 回的是检查之后重新读出来的快照，界面上看到的与磁盘上的必须是同一份。
+  ctx.handle('pilot:browser-account-check', async (input?: { id?: unknown }) => {
+    const id = typeof input?.id === 'string' ? input.id : ''
+    if (!id) throw new Error('缺少账号 id')
+    const service = browserAccounts()
+    const { probe } = await service.checkAuth(id)
+    return { snapshot: await service.snapshot(), probe }
+  })
+
+  ctx.handle('pilot:browser-account-check-all', async (input?: { maxAgeMs?: unknown }) => {
+    const asked = Number(input?.maxAgeMs)
+    const maxAgeMs = Number.isFinite(asked) && asked > 0 ? asked : undefined
+    const { probes, snapshot, skipped } = await browserAccounts().checkAuthAll({ maxAgeMs })
+    return { snapshot, probes, skipped }
+  })
 }

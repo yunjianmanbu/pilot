@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { parseProcessEnv, ProcessManager } from '../src/main/agent/processes'
+import { parseProcessEnv, PROCESS_LIMIT, ProcessManager } from '../src/main/agent/processes'
 
 const roots: string[] = []
 const managers: ProcessManager[] = []
@@ -67,12 +67,13 @@ describe('ProcessManager', () => {
     expect(started.output).toContain('boom')
   })
 
-  // Four real Node processes plus tree-kill cleanup can exceed the default
-  // 5s per-test timeout on Windows.
+  // 上限是 8 个并发进程（见 processes.ts 的 PROCESS_LIMIT）：循环到上限而不写死
+  // 数字，这样调上限时这个测试不会假失败。实际 Node 进程加 tree-kill 清理在
+  // Windows 上很慢，所以给足 60s。
   it('caps concurrent processes and stops the whole set', async () => {
     const root = await makeRoot()
     const processes = manager()
-    for (let index = 0; index < 4; index += 1) {
+    for (let index = 0; index < PROCESS_LIMIT; index += 1) {
       const started = await processes.start(root, {
         command: 'node',
         args: ['-e', stayAlive],
@@ -87,10 +88,10 @@ describe('ProcessManager', () => {
         args: ['-e', stayAlive],
         waitMs: 200,
       }),
-    ).rejects.toThrow(/max 4/)
+    ).rejects.toThrow(new RegExp(`max ${PROCESS_LIMIT}`))
     await processes.stopAll()
-    expect(processes.list().output).toContain('No processes')
-  }, 15_000)
+    expect(processes.list().output).toContain('No long-lived processes')
+  }, 60_000)
 
   it('rejects a working directory outside the workspace', async () => {
     const root = await makeRoot()
@@ -141,8 +142,74 @@ describe('ProcessManager', () => {
     }
   }, 15_000)
 
-  it('validates environment variable names and values', () => {
-    expect(parseProcessEnv({ A: '1', B: 2 })).toEqual({ A: '1', B: '2' })
+  /**
+   * 生命周期归属：进程记在启动它的会话名下，但别的会话不能读/关它，run 结束后
+   * 也不被清掉（以前 per-run 管理器就会在这里消失）。
+   */
+  it('scopes reads and stops to the owning session and survives a finished run', async () => {
+    const root = await makeRoot()
+    let changes = 0
+    const processes = new ProcessManager(() => {
+      changes += 1
+    })
+    managers.push(processes)
+    const started = await processes.start(
+      root,
+      { command: 'node', args: ['-e', stayAlive], label: 'watcher', readyPattern: 'ready at', waitMs: 4_000 },
+      {},
+      { sessionId: 'session-a', runId: 'run-1' },
+    )
+    expect(started.ok).toBe(true)
+
+    // 摘要能回答「这条会话还在跑什么」，这是进程条的数据源。
+    const mine = processes.summaries('session-a')
+    expect(mine).toHaveLength(1)
+    expect(mine[0]).toMatchObject({ processId: 'proc-1', label: 'watcher', sessionId: 'session-a' })
+    expect(processes.summaries('session-b')).toEqual([])
+
+    // 别的会话既读不到也关不了：否则一个会话能杀掉另一个会话的服务。
+    expect(() => processes.read({ id: 'proc-1' }, 'session-b')).toThrow(/another session/)
+    await expect(processes.stop({ id: 'proc-1' }, 'session-b')).rejects.toThrow(/another session/)
+    expect(processes.read({ id: 'proc-1' }, 'session-a').ok).toBe(true)
+
+    // 启动与关闭都要通知界面（process.changed 的唯一来源）。
+    expect(changes).toBeGreaterThan(0)
+    const stopped = await processes.stop({ id: 'proc-1' }, 'session-a')
+    expect(stopped.ok).toBe(true)
+    expect(processes.summaries()).toEqual([])
+
+    await processes.stopAll()
+  }, 15_000)
+
+  /**
+   * 退出兜底：`process.on('exit')` 里不能等 Promise，只能同步终止根进程。这条
+   * 路径挡的是 `app.exit()` / 未捕获异常那种来不及走 `before-quit` 的退出。
+   */
+  it('kills root processes synchronously when Pilot exits without waiting', async () => {
+    const root = await makeRoot()
+    const processes = manager()
+    const started = await processes.start(root, {
+      command: 'node',
+      args: ['-e', stayAlive],
+      readyPattern: 'ready at',
+      waitMs: 4_000,
+    })
+    expect(started.ok).toBe(true)
+
+    processes.killNow()
+    const deadline = Date.now() + 5_000
+    while (Date.now() < deadline) {
+      if (processes.summaries().length === 0) break
+      await new Promise<void>((resolvePromise) => setTimeout(resolvePromise, 100))
+    }
+    expect(processes.summaries()).toEqual([])
+    // 已经进入退出流程：不再接受新进程。
+    await expect(
+      processes.start(root, { command: 'node', args: ['-e', stayAlive], waitMs: 100 }),
+    ).rejects.toThrow(/shutting down/)
+  }, 20_000)
+
+  it('validates environment variable names and values', () => {    expect(parseProcessEnv({ A: '1', B: 2 })).toEqual({ A: '1', B: '2' })
     expect(() => parseProcessEnv({ 'bad-name': 'x' })).toThrow(/Invalid environment variable name/)
     expect(() => parseProcessEnv({ A: 'line\nbreak' })).toThrow(/control characters/)
     expect(() => parseProcessEnv(['A'])).toThrow(/object of string values/)

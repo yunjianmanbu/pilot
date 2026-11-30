@@ -133,7 +133,25 @@ export function createBenchmarkTaskRunner(options: BenchmarkRunnerOptions): Task
         { role: 'user', content: task.prompt },
       ],
       tools: tools as AgentToolDefinition[],
-      maxSteps: options.maxSteps ?? 24,
+      maxSteps: task.maxSteps ?? options.maxSteps ?? 24,
+      /*
+       * 题库里的步数是题面承诺（「11 步以内做完」），所以这里用不延展的固定
+       * 预算。生产会话 deliberately 给动态预算留了延展（设置 20 步实际能给到 85
+       * 步天花板）以免被切断；但同一套延展放到题库上，加压题就会走到 24 步
+       * 也算完，加压方向什么都没测。显式写出来，让以后给 runner 加预算控件
+       * 的人不会顺手把动态预算传进来。
+       */
+      ...(task.maxSteps !== undefined
+        ? {
+            stepBudget: {
+              initial: task.maxSteps,
+              ceiling: task.maxSteps,
+              extension: 0,
+              stallAfter: 0,
+              taskCount: 1,
+            },
+          }
+        : {}),
       maxTokens: options.maxTokens ?? 120_000,
       temperature: 0.2,
       signal,

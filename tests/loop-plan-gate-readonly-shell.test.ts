@@ -101,4 +101,37 @@ describe('plan gate and read-only shell commands', () => {
     expect(executed).toEqual(['p1', 's2'])
     expect(gateMessages(result)).toHaveLength(1)
   })
+
+  it('tells the user when a call was denied instead of failing in silence', async () => {
+    // A denial used to leave only a tool error inside the process box: the user
+    // saw "被拒绝" with no reason and no approval prompt. One warn notice per run
+    // names the tool and the rule.
+    const model = scripted([
+      response('', [call('s1', 'run_shell', { command: 'rm -rf .git' })]),
+      response('done'),
+    ])
+    const notices: Array<{ level: string; message: string }> = []
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'Clean up' }],
+      tools,
+      maxSteps: 5,
+      verificationGate: false,
+      policy: () => ({ decision: 'deny', reason: '命令指向受保护的配置文件路径' }),
+      executeTool: async () => {
+        throw new Error('must not execute a denied call')
+      },
+      emit: (event) => {
+        if (event.type === 'notice') {
+          notices.push({ level: event.level, message: event.message })
+        }
+      },
+    })
+
+    expect(result.status).toBe('completed')
+    expect(notices).toHaveLength(1)
+    expect(notices[0]?.level).toBe('warn')
+    expect(notices[0]?.message).toContain('run_shell')
+    expect(notices[0]?.message).toContain('受保护的配置文件路径')
+  })
 })

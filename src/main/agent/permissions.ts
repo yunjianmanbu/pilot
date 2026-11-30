@@ -116,6 +116,10 @@ const READ_ONLY_COMMANDS = new Set([
   'hostname',
   'echo',
   'tree',
+  // `test -f path` / `[ -f path ]` only look at the filesystem; they are how
+  // real inspection probes for a config file.
+  'test',
+  '[',
 ])
 
 const ACCEPT_EDIT_COMMANDS = new Set(['mkdir', 'touch', 'rm', 'mv', 'cp'])
@@ -581,15 +585,55 @@ function isReadOnlyArgv(tokens: string[]): boolean {
     // grep/rg can execute helpers; only allow the plain search forms.
     return !tokens.some((token) => /^(?:-e|--exec|-P|--pre)$|^--pre=/.test(token))
   }
+  if (executable === 'find') {
+    // find walks directories unless a predicate writes or runs something.
+    return !tokens.some((token) =>
+      /^-(?:exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)(?:=|$)/.test(token) ||
+      token === '-delete',
+    )
+  }
   if (executable === 'sed') {
     return sedArguments(tokens, false) !== null
   }
   return READ_ONLY_COMMANDS.has(executable)
 }
 
+/** Shell builtins that only change the interpreter's own state. */
+const READ_ONLY_SEGMENT_HEADS = new Set(['cd', 'pushd', 'popd'])
+
+/**
+ * Redirections that cannot create a file: `2>/dev/null`, `>NUL`, `2>&1`.
+ * Dropping them keeps `cd X && ls 2>/dev/null` recognisable as a read, while a
+ * real `> out.txt` still produces a segment that fails the read-only test.
+ */
+const HARMLESS_REDIRECT = /(?:\d*&?(?:>>?)\s*(?:\/dev\/null|NUL|nul)(?=$|[\s;&|]))|(?:\d*>&\d+)/gi
+
+function isReadOnlySegment(tokens: string[]): boolean {
+  const start = commandStart(tokens)
+  if (start >= tokens.length) return false
+  const head = tokens.slice(start)
+  if (READ_ONLY_SEGMENT_HEADS.has(executableBase(head[0] ?? ''))) return true
+  return isReadOnlyArgv(head)
+}
+
+/**
+ * A shell line is read-only when every simple command in it is. Composition is
+ * the normal shape of real inspection (`cd other-repo && git log`, `ls | head`),
+ * so refusing to classify composited lines made every such read look like it
+ * might rewrite files — which then hit the protected-path rule as a hard denial
+ * with no approval prompt. Command substitution, quotes left open and anything
+ * unparseable stay non-read-only.
+ */
 export function isReadOnlyShellCommand(command: string): boolean {
-  const tokens = shellTokens(command)
-  return tokens ? isReadOnlyArgv(tokens) : false
+  // A substitution runs another command line the caller cannot see, and it hides
+  // inside double quotes where the segment splitter does not look.
+  if (/\$\(|`/.test(command)) return false
+  const text = command.replace(HARMLESS_REDIRECT, ' ')
+  const tokens = shellTokens(text)
+  if (tokens) return isReadOnlyArgv(tokens)
+  const segments = splitCommandSegments(text)
+  if (!segments || segments.length === 0) return false
+  return segments.every((segment) => isReadOnlySegment(segment))
 }
 
 function pathInsideWorkspace(token: string, workspacePath: string): boolean {

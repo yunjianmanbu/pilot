@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { DocumentWindowState, FilePreview } from '../../shared/types'
 import { applyLocaleSetting, t } from './i18n'
 import { FilePreviewBody } from './components/FilePreviewBody'
-import { RefreshIcon, XIcon } from './icons'
+import { RefreshIcon } from './icons'
 
 /**
  * A file shown in its own window.
@@ -11,8 +11,9 @@ import { RefreshIcon, XIcon } from './icons'
  * over the transcript, which on a small window hid the run the user was
  * watching. This window loads the same bundle with `?doc=1`, so it can render
  * the exact same preview body while the main window keeps its layout — and
- * because it only ever calls `previewFile` / `documentState` / `closeDocument`,
- * it cannot touch a run at all.
+ * because it only ever calls `previewFile` / `documentState`, it cannot touch a
+ * run at all. Closing the window is the window manager's job — the title bar
+ * already has a close button, so this page does not draw a second one.
  */
 export function DocumentWindow({ workspace, path }: { workspace: string; path: string }) {
   const [preview, setPreview] = useState<FilePreview | null>(null)
@@ -81,17 +82,7 @@ export function DocumentWindow({ workspace, path }: { workspace: string; path: s
           <RefreshIcon width={12} height={12} />
           {t('刷新')}
         </button>
-        <button
-          type="button"
-          className="icon-button"
-          title={t('关闭窗口')}
-          aria-label={t('关闭')}
-          onClick={() => {
-            void window.pilot.closeDocument()
-          }}
-        >
-          <XIcon width={14} height={14} />
-        </button>
+        {/* 关闭交给窗口自己的标题栏：这里再画一个 x 就是同一个动作的两颗按钮。 */}
       </header>
       <main className="doc-window-body">
         {error ? <div className="doc-window-error">{error}</div> : null}

@@ -30,6 +30,7 @@ import {
   readSessionResources,
 } from '../session-resources-cache'
 import { invalidateResourceLoads, loadSessionResource } from '../session-resources-load'
+import { Highlighted, excerptAround } from '../search-highlight'
 import {
   ArrowUpRightIcon,
   BookmarkIcon,
@@ -77,7 +78,7 @@ function formatBytes(size?: number): string {
 function tabLabel(tab: ResourceTab): string {
   if (tab === 'links') return t('相关链接')
   if (tab === 'tools') return t('可用工具')
-  if (tab === 'knowledge') return t('会话知识库')
+  if (tab === 'knowledge') return t('会话记录')
   if (tab === 'memory') return t('会话记忆')
   if (tab === 'artifacts') return t('新增/修改文件')
   if (tab === 'accounts') return t('会话账号')
@@ -126,7 +127,7 @@ function toolRiskLabel(risk: ToolRisk): string {
  * A file preview with its header: the workspace tab and the artifacts tab show
  * the same thing, so back, copy path, reveal and open-in-window live here once.
  */
-function FilePreviewPane({
+export function FilePreviewPane({
   preview,
   workspace,
   onBack,
@@ -192,15 +193,8 @@ function FilePreviewPane({
             >
               {t('在文件夹中显示')}
             </button>
-            <button
-              type="button"
-              className="icon-text-button"
-              onClick={() => {
-                void window.pilot.openDocument(workspace.path, preview.path)
-              }}
-            >
-              {t('独立窗口打开')}
-            </button>
+            {/* 放进独立窗口的入口只在预览工具栏里留一个（「新窗口」）：两处都调
+                `openDocument`，同一功能放两个按钮只会让用户在两个名字之间猜。 */}
           </>
         ) : null}
       </div>
@@ -298,7 +292,7 @@ export function SessionResourcesPanel({
   const [previewLoading, setPreviewLoading] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
   // 工具清单单独一版计数器：`tools.changed` 只该重拉工具两类，
-  // 不该把已经算好的链接、知识库、产出文件一起丢掉。
+  // 不该把已经算好的链接、会话记录、产出文件一起丢掉。
   const [toolsTick, setToolsTick] = useState(0)
   // 账号页只记「选中哪一个”，不存账号本身：账号库才是唯一真相，
   // 否则账号页解了绑定，这里还会展示一个已经不属于本会话的号。
@@ -318,7 +312,7 @@ export function SessionResourcesPanel({
   // 快照按会话版本失效：抽屉关掉再打开只要这个值没变，就不重算。
   const sessionUpdatedAt = session?.updatedAt ?? ''
   // 但跑着的会话每存一条消息就会刷新 `updatedAt`：拿它直接驱动重拉，等于每条消息
-  // 都把链接、知识库、产出文件全量解析一遍。运行中只拉一次（打开那一刻），
+  // 都把链接、会话记录、产出文件全量解析一遍。运行中只拉一次（打开那一刻），
   // 这一轮结束（`running` 变 false）再按最终版本重拉。
   const sessionRunning = session?.running ?? false
   const resourceVersion = sessionRunning ? '' : sessionUpdatedAt
@@ -449,7 +443,7 @@ export function SessionResourcesPanel({
       if (event.type !== 'tools.changed' || event.workspacePath !== workspacePath) return
       setDynamicTools(null)
       setTools(null)
-      // 只作废工具那两类，别把已经算好的链接与知识库一起丢掉。
+      // 只作废工具那两类，别把已经算好的链接与会话记录一起丢掉。
       invalidateSessionResources(sessionId, ['tools', 'dynamicTools'])
       // 在飞的请求也可能是变更前的清单，一并丢掉。
       invalidateResourceLoads()
@@ -838,7 +832,9 @@ export function SessionResourcesPanel({
     }
     return (
       <div className="file-list">
-        {visiblePairs.map((pair) => (
+        {visiblePairs.map((pair) => {
+          const preview = pairRowPreview(pair, needle)
+          return (
           <button
             type="button"
             className={`resource-row${pair.key === activePair?.key ? ' is-active' : ''}`}
@@ -851,10 +847,14 @@ export function SessionResourcesPanel({
             </span>
             <span className="resource-row-main">
               <span className="resource-row-title">{t('第 {v1} 轮', { v1: pair.index })}</span>
-              <span className="resource-row-sub">{excerpt(pair.instruction, 90)}</span>
+              <span className="resource-row-sub">
+                {preview.role ? `${preview.role} · ` : null}
+                <Highlighted text={preview.text} query={query} />
+              </span>
             </span>
           </button>
-        ))}
+          )
+        })}
       </div>
     )
   }
@@ -890,7 +890,9 @@ export function SessionResourcesPanel({
               <BookmarkIcon width={15} height={15} />
             </span>
             <span className="resource-row-main">
-              <span className="resource-row-title">{excerpt(row.entry.content, 48)}</span>
+              <span className="resource-row-title">
+                <Highlighted text={excerptAround(row.entry.content, query, 48)} query={query} />
+              </span>
               <span className="resource-row-sub">
                 {MEMORY_CATEGORY_LABELS[memoryCategoryOf(row.entry)]}
                 {row.written ? ` · ${t('本会话写入')}` : ''}
@@ -1225,7 +1227,7 @@ export function SessionResourcesPanel({
             <Markdown content={activePair.instruction} />
           </div>
           {activePair.instructionTruncated ? (
-            <div className="resource-note">{t('这条指令在知识库里是截断后的版本。')}</div>
+            <div className="resource-note">{t('这条指令在会话记录里是截断后的版本。')}</div>
           ) : null}
         </div>
         <div className="resource-section">
@@ -1234,7 +1236,7 @@ export function SessionResourcesPanel({
             <Markdown content={activePair.reply || t('（这一轮没有文字回复）')} />
           </div>
           {activePair.replyTruncated ? (
-            <div className="resource-note">{t('这条回复在知识库里是截断后的版本。')}</div>
+            <div className="resource-note">{t('这条回复在会话记录里是截断后的版本。')}</div>
           ) : null}
         </div>
       </div>
@@ -1380,7 +1382,7 @@ export function SessionResourcesPanel({
         : tab === 'tools'
           ? t('清单与运行时一致 · 只读展示')
           : tab === 'knowledge'
-            ? t('按轮次整理的会话知识库 · 只读预览')
+            ? t('按轮次整理的会话记录 · 只读预览')
             : tab === 'memory'
               ? t('项目记忆按工作区共享 · 这里只列出本会话用到的条目')
               : tab === 'accounts'
@@ -1392,13 +1394,13 @@ export function SessionResourcesPanel({
       <div className="drawer-backdrop" onMouseDown={onClose} />
       <aside
         className={`files-drawer resources-drawer${expanded ? ' is-expanded' : ''}`}
-        aria-label={t('会话资源')}
+        aria-label={t('任务资源')}
       >
         <div className="drawer-head">
           <div>
             <div className="drawer-eyebrow">
               <FilesIcon width={13} height={13} />
-              {t('会话资源')}
+              {t('任务资源')}
             </div>
             <h2>{session?.title || workspace?.name || t('未选择会话')}</h2>
           </div>
@@ -1428,7 +1430,7 @@ export function SessionResourcesPanel({
             </button>
           </div>
         </div>
-        <div className="resources-tabs" role="tablist" aria-label={t('会话资源分类')}>
+        <div className="resources-tabs" role="tablist" aria-label={t('任务资源分类')}>
           {RESOURCE_TABS.map((entry) => {
             const count = counts[entry]
             return (
@@ -1524,4 +1526,22 @@ export function SessionResourcesPanel({
       </aside>
     </div>
   )
+}
+
+/**
+ * 一轮问答在列表行里只放得下一行摘要。
+ *
+ * 默认显示提问；提问没命中、命中的在回复里时改显示回复并标注「回复」。否则这一行
+ * 会因回复里的词被搜索留下，却一个字都不高亮，看起来像匹配错了。
+ */
+function pairRowPreview(
+  pair: { instruction: string; reply: string },
+  needle: string,
+): { role: string; text: string } {
+  if (needle && !pair.instruction.toLowerCase().includes(needle)) {
+    if (pair.reply.toLowerCase().includes(needle)) {
+      return { role: t('回复'), text: excerptAround(pair.reply, needle, 88) }
+    }
+  }
+  return { role: '', text: excerptAround(pair.instruction, needle, 90) }
 }

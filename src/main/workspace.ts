@@ -15,6 +15,7 @@ import { createUnifiedDiff } from './agent/diff'
 import { ephemeralDirSegment, looksEphemeralDirPath } from '../shared/checkpoint-ignore'
 import { gitBashLoginEnvironment, resolveShellLaunch } from './shell'
 import { diskSpace, diskWarning } from './system-info'
+import { withPathLock } from './workspace/lock'
 
 import {
   DEFAULT_FILE_CHUNK_BYTES,
@@ -60,6 +61,7 @@ export {
 export type { WorkspaceUploadPlan, FinishedWorkspaceUpload } from './workspace/uploads'
 export { projectMap } from './workspace/project-map'
 export { patchFailureSnippet, applyPatch } from './workspace/patch'
+export { withPathLock } from './workspace/lock'
 export { planCommand, runCommand, runShell, runGit, gitStatus, gitDiff, gitLog } from './workspace/commands'
 export type { CommandOutput, PlannedCommand, CommandScope } from './workspace/commands'
 
@@ -367,38 +369,42 @@ export async function writeTextFile(
   if (typeof path !== 'string' || !path) throw new Error('path must be a non-empty string')
   if (typeof content !== 'string') throw new Error('content must be a string')
   const target = await resolveForWrite(root, path)
-  let before = ''
-  let existed = false
-  try {
-    const info = await lstat(target)
-    if (info.isFile()) {
-      existed = true
-      before = (await readFile(target)).toString('utf8')
-    } else if (!info.isSymbolicLink()) {
-      throw new Error('Target exists and is not a file')
+  // 读 before 与写回必须在同一段锁里：两个会话同时写一个文件时，后一个要读到
+  // 前一个的结果，否则它返回的 diff 是假的，而且谁都不是唯一的胜者。
+  return withPathLock(target, async () => {
+    let before = ''
+    let existed = false
+    try {
+      const info = await lstat(target)
+      if (info.isFile()) {
+        existed = true
+        before = (await readFile(target)).toString('utf8')
+      } else if (!info.isSymbolicLink()) {
+        throw new Error('Target exists and is not a file')
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Target exists and is not a file') throw error
     }
-  } catch (error) {
-    if (error instanceof Error && error.message === 'Target exists and is not a file') throw error
-  }
-  const parent = dirname(target)
-  const base = await workspaceRoot(root)
-  // A directory this write is about to create may be one no snapshot should
-  // ever walk; check it before it exists so the answer costs one lstat.
-  const newDir = (await pathExists(parent)) ? '' : toPosix(relative(base, parent))
-  await mkdir(parent, { recursive: true })
-  await writeFile(target, content, 'utf8')
-  const rel = toPosix(relative(base, target))
-  const bytes = Buffer.byteLength(content, 'utf8')
-  return {
-    output: `${existed ? 'Updated' : 'Created'} ${rel} (${bytes} bytes)${checkpointDirNote(newDir)}`,
-    diff: createUnifiedDiff(rel, before, content),
-    metadata: {
-      path: rel,
-      created: !existed,
-      bytes,
-      ...(newDir ? { newDir } : {}),
-    },
-  }
+    const parent = dirname(target)
+    const base = await workspaceRoot(root)
+    // A directory this write is about to create may be one no snapshot should
+    // ever walk; check it before it exists so the answer costs one lstat.
+    const newDir = (await pathExists(parent)) ? '' : toPosix(relative(base, parent))
+    await mkdir(parent, { recursive: true })
+    await writeFile(target, content, 'utf8')
+    const rel = toPosix(relative(base, target))
+    const bytes = Buffer.byteLength(content, 'utf8')
+    return {
+      output: `${existed ? 'Updated' : 'Created'} ${rel} (${bytes} bytes)${checkpointDirNote(newDir)}`,
+      diff: createUnifiedDiff(rel, before, content),
+      metadata: {
+        path: rel,
+        created: !existed,
+        bytes,
+        ...(newDir ? { newDir } : {}),
+      },
+    }
+  })
 }
 
 function globToRegExp(glob: string): RegExp {

@@ -14,6 +14,8 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReflectionReport } from '../src/shared/reflect'
 import type { SelfHealRecord } from '../src/shared/self-heal'
+import { buildAdaptedTasks } from '../src/main/agent/profile-benchmark-adapt'
+import { DEFAULT_BENCHMARK_TASKS } from '../src/main/agent/profile-benchmark-tasks'
 
 let userDataDir = ''
 
@@ -597,5 +599,58 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
       reloaded,
     )
     expect(missingNested.onlyDisk).toContain('.queue[0].extra')
+  })
+
+  it('题库自升级：派生 spec 落 core，重启后从同一份 spec 重建出同一套题', async () => {
+    const { store } = await open()
+    await store.saveBenchmarkAdapt({
+      version: 7,
+      specs: [
+        {
+          rule: 'tighten',
+          parentId: 'fix-bug',
+          depth: 1,
+          maxSteps: 6,
+          attempts: 2,
+          frozenFiles: ['util.js'],
+          evidence: '两侧都通过，这组任务没有区分力',
+        },
+        // 超界的深度只在落盘层被拒：读侧白名单不能收进一个不可重建的 spec。
+        {
+          rule: 'tighten',
+          parentId: 'fix-bug',
+          depth: 9,
+          maxSteps: 6,
+          attempts: 1,
+          frozenFiles: [],
+          evidence: 'bad depth',
+        },
+      ],
+    })
+    await store.flush()
+
+    // 1) 磁盘：真的写进了 core，不是只改了内存
+    const disk = JSON.parse(await coreText()) as { benchmarkAdapt?: unknown }
+    expect(JSON.stringify(disk.benchmarkAdapt)).toContain('fix-bug')
+    expect(JSON.stringify(disk.benchmarkAdapt)).toContain('两侧都通过')
+
+    // 2) 重启：spec 原样回显，越界那条被读侧丢掉，且版本号跟着走
+    const after = await restart()
+    const state = after.benchmarkAdapt()
+    expect(state.version).toBe(7)
+    expect(state.specs).toHaveLength(1)
+    expect(state.specs[0]).toMatchObject({
+      rule: 'tighten',
+      parentId: 'fix-bug',
+      depth: 1,
+      maxSteps: 6,
+      attempts: 2,
+      frozenFiles: ['util.js'],
+    })
+
+    // 3) 重建：重启后的题库真的多了那道更严的题，而不是「存了但没用」
+    const rebuilt = buildAdaptedTasks(DEFAULT_BENCHMARK_TASKS, state.specs)
+    expect(rebuilt.map((task) => task.id)).toEqual(['fix-bug-t1'])
+    expect(rebuilt[0]).toMatchObject({ maxSteps: 6, attempts: 2, frozenFiles: ['util.js'] })
   })
 })

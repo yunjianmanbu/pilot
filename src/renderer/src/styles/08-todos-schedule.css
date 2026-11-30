@@ -714,6 +714,16 @@
   line-height: 1.35;
 }
 
+/* 按路径搜到会话时，行内补一段路径摘要。路径一长就把时间与计数挤出去，
+   所以它可压缩、可省略，时间保持 flex:none。 */
+.session-path-hit {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.85;
+}
+
 .session-todo {
   display: inline-flex;
   align-items: center;
@@ -1014,6 +1024,7 @@
 
 .schedule-item {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: 12px;
   padding: 11px 12px;
@@ -1029,6 +1040,15 @@
 .schedule-item-main {
   flex: 1;
   min-width: 0;
+}
+
+/* 任务行右侧的四个小按钮（改时间 / 暂停 / 转成待办 / 删除）。
+   没有这条规则时 span 会在 flex 行里被压到 22px，按钮只能竖向堆叠，行高翻倍。 */
+.todo-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
 }
 
 .schedule-item-title {
@@ -1105,6 +1125,22 @@
   flex-direction: column;
   gap: 6px;
   margin: 6px 0 4px;
+}
+
+/* 编辑区开在一条 flex 行里：占满一整行，否则会跟内容、按钮抢宽度挤成一团。
+   靠 .schedule-item 的 flex-wrap: wrap 才能真独占一行，只写 flex-basis 会把它压成窄列。 */
+.todo-item.schedule-item > .schedule-edit {
+  flex: 1 1 100%;
+  margin-left: 25px;
+}
+
+.schedule-row > .schedule-row-main > .schedule-edit {
+  flex: 1 1 100%;
+  margin: 8px 0 0;
+}
+
+.schedule-edit .schedule-frequency {
+  margin-top: 0;
 }
 
 .schedule-edit textarea {

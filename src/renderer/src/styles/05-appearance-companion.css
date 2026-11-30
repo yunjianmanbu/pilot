@@ -894,6 +894,9 @@
 
 .update-version-row {
   display: flex;
+  /* 版本号里带出包时间戳（1.5.3-dev.202611301018），加上「→ 新版本」后一行放不下；
+     flex 默认不换行会把中间的「开发版」徐标压成竖排叠在箭头上。 */
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   font-family: var(--mono);
@@ -902,10 +905,15 @@
 
 .update-current {
   color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* 「开发版」徐标：装在本机自测的构建靠它和产品版一眼分开。 */
 .update-channel {
+  /* 徐标是固定内容：不允许被挤压换行，宁可让整行 wrap。 */
+  flex: 0 0 auto;
+  white-space: nowrap;
   padding: 0 6px;
   border-radius: 999px;
   border: 1px solid var(--line);
@@ -927,6 +935,8 @@
 .update-latest {
   color: var(--accent);
   font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .update-message {
@@ -1671,10 +1681,10 @@
 
 .companion-pair-grid {
   display: grid;
-  /* 二维码 300px → 348px：载荷是 v16（81×81 模块），容器宽度直接决定每模块
-     的物理像素。360px 列宽减掉 12px 白底 padding 后是 348px，含 2 模块静区
-     的 85 格得到每模块约 4.1px，是手机在 30cm 外能稳定锁格子的下限。 */
-  grid-template-columns: 360px minmax(0, 1fr);
+  /* 列宽就是二维码的显示宽度（减去 .companion-qr 的 12px 白底 padding）：
+     220px → 208px，窄窗口断点降到 170px → 158px，与放大前一致。
+     二维码本身已经简化（L 级纠错、2 模块静区），不再靠加宽容器换模块尺寸。 */
+  grid-template-columns: 220px minmax(0, 1fr);
   gap: 18px;
   padding: 16px;
   align-items: start;
@@ -1941,7 +1951,7 @@
 
 @media (max-width: 720px) {
   .companion-pair-grid {
-    grid-template-columns: 300px minmax(0, 1fr);
+    grid-template-columns: 170px minmax(0, 1fr);
   }
 
   .companion-app-card {

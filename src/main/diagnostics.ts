@@ -6,6 +6,7 @@ import type {
   DiagnosticsJobView,
   DiagnosticsSnapshot,
   ProfileBenchmarkRow,
+  ProfileBenchmarkRuler,
   RunEvent,
 } from '../shared/types'
 import { loadMcpConfig } from './agent/mcp'
@@ -78,6 +79,23 @@ export function installCrashLogging(): void {
   })
 }
 
+const eventObservers = new Set<(event: RunEvent) => void>()
+
+/**
+ * 订阅主进程向外广播的全部运行事件。
+ *
+ * 目前只有一个用户：`agent/app-bridge.ts` 用一个 200 条的环形缓冲记住最近的
+ * 通知，好让会话里的 `pilot_app` 工具能读到铃铛里那些内容（它们只活在主进程
+ * 转发出去的那一份里）。观察者拿到的事件与渲染层看到的一致，失败也吞掉，
+ * 以免一个监听器报错就把整条广播链断掉。
+ */
+export function observeEvents(listener: (event: RunEvent) => void): () => void {
+  eventObservers.add(listener)
+  return () => {
+    eventObservers.delete(listener)
+  }
+}
+
 export function broadcast(event: RunEvent): void {
   // 产品化版整套关闭自进化：这些主题的 notice 一个都不出去（桌面铃铛、系统
   // 通知、邮件、手机面板都从这里分发）。其余事件（含普通运行提示）照常。
@@ -86,6 +104,13 @@ export function broadcast(event: RunEvent): void {
   }
   sendToRenderers('pilot:event', event)
   auditEvent(event)
+  for (const listener of eventObservers) {
+    try {
+      listener(event)
+    } catch {
+      // 观察者只是旁路记忆，失败不能影响真正的分发。
+    }
+  }
   if (event.type === 'run.completed' || event.type === 'run.failed') onRunFinished()
   if (event.type === 'run.completed') onRunSettled(event.sessionId, event.status, event.runId)
   if (event.type === 'run.failed') onRunSettled(event.sessionId, 'failed', event.runId)
@@ -300,4 +325,27 @@ export async function collectDiagnostics(limit = 200): Promise<DiagnosticsSnapsh
       rows.set(sample.taskId, row)
     }
     return [...rows.values()]
+  }
+
+  /**
+   * How good the ruler was for one run, and what the next comparison will run on.
+   * Everything here comes from the run itself, so the UI never has to guess why a
+   * verdict was `inconclusive`: an all-passing suite and two equal profiles both
+   * say "no difference", and only this tells them apart.
+   */
+  export const benchmarkRuler = (run: BenchmarkRun): ProfileBenchmarkRuler => {
+    const discrimination = run.discrimination
+    const version = run.suite?.version ?? run.adapt?.usedVersion ?? 0
+    return {
+      version,
+      pairs: discrimination?.pairs ?? 0,
+      separating: discrimination?.separating ?? 0,
+      tooEasy: discrimination?.tooEasy ?? 0,
+      tooHard: discrimination?.tooHard ?? 0,
+      flaky: discrimination?.flaky ?? 0,
+      summary: discrimination?.summary ?? '本轮没有做区分度分析。',
+      nextVersion: run.adapt?.nextVersion ?? version,
+      nextTaskIds: run.adapt?.taskIds ?? [],
+      nextReasons: run.adapt?.reasons ?? [],
+    }
   }

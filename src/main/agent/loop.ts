@@ -357,6 +357,9 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   const produced: AgentMessage[] = []
   const priorReads = new Map<string, { callId: string; mutationSeq: number }>()
   const decisionCache = new Map<string, ToolPolicyDecision | ToolPolicyResult>()
+  // A denial silently stops one call; without a notice the user only sees a tool
+  // error in the process box and cannot tell why nothing asked for approval.
+  let denyNoticeSent = false
   let mutationSeq = 0
 
   // Reads from earlier user turns remain in the transcript. Remember them so a
@@ -880,6 +883,14 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         risk,
       }
       await appendFailure(call, result)
+      if (!denyNoticeSent && meta.reason) {
+        denyNoticeSent = true
+        await emit({
+          type: 'notice',
+          level: 'warn',
+          message: `已按策略拒绝一次「${call.name}」：${meta.reason}`,
+        })
+      }
       return
     }
 

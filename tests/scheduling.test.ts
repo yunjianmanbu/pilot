@@ -175,6 +175,57 @@ describe('Store scheduled tasks', () => {
     expect(new Date(retimed.nextRunAt).getHours()).toBe(21)
   })
 
+  it('moves a finished one-off task to a new time and re-arms it', async () => {
+    const { store, sessionId } = await setup()
+    const task = await store.addScheduledTask(sessionId, {
+      content: '一次性巡检',
+      kind: 'once',
+      delayMinutes: 5,
+    })
+    vi.setSystemTime(new Date('2026-03-01T08:06:00.000Z'))
+    const done = await store.completeScheduledRun(task.id, 'queued')
+    expect(done?.enabled).toBe(false)
+    expect(done?.runs).toHaveLength(1)
+
+    // 改时间 = 改这一条任务本身：id、运行历史、列表位置都不变。
+    const moved = await store.updateScheduledTask(sessionId, task.id, { runAt: '2026-03-02 09:00' })
+    expect(moved.id).toBe(task.id)
+    expect(moved.runs).toHaveLength(1)
+    expect(moved.lastStatus).toBe('queued')
+    expect(moved.nextRunAt && new Date(moved.nextRunAt).getDate()).toBe(2)
+    expect(new Date(moved.nextRunAt).getHours()).toBe(9)
+    // 跑完停用的一次性任务改时间后必须重新生效，否则「改了但不会触发」。
+    expect(moved.enabled).toBe(true)
+
+    // 同一请求里显式说「保持暂停」时不能替用户打开。
+    vi.setSystemTime(new Date('2026-03-02T10:00:00.000Z'))
+    const paused = await store.updateScheduledTask(sessionId, task.id, {
+      runAt: '2026-03-03 09:00',
+      enabled: false,
+    })
+    expect(paused.enabled).toBe(false)
+  })
+
+  it('keeps the weekday field when only the time of day changes', async () => {
+    const { store, sessionId } = await setup()
+    const task = await store.addScheduledTask(sessionId, {
+      content: '工作日 9 点写晨报',
+      kind: 'cron',
+      cron: '0 9 * * 1-5',
+    })
+    // 改时间时往往只说「改成 10:30」、不给完整表达式：这时改的是分/时两段，
+    // 日/月/周必须原样保留，否则会从「工作日」静默变成「每天」。
+    const retimed = await store.updateScheduledTask(sessionId, task.id, { timeOfDay: '10:30' })
+    expect(retimed.id).toBe(task.id)
+    expect(retimed.kind).toBe('cron')
+    expect(retimed.cron).toBe('30 10 * * 1-5')
+    const next = new Date(retimed.nextRunAt)
+    expect(next.getHours()).toBe(10)
+    expect(next.getMinutes()).toBe(30)
+    expect(next.getDay()).toBeGreaterThanOrEqual(1)
+    expect(next.getDay()).toBeLessThanOrEqual(5)
+  })
+
   it('runs a cron task by its expression and advances to the next match', async () => {
     const { store, sessionId } = await setup()
     const task = await store.addScheduledTask(sessionId, {

@@ -1,7 +1,14 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { setLocale } from '../src/renderer/src/i18n'
-import { FooterNav, footerNavLayout, type FooterNavItem } from '../src/renderer/src/components/Sidebar'
+import {
+  FOOTER_NAV_OPEN_KEY,
+  FooterNav,
+  FooterNavFold,
+  persistFooterNavOpen,
+  readFooterNavOpen,
+  type FooterNavItem,
+} from '../src/renderer/src/components/Sidebar'
 
 // 断言用的是中文源码文案；CI 的 navigator.language 是 en-US，先钉死语言。
 setLocale('zh-CN')
@@ -22,77 +29,93 @@ function cells(html: string): number {
   return (html.match(/class="footer-nav-item/g) ?? []).length
 }
 
-describe('sidebar footer nav: three rows at most', () => {
-  it('collapses anything past twelve entries into one "more" cell', () => {
-    // 4 列 × 3 行 = 12 格，最后一格让给「更多」，所以收起态是 11 + 1。
-    expect(footerNavLayout(13)).toEqual({ shown: 11, hidden: 2, toggle: true })
-    expect(footerNavLayout(14)).toEqual({ shown: 11, hidden: 3, toggle: true })
-  })
-
-  it('needs no "more" cell while three rows still hold everything', () => {
-    // 正好 12 个入口时三行刚好装满，把最后一格换成「更多」反而会藏起一个入口
-    // 却没换来任何空间，所以不加那颗按钮。
-    expect(footerNavLayout(12)).toEqual({ shown: 12, hidden: 0, toggle: false })
-    expect(footerNavLayout(11)).toEqual({ shown: 11, hidden: 0, toggle: false })
-    expect(footerNavLayout(5)).toEqual({ shown: 5, hidden: 0, toggle: false })
-  })
-
-  it('renders twelve cells collapsed and puts the overflow into a popover', () => {
-    const collapsed = renderToStaticMarkup(<FooterNav items={items(13)} expanded={false} onToggle={() => undefined} />)
-    expect(cells(collapsed)).toBe(12)
-    expect(collapsed).toContain('>更多<')
-    expect(collapsed).toContain('aria-expanded="false"')
-    expect(collapsed).toContain('aria-haspopup="menu"')
-    expect(collapsed).not.toContain('footer-nav-popover')
-    // 第 12、13 个入口在收起态必须真的不渲染，否则网格会多长出一行。
-    expect(collapsed).not.toContain('第 12 个入口')
-    expect(collapsed).not.toContain('第 13 个入口')
-
-    const expanded = renderToStaticMarkup(<FooterNav items={items(13)} expanded onToggle={() => undefined} />)
-    expect(expanded).toContain('aria-expanded="true"')
-    expect(expanded).toContain('footer-nav-popover')
-    expect(expanded).toContain('第 13 个入口')
-    // 底栏网格自身仍然是 12 格（11 入口 + 「更多」），没被就地撑高；
-    // 溢出入口在 12 格之后独立成一个浮层。
-    expect(expanded.indexOf('footer-nav-popover')).toBeGreaterThan(expanded.indexOf('footer-nav-toggle'))
-  })
-
-  it('keeps the grid at twelve cells whatever the popover holds', () => {
-    // 展开前后底栏的格子数必须一致，否则底栏高度变化会把会话列表挤上去。
-    const collapsed = renderToStaticMarkup(<FooterNav items={items(30)} expanded={false} onToggle={() => undefined} />)
-    const expanded = renderToStaticMarkup(<FooterNav items={items(30)} expanded onToggle={() => undefined} />)
-    expect(cells(collapsed)).toBe(12)
-    // 12 格固定 + 浮层里 30-11=19 格。
-    expect(cells(expanded)).toBe(12 + 19)
-    const grid = expanded.slice(0, expanded.indexOf('footer-nav-popover'))
-    expect(cells(grid)).toBe(12)
-  })
-
-  it('drops the toggle when every entry already fits', () => {
-    const html = renderToStaticMarkup(<FooterNav items={items(11)} expanded={false} onToggle={() => undefined} />)
-    expect(cells(html)).toBe(11)
+describe('sidebar footer nav: every entry sits in the grid', () => {
+  it('renders one cell per entry and no "more" layer', () => {
+    const html = renderToStaticMarkup(<FooterNav items={items(14)} />)
+    expect(cells(html)).toBe(14)
+    // 「更多 / 收起」这一层已去掉：收起整块底栏交给版本行的把手。
     expect(html).not.toContain('footer-nav-toggle')
     expect(html).not.toContain('>更多<')
+    expect(html).not.toContain('footer-nav-popover')
+    // 最后一个入口也真的渲染出来了，不能只算格数。
+    expect(html).toContain('第 14 个入口')
   })
 
-  it('highlights the toggle while the open page sits inside it', () => {
-    // 收到「更多」里的页面照样能被看见：那颗按钮顶替高亮，用户不至于以为页面没选中。
-    const html = renderToStaticMarkup(
-      <FooterNav items={items(13, 'k13')} expanded={false} onToggle={() => undefined} />,
-    )
-    expect(html).toContain('footer-nav-item footer-nav-toggle is-active')
-
-    const open = renderToStaticMarkup(
-      <FooterNav items={items(13, 'k3')} expanded={false} onToggle={() => undefined} />,
-    )
-    expect(open).toContain('class="footer-nav-item is-active"')
-    expect(open).not.toContain('footer-nav-toggle is-active')
+  it('grows with the entry count instead of hiding the overflow', () => {
+    expect(cells(renderToStaticMarkup(<FooterNav items={items(30)} />))).toBe(30)
   })
 
-  it('keeps the badge on a visible entry', () => {
+  it('marks the active entry', () => {
+    const html = renderToStaticMarkup(<FooterNav items={items(13, 'k13')} />)
+    expect(html).toContain('class="footer-nav-item is-active"')
+    expect(html).toContain('第 13 个入口')
+  })
+
+  it('keeps the badge on its entry', () => {
     const withBadge = items(13)
     withBadge[0].badge = 4
-    const html = renderToStaticMarkup(<FooterNav items={withBadge} expanded={false} onToggle={() => undefined} />)
+    const html = renderToStaticMarkup(<FooterNav items={withBadge} />)
     expect(html).toContain('class="footer-badge">4<')
+  })
+})
+
+/** 只实现 getItem/setItem 的内存存储，与 read/persist 的最小依赖一致。 */
+function memoryStorage(seed: Record<string, string> = {}) {
+  const map = new Map<string, string>(Object.entries(seed))
+  return {
+    map,
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      map.set(key, value)
+    },
+  }
+}
+
+describe('sidebar footer nav: whole grid folds away', () => {
+  it('starts expanded when nothing was ever stored', () => {
+    expect(readFooterNavOpen(memoryStorage())).toBe(true)
+  })
+
+  it('honours a stored "closed" and ignores anything else', () => {
+    expect(readFooterNavOpen(memoryStorage({ [FOOTER_NAV_OPEN_KEY]: 'closed' }))).toBe(false)
+    // 空串、旧格式、乱写一律当展开：收起是不可恢复的空间损失，默认必须偏安全。
+    expect(readFooterNavOpen(memoryStorage({ [FOOTER_NAV_OPEN_KEY]: '' }))).toBe(true)
+    expect(readFooterNavOpen(memoryStorage({ [FOOTER_NAV_OPEN_KEY]: '{"open":false}' }))).toBe(true)
+  })
+
+  it('writes the raw string and reads it back on a cold start', () => {
+    const storage = memoryStorage()
+    persistFooterNavOpen(false, storage)
+    // 先断言存储里的原始字符串，再用同一个存储重新读取（等价于重启后的首次渲染）。
+    expect(storage.map.get(FOOTER_NAV_OPEN_KEY)).toBe('closed')
+    expect(readFooterNavOpen(storage)).toBe(false)
+
+    persistFooterNavOpen(true, storage)
+    expect(storage.map.get(FOOTER_NAV_OPEN_KEY)).toBe('open')
+    expect(readFooterNavOpen(storage)).toBe(true)
+  })
+
+  it('falls back to expanded when storage throws', () => {
+    const denied = {
+      getItem: () => {
+        throw new Error('denied')
+      },
+      setItem: () => {
+        throw new Error('denied')
+      },
+    }
+    expect(readFooterNavOpen(denied)).toBe(true)
+    expect(() => persistFooterNavOpen(false, denied)).not.toThrow()
+  })
+
+  it('renders the fold handle with its state and guidance', () => {
+    const open = renderToStaticMarkup(<FooterNavFold open onToggle={() => undefined} />)
+    expect(open).toContain('aria-expanded="true"')
+    expect(open).toContain('aria-controls="sidebar-footer-nav"')
+    expect(open).toContain('title="收起底部菜单"')
+
+    const closed = renderToStaticMarkup(<FooterNavFold open={false} onToggle={() => undefined} />)
+    expect(closed).toContain('aria-expanded="false"')
+    expect(closed).toContain('title="展开底部菜单"')
   })
 })

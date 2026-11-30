@@ -17,6 +17,7 @@ import type {
   RunEvent,
   RunRecord,
   RunStatus,
+  RunningProcessSummary,
   Session,
   SettingsView,
   StoredMessage,
@@ -26,6 +27,7 @@ import type {
 } from '../../shared/types'
 import { browserAccountService } from '../browser/service'
 import type { CheckpointService } from '../checkpoints'
+import { createPilotAppHost } from './app-bridge'
 import { evolutionEnabled } from '../evolution-gate'
 import {
   loadGlobalInstructions,
@@ -71,6 +73,7 @@ import { McpService, saveMcpServer } from './mcp'
 import { runExploreSubagent } from './explore'
 import { runAgentLoop, type ApprovalRequest, type LoopEvent, type ToolPolicyResult } from './loop'
 import { SkillsService, writeSkill } from './skills'
+import { ensureBuiltinSkills } from './skills-market'
 import { runSubagent } from './subagent'
 import { summarizeConversation } from './summarize'
 import { DeepSeekClient, isFatalProviderError } from './model'
@@ -137,7 +140,6 @@ interface PendingSteer {
   stored: StoredMessage
   consumed: boolean
 }
-
 interface ActiveRun {
   runId: string
   sessionId: string
@@ -150,6 +152,11 @@ interface ActiveRun {
   stoppedByUser: boolean
   controller: AbortController
   pendingSteering: PendingSteer[]
+  /**
+   * 用户在这一轮进行中手动关掉的进程。下一步会作为一条内部消息交给模型，
+   * 让它不再去等一个已经死掉的端口。不落盘：这是运行时事实，不是对话。
+   */
+  pendingNotes: string[]
   pendingApprovals: Set<string>
   startedAt: string
   /** User-approved, read-only access to Pilot's own records and strategy. */
@@ -503,6 +510,17 @@ export class AgentRunner {
    */
   private readonly autoContinueClaims = new Set<string>()
   /**
+   * 长驻进程的整个生命周期管理器：与 Pilot 同寿，不随单轮执行改朝换代。
+   * 运行集合变化时把快照广播出去，聊天区上方的进程条据此刷新。
+   */
+  private readonly processes = new ProcessManager(() => this.publishProcesses())
+  /**
+   * 用户上一轮手动关掉的进程：那一轮已经结束，模型没机会听说。下一轮开始
+   * 时作为一条内部备注交给它，免得它接着等一个已经关掉的服务器。
+   * 只存最近几条，这些是短期事实，不是长期账本。
+   */
+  private readonly closedProcessNotes = new Map<string, string[]>()
+  /**
    * 最近几条失败的工具调用（名称 + 错误首行），只服务于自愈提案的证据段落。
    * 按运行清空：它描述的是「这一轮为什么失败」，不是长期账本。
    */
@@ -554,6 +572,8 @@ export class AgentRunner {
     private readonly userDataDir = '',
     private readonly getWindow: (() => BrowserWindow | null) | null = null,
     private readonly packageRoot = '',
+    /** 宿主提供的窗口配色应用函数；未提供时只广播事件，由渲染层自己换肤。 */
+    private readonly applyTheme: ((theme: 'dark' | 'light') => void) | null = null,
   ) {
     this.evolution = new EvolutionService(
       store,
@@ -1000,12 +1020,16 @@ export class AgentRunner {
     await this.restartFromUserMessage(sessionId, messageId, content)
   }
 
-  /** Delete the final user instruction when nothing has replied to it yet. */
+  /**
+   * Delete one user instruction and every result generated after it. The caller
+   * is expected to have confirmed with the user first: the removed turns are
+   * rewritten out of the transcript, not archived, so they cannot be recovered.
+   */
   async deleteMessage(sessionId: string, messageId: string): Promise<void> {
     if (this.active.has(sessionId)) {
       throw new Error('当前任务仍在执行，请先等待完成或暂停')
     }
-    await this.store.removeUnansweredMessage(sessionId, messageId)
+    await this.store.deleteInstruction(sessionId, messageId)
     this.emit({ type: 'session.changed', sessionId })
   }
 
@@ -1438,6 +1462,7 @@ export class AgentRunner {
       stoppedByUser: false,
       controller: new AbortController(),
       pendingSteering: [],
+      pendingNotes: [],
       pendingApprovals: new Set(),
       startedAt: now(),
     }
@@ -1535,9 +1560,11 @@ export class AgentRunner {
     let mcp: McpService | null = null
     // 插件工具桥：每个 run 重建，run 结束就释放；finally 里要读它，故在 try 外声明。
     let pluginTools: PluginToolBridge | null = null
-    // One manager per run. Whatever the model starts is killed when this run
-    // reaches any terminal state, including a pause or a provider error.
-    const processes = new ProcessManager()
+    // One manager for the whole Pilot process. Whatever the model starts
+    // outlives this run: it is closed by the model (stop_process), by the user
+    // from the process bar, or when Pilot quits. A finished, paused or failed
+    // run must not take a dev server down with it.
+    const processes = this.processes
     const startedAt = ctx.startedAt
 
     this.store.setRunning(sessionId, true)
@@ -1848,6 +1875,15 @@ export class AgentRunner {
       const skills = new SkillsService(workspacePath)
       let skillList: Awaited<ReturnType<SkillsService['load']>> = []
       try {
+        if (!review) {
+          // 内置办公技能是默认拥有的：还没装过就装一次（进程内缓存，正常情况只是
+          // 几条 stat）。装失败不能影响本轮，所以整段 catch 掉。
+          try {
+            await ensureBuiltinSkills(workspacePath)
+          } catch {
+            // 内置包缺失或磁盘不可写时，照常带上工作区已有技能继续。
+          }
+        }
         skillList = review ? [] : await skills.load()
       } catch {
         // A broken skills directory must not stop the run.
@@ -1975,7 +2011,10 @@ export class AgentRunner {
           ]
         : []
       const messages: AgentMessage[] = [
-        { role: 'system', content: `${system}${correctionNote}` },
+        {
+          role: 'system',
+          content: `${system}${correctionNote}${this.takeClosedProcessNote(sessionId)}`,
+        },
         ...summaryMessages,
         ...replayed.messages,
       ]
@@ -1999,6 +2038,22 @@ export class AgentRunner {
       const host: ToolHost = {
         root: workspacePath,
         sessionId,
+        // Pilot 自己的操作面（改名、切会话、搜索、主题、通知、包导入）。
+        // 只读评审会话不给：那里的写操作会绕过「不改代码」的约束。
+        ...(review
+          ? {}
+          : {
+              pilotApp: createPilotAppHost({
+                store: this.store,
+                // emit 就是宿主的 publish（最终落到 diagnostics.broadcast），
+                // 所以工具发出的事件和主进程自己发的一样，会同期到达桌面/
+                // 手机/网页三端。
+                broadcast: this.emit,
+                applyTheme: (theme) => this.applyTheme?.(theme),
+                checkpointRoot: join(this.userDataDir || process.cwd(), 'checkpoints'),
+                sessionId,
+              }),
+            }),
         browserAccounts: this.userDataDir
           ? {
               snapshot: () => {
@@ -2067,25 +2122,36 @@ export class AgentRunner {
               },
             }
           : {}),
+        // 长驻进程的生命周期是 Pilot 的；工具只能读/关本会话启动的那些
+        // （归属靠 host.sessionId，已在对象开头给出）。
         ...(review ? {} : { processes }),
         ...(toolRegistry ? { toolRegistry } : {}),
         ...(review
           ? {}
           : {
               screenshotDir: join(this.userDataDir, 'screenshots'),
-              listWindows: () => listCapturableWindows(),
+              listWindows: () => listCapturableWindows(workspacePath),
               screenshot: async (request) => {
                 if (ctx.controller.signal.aborted) throw new Error('Run cancelled')
                 const shot = await captureScreenshot({
                   window: this.getWindow?.() ?? null,
                   saveDir: join(this.userDataDir, 'screenshots'),
                   request,
+                  root: workspacePath,
                 })
+                // 把坐标换算直接写在结果里：模型不必再去猜缩放比，
+                // 这正是「工作日志」那次把 724,700 点进消息区的原因。
+                const geometry = shot.windowBounds
+                  ? `\nWindow rect: ${shot.windowBounds.width}x${shot.windowBounds.height} at ` +
+                    `(${shot.windowBounds.left},${shot.windowBounds.top})` +
+                    (shot.scale === 1 ? '' : `; screenshot pixel x${shot.scale} = window pixel`) +
+                    (shot.windowBounds.minimized ? '; minimized' : '')
+                  : ''
                 return {
                   ok: true,
                   output: `Captured ${shot.target} ${shot.width}x${shot.height} (${Math.round(
                     shot.bytes / 1024,
-                  )} KB).${shot.path ? `\nSaved: ${shot.path}` : ''}`,
+                  )} KB).${shot.path ? `\nSaved: ${shot.path}` : ''}${geometry}`,
                   metadata: {
                     images: [shot.dataUrl],
                     screenshot: {
@@ -2093,6 +2159,10 @@ export class AgentRunner {
                       width: shot.width,
                       height: shot.height,
                       path: shot.path,
+                      sourceWidth: shot.sourceWidth,
+                      sourceHeight: shot.sourceHeight,
+                      scale: shot.scale,
+                      ...(shot.windowBounds ? { windowBounds: shot.windowBounds } : {}),
                     },
                   },
                 }
@@ -2518,9 +2588,14 @@ export class AgentRunner {
           }, auditCall)
         },
         pullMessages: async () => {
+          // 用户手动关掉的进程要先于其它消息到达：模型正在等那个端口。
+          const notes = ctx.pendingNotes.splice(0, ctx.pendingNotes.length)
           const pending = ctx.pendingSteering.filter((entry) => !entry.consumed)
           for (const entry of pending) entry.consumed = true
-          return pending.map((entry) => entry.message)
+          return [
+            ...notes.map((content) => ({ role: 'user' as const, content })),
+            ...pending.map((entry) => entry.message),
+          ]
         },
         policy: permissionPolicy,
         requestApproval: (request) => this.requestApproval(ctx, request),
@@ -3056,7 +3131,8 @@ export class AgentRunner {
         await pluginTools.dispose()
         pluginTools = null
       }
-      await processes.stopAll().catch(() => undefined)
+      // 长驻进程不在这里收尾：它们的生命周期是 Pilot 的（见 shutdown），
+      // 所以一轮结束/暂停/报错都不会把模型刚启动的服务器关掉。
       for (const callId of [...ctx.pendingApprovals]) {
         this.settleApproval(callId, { approved: false, reason: 'Run ended', decidedBy: 'interrupted' })
       }
@@ -3595,6 +3671,70 @@ export class AgentRunner {
         this.settleApproval(callId, { approved: false, reason: 'Application closing', decidedBy: 'interrupted' })
       }
     }
+    // Pilot 退出就是长驻进程的终点：它们不跟单轮对话走，只能在这里收。
+    await this.processes.stopAll().catch(() => undefined)
+  }
+
+  /**
+   * 退出兜底：只覆盖 `before-quit` 走不到的退出（`app.exit()`、未捕获异常）。
+   * `process.on('exit')` 里不能等 Promise，所以它同步终止根进程就返回。
+   */
+  killProcessesNow(): void {
+    this.processes.killNow()
+  }
+
+  /** 聊天区上方的进程条：本会话（或全部）仍未退出的进程。 */
+  listProcesses(sessionId?: string): RunningProcessSummary[] {
+    return this.processes.summaries(sessionId)
+  }
+
+  /**
+   * 用户从界面上关掉一个进程。与模型自己调 stop_process 走同一条终止路径，
+   * 区别只在事后要告诉智能体：它在等的那个端口已经不在了。
+   *
+   * `sessionId` 只用来限定「模型工具」那条路径的归属；界面传来的是进程自己的
+   * 会话 id，所以跨会话关一个进程也能通过。返回的清单始终是全量的：界面上的
+   * 进程条是一份 Pilot 级清单，按目标会话过滤会让别的会话的进程凭空消失。
+   */
+  async stopProcess(processId: string, sessionId?: string): Promise<RunningProcessSummary[]> {
+    const target = this.processes
+      .summaries(sessionId)
+      .find((entry) => entry.processId === processId)
+    await this.processes.stopById(processId, sessionId)
+    if (target) this.announceClosedProcess(target)
+    return this.processes.summaries()
+  }
+
+  /** 把运行集合广播给所有窗口（桌面端与配对手机共用同一份事件）。 */
+  private publishProcesses(): void {
+    this.emit({ type: 'process.changed', processes: this.processes.summaries() })
+  }
+
+  /**
+   * 「用户关掉了你启动的进程」这条事实怎么送到模型手里：
+   * 这一轮还在跑就塞进下一步的消息流；已经结束就留给下一轮的开场备注。
+   */
+  private announceClosedProcess(target: RunningProcessSummary): void {
+    const note =
+      `用户在界面上手动关闭了你启动的进程 ${target.processId}（${target.label}，${target.command} ${target.args.join(' ')}）。` +
+      '它现在已退出；不要继续等它的端口，需要就重新启动。'
+    const ctx = target.sessionId ? this.active.get(target.sessionId) : undefined
+    if (ctx) {
+      ctx.pendingNotes.push(note)
+      return
+    }
+    if (!target.sessionId) return
+    const kept = this.closedProcessNotes.get(target.sessionId) ?? []
+    kept.push(note)
+    this.closedProcessNotes.set(target.sessionId, kept.slice(-3))
+  }
+
+  /** 取走并清空该会话的进程备注，供下一轮拼进系统提示。 */
+  private takeClosedProcessNote(sessionId: string): string {
+    const kept = this.closedProcessNotes.get(sessionId)
+    if (!kept || kept.length === 0) return ''
+    this.closedProcessNotes.delete(sessionId)
+    return `\n\n## Process notices since the last turn\n${kept.map((line) => `- ${line}`).join('\n')}`
   }
 
   getEstimatedPrompt(sessionId: string): number {

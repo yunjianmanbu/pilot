@@ -8,6 +8,8 @@ import type {
   DriveRecipeSummary,
   DriveStep,
   DriveSurface,
+  UiaAction,
+  UiaActionSpec,
 } from './types'
 
 /**
@@ -48,6 +50,25 @@ const STEP_KINDS = new Set([
   'tool',
 ])
 const KINDS: DriveKind[] = ['electron', 'tauri', 'web', 'native', 'android', 'http', 'unknown']
+const UIA_ACTIONS = new Set<string>([
+  'read',
+  'invoke',
+  'setText',
+  'focus',
+  'click',
+  'keys',
+  'paste',
+  'sequence',
+])
+/** sequence 里不允许嵌套 sequence，read 也不参与。 */
+const UIA_SEQUENCE_ACTIONS = new Set<string>([
+  'invoke',
+  'setText',
+  'focus',
+  'click',
+  'keys',
+  'paste',
+])
 
 export function recipeDirectory(root: string): string {
   const base = resolve(root)
@@ -110,7 +131,18 @@ function asStep(value: unknown, index: number): DriveStep {
     const parsed = optionalString(record[key], `steps[${index}].${key}`)
     if (parsed !== undefined) step[key] = parsed
   }
-  for (const key of ['nth', 'timeoutMs', 'durationMs', 'expectStatus', 'expectExit', 'x', 'y'] as const) {
+  for (const key of [
+    'nth',
+    'timeoutMs',
+    'durationMs',
+    'expectStatus',
+    'expectExit',
+    'x',
+    'y',
+    'xPercent',
+    'yPercent',
+    'waitMs',
+  ] as const) {
     const parsed = asOptionalInteger(record[key])
     if (parsed !== undefined) step[key] = parsed
   }
@@ -140,10 +172,34 @@ function asStep(value: unknown, index: number): DriveStep {
     step.toolArgs = record['toolArgs'] as Record<string, unknown>
   }
   if (record['uiaAction'] !== undefined) {
-    if (record['uiaAction'] !== 'read' && record['uiaAction'] !== 'invoke' && record['uiaAction'] !== 'setText') {
-      throw new Error(`steps[${index}].uiaAction must be read, invoke or setText`)
+    const action = record['uiaAction']
+    if (!UIA_ACTIONS.has(action as string)) {
+      throw new Error(`steps[${index}].uiaAction must be one of ${[...UIA_ACTIONS].join(', ')}`)
     }
-    step.uiaAction = record['uiaAction']
+    step.uiaAction = action as UiaAction
+  }
+  if (record['keys'] !== undefined) {
+    if (!Array.isArray(record['keys']) || record['keys'].length > 8) {
+      throw new Error(`steps[${index}].keys must be an array of at most 8 key names`)
+    }
+    step.keys = record['keys'].map((item, itemIndex) =>
+      asString(item, `steps[${index}].keys[${itemIndex}]`, 32),
+    )
+  }
+  if (record['relativeTo'] !== undefined) {
+    const space = record['relativeTo']
+    if (space !== 'window' && space !== 'screen') {
+      throw new Error(`steps[${index}].relativeTo must be window or screen`)
+    }
+    step.relativeTo = space
+  }
+  if (record['actions'] !== undefined) {
+    if (!Array.isArray(record['actions']) || record['actions'].length === 0 || record['actions'].length > 20) {
+      throw new Error(`steps[${index}].actions must be a non-empty array of at most 20 actions`)
+    }
+    step.actions = record['actions'].map((item, itemIndex) =>
+      asUiaAction(item, `steps[${index}].actions[${itemIndex}]`),
+    )
   }
   if (record['adbAction'] !== undefined) {
     const action = record['adbAction']
@@ -153,6 +209,40 @@ function asStep(value: unknown, index: number): DriveStep {
     step.adbAction = action
   }
   return step
+}
+
+function asUiaAction(value: unknown, field: string): UiaActionSpec {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`${field} must be an object`)
+  }
+  const record = value as Record<string, unknown>
+  const action = record['action']
+  if (typeof action !== 'string' || !UIA_SEQUENCE_ACTIONS.has(action)) {
+    throw new Error(`${field}.action must be one of ${[...UIA_SEQUENCE_ACTIONS].join(', ')}`)
+  }
+  const spec: UiaActionSpec = { action: action as UiaActionSpec['action'] }
+  for (const key of ['name', 'automationId', 'value', 'text'] as const) {
+    const parsed = optionalString(record[key], `${field}.${key}`)
+    if (parsed !== undefined) spec[key] = parsed
+  }
+  for (const key of ['x', 'y', 'xPercent', 'yPercent', 'waitMs'] as const) {
+    const parsed = asOptionalInteger(record[key])
+    if (parsed !== undefined) spec[key] = parsed
+  }
+  if (record['relativeTo'] !== undefined) {
+    const space = record['relativeTo']
+    if (space !== 'window' && space !== 'screen') {
+      throw new Error(`${field}.relativeTo must be window or screen`)
+    }
+    spec.relativeTo = space
+  }
+  if (record['keys'] !== undefined) {
+    if (!Array.isArray(record['keys']) || record['keys'].length > 8) {
+      throw new Error(`${field}.keys must be an array of at most 8 key names`)
+    }
+    spec.keys = record['keys'].map((item, itemIndex) => asString(item, `${field}.keys[${itemIndex}]`, 32))
+  }
+  return spec
 }
 
 export function validateSteps(input: unknown): DriveStep[] {

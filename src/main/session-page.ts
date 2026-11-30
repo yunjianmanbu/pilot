@@ -163,9 +163,13 @@ export function alignTailStart(
   if (start <= 0 || start >= end) return Math.max(0, start)
   const runStart = runStartIndex(messages, start)
   if (runStart === start) return start
-  return start - runStart <= MAX_TAIL_RUN_EXPAND
-    ? withAnchor(messages, runStart)
-    : withAnchor(messages, runEndIndex(messages, start))
+  if (start - runStart <= MAX_TAIL_RUN_EXPAND) return withAnchor(messages, runStart)
+  const skipped = withAnchor(messages, runEndIndex(messages, start))
+  // A run that still runs to the end of the transcript cannot be skipped: the
+  // page would come back empty, and the renderer draws an empty transcript as
+  // the welcome screen, so opening the conversation looked like the start page.
+  // Its newest slice is worse than a whole run but far better than nothing.
+  return skipped < end ? skipped : start
 }
 
 /**
@@ -216,11 +220,15 @@ export function sessionPage(session: Session, before?: string, limit = 120): Ses
     if (index >= 0) end = index
   }
   const safeLimit = pageLimit(limit)
-  const start = capTailRuns(
+  let start = capTailRuns(
     session.messages,
     alignTailStart(session.messages, Math.max(0, end - safeLimit), end),
     end,
   )
+  // Invariant: a session with messages never pages empty. An empty page makes
+  // the conversation render as the welcome screen, which reads as "the session
+  // is gone" even though every message is still on disk.
+  if (start >= end && end > 0) start = Math.max(0, end - safeLimit)
   return {
     session: {
       ...session,

@@ -2,8 +2,9 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { ReactElement } from 'react'
 import { describe, expect, it } from 'vitest'
 import { FilePreviewBody } from '../src/renderer/src/components/FilePreviewBody'
+import { FilePreviewPane } from '../src/renderer/src/components/SessionResourcesPanel'
 import { exportBaseName } from '../src/renderer/src/export-document'
-import type { FilePreview } from '../src/shared/types'
+import type { FilePreview, WorkspaceSummary } from '../src/shared/types'
 import { setLocale } from '../src/renderer/src/i18n'
 
 // 界面上要看的是中文按钮；CI 机器的默认 locale 是 en-US，先钉住再渲染。
@@ -56,6 +57,36 @@ describe('markdown 预览的导出入口', () => {
       />,
     )
     expect(code).not.toContain('导出 PDF')
+  })
+})
+
+describe('文档预览的窗口入口', () => {
+  const workspace: WorkspaceSummary = {
+    path: 'C:\\work',
+    name: 'work',
+    addedAt: '2026-01-01T00:00:00.000Z',
+    lastOpenedAt: '2026-01-01T00:00:00.000Z',
+    sessionCount: 1,
+    hasMemory: false,
+  }
+
+  it('offers exactly one way into the standalone window', () => {
+    // 抽屉头部与预览工具栏都曾各放一颗“打开窗口”按钮，两处都调 `openDocument`。
+    // 同一动作只留工具栏那颗带图标的「新窗口」。
+    const markup = html(
+      <FilePreviewPane
+        preview={preview({})}
+        workspace={workspace}
+        onBack={() => undefined}
+        onNotice={() => undefined}
+      />,
+    )
+    // title 里还写着「在独立窗口打开，…」，所以只断言按钮文字本身没了。
+    expect(markup).not.toContain('独立窗口打开</button>')
+    expect(markup.split('新窗口').length - 1).toBe(1)
+    // 文件级操作仍在：这两颗不能跟着一起被删掉
+    expect(markup).toContain('在文件夹中显示')
+    expect(markup).toContain('导出 PDF')
   })
 })
 

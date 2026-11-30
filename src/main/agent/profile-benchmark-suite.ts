@@ -19,6 +19,12 @@
  * what makes "the agent got better" different from "the exam got easier".
  */
 import type { BenchmarkSample, BenchmarkTask } from './profile-benchmark'
+import { planPressureRevision } from './profile-benchmark-pressure'
+import {
+  PRESSURE_PARENT_IDS,
+  PRESSURE_REVISION_CHANGE,
+  pressureTaskId,
+} from './profile-benchmark-pressure'
 
 export type BenchmarkTier = 'L0' | 'L1' | 'L2' | 'L3'
 
@@ -76,6 +82,12 @@ export const BENCHMARK_SUITE_HISTORY: readonly SuiteRevision[] = [
     change:
       '重测基线：v1–v4 的对比都在「写与执行工具一律被审批拒绝」的坏环境里跑过，两侧每个任务都失败，只在测运行环境，不足以说明版本优劣。修复基准运行的审批策略后，这些对比一律作废，必须重新实测；题库任务本身未变。',
     added: [],
+    retired: [],
+  },
+  {
+    version: 6,
+    change: PRESSURE_REVISION_CHANGE,
+    added: PRESSURE_PARENT_IDS.map(pressureTaskId),
     retired: [],
   },
 ]
@@ -299,6 +311,14 @@ export interface SuiteUpgrade {
   addProbes: string[]
   /** Tasks the next revision must keep running so a gain is not an easier exam. */
   keepForRegression: string[]
+  /**
+   * Task ids the pressure layer can derive from the current suite without
+   * anyone writing a fixture by hand. Empty until the ceiling saturates at L3;
+   * when non-empty these are the concrete `added` ids of the next revision.
+   */
+  derivedTaskIds: string[]
+  /** Revision the derived tasks belong to, or null when nothing is derived. */
+  derivedVersion: number | null
 }
 
 /**
@@ -322,6 +342,8 @@ export function planSuiteUpgrade(
       '在同层加压而不是换层：同一 L3 任务叠加更少步数预算、更多文件、隐藏回归测试，直到它不再全部通过。',
       '把两个能力维度合成一组任务（例如开放重构 + 非法输入契约），单项都过但组合会掉分的表现才是上限。',
       '最难题层默认已重复 2 次（attempts），饱和判定要求每次重跑都通过；再加压时先把最难题层的重复次数提到 3 次。',
+      // The mechanical half lives in code so the next revision is derived, not invented.
+      '加压可由 profile-benchmark-pressure.ts 的 planPressureRevision 直接产出：它在饱和时从每个 L3 任务派生一个更严的变体（父判分先跑、再加一条客观不变量、重复 3 次），并给出下一版 revision。',
     )
   } else if (addTier) {
     addProbes.push(`补 ${addTier} 层任务：开放目标 + 客观检查，检查要能验证不变量而不是某一种写法。`)
@@ -330,6 +352,17 @@ export function planSuiteUpgrade(
   }
   for (const spot of summary.blindSpots) {
     addProbes.push(`覆盖「${spot}」：至少 1 组任务，检查必须是客观可判定的。`)
+  }
+  // Saturation at L3 is the only case where a harder task can be produced from
+  // the suite itself; the plan reports the ids so a review can say "the ruler
+  // was extended" instead of only "the ruler is full".
+  const pressure = planPressureRevision({ tasks, summary, ceiling })
+  if (pressure) {
+    addProbes.unshift(
+      `已按饱和信号派生 ${pressure.tasks.length} 个更严的 L3 变体（题库 v${pressure.revision.version}）：${pressure.tasks
+        .map((task) => task.id)
+        .join('、')}。`,
+    )
   }
   const needsWork = addTier !== null || summary.blindSpots.length > 0 || ceiling.saturated
   const reason = needsWork
@@ -346,6 +379,8 @@ export function planSuiteUpgrade(
     // Everything already in the suite stays: a revision that drops old tasks
     // would let a regression look like progress.
     keepForRegression: tasks.map((task) => task.id),
+    derivedTaskIds: pressure ? pressure.tasks.map((task) => task.id) : [],
+    derivedVersion: pressure ? pressure.revision.version : null,
   }
 }
 

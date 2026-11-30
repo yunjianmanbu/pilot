@@ -206,6 +206,7 @@ import {
 import { setEvolutionEnabled } from "./evolution-gate";
 import { BackgroundScheduler } from "./background";
 import { LagMonitor } from "./runtime-health";
+import { RemoteService } from "./remote/remote-service";
 import { scheduleCheckpointMaintenance } from "./checkpoint-maintenance";
 import {
   personalService,
@@ -230,6 +231,7 @@ import {
   createWindow,
   revealMainWindow,
   createTray,
+  applyTheme,
 } from "./window-tray";
 
 process.env["ELECTRON_DISABLE_SECURITY_WARNINGS"] = "true";
@@ -432,6 +434,9 @@ app
       packageRoot: app.isPackaged
         ? join(app.getPath("userData"), "self-src")
         : app.getAppPath(),
+      // 会话里改主题时，原生标题栏也要立刻换色；只靠渲染层的
+      // settings.changed 会出现「正文白了、标题栏还是黑的」。
+      applyTheme,
     });
     appState.billing = engine.billing;
     appState.checkpoints = engine.checkpoints;
@@ -483,6 +488,9 @@ app
       isPackaged: app.isPackaged,
       channel: buildChannel,
       onState: broadcastUpdate,
+      // 安装前预演「这次安装器会停掉哪些进程」，只写日志：装错的目录名会让产品版
+      // 更新把另一个通道的实例连人带进程一起清掉，事后得靠这条记录定位。
+      log: (entry) => log(entry),
     });
     // 副线队列与主进程健康监测：必须在第一次 `scheduleCheckpointMaintenance()` 之前
     // 装配好，否则维护会退回各自管定时器的旧路径，也看不到「当时谁在占主线程」。
@@ -889,6 +897,8 @@ app
       },
     });
     await appState.companion.init();
+    // A 端连接远程执行机的登记表：只做凭据与连接管理，业务帧直通对方中继握手。
+    appState.remote = new RemoteService(appState.store);
     // 「网页服务」与「手机连接」共用一个实例：任一个开关为真就监听，端口按网页
     // 服务的设置来。真正的 `init()` 在 IPC 注册之后（见 `registerIpc()` 后面），
     // 否则浏览器标签页可能先于处理器就绪接上来。
@@ -961,8 +971,26 @@ app
  * 真正的退出路径都会先经过这里：托盘菜单直接置位，更新器与系统关机走
  * `app.quit()`，而 `before-quit` 总在窗口 close 事件之前触发。
  */
-app.on("before-quit", () => {
+app.on("before-quit", (event) => {
   appState.quitting = true;
+  // 长驻子进程（dev server、监听器、Electron 壳）挂在 Pilot 的生命周期上，
+  // 所以退出必须先等它们真的被收完再放行。否则 Electron 会在 taskkill 返回
+  // 之前就退掉，Windows 上留下孤儿进程——那正是「关掉 Pilot 后端口仍被占用」
+  // 的成因。只拦一次：第二次进来时 processesStopped 已是 true，直接放行。
+  if (!appState.processesStopped) {
+    appState.processesStopped = true;
+    event.preventDefault();
+    const runners = [appState.runner, appState.guestEngine?.runner].filter(
+      (runner): runner is NonNullable<typeof runner> => Boolean(runner),
+    );
+    // 兜底超时：进程卡住也不能让用户关不掉窗口。
+    const stopped = Promise.all(
+      runners.map((runner) => runner.shutdown().catch(() => undefined)),
+    );
+    const timeout = new Promise<void>((resolve) => setTimeout(resolve, 3_000));
+    void Promise.race([stopped, timeout]).finally(() => app.quit());
+    return;
+  }
   // 超级 Pilot 自己的引擎与窗口也要收尾：它不在主引擎的夹具里。
   if (appState.superPilot) {
     void appState.superPilot.dispose().catch(() => undefined);
@@ -975,14 +1003,17 @@ app.on("before-quit", () => {
     clearTimeout(appState.checkpointMaintenanceTimer);
   appState.scheduler?.stop();
   appState.checkpoints?.dispose();
-  if (appState.runner) void appState.runner.shutdown();
+  // 两个引擎的 shutdown（含长驻进程回收）已经在上面第一遍拦住退出时跑过了，
+  // 这里不再重复调，免得第二次 shutdown 去关已经关掉的进程。
   if (appState.guestEngine) {
     appState.guestEngine.checkpoints.dispose();
-    void appState.guestEngine.runner.shutdown();
     void appState.guestEngine.store.flush();
     appState.guestEngine = null;
   }
   if (appState.companion) void appState.companion.stop();
+  // A 端连出去的远程连接也要收掉，否则中继上会留一串不说话的 phone socket。
+  void appState.remote?.closeAll();
+  appState.remote = null;
   // 插件子进程自己不会随主进程退出（共享宿主一直持有它们）。
   void stopSharedPluginHosts();
 });
@@ -990,6 +1021,21 @@ app.on("before-quit", () => {
 app.on("will-quit", () => {
   appState.tray?.destroy();
   appState.tray = null;
+});
+
+/**
+ * 退出兜底：`before-quit` 等不到的那几种退出（`app.exit()`、未捕获异常触发的
+ * 立即退出、安装器/任务管理器结束进程前的最后一次机会）。这里只能同步干活，
+ * 所以只终止由 Pilot 直接启动的那个根进程：子树可能残留，但 dev server 这种
+ * 单进程不会活成孤儿。正常退出路径上进程早已在 `stopAll` 里收完，这里无事可做。
+ */
+process.on("exit", () => {
+  try {
+    appState.runner?.killProcessesNow();
+    appState.guestEngine?.runner.killProcessesNow();
+  } catch {
+    // 退出路径上不做任何补救。
+  }
 });
 
 app.on("window-all-closed", () => {

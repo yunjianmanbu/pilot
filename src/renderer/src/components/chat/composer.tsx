@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ClipboardEvent as ReactClipboardEvent,
@@ -8,10 +9,10 @@ import {
 } from 'react'
 import type {
   MessageDelivery,
-  ProjectInstructionFile,
   ScheduledTask,
   ScheduledTaskInput,
   Session,
+  SkillListItem,
   TodoItem,
   TodoPriority,
   WorkspaceSummary,
@@ -29,6 +30,7 @@ import {
   FolderIcon,
   ImageIcon,
   InfoIcon,
+  LayersIcon,
   PauseIcon,
   SendIcon,
   StopIcon,
@@ -37,23 +39,60 @@ import {
 import { formatNumber, stripIpcWrapper } from '../../ui'
 import type { TranscriptUsage } from '../../tokens'
 import { t } from '../../i18n'
+import { Highlighted } from '../../search-highlight'
 import { SessionSchedulePanel } from '../SessionSchedulePanel'
 import { ReferencePicker } from '../ReferencePicker'
+import {
+  applyMention,
+  findMentionTrigger,
+  matchSkills,
+  mentionedSkills,
+  mentionSubtitle,
+  removeMention,
+  withSkillDirective,
+  type MentionTrigger,
+} from './skill-mentions'
 import { PlanPanel } from './plan'
 import { TodoPanel } from './panels'
 import {
-  APPROVAL_LABELS,
-  formatFileSize,
   readComposerDraft,
+  readComposerPanels,
+  persistComposerPanels,
   readInputHistory,
   rememberInput,
   saveComposerDraft,
   type ComposerDraftState,
+  type ComposerPanelVisibility,
 } from './composer-state'
 import { supportsFieldSizing } from './field-sizing'
 
 // 一次判定，模块级缓存：支持的平台此后每次按键都不再碰 DOM。
 const FIELD_SIZING_SUPPORTED = supportsFieldSizing()
+
+/**
+ * 输入框下方两颗圆点所控制的面板。
+ *
+ * 文案写成闭包而不是字符串：模块级常量里直接写 `t('…')` 会把语言钉在首次 import
+ * 的那一刻，切语言后圆点的 title 不会跟着变。写成函数也能让 i18n 静态扫描器
+ * 直接看到 `t('…')` 字面量（否则这几句会被当成「无人使用的英文词条」）。
+ */
+const PANEL_DOTS: Array<{
+  key: keyof ComposerPanelVisibility
+  /** 圆点右侧的文字标题：只有两颗小圆点时，用户看不出它们管什么。 */
+  text: () => string
+  label: (visible: boolean) => string
+}> = [
+  {
+    key: 'todos',
+    text: () => t('待办'),
+    label: (visible) => (visible ? t('隐藏待办面板') : t('显示待办面板')),
+  },
+  {
+    key: 'schedule',
+    text: () => t('定时任务'),
+    label: (visible) => (visible ? t('隐藏定时任务面板') : t('显示定时任务面板')),
+  },
+]
 
 // Seeded prompts must only fill the composer once: remounting ChatView (view
 // switch) restores the draft instead of replaying a stale seed. Seed keys are
@@ -68,7 +107,8 @@ export function Composer({
   hasKey,
   hideKeyWarning = false,
   contextUsage,
-  projectInstructions,
+  panels,
+  onTogglePanel,
   composerSeed,
   onSend,
   onStop,
@@ -103,7 +143,9 @@ export function Composer({
   hideKeyWarning?: boolean
   /** Estimated prompt footprint shown above the composer; null hides the readout. */
   contextUsage: TranscriptUsage | null
-  projectInstructions: ProjectInstructionFile[]
+  /** 输入框上方两块面板（待办 / 定时任务）的显隐，存在本机。 */
+  panels: ComposerPanelVisibility
+  onTogglePanel: (panel: keyof ComposerPanelVisibility) => void
   composerSeed: { key: number; text: string } | null
   onSend: (
     text: string,
@@ -139,6 +181,10 @@ export function Composer({
     () => readComposerDraft(session?.id).references,
   )
   const [refOpen, setRefOpen] = useState(false)
+  const [skillList, setSkillList] = useState<SkillListItem[]>([])
+  const [mention, setMention] = useState<MentionTrigger | null>(null)
+  const [mentionIndex, setMentionIndex] = useState(0)
+  const [mentionDismissed, setMentionDismissed] = useState(false)
   const [picking, setPicking] = useState(false)
   const [filing, setFiling] = useState(false)
   // 拖拽计数：光标从子元素进出会重复触发 enter/leave，只靠布尔值会闪。
@@ -204,6 +250,40 @@ export function Composer({
   useEffect(() => {
     if (!running) setDelivery('queue')
   }, [running])
+
+  /**
+   * `@` 的候选取自当前工作区的 `.pilot/skills`。
+   *
+   * 每次换工作区重读一次：技能是用户自己也能新建的东西，缓存会让「刚写好的技能」
+   * 在输入框里看不见。读失败就留空列表——技能库读不到不能把发消息也拦住。
+   */
+  const skillWorkspace = session?.workspacePath ?? ''
+  useEffect(() => {
+    if (!skillWorkspace) {
+      setSkillList([])
+      return
+    }
+    let stale = false
+    window.pilot
+      .skillsList(skillWorkspace)
+      .then((list) => {
+        if (!stale) setSkillList(list)
+      })
+      .catch(() => {
+        if (!stale) setSkillList([])
+      })
+    return () => {
+      stale = true
+    }
+  }, [skillWorkspace])
+
+  const suggestions = useMemo(
+    () => (mention && !mentionDismissed ? matchSkills(skillList, mention.query) : []),
+    [mention, mentionDismissed, skillList],
+  )
+  /** 草稿里写了 `@名称` 的技能：从「草稿 + 清单」现算，删掉文字芯片就跟着没。 */
+  const usedSkills = useMemo(() => mentionedSkills(draft, skillList), [draft, skillList])
+  const mentionOpen = mention !== null && !mentionDismissed && skillList.length > 0
 
   // 主进程的拒绝理由（体积超限、工作区外、同名太多）要原样说清楚，
   // 但要先剥掉 Electron 的「Error invoking remote method '/pilot:xxx': Error:」外壳。
@@ -367,9 +447,45 @@ export function Composer({
     path.replace(/\\/g, '/').split('/').filter(Boolean).pop() ||
     path
 
+  /**
+   * 光标一动就重算「现在是不是在写 `@` 提及」。
+   *
+   * 改文字时要重置选中项（查询变了，候选也变了）；只是挪光标时不重置，否则
+   * 方向键选候选中途，textarea 的选择事件会把刚挪到的那一行又打回第一行。
+   */
+  const syncMention = (element: HTMLTextAreaElement, resetIndex: boolean) => {
+    const caret = element.selectionStart ?? element.value.length
+    setMention(findMentionTrigger(element.value, caret))
+    if (resetIndex) {
+      setMentionIndex(0)
+      setMentionDismissed(false)
+    }
+  }
+
+  const chooseSkill = (skill: SkillListItem) => {
+    if (!mention) return
+    const next = applyMention(draft, mention, skill.name)
+    changeDraft(next.text)
+    setMention(null)
+    setMentionDismissed(false)
+    setMentionIndex(0)
+    // 光标放回插入点之后：候选面板关掉后焦点要回到输入框，不然键盘会「丢」。
+    window.setTimeout(() => {
+      const element = textareaRef.current
+      if (!element) return
+      element.focus()
+      element.setSelectionRange(next.caret, next.caret)
+    }, 0)
+  }
+
   const submit = async () => {
-    const text = draft.trim()
-    if ((!text && images.length === 0 && references.length === 0) || submitting) return
+    const original = draft.trim()
+    // `@名称` 在发送时翻成一句明确指令，原文保留在后面；用户回看仍认得自己写的话。
+    const text = withSkillDirective(
+      original,
+      usedSkills.map((skill) => skill.name),
+    )
+    if ((!original && images.length === 0 && references.length === 0) || submitting) return
     if (!hasKey) {
       onOpenSettings()
       return
@@ -386,7 +502,8 @@ export function Composer({
     try {
       const sent = await onSend(text, effective, { images, references })
       if (sent) {
-        if (text) rememberInput(text)
+        // 历史里记用户原话，不记上面拼出来的指令，否则上下键翻出来的都是提示词。
+        if (original) rememberInput(original)
         historyIndex.current = -1
         historyDraft.current = ''
         changeDraft('')
@@ -400,6 +517,31 @@ export function Composer({
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // 候选面板开着时，上下键与 Enter/Tab/Esc 属于面板，不能漏给输入框
+    // （Enter 会把 `@exc` 直接发出去、Tab 会挪走焦点，两种都是用户没想要的）。
+    if (mentionOpen && !event.nativeEvent.isComposing && suggestions.length > 0) {
+      const last = suggestions.length - 1
+      if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        setMentionIndex((current) => (current >= last ? 0 : current + 1))
+        return
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        setMentionIndex((current) => (current <= 0 ? last : current - 1))
+        return
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault()
+        chooseSkill(suggestions[Math.min(mentionIndex, last)] ?? suggestions[0]!)
+        return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setMentionDismissed(true)
+        return
+      }
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
       void submit()
@@ -456,9 +598,49 @@ export function Composer({
           {t("尚未配置 API Key，点击设置后即可开始。")}</button>
       ) : null}
 
+      {mentionOpen ? (
+        // 面板必须放在 `.composer` 外面：那块有 overflow:hidden（圆角裁附件缩略图），
+        // 放在里面的话候选向上弹出时会被裁掉。
+        <div className="composer-mention" role="listbox" aria-label={t('选择技能')}>
+          {suggestions.length === 0 ? (
+            <p className="composer-mention-empty">{t('没有匹配的技能')}</p>
+          ) : (
+            suggestions.map((skill, index) => (
+              <button
+                key={skill.name}
+                type="button"
+                role="option"
+                aria-selected={index === mentionIndex}
+                className={`composer-mention-item${index === mentionIndex ? ' is-active' : ''}`}
+                // mousedown 而不是 click：click 前会先把焦点从输入框移走，
+                // 面板一关光标就丢了，插入位置也就跟着丢。
+                onMouseDown={(event) => {
+                  event.preventDefault()
+                  chooseSkill(skill)
+                }}
+                onMouseEnter={() => setMentionIndex(index)}
+              >
+                <LayersIcon width={13} height={13} />
+                <span className="composer-mention-name">
+                  <Highlighted text={skill.name} query={mention?.query ?? ''} />
+                </span>
+                <span className="composer-mention-desc">
+                  {/* 命中可能只在 when_to_use 里，副标题换成那一句，否则这行无高亮。 */}
+                  <Highlighted
+                    text={mentionSubtitle(skill, mention?.query ?? '')}
+                    query={mention?.query ?? ''}
+                  />
+                </span>
+              </button>
+            ))
+          )}
+          <p className="composer-mention-hint">{t('↑↓ 选择 · Enter 插入 · Esc 关闭')}</p>
+        </div>
+      ) : null}
+
       <div className={`composer${running ? ' is-running' : ''}`}>
         <div className="composer-main">
-          {session ? (
+          {session && panels.todos ? (
             <TodoPanel
               todos={session.todos}
               onAdd={onAddTodo}
@@ -471,7 +653,7 @@ export function Composer({
               onPriority={onSetTodoPriority}
             />
           ) : null}
-          {session ? (
+          {session && panels.schedule ? (
             <SessionSchedulePanel
               sessionId={session.id}
               seed={scheduleSeed}
@@ -484,8 +666,21 @@ export function Composer({
           {session?.plan ? (
             <PlanPanel plan={session.plan} running={running} settled={planSettled} />
           ) : null}
-          {images.length > 0 || references.length > 0 ? (
+          {images.length > 0 || references.length > 0 || usedSkills.length > 0 ? (
             <div className="attachment-strip">
+              {usedSkills.map((skill) => (
+                <span className="attachment-chip skill-chip" key={skill.name} title={skill.description}>
+                  <LayersIcon width={12} height={12} />
+                  <span>{skill.name}</span>
+                  <button
+                    type="button"
+                    aria-label={t('移除技能')}
+                    onClick={() => changeDraft(removeMention(draft, skill.name))}
+                  >
+                    <XIcon width={10} height={10} />
+                  </button>
+                </span>
+              ))}
               {references.map((path) => (
                 <span className="attachment-chip" key={path} title={path}>
                   <FolderIcon width={12} height={12} />
@@ -518,7 +713,11 @@ export function Composer({
             className="composer-input"
             value={draft}
             rows={1}
-            onChange={(event) => changeDraft(event.target.value)}
+            onChange={(event) => {
+              changeDraft(event.target.value)
+              syncMention(event.currentTarget, true)
+            }}
+            onSelect={(event) => syncMention(event.currentTarget, false)}
             placeholder={
               running
                 ? t("继续补充任务；可排队，或插入当前任务在下一步生效…")
@@ -589,27 +788,34 @@ export function Composer({
                 >
                   {t("插入当前任务")}</button>
               </div>
-            ) : (
-              <span className="composer-hint">
-                {session
-                  ? session.kind === 'review'
-                    ? t("只读复盘 · 不写入、不执行命令")
-                    : t("{v1} · 本地工作区", {
-                        v1: APPROVAL_LABELS[session.approvalMode] ?? session.approvalMode,
-                      })
-                  : t("全部自动 · 本地工作区")}
-              </span>
-            )}
-            {projectInstructions.length > 0 ? (
-              <span
-                className="project-instruction-chip"
-                title={projectInstructions
-                  .map((file) => t("{v1} · {v2}{v3}", { v1: file.name, v2: formatFileSize(file.bytes), v3: file.truncated ? t(" · 已截断") : '' }))
-                  .join('\n')}
-              >
-                {t("项目指令 ·")}{projectInstructions.map((file) => file.name).join(' / ')}
-              </span>
             ) : null}
+            {/* 两颗圆点＋文字标题＝待办 / 定时任务两块面板的开关：开＝实心，关＝空心。
+                位置排在「排队 / 插入当前任务」后面、而不是挂在面板自己身上——
+                面板一关，抱在面板里的按钮就跟着没了，关掉就再也打不开。 */}
+            <div
+              className="composer-panel-dots"
+              role="group"
+              aria-label={t("待办与定时任务面板开关")}
+            >
+              {PANEL_DOTS.map((dot) => {
+                const on = panels[dot.key]
+                const label = dot.label(on)
+                return (
+                  <button
+                    key={dot.key}
+                    type="button"
+                    className={`composer-panel-dot${on ? ' is-on' : ''}`}
+                    aria-pressed={on}
+                    aria-label={label}
+                    title={label}
+                    onClick={() => onTogglePanel(dot.key)}
+                  >
+                    <i />
+                    {dot.text()}
+                  </button>
+                )
+              })}
+            </div>
             {contextUsage && contextUsage.tokens > 0 ? (
               <span
                 className="context-tokens"
@@ -621,7 +827,7 @@ export function Composer({
           </div>
 
           <div className="composer-right">
-            <span className="key-hint">{t("Enter 发送 · Shift+Enter 换行 · 可附图/参照")}</span>
+            <span className="key-hint">{t("Enter 发送 · Shift+Enter 换行 · 可附图/参照 · @ 调技能")}</span>
             {running ? (
               <>
                 <button

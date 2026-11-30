@@ -308,10 +308,10 @@ async function probeUia(root: string, signal: AbortSignal): Promise<DriveSurface
     evidence: available
       ? `PowerShell ${version?.output.trim() || ''} is available for UI Automation.`
       : 'PowerShell is not available, so Windows UI Automation cannot be used.',
-    how: 'drive_run with uia steps: read (dump control names), invoke (press by name), setText (by name).',
+    how: 'drive_run with uia steps: read (dump control names), invoke (press by name), setText (by name); focus/click/keys/paste drive the Win32 input layer when the app has no accessible tree, and sequence runs several of those actions in one PowerShell process so the helper console does not steal focus between steps.',
     enableHint: available ? undefined : 'Install PowerShell / enable Windows UI Automation.',
     limitations:
-      'Requires the app to expose an accessibility tree; control names must match exactly. Actions are not covered by the unit suite.',
+      'Requires the app to expose an accessibility tree for read/invoke/setText; focus/click/keys/paste work without one but need a window title (or the foreground window) plus x/y or xPercent/yPercent coordinates. Actions are not covered by the unit suite.',
   }
 }
 

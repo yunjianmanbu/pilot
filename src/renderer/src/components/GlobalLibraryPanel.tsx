@@ -22,8 +22,21 @@ import {
 import { SelectMenu } from './SelectMenu'
 import { formatNumber, formatRelative } from '../ui'
 import { t } from '../i18n'
+import { Highlighted } from '../search-highlight'
 
 type LibraryMode = 'links' | 'documents'
+
+/**
+ * 链接行的第二行：默认显上下文，但上下文里没有查询词而网址里有的时候换成
+ * 网址——否则命中就在这一行却看不出哪个字被击中了。
+ */
+function linkSubText(link: SessionLink, query: string): string {
+  const base = link.context || link.url
+  const needle = query.trim().toLowerCase()
+  if (!needle) return base
+  if (base.toLowerCase().includes(needle)) return base
+  return link.url.toLowerCase().includes(needle) ? link.url : base
+}
 
 /** 一条链接或一份文档；两种模式共用同一套页面骨架与筛选。 */
 type LibraryEntry =
@@ -360,9 +373,14 @@ export function GlobalLibraryPanel({
                         <GlobeIcon width={15} height={15} />
                       </span>
                       <span className="library-main">
-                        <span className="library-title">{entry.link.host || entry.link.url}</span>
+                        <span className="library-title">
+                          <Highlighted
+                            text={entry.link.host || entry.link.url}
+                            query={query}
+                          />
+                        </span>
                         <span className="library-sub" title={entry.link.url}>
-                          {entry.link.context || entry.link.url}
+                          <Highlighted text={linkSubText(entry.link, query)} query={query} />
                         </span>
                       </span>
                       <span className="library-actions">
@@ -391,9 +409,14 @@ export function GlobalLibraryPanel({
                         {documentIcon(entry.document.kind)}
                       </span>
                       <span className="library-main">
-                        <span className="library-title">{entry.document.name}</span>
+                        <span className="library-title">
+                          <Highlighted text={entry.document.name} query={query} />
+                        </span>
                         <span className="library-sub" title={entry.document.path}>
-                          {DOCUMENT_KIND_LABEL[entry.document.kind]} · {entry.document.path}
+                          <Highlighted
+                            text={`${DOCUMENT_KIND_LABEL[entry.document.kind]} · ${entry.document.path}`}
+                            query={query}
+                          />
                         </span>
                       </span>
                       <span className="library-actions">

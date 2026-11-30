@@ -2,6 +2,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runAppAction } from '../app-control'
 import { runCommand } from '../../workspace'
+import { buildUiaScript, type UiaScriptAction } from './uia-script'
 import type {
   DriveHints,
   DriveStep,
@@ -45,6 +46,8 @@ export interface AdapterStepResult {
   output: string
   error?: string
   images?: string[]
+  /** 实际干活的表面：跨表面步骤（如 cli 流程里的截图）会覆盖调用方的标签。 */
+  surface?: DriveSurface
 }
 
 const SUPPORT: Record<DriveSurface, Set<DriveStepDo>> = {
@@ -59,13 +62,15 @@ const SUPPORT: Record<DriveSurface, Set<DriveStepDo>> = {
     'assertText',
     'assertValue',
   ]),
-  http: new Set(['http', 'assertText', 'wait']),
-  cli: new Set(['cli', 'assertText']),
+  // 截图描述的是「屏幕上看得见什么」，与驱动面无关：一次 uia/http 驱动的流程
+  // 中途插一步截图核对，不应该因为 surfaceOrder 里没有 screenshot 而报错。
+  http: new Set(['http', 'assertText', 'wait', 'screenshot']),
+  cli: new Set(['cli', 'assertText', 'screenshot']),
   playwright: new Set(),
-  uia: new Set(['uia', 'assertText']),
-  adb: new Set(['adb', 'assertText']),
+  uia: new Set(['uia', 'assertText', 'screenshot']),
+  adb: new Set(['adb', 'assertText', 'screenshot']),
   screenshot: new Set(['screenshot']),
-  custom: new Set(['tool', 'assertText']),
+  custom: new Set(['tool', 'assertText', 'screenshot']),
 }
 
 export function surfaceSupports(surface: DriveSurface, step: DriveStep): boolean {
@@ -337,110 +342,79 @@ async function cliStep(step: DriveStep, ctx: AdapterContext): Promise<AdapterSte
   throw new Error(`cli does not support step ${step.do}`)
 }
 
-function uiaScript(payload: Record<string, unknown>): string {
-  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64')
+function uiaActions(step: DriveStep, action: string): UiaScriptAction[] {
+  if (action === 'sequence') {
+    const planned = step.actions ?? []
+    if (planned.length === 0) throw new Error('uia sequence needs actions')
+    return planned.map((entry) => ({ ...entry, action: entry.action }))
+  }
+  if (action === 'invoke' || action === 'setText') {
+    if (!step.name && !step.automationId) throw new Error(`uia ${action} needs name or automationId`)
+  }
+  if (action === 'keys' && (!step.keys || step.keys.length === 0)) {
+    throw new Error('uia keys needs keys, e.g. ["ctrl","v"]')
+  }
+  if (action === 'paste' && !step.value && !step.text) {
+    throw new Error('uia paste needs value (the text to paste)')
+  }
+  if (
+    action === 'click' &&
+    (step.x === undefined || step.y === undefined) &&
+    (step.xPercent === undefined || step.yPercent === undefined)
+  ) {
+    throw new Error('uia click needs x/y or xPercent/yPercent')
+  }
   return [
-    "$ErrorActionPreference = 'Stop'",
-    'Add-Type -AssemblyName UIAutomationClient',
-    'Add-Type -AssemblyName UIAutomationTypes',
-    "Add-Type @'\nusing System;\nusing System.Runtime.InteropServices;\npublic static class PilotWin32 {\n  [DllImport(\"user32.dll\", CharSet=CharSet.Auto)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam);\n  [DllImport(\"user32.dll\")] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);\n  [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd);\n  [DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y);\n  [DllImport(\"user32.dll\")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);\n}\n'@",
-    `$payload = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')) | ConvertFrom-Json`,
-    'function Write-Failure($message) { @{ ok = $false; error = [string]$message } | ConvertTo-Json -Compress -Depth 3; exit 0 }',
-    '$root = [Windows.Automation.AutomationElement]::RootElement',
-    '$condition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, [string]$payload.windowTitle)',
-    '$window = $root.FindFirst([Windows.Automation.TreeScope]::Children, $condition)',
-    'if ($null -eq $window) { $window = $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition) }',
-    'if ($null -eq $window) { Write-Failure "window not found" }',
-    'try {',
-    '  if ($payload.action -eq "read") {',
-    '    $items = New-Object System.Collections.ArrayList',
-    '    $all = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)',
-    '    foreach ($element in $all) {',
-    '      $name = $element.Current.Name',
-    '      $aid = $element.Current.AutomationId',
-    '      if ($name -or $aid) {',
-    '        [void]$items.Add([pscustomobject]@{ name = $name; type = $element.Current.ControlType.ProgrammaticName; automationId = $aid; className = $element.Current.ClassName })',
-    '      }',
-    '      if ($items.Count -ge 200) { break }',
-    '    }',
-    '    @{ ok = $true; elements = @($items) } | ConvertTo-Json -Compress -Depth 4',
-    '    exit 0',
-    '  }',
-    '  if ($payload.automationId) {',
-    '    $condition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty, [string]$payload.automationId)',
-    '  } else {',
-    '    $condition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, [string]$payload.name)',
-    '  }',
-    '  $element = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)',
-    '  if ($null -eq $element) { Write-Failure "control not found" }',
-    '  if ($payload.action -eq "invoke") {',
-    '    $pattern = $null',
-    '    if ($element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {',
-    '      $pattern.Invoke()',
-    '      @{ ok = $true; action = "invoke"; method = "InvokePattern"; name = [string]$payload.name } | ConvertTo-Json -Compress',
-    '      exit 0',
-    '    }',
-    '    $hwnd = $element.Current.NativeWindowHandle',
-    '    if ($hwnd -ne 0 -and $element.Current.ClassName -like "*BUTTON*") {',
-    '      [void][PilotWin32]::SendMessage([IntPtr]$hwnd, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)',
-    '      @{ ok = $true; action = "invoke"; method = "BM_CLICK"; name = [string]$payload.name } | ConvertTo-Json -Compress',
-    '      exit 0',
-    '    }',
-    '    $rect = $element.Current.BoundingRectangle',
-    '    if ($rect.Width -gt 0 -and $rect.Height -gt 0) {',
-    '      $windowHwnd = $window.Current.NativeWindowHandle',
-    '      if ($windowHwnd -ne 0) { [void][PilotWin32]::SetForegroundWindow([IntPtr]$windowHwnd) }',
-    '      Start-Sleep -Milliseconds 120',
-    '      [void][PilotWin32]::SetCursorPos([int]($rect.Left + $rect.Width / 2), [int]($rect.Top + $rect.Height / 2))',
-    '      Start-Sleep -Milliseconds 80',
-    '      [PilotWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)',
-    '      [PilotWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)',
-    '      @{ ok = $true; action = "invoke"; method = "mouse"; name = [string]$payload.name } | ConvertTo-Json -Compress',
-    '      exit 0',
-    '    }',
-    '    Write-Failure "element does not support invoke and has no clickable area"',
-    '  }',
-    '  if ($payload.action -eq "setText") {',
-    '    $pattern = $null',
-    '    if ($element.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {',
-    '      $pattern.SetValue([string]$payload.value)',
-    '      @{ ok = $true; action = "setText"; method = "ValuePattern"; name = [string]$payload.name } | ConvertTo-Json -Compress',
-    '      exit 0',
-    '    }',
-    '    $hwnd = $element.Current.NativeWindowHandle',
-    '    if ($hwnd -ne 0) {',
-    '      [void][PilotWin32]::SendMessage([IntPtr]$hwnd, 0x000C, [IntPtr]::Zero, [string]$payload.value)',
-    '      @{ ok = $true; action = "setText"; method = "WM_SETTEXT"; name = [string]$payload.name } | ConvertTo-Json -Compress',
-    '      exit 0',
-    '    }',
-    '    Write-Failure "element does not support ValuePattern and has no native window handle"',
-    '  }',
-    '  Write-Failure "unsupported action"',
-    '} catch { Write-Failure $_.Exception.Message }',
-  ].join('\n')
+    {
+      action,
+      ...(step.name ? { name: step.name } : {}),
+      ...(step.automationId ? { automationId: step.automationId } : {}),
+      ...(step.value !== undefined ? { value: step.value } : {}),
+      ...(step.text !== undefined ? { text: step.text } : {}),
+      ...(step.keys ? { keys: step.keys } : {}),
+      ...(step.x !== undefined ? { x: step.x } : {}),
+      ...(step.y !== undefined ? { y: step.y } : {}),
+      ...(step.xPercent !== undefined ? { xPercent: step.xPercent } : {}),
+      ...(step.yPercent !== undefined ? { yPercent: step.yPercent } : {}),
+      ...(step.relativeTo ? { relativeTo: step.relativeTo } : {}),
+      ...(step.waitMs !== undefined ? { waitMs: step.waitMs } : {}),
+    },
+  ]
+}
+
+/** 把一条脚本结果翻成一行可读文本；模型据此判断这步到底做了什么。 */
+function describeUiaResult(entry: Record<string, unknown>): string | null {
+  const action = String(entry['action'] ?? '')
+  const method = typeof entry['method'] === 'string' ? ` via ${entry['method']}` : ''
+  if (action === 'invoke' || action === 'setText') {
+    return `${action} ${String(entry['name'] ?? '')}${method}`.trim()
+  }
+  if (action === 'focus') return `focus${method || ' ok'}`
+  if (action === 'click') {
+    const space = entry['relativeTo'] === 'screen' ? 'screen' : 'window'
+    return `click ${space} (${String(entry['x'] ?? '?')},${String(entry['y'] ?? '?')})`
+  }
+  if (action === 'keys') {
+    const keys = Array.isArray(entry['keys']) ? entry['keys'].map((key) => String(key)) : []
+    return `keys ${keys.join('+')}`
+  }
+  if (action === 'paste') return `paste ${String(entry['chars'] ?? '?')} chars${method || ' via clipboard'}`
+  return null
 }
 
 async function uiaStep(step: DriveStep, ctx: AdapterContext): Promise<AdapterStepResult> {
   if (step.do === 'uia') {
     const action = step.uiaAction ?? 'read'
-    if (action !== 'read' && !step.name && !step.automationId) {
-      throw new Error('uia invoke/setText needs name or automationId')
-    }
     const windowTitle = step.windowTitle ?? ctx.hints.windowTitle
     if (!windowTitle) throw new Error('uia needs windowTitle (or a windowTitle hint)')
-    const payload = {
-      action,
-      windowTitle,
-      ...(step.name ? { name: step.name } : {}),
-      ...(step.automationId ? { automationId: step.automationId } : {}),
-      ...(step.value !== undefined ? { value: step.value } : {}),
-    }
+    const actions = uiaActions(step, action)
+    const payload = { windowTitle, actions }
     const result = await runCommand(
       ctx.root,
       {
         command: 'powershell',
-        args: ['-NoProfile', '-STA', '-Command', uiaScript(payload)],
-        timeoutMs: timeoutOf(step, 20_000),
+        args: ['-NoProfile', '-STA', '-Command', buildUiaScript(payload)],
+        timeoutMs: timeoutOf(step, 30_000),
       },
       ctx.signal,
     )
@@ -457,8 +431,14 @@ async function uiaStep(step: DriveStep, ctx: AdapterContext): Promise<AdapterSte
     if (record['ok'] !== true) {
       return { ok: false, output: result.output, error: String(record['error'] ?? 'UI Automation failed') }
     }
-    if (action === 'read') {
-      const elements = Array.isArray(record['elements']) ? record['elements'] : []
+    const results = Array.isArray(record['results'])
+      ? (record['results'] as unknown[]).filter(
+          (entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object',
+        )
+      : []
+    const read = results.find((entry) => entry['action'] === 'read')
+    if (read) {
+      const elements = Array.isArray(read['elements']) ? read['elements'] : []
       const text = elements
         .map((element) => {
           if (!element || typeof element !== 'object') return ''
@@ -472,12 +452,19 @@ async function uiaStep(step: DriveStep, ctx: AdapterContext): Promise<AdapterSte
       ctx.state.lastUiaText = text
       return { ok: true, output: text || '(no named controls found)' }
     }
-    const target =
-      String(record['name'] ?? step.name ?? '') ||
-      (step.automationId ? `automationId=${step.automationId}` : '')
-    const text = `${action} ${target}${
-      typeof record['method'] === 'string' ? ` via ${record['method']}` : ''
-    }`
+
+    const lines = results
+      .map((entry) => describeUiaResult(entry))
+      .filter((line): line is string => Boolean(line))
+    // 前景没抢到就必须说出来：否则下一步按键静默发给了别的窗口，
+    // 而输出看上去像成功了（工作日志会话里就踩过这个）。
+    if (record['foreground'] === 'failed') {
+      lines.push(
+        'foreground: could not bring the window to the front (SetForegroundWindow and AttachThreadInput both failed); keystrokes and clicks may have reached another window',
+      )
+    }
+    const text = lines.join('\n')
+    if (!text) throw new Error(`uia ${action} produced no result`)
     ctx.state.lastUiaText = text
     return { ok: true, output: text }
   }
@@ -621,7 +608,7 @@ async function screenshotStep(step: DriveStep, ctx: AdapterContext): Promise<Ada
         (item): item is string => typeof item === 'string' && item.startsWith('data:image/'),
       )
     : []
-  return { ok: true, output: result.output, images }
+  return { ok: true, output: result.output, images, surface: 'screenshot' }
 }
 
 async function customStep(step: DriveStep, ctx: AdapterContext): Promise<AdapterStepResult> {
@@ -663,6 +650,9 @@ export async function executeStep(
   step: DriveStep,
   ctx: AdapterContext,
 ): Promise<AdapterStepResult> {
+  // 截图不交给各适配器自己实现：cdp 有页面帧截图，其他表面一律走同一个
+  // 桌面窗口截图，这样 uia/http/cli 流程中间也能截图核对。
+  if (step.do === 'screenshot' && surface !== 'cdp') return screenshotStep(step, ctx)
   switch (surface) {
     case 'cdp':
       return cdpStep(step, ctx)

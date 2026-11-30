@@ -8,6 +8,7 @@ import {
   liveAnswerText,
   liveProcess,
   settleLiveAnswer,
+  trackAnswerCall,
   type LiveRun,
 } from '../src/renderer/src/ui'
 import type { StoredMessage } from '../src/shared/types'
@@ -148,6 +149,44 @@ describe('live answer rendering', () => {
 
   it('does not repeat the answer inside the process box', () => {
     expect(liveProcess(live({ answer: report }))).toBeNull()
+  })
+})
+
+describe('a checkpoint report hands the answer slot to the conclusion', () => {
+  it('releases the frozen answer after the second further call', () => {
+    // 与 answerMessageIds 同一规则：报告之后还有两次调用，那段就只是中途小结。
+    // 冻结它的那一次调用是消息边界，不算「之后」，所以阈值是第 2 次后续调用。
+    const before = live({ content: report })
+    const frozen = trackAnswerCall(before, settleLiveAnswer(before, 'n-call-1'), 'n-call-1')
+    expect(frozen.answer).toBe(report)
+    expect(frozen.answerCalls).toBe(0)
+
+    // 一次收尾调用：报告仍是答案（真实常见的「写完报告再删临时脚本」）。
+    const afterOne = trackAnswerCall(frozen, settleLiveAnswer(frozen, 'n-call-2'), 'n-call-2')
+    expect(afterOne.answer).toBe(report)
+    expect(afterOne.answerCalls).toBe(1)
+
+    const afterTwo = trackAnswerCall(afterOne, settleLiveAnswer(afterOne, 'n-call-3'), 'n-call-3')
+    expect(afterTwo.answer).toBeUndefined()
+    expect(afterTwo.processText).toEqual([report])
+    expect(liveAnswerText(afterTwo)).toBe('')
+
+    // 解冻之后，run 末尾那段报告就是答案：流式与重载后一致。
+    const settled = settleLiveAnswer({ ...afterTwo, content: recap }, 'n-call-4')
+    expect(settled.answer).toBe(recap)
+    expect(settled.content).toBe('')
+  })
+
+  it('puts the released report back in front of what came after it', () => {
+    const before = live({ content: report })
+    let run = trackAnswerCall(before, settleLiveAnswer(before, 'n-call-1'), 'n-call-1')
+    run = trackAnswerCall(run, settleLiveAnswer(run, 'n-call-2'), 'n-call-2')
+    run = appendLiveProcessText(run, '已重新跑一遍。')
+    const released = trackAnswerCall(run, settleLiveAnswer(run, 'n-call-3'), 'n-call-3')
+    expect(released.answer).toBeUndefined()
+    expect(released.parts?.map((part) => part.kind)).toEqual(['note', 'note'])
+    const notes = (released.parts ?? []).flatMap((part) => (part.kind === 'note' ? [part.text] : []))
+    expect(notes).toEqual([report, '已重新跑一遍。'])
   })
 })
 

@@ -16,10 +16,12 @@ export type MainView =
   /** 用户画像：跨工作区、跟着人走的长期偏好，存在 userData 里。 */
   | 'user-profile'
   | 'tools'
+  /** 技能：工作区 `.pilot/skills` 里可复用的多步流程，模型侧通过 use_skill 加载。 */
+  | 'skills'
   | 'models'
   | 'preferences'
   | 'plugins'
-  /** 左下角三个全局资源页：知识（消息检索）、链接、办公文档。 */
+  /** 左下角三个全局资源页：会话（消息检索）、链接、办公文档。 */
   | 'knowledge'
   | 'links'
   | 'documents'
@@ -30,7 +32,7 @@ export type MainView =
  * 除会话页之外，左下角入口打开的每一页都隐藏会话顶栏。
  *
  * 顶栏那一排（工作区、会话标题、会话模型、执行模式、会话操作）说的都是「当前
- * 这一轮会话」：待办、定时任务、记忆、用户画像、工具、插件、模型、偏好，以及知识 /
+ * 这一轮会话」：待办、定时任务、记忆、用户画像、工具、插件、模型、偏好，以及会话 /
  * 链接 / 办公文档三个全局资源页，都自带 `page-head` 标题、统计与筛选，顶栏对它们没有
  * 意义——一在就把内容顶下去 55px，列表少显示一行，而且空着的那排控件会让人以为
  * 还在会话里。所以只给 `chat` 留顶栏，其余一律整条不渲染。
@@ -128,6 +130,14 @@ export interface LiveRun {
    * answer is frozen here and the late text goes to the step box instead.
    */
   answer?: string
+  /**
+   * Tool calls seen since the answer was frozen. A report followed by more than
+   * one further call is a mid-run checkpoint, not the conclusion, so the frozen
+   * text goes back into the process and the run may pick a later answer.
+   */
+  answerCalls?: number
+  /** Where a released answer belongs in `parts`, so it stays in reading order. */
+  answerAt?: number
   reasoning: string
   processText: string[]
   processReasoning: string[]
@@ -299,6 +309,31 @@ function lastStepIndexes(messages: StoredMessage[]): Map<string, number> {
 }
 
 /**
+ * How many further tool calls a report may still have ahead of it in its run
+ * before it counts as a mid-run checkpoint instead of the conclusion.
+ *
+ * One call is ordinary cleanup (delete the temporary script, stop a process) and
+ * the report above it is still the answer. Two or more mean the run kept working
+ * after writing that report, so the report was a progress note.
+ */
+const REPORT_CHECKPOINT_CALLS = 2
+
+/** Tool calls of the same run that still come after each message. */
+function callsAfterEach(messages: StoredMessage[]): number[] {
+  const after = new Array<number>(messages.length).fill(0)
+  const ahead = new Map<string, number>()
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!
+    const runId = message.runId
+    if (!runId) continue
+    after[index] = ahead.get(runId) ?? 0
+    const calls = message.role === 'assistant' ? (message.toolCalls?.length ?? 0) : 0
+    if (calls > 0) ahead.set(runId, (ahead.get(runId) ?? 0) + calls)
+  }
+  return after
+}
+
+/**
  * The assistant messages that are this turn's outcome rather than its process.
  *
  * Position covers the common case: text after the run's last step is the answer.
@@ -308,14 +343,23 @@ function lastStepIndexes(messages: StoredMessage[]): Map<string, number> {
  * with only the closing sentence, so a report-shaped chunk counts as an answer
  * wherever it sits in the run.
  *
- * Only the *first* report-shaped chunk of a run is its answer, and once a run
- * has an answer nothing it says afterwards is one. The live view follows the same
- * rule (`appendLiveProcessText`), so a run shows one conclusion while it streams
- * and one conclusion after a reload; before this, a short closing sentence was an
+ * Only the *first* such chunk of a run is its answer, and once a run has an answer
+ * nothing it says afterwards is one. The live view follows the same rule
+ * (`appendLiveProcessText`), so a run shows one conclusion while it streams and
+ * one conclusion after a reload; before this, a short closing sentence was an
  * answer block in the transcript but extra text under the answer while streaming.
+ *
+ * A report that the run keeps working after is the exception: a 782-character
+ * `## 复盘` written before 100 more tool calls locked the answer slot, and the
+ * run's real conclusion (2305 characters, table included) was demoted to a note
+ * inside the collapsed box - the reader saw the whole result as one line of
+ * process. So a report with two or more further calls of the same run ahead of it
+ * does not claim the slot, and a later report can. One trailing cleanup call is
+ * still allowed to sit under the report, which is the common case.
  */
 export function answerMessageIds(messages: StoredMessage[]): Set<string> {
   const lastStep = lastStepIndexes(messages)
+  const workAfter = callsAfterEach(messages)
   const out = new Set<string>()
   const deliveredRuns = new Set<string>()
   for (let index = 0; index < messages.length; index += 1) {
@@ -327,8 +371,10 @@ export function answerMessageIds(messages: StoredMessage[]): Set<string> {
     const runId = message.runId
     const midRun = Boolean(runId) && (lastStep.get(runId!) ?? -1) > index
     if (isDeliverableText(body)) {
-      if (!runId || !deliveredRuns.has(runId)) out.add(message.id)
-      if (runId) deliveredRuns.add(runId)
+      if (!runId || (workAfter[index] ?? 0) < REPORT_CHECKPOINT_CALLS) {
+        if (!runId || !deliveredRuns.has(runId)) out.add(message.id)
+        if (runId) deliveredRuns.add(runId)
+      }
       continue
     }
     if (!calls && !midRun && !(runId && deliveredRuns.has(runId))) out.add(message.id)
@@ -892,6 +938,51 @@ export function settleLiveAnswer(
     processText: [...live.processText, text],
     parts: [...(live.parts ?? []), { kind: 'note', key, text }],
   }
+}
+
+/**
+ * Put a frozen answer back into the process because the run kept working.
+ *
+ * The text keeps its place in reading order (`answerAt`), so the released report
+ * appears before whatever the run wrote afterwards instead of landing under it.
+ */
+export function releaseLiveAnswer(live: LiveRun, key: string): LiveRun {
+  const text = live.answer
+  if (!text) return live
+  const parts = live.parts ?? []
+  const at = Math.min(Math.max(live.answerAt ?? parts.length, 0), parts.length)
+  return {
+    ...live,
+    answer: undefined,
+    answerCalls: 0,
+    answerAt: undefined,
+    content: '',
+    processText: [...live.processText, text],
+    parts: [...parts.slice(0, at), { kind: 'note', key, text }, ...parts.slice(at)],
+  }
+}
+
+/**
+ * Update the live answer once a tool call closes the message that preceded it.
+ *
+ * The stored transcript treats a report with two or more further calls of its run
+ * as a mid-run checkpoint (see `answerMessageIds`), so the live view has to give
+ * that slot up too - otherwise the answer area shows the checkpoint while the run
+ * streams and the real conclusion only appears after the reload. The call that
+ * froze the answer does not count: it is the boundary that ended that message.
+ */
+export function trackAnswerCall(
+  before: LiveRun,
+  settled: LiveRun,
+  key: string,
+): LiveRun {
+  if (!settled.answer) return settled
+  if (!before.answer) {
+    return { ...settled, answerCalls: 0, answerAt: (settled.parts ?? []).length }
+  }
+  const calls = (before.answerCalls ?? 0) + 1
+  const released = { ...settled, answerCalls: calls, answerAt: before.answerAt }
+  return calls >= REPORT_CHECKPOINT_CALLS ? releaseLiveAnswer(released, key) : released
 }
 
 export function emptyLiveRun(sessionId: string): LiveRun {

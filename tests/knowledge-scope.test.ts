@@ -92,9 +92,9 @@ describe('planKnowledgeScope', () => {
   })
 
   it('labels the three levels', () => {
-    expect(knowledgeScopeLabel('global')).toBe('全局知识库')
-    expect(knowledgeScopeLabel('project')).toBe('项目知识库')
-    expect(knowledgeScopeLabel('session')).toBe('会话知识库')
+    expect(knowledgeScopeLabel('global')).toBe('全局会话')
+    expect(knowledgeScopeLabel('project')).toBe('工作区会话')
+    expect(knowledgeScopeLabel('session')).toBe('会话记录')
   })
 })
 

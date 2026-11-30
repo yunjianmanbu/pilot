@@ -59,22 +59,7 @@
   -webkit-box-orient: vertical;
 }
 
-/* ── Context meter & project instructions ─────────────────────────────── */
-
-.project-instruction-chip {
-  flex: none;
-  max-width: 170px;
-  margin-left: 8px;
-  padding: 2px 6px;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--panel-2);
-  color: var(--muted);
-  font-size: calc(10px * var(--font-scale));
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
+/* ── Context meter ────────────────────────────────────────────── */
 
 .context-tokens {
   display: inline-flex;
@@ -1982,12 +1967,99 @@
   line-height: 1.65;
 }
 
+/* 技能卡片：when_to_use 是一行提示，正文是本轮要点开才展开的文档。 */
+.skills-card .tools-card-head {
+  align-items: flex-start;
+}
+
+.skills-when {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--violet);
+  border-radius: 0 6px 6px 0;
+  background: var(--panel-3);
+  color: var(--text-soft);
+  font-size: calc(11.5px * var(--font-scale));
+  line-height: 1.6;
+}
+
+.skills-when strong {
+  margin-right: 6px;
+  color: var(--violet);
+  font-weight: 650;
+}
+
+/* Markdown 原文给的是模型，给用户看就要保留换行、限制高度，长文档不蒋开整页。 */
+.skills-body {
+  max-height: 320px;
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text-soft);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .tools-facts {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 14px;
   color: var(--faint);
   font-size: calc(10px * var(--font-scale));
+}
+
+/* 技能库：来源条说清「可信与否、能装几条、为什么连不上」；每条技能自己的
+   校验错误直接长在卡片里，不静默变成不可点的按钮。 */
+.skills-market-sources {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.skills-market-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.skills-market-source strong {
+  font-weight: 650;
+}
+
+.skills-market-source code {
+  color: var(--faint);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: calc(10px * var(--font-scale));
+  word-break: break-all;
+}
+
+.skills-market-source em {
+  color: var(--amber);
+  font-style: normal;
+}
+
+.skills-market-error {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--amber);
+  border-radius: 0 6px 6px 0;
+  background: var(--amber-soft);
+  color: var(--text-soft);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.6;
+  word-break: break-word;
 }
 
 .tools-targets {

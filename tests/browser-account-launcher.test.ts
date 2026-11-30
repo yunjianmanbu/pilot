@@ -38,6 +38,7 @@ function account(over: Partial<BrowserAccount> = {}): BrowserAccount {
     lastOpenedAt: '',
     authState: 'unknown',
     authCheckedAt: '',
+    authAccountName: '',
     lease: null,
     ...over,
   }

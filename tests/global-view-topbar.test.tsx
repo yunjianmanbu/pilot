@@ -58,10 +58,14 @@ describe('App 顶栏接法', () => {
     'utf8',
   )
 
-  it('顶栏挂在 fullBleed 条件分支里，隐藏时整段不出 DOM', () => {
+  it('顶栏挂在 chromeHidden 条件分支里，隐藏时整段不出 DOM', () => {
     expect(source).toContain('const fullBleed = hidesSessionTopbar(view)')
+    // 远程会话视图自带机器身份条，本机顶栏同样整条让位（不渲染，而不是用 CSS 藏）。
+    expect(source).toMatch(
+      /const chromeHidden = fullBleed \|\| remoteViewOpen;?/,
+    )
     // 条件为真给 null，否则才渲染 <header className="topbar">
-    expect(source).toMatch(/\{fullBleed \? null : \(\s*<header className="topbar">/)
+    expect(source).toMatch(/\{chromeHidden \? null : \(\s*<header className="topbar">/)
   })
 
   it('main-area 里没有第二处顶栏：header 只出现在那个分支内', () => {

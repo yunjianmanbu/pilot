@@ -2,7 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { SearchIcon } from '../icons'
 import { t } from '../i18n'
-import { filterPalette, movePaletteCursor, type PaletteEntry } from './command-palette-search'
+import { Highlighted } from '../search-highlight'
+import {
+  filterPalette,
+  movePaletteCursor,
+  paletteKeywordHit,
+  type PaletteEntry,
+} from './command-palette-search'
 import { useEscapeClose } from './useEscapeClose'
 
 export interface PaletteCommand extends PaletteEntry {
@@ -113,7 +119,10 @@ export function CommandPalette({
           {matches.length === 0 ? (
             <p className="palette-empty">{t("没有匹配的命令")}</p>
           ) : (
-            matches.map((command, index) => (
+            matches.map((command, index) => {
+              // 命中的只有别名时，把它补在分组位置，否则这一行没有任何高亮。
+              const keywordHit = paletteKeywordHit(command, query)
+              return (
               <button
                 key={command.id}
                 id={`palette-${command.id}`}
@@ -126,11 +135,22 @@ export function CommandPalette({
                 onClick={() => choose(command)}
               >
                 <span className="palette-icon">{command.icon}</span>
-                <span className="palette-title">{command.title}</span>
-                <span className="palette-group">{command.group}</span>
+                <span className="palette-title">
+                  <Highlighted text={command.title} query={query} tokens />
+                </span>
+                <span className="palette-group">
+                  <Highlighted text={command.group} query={query} tokens />
+                  {keywordHit ? (
+                    <>
+                      {' · '}
+                      <Highlighted text={keywordHit} query={query} tokens />
+                    </>
+                  ) : null}
+                </span>
                 {command.shortcut ? <kbd className="palette-kbd">{command.shortcut}</kbd> : null}
               </button>
-            ))
+              )
+            })
           )}
         </div>
       </div>

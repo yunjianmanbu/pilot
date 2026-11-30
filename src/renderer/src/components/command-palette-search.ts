@@ -40,6 +40,25 @@ export function filterPalette<T extends PaletteEntry>(items: T[], query: string)
 }
 
 /**
+ * 只有别名命中时返回命中的那个别名，否则返回 null。
+ *
+ * 匹配范围是标题 + 分组 + 别名，行里却只画前两者。按 `settings` 这种只写在
+ * 别名里的英文词搜索时，列表会出结果但一个字都不高亮，看起来像搜错了；把命中的
+ * 别名补在分组位置，这一行为什么被留下才有解释。标题或分组已经命中时不再重复。
+ */
+export function paletteKeywordHit(item: PaletteEntry, query: string): string | null {
+  const tokens = normalize(query).split(/\s+/).filter(Boolean)
+  if (tokens.length === 0) return null
+  const shown = normalize(`${item.title} ${item.group}`)
+  if (tokens.some((token) => shown.includes(token))) return null
+  for (const keyword of item.keywords ?? []) {
+    const haystack = normalize(keyword)
+    if (tokens.some((token) => haystack.includes(token))) return keyword
+  }
+  return null
+}
+
+/**
  * 上下移动光标，到头回绕。
  *
  * `cursor` 落在列表之外（第一次打开时是 0，但过滤后可能已经为空）时按方向给

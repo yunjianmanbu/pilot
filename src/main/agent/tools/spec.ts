@@ -29,6 +29,7 @@ export const DRIVE_RECIPES = 'drive_recipes'
 export const DRIVE_RUN = 'drive_run'
 export const RUN_E2E = 'run_e2e'
 export const BROWSER_ACCOUNT = 'browser_account'
+export const PILOT_APP = 'pilot_app'
 export const LIST_TOOLS = 'list_tools'
 export const REGISTER_TOOL = 'register_tool'
 export const RUN_TOOL = 'run_tool'
@@ -109,17 +110,68 @@ export const DRIVE_STEP_SCHEMA: Record<string, unknown> = {
     expectOutput: { type: 'string', description: 'cli output must contain this text.' },
     tool: { type: 'string', description: 'tool: registered dynamic tool name.' },
     toolArgs: { type: 'object', description: 'tool: arguments object.' },
-    uiaAction: { type: 'string', enum: ['read', 'invoke', 'setText'] },
-    name: { type: 'string', description: 'uia: exact accessibility name.' },
+    uiaAction: {
+      type: 'string',
+      enum: ['read', 'invoke', 'setText', 'focus', 'click', 'keys', 'paste', 'sequence'],
+      description:
+        'uia: read (dump controls), invoke (press by name), setText (by name), focus (bring the window to the foreground with an AttachThreadInput fallback), click (click at x/y or xPercent/yPercent), keys (send a key combination such as ["ctrl","v"]), paste (replace the focused field with text through the clipboard), sequence (run several of these actions in ONE PowerShell process — this is how you avoid the console window stealing focus between steps).',
+    },
+    name: { type: 'string', description: 'uia: exact accessibility name (invoke/setText/read target).' },
     automationId: {
       type: 'string',
       description: 'uia: target by AutomationId (from the read output) when a control has no accessible name.',
     },
     value: { type: 'string', description: 'uia setText value, or assertValue expected value.' },
     windowTitle: { type: 'string', description: 'uia/screenshot target window title.' },
+    keys: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'uia keys: a combination such as ["ctrl","v"] or ["enter"]; the last entry is the key that gets pressed.',
+    },
+    relativeTo: {
+      type: 'string',
+      enum: ['window', 'screen'],
+      description:
+        'uia click: coordinate space of x/y. window (default) = pixels inside the window rect that list_windows/screenshot report; screen = absolute screen pixels.',
+    },
+    xPercent: { type: 'number', description: 'uia click: horizontal position as a 0-100 percentage of the window width.' },
+    yPercent: { type: 'number', description: 'uia click: vertical position as a 0-100 percentage of the window height.' },
+    waitMs: { type: 'number', description: 'uia: how long to wait before the action (and between actions in a sequence).' },
+    actions: {
+      type: 'array',
+      description: 'uia sequence: actions executed in one PowerShell process, in order.',
+      items: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['focus', 'click', 'keys', 'paste', 'invoke', 'setText'],
+          },
+          name: { type: 'string' },
+          automationId: { type: 'string' },
+          value: { type: 'string' },
+          text: { type: 'string' },
+          keys: { type: 'array', items: { type: 'string' } },
+          x: { type: 'number' },
+          y: { type: 'number' },
+          xPercent: { type: 'number' },
+          yPercent: { type: 'number' },
+          relativeTo: { type: 'string', enum: ['window', 'screen'] },
+          waitMs: { type: 'number' },
+        },
+        required: ['action'],
+        additionalProperties: false,
+      },
+    },
     adbAction: { type: 'string', enum: ['dump', 'tap', 'text', 'shell'] },
-    x: { type: 'number', description: 'adb tap x.' },
-    y: { type: 'number', description: 'adb tap y.' },
+    x: {
+      type: 'number',
+      description: 'adb tap: absolute x. uia click: x inside the window (or screen when relativeTo=screen).',
+    },
+    y: {
+      type: 'number',
+      description: 'adb tap: absolute y. uia click: y inside the window (or screen when relativeTo=screen).',
+    },
     serial: { type: 'string', description: 'adb device serial.' },
     shell: { type: 'string', description: 'adb shell command.' },
   },
@@ -201,6 +253,66 @@ export interface ScheduleTaskResult {
   tasks: ScheduledTask[]
 }
 
+/**
+ * 主进程侧的「Pilot 应用操作」接口。
+ *
+ * 会话里让 agent 改名、切会话、搜索、换主题、读通知，都要落到应用自己的
+ * store / 广播上，但工具层不该直接 import `appState`：那会让工具无法在测试里
+ * 单独跑，也会把「界面怎么刷新」的判断漏进工具。这里只声明能力，实现在
+ * `agent/app-bridge.ts` 里拼装。
+ */
+export interface PilotAppHost {
+  /** 当前会话所在工作区、主题、会话数与未读通知数。 */
+  overview(): {
+    workspacePath: string
+    workspaceName: string
+    theme: 'dark' | 'light'
+    approvalMode: string
+    sessionId: string | null
+    sessions: number
+    notices: number
+  }
+  listSessions(workspacePath?: string): Array<{
+    id: string
+    title: string
+    workspacePath: string
+    updatedAt: string
+    messageCount: number
+    running: boolean
+  }>
+  searchSessions(
+    query: string,
+    limit?: number,
+  ): Array<{ sessionId: string; title: string; role: string; snippet: string }>
+  /** 改名同时刷新界面列表：广播一次 `session.changed`。 */
+  renameSession(sessionId: string, title: string): Promise<{ id: string; title: string }>
+  /** 让界面切到这个会话（手机端/网页端同样生效，走 run 事件）。 */
+  openSession(sessionId: string): Promise<{ id: string; title: string; workspacePath: string }>
+  createSession(workspacePath?: string, title?: string): Promise<{ id: string; title: string; workspacePath: string }>
+  listWorkspaces(): Array<{ path: string; name: string; sessionCount: number }>
+  openWorkspace(path: string): Promise<{ path: string; name: string; sessions: number }>
+  setTheme(theme: 'dark' | 'light'): Promise<'dark' | 'light'>
+  /** 主进程侧留存的通知（铃铛里那些）最近若干条，新的在前。 */
+  notices(limit?: number): Array<{ at: number; level: string; message: string; topic?: string }>
+  /** 导入一个 `.pilotpack.zip`；targetPath 省略时落回当前工作区。 */
+  importPack(
+    filePath: string,
+    targetPath?: string,
+  ): Promise<{
+    ok: boolean
+    workspacePath: string | null
+    workspaceName: string | null
+    sessions: number
+    messages: number
+    todos: number
+    scheduled: number
+    files: number
+    checkpoints: number
+    warnings: string[]
+    error?: string
+  }>
+}
+
 export interface ToolHost {
   root: string
   /**
@@ -266,8 +378,14 @@ export interface ToolHost {
     label?: string
     maxWidth?: number
   }): Promise<ToolResult>
-  /** List capturable windows with stable desktopCapturer ids. */
-  listWindows?(): Promise<Array<{ id: string; title: string }>>
+  /** List capturable windows with stable desktopCapturer ids (and bounds on Windows). */
+  listWindows?(): Promise<
+    Array<{
+      id: string
+      title: string
+      bounds?: { left: number; top: number; width: number; height: number; visible: boolean; minimized: boolean }
+    }>
+  >
   /** Directory for screenshots taken through app_control. */
   screenshotDir?: string
   remember(content: string, reason?: string): Promise<{ id: string }>
@@ -309,7 +427,8 @@ export interface ToolHost {
 
   /**
    * 当前这一轮会话的 id。浏览器账号工具靠它判断「本会话绑定了哪些账号」——
-   * 同平台绑了多个时必须让用户选，不能替用户猜。
+   * 同平台绑了多个时必须让用户选，不能替用户猜；长驻进程工具也靠它只读/关
+   * 本会话启动的进程。
    */
   sessionId?: string
   /**
@@ -373,6 +492,11 @@ export interface ToolHost {
     /** 本会话说「用完了」，把窗口让出去（绑定关系不动）。 */
     releaseLease: (accountId: string, sessionId?: string) => Promise<boolean>
   }
+  /**
+   * 应用层的读写入口（会话改名/切换、搜索、主题、通知、工作区包导入）。
+   * 缺失表示这个宿主不接界面（例如只读评审会话），`pilot_app` 会明确报不可用。
+   */
+  pilotApp?: PilotAppHost
 }
 
 export const REVIEW_READ_TOOLS = new Set([

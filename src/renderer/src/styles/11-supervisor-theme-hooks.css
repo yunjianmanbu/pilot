@@ -1062,7 +1062,9 @@
 
 .browser-account-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  /* 卡片内容含端口/昵称/会话 id 等长串，太窄就会把标题挤成竖排；
+     minimum 同时受容器宽度约束（min(100%, …)），窄窗口下不退化成横向溢出。 */
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
   gap: 12px;
 }
 
@@ -1074,41 +1076,135 @@
 .browser-account-card {
   display: flex;
   flex-direction: column;
+  /* grid item 默认 min-width:auto，长会话 id 会把卡片撑出列宽 */
+  min-width: 0;
   gap: 8px;
   padding: 12px 14px;
   border-radius: 12px;
   background: var(--panel-2);
 }
 
+/*
+ * 左标题 / 右徽标：两列网格而不是 flex。
+ * 徽标区一旦因为长文本取到很宽的 max-content，flex 会把左列压到 min-content，
+ * 标题就是那样变成一字一行的。网格的 minmax(0, 1fr) 让左列优先得到空间，
+ * 右列最多占满自身内容宽度并允许其内部换行。
+ */
 .browser-account-card-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  align-items: start;
+  gap: 6px 10px;
+}
+
+.browser-account-title {
+  min-width: 0;
 }
 
 .browser-account-card-head h3 {
   margin: 0;
   font-size: calc(13px * var(--font-scale));
   font-weight: 600;
+  /* 登记名可能是「微信公众平台-爪爪宠记」这种长串，宁可折行也不要溢出压掤徽标 */
+  overflow-wrap: anywhere;
 }
 
 .browser-account-id {
   color: var(--faint);
   font-family: var(--mono);
   font-size: calc(10.5px * var(--font-scale));
+  overflow-wrap: anywhere;
 }
 
-.browser-account-state {
+/* 窗口里真正登着的那个名字：单独占一行说明，不跟右上角徽标挤位置。 */
+.browser-account-who {
+  display: block;
+  margin: 0;
+  color: var(--text);
+  font-size: calc(11.5px * var(--font-scale));
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* 已登录但平台没给出昵称：卡片上的名字只是登记名，得用提醒色说清楚。 */
+.browser-account-who.is-missing {
+  color: var(--amber);
+}
+
+/* 卡片上的内联改名：不要弹出框，改完立刻在卡片上看到新名字。 */
+.browser-account-rename {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.browser-account-rename .text-input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.browser-account-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  /* 窄卡片（或较大字号）时徽标自己换行，而不是把标题挤到一边 */
+  max-width: 100%;
+}
+
+/*
+ * 登录态徽标：三个状态三套配色，靠颜色就能看出「这个号现在能不能直接发文」。
+ * 未检查用中性色，避免把「没查过」看成「挂了」。
+ */
+.browser-account-auth {
   flex: none;
   padding: 2px 8px;
   border-radius: 999px;
   background: var(--panel-3);
   color: var(--muted);
   font-size: calc(11px * var(--font-scale));
+  white-space: nowrap;
+}
+
+.browser-account-auth.is-signed-in {
+  color: var(--ok);
+  background: var(--green-soft);
+}
+
+.browser-account-auth.is-signed-out {
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+/* 探测依据：只在本次页面打开期间显示，不写盘（地址里可能有一次性票据）。 */
+.browser-account-probe {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--panel-3);
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.browser-account-state {
+  flex: none;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--panel-3);
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .browser-account-state.is-running {
+  color: var(--ok);
   background: color-mix(in srgb, var(--ok) 16%, transparent);
   color: var(--ok);
 }
@@ -1431,6 +1527,16 @@
   border-color: var(--accent);
   background: var(--panel-2);
   color: var(--text);
+}
+
+/* 搜索命中落在标题以外的字段时，行内补一行「哪个字段里的哪一段」；
+   与标题同色系但更淡，避免抢过标题。 */
+.prompt-library-hit {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--faint);
+  font-size: calc(10px * var(--font-scale));
 }
 
 .prompt-library-item > em {

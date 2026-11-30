@@ -59,6 +59,21 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/**
+ * `sessions.list` 的回包只保证是中继转过来的一段 JSON（`Promise<unknown>`）。
+ * 这里按行做最小限度的形状检查：缺 `id` 的行丢掉，避免一个旧版本的对端
+ * 把整个侧栏渲染成一片 `undefined`。
+ */
+export function pickRemoteSessionList(raw: unknown): SessionSummary[] {
+  const payload = (raw ?? {}) as { sessions?: unknown }
+  if (!Array.isArray(payload.sessions)) return []
+  return payload.sessions.filter((item): item is SessionSummary => {
+    if (!item || typeof item !== 'object') return false
+    const row = item as { id?: unknown; title?: unknown }
+    return typeof row.id === 'string' && typeof row.title === 'string'
+  })
+}
+
 export function summaryOf(session: Session): SessionSummary {
   return {
     id: session.id,

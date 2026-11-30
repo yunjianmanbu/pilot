@@ -355,6 +355,56 @@ describe('report written before the closing cleanup', () => {
       .join('\n')
     expect(allProcess).toContain('证据链已跑通')
   })
+
+  it('hands the answer slot to the conclusion when the first report was a checkpoint', () => {
+    // 真例（tooth 工作区「项目运维」）：第 70 条写了一份带 `## 复盘` 标题的中间
+    // 小结，之后又跑了 100+ 次工具调用。旧规则把这份小结锁成答案，2305 字符的
+    // 最终结论被降级成执行框里的一行说明，读者看到的只有「过程中最后一条说明」。
+    const checkpoint = report()
+    const conclusion = [report(), '', '本轮结论：图片上传功能本身没有问题，是缓存键少了租户前缀。'].join('\n')
+    const messages: StoredMessage[] = [
+      assistant({
+        id: 'step-1',
+        content: '',
+        toolCalls: [{ id: 'call-1', name: 'read_file', arguments: { path: 'a.ts' } }],
+      }),
+      {
+        id: 'out-1',
+        role: 'tool',
+        content: 'ok',
+        createdAt: '2026-01-01T00:00:01.500Z',
+        runId: 'run-1',
+        toolCallId: 'call-1',
+      },
+      assistant({
+        id: 'checkpoint',
+        content: checkpoint,
+        toolCalls: [{ id: 'call-2', name: 'run_shell', arguments: { command: 'ls' } }],
+      }),
+      assistant({
+        id: 'step-3',
+        content: '',
+        toolCalls: [{ id: 'call-3', name: 'run_shell', arguments: { command: 'grep -n cache' } }],
+      }),
+      assistant({
+        id: 'step-4',
+        content: '',
+        toolCalls: [{ id: 'call-4', name: 'run_shell', arguments: { command: 'curl -s localhost' } }],
+      }),
+      assistant({ id: 'conclusion', content: conclusion }),
+    ]
+    const blocks = buildTranscript(messages)
+    const answers = blocks.filter((block) => block.kind === 'assistant')
+    expect(answers).toHaveLength(1)
+    expect(answers[0]?.kind === 'assistant' ? answers[0].id : '').toBe('conclusion')
+    // 小结没丢，收在执行框里
+    const notes = blocks
+      .filter((block) => block.kind === 'process')
+      .flatMap((block) => (block.kind === 'process' ? block.text : []))
+    expect(notes).toContain(checkpoint)
+    // 这一轮仍然「有答案」，分页回看时不该再补一个未载入占位框
+    expect([...runsWithAnswer(messages)]).toEqual(['run-1'])
+  })
 })
 
 describe('isDeliverableText', () => {

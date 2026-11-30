@@ -5,6 +5,7 @@ import {
   CheckIcon,
   ChevronIcon,
   ClockIcon,
+  PencilIcon,
   PlayIcon,
   PlusIcon,
   TodoIcon,
@@ -12,7 +13,7 @@ import {
   WrenchIcon,
   XIcon,
 } from '../icons'
-import { ScheduleFrequency, type FrequencyValue } from './ScheduleFrequency'
+import { ScheduleFrequency, frequencyFromTask, type FrequencyValue } from './ScheduleFrequency'
 import { t } from '../i18n'
 
 const KIND_SHORT: Record<ScheduledTask['kind'], string> = {
@@ -41,7 +42,79 @@ function kindHint(task: ScheduledTask): string {
     const time = t('每天 {v1}', { v1: task.timeOfDay ?? '' })
     return task.startDate ? t('{v1}（从 {v2} 起）', { v1: time, v2: task.startDate }) : time
   }
-  return t('一次')
+  const at = formatLocal(task.nextRunAt)
+  return at ? t('{v1} 执行一次', { v1: at }) : t('一次')
+}
+
+/** 一次性的默认状态：新建表单与旧代码都从这里起。 */
+export const EMPTY_FREQUENCY: FrequencyValue = {
+  mode: 'daily',
+  delayMinutes: 20,
+  runAt: '',
+  intervalMinutes: 60,
+  cron: '0 9 * * *',
+  timeOfDay: '09:00',
+  startDate: '',
+  error: '',
+}
+
+/**
+ * 表单值 → store 入参。
+ *
+ * 抽成模块级纯函数是为了让「新建」和「改时间」走同一条路径：两条路各写一份
+ * 必然有一份忘给 kind 或忘把 runAt 带上，那种 bug 只能等用户存完发现时间没变。
+ */
+export function frequencyToInput(
+  text: string,
+  frequency: FrequencyValue,
+): { input: ScheduledTaskInput } | { error: string } {
+  const content = text.trim()
+  if (!content) return { error: t('先写清楚到点要做什么') }
+  if (frequency.mode === 'at') {
+    if (frequency.error || !frequency.runAt) {
+      return { error: frequency.error || t('选一个执行时间') }
+    }
+    // store 接受 "YYYY-MM-DD HH:mm" 这种本地时间串，跟 datetime-local 只差一个 T。
+    return { input: { content, kind: 'once', runAt: frequency.runAt.replace('T', ' ') } }
+  }
+  if (frequency.mode === 'once') {
+    if (frequency.delayMinutes < 1) return { error: t('延迟至少 1 分钟') }
+    return { input: { content, kind: 'once', delayMinutes: frequency.delayMinutes } }
+  }
+  if (frequency.mode === 'interval') {
+    if (frequency.intervalMinutes < 1) return { error: t('间隔至少 1 分钟') }
+    return { input: { content, kind: 'interval', intervalMinutes: frequency.intervalMinutes } }
+  }
+  // 「每天 + 起始日期」走旧的 daily 语义：cron 表达不了「从哪天起」。
+  // 必须先判：这条路径根本不用 cron，若排在表达式检查后面，旧 daily 任务
+  // 回填后（cron 为空）会直接报「表达式不合法」。
+  if (frequency.mode === 'daily' && frequency.startDate) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(frequency.startDate)) {
+      return { error: t('起始日期格式要像 2026-11-25') }
+    }
+    return {
+      input: {
+        content,
+        kind: 'daily',
+        timeOfDay: frequency.timeOfDay,
+        startDate: frequency.startDate,
+      },
+    }
+  }
+  // 每天固定时刻但没给表达式（旧存储的 daily 任务回填出来就是这样）：
+  // 用 timeOfDay 组表达式，否则「打开编辑后直接保存」会报表达式不合法。
+  const cron = frequency.cron || (frequency.mode === 'daily' ? dailyCron(frequency.timeOfDay) : '')
+  if (frequency.error || !cron) {
+    return { error: frequency.error || t('cron 表达式不合法') }
+  }
+  return { input: { content, kind: 'cron', cron } }
+}
+
+/** "09:30" → "30 9 * * *"；格式不对时返回空串，交给上层报错。 */
+function dailyCron(timeOfDay: string): string {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(timeOfDay.trim())
+  if (!match) return ''
+  return `${Number(match[2])} ${Number(match[1])} * * *`
 }
 
 export interface ScheduleSeed {
@@ -79,16 +152,14 @@ export function SessionSchedulePanel({
   const [formOpen, setFormOpen] = useState(false)
   const [tasks, setTasks] = useState<ScheduledTask[] | null>(null)
   const [content, setContent] = useState('')
-  const [frequency, setFrequency] = useState<FrequencyValue>({
-    mode: 'daily',
-    delayMinutes: 20,
-    cron: '0 9 * * *',
-    timeOfDay: '09:00',
-    startDate: '',
-    error: '',
-  })
+  const [frequency, setFrequency] = useState<FrequencyValue>(EMPTY_FREQUENCY)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
+  /** 正在改时间的任务 id；空串表示没有在编辑。 */
+  const [editingId, setEditingId] = useState('')
+  const [editContent, setEditContent] = useState('')
+  const [editFrequency, setEditFrequency] = useState<FrequencyValue>(EMPTY_FREQUENCY)
+  const [editError, setEditError] = useState('')
   const inputRef = useRef<HTMLInputElement | null>(null)
 
   const load = useCallback(() => {
@@ -133,36 +204,12 @@ export function SessionSchedulePanel({
   const active = useMemo(() => (tasks ?? []).filter((task) => task.enabled).length, [tasks])
 
   const inputOf = (): ScheduledTaskInput | null => {
-    const text = content.trim()
-    if (!text) {
-      setError(t('先写清楚到点要做什么'))
+    const result = frequencyToInput(content, frequency)
+    if ('error' in result) {
+      setError(result.error)
       return null
     }
-    if (frequency.mode === 'once') {
-      if (frequency.delayMinutes < 1) {
-        setError(t('延迟至少 1 分钟'))
-        return null
-      }
-      return { content: text, kind: 'once', delayMinutes: frequency.delayMinutes }
-    }
-    if (frequency.error || !frequency.cron) {
-      setError(frequency.error || t('cron 表达式不合法'))
-      return null
-    }
-    // 「每天 + 起始日期」走旧的 daily 语义：cron 表达不了「从哪天起」。
-    if (frequency.mode === 'daily' && frequency.startDate) {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(frequency.startDate)) {
-        setError(t('起始日期格式要像 2026-11-25'))
-        return null
-      }
-      return {
-        content: text,
-        kind: 'daily',
-        timeOfDay: frequency.timeOfDay,
-        startDate: frequency.startDate,
-      }
-    }
-    return { content: text, kind: 'cron', cron: frequency.cron }
+    return result.input
   }
 
   const resetForm = () => {
@@ -202,6 +249,45 @@ export function SessionSchedulePanel({
       load()
     } catch (caught) {
       onNotice(caught instanceof Error ? caught.message : String(caught), 'error')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  /** 打开某条任务的时间编辑：内容也一并可改，改时间时不必拆成两步。 */
+  const startEdit = (task: ScheduledTask) => {
+    setEditingId(task.id)
+    setEditContent(task.content)
+    setEditFrequency(frequencyFromTask(task))
+    setEditError('')
+  }
+
+  const cancelEdit = () => {
+    setEditingId('')
+    setEditError('')
+  }
+
+  /**
+   * 保存改时间。走的仍是 updateScheduledTask：任务 id、执行历史、列表位置都保留，
+   * 只把 nextRunAt 按新的时间重算——这就是「改时间」而不是「删了重建」。
+   */
+  const saveEdit = async (task: ScheduledTask) => {
+    const result = frequencyToInput(editContent, editFrequency)
+    if ('error' in result) {
+      setEditError(result.error)
+      return
+    }
+    setBusy(task.id)
+    setEditError('')
+    try {
+      await window.pilot.updateScheduledTask(sessionId, task.id, result.input)
+      setEditingId('')
+      load()
+      onNotice(t('定时任务时间已更新。'), 'info')
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : String(caught)
+      setEditError(message)
+      onNotice(message, 'error')
     } finally {
       setBusy('')
     }
@@ -349,6 +435,15 @@ export function SessionSchedulePanel({
                   <button
                     type="button"
                     className="todo-action"
+                    title={t('改时间')}
+                    disabled={busy === task.id}
+                    onClick={() => (editingId === task.id ? cancelEdit() : startEdit(task))}
+                  >
+                    <PencilIcon width={12} height={12} />
+                  </button>
+                  <button
+                    type="button"
+                    className="todo-action"
                     title={task.enabled ? t('暂停') : t('启用')}
                     disabled={busy === task.id}
                     onClick={() => void toggle(task)}
@@ -378,6 +473,42 @@ export function SessionSchedulePanel({
                     <TrashIcon width={12} height={12} />
                   </button>
                 </span>
+                {editingId === task.id ? (
+                  <div className="schedule-edit">
+                    <textarea
+                      className="todo-add-input"
+                      value={editContent}
+                      disabled={busy === task.id}
+                      placeholder={t('到点要做什么')}
+                      onChange={(event) => setEditContent(event.target.value)}
+                    />
+                    <ScheduleFrequency
+                      key={task.id}
+                      initial={editFrequency}
+                      onChange={setEditFrequency}
+                      disabled={busy === task.id}
+                    />
+                    <div className="schedule-edit-row">
+                      <button
+                        type="button"
+                        className="button primary schedule-save"
+                        disabled={busy === task.id}
+                        onClick={() => void saveEdit(task)}
+                      >
+                        {busy === task.id ? (
+                          <i className="spinner tiny" />
+                        ) : (
+                          <CheckIcon width={12} height={12} />
+                        )}
+                        {t('保存')}
+                      </button>
+                      <button type="button" className="todo-action" title={t('取消')} onClick={cancelEdit}>
+                        <XIcon width={12} height={12} />
+                      </button>
+                    </div>
+                    {editError ? <div className="schedule-error">{editError}</div> : null}
+                  </div>
+                ) : null}
               </div>
             ))}
           </div>

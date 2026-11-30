@@ -36,6 +36,7 @@ import {
 import { createBenchmarkTaskRunner } from './benchmark-runner'
 import { DEFAULT_BENCHMARK_TASKS } from './profile-benchmark-tasks'
 import { BENCHMARK_SUITE_VERSION } from './profile-benchmark-suite'
+import { adaptedTaskId, planAdaptation, suiteWithAdaptations } from './profile-benchmark-adapt'
 import { comparisonVoidReason } from '../../shared/profile-evidence'
 import { isUserTaskTurn } from './context'
 import { extractJsonObject as extractJson } from './json'
@@ -518,10 +519,12 @@ export class EvolutionService {
       signal?: AbortSignal
       /** Mirror the user's Shell mode setting; omit to use it, pass false to force off. */
       shellMode?: boolean
+      /** Skip the post-run suite upgrade (tests and dry runs). */
+      adapt?: boolean
     } = {},
   ): Promise<BenchmarkRun> {
     const { current, candidate } = this.benchmarkPair(workspacePath, profileId)
-    const tasks = options.tasks ?? DEFAULT_BENCHMARK_TASKS
+    const tasks = options.tasks ?? this.adaptiveTasks()
     if (tasks.length === 0) throw new Error('还没有配置基准任务，无法比较能力。')
     const runTask = createBenchmarkTaskRunner({
       client: this.makeClient(),
@@ -534,13 +537,18 @@ export class EvolutionService {
     const benchmark = new ProfileBenchmark(runTask, () =>
       this.judges().map((judge) => ({ label: `${judge.label}/${judge.model}`, client: judge.client })),
     )
-    return benchmark.run({
+    const run = await benchmark.run({
       tasks,
       currentProfile: current?.promptAddendum ?? '',
       candidateProfile: candidate.promptAddendum,
       currentProfileId: current?.id ?? null,
+      // The verdict has to name the ruler it was measured on, including presses
+      // that are already in force. Injected tasks are their own ruler.
+      ...(options.tasks ? {} : { suiteVersion: this.adaptiveVersion() }),
       ...(options.rootDir ? { rootDir: options.rootDir } : {}),
     })
+    // 注入题目时不做自适应：那一轮的任务集就是调用方给的那一套。
+    return options.adapt === false ? run : this.adaptSuite(run, options.tasks ? [] : tasks)
   }
 
   /**
@@ -555,12 +563,14 @@ export class EvolutionService {
       signal?: AbortSignal
       /** Mirror the user's Shell mode setting; omit to use it, pass false to force off. */
       shellMode?: boolean
+      /** Skip the post-run suite upgrade (tests and dry runs). */
+      adapt?: boolean
     } = {},
   ): Promise<BenchmarkRun> {
     const current = this.store.activeGlobalProfile()
     const candidate = this.store.globalProfile(profileId)
     if (!candidate) throw new Error('全局画像不存在')
-    const tasks = options.tasks ?? DEFAULT_BENCHMARK_TASKS
+    const tasks = options.tasks ?? this.adaptiveTasks()
     if (tasks.length === 0) throw new Error('还没有配置基准任务，无法比较能力。')
     const runTask = createBenchmarkTaskRunner({
       client: this.makeClient(),
@@ -575,13 +585,70 @@ export class EvolutionService {
     const benchmark = new ProfileBenchmark(runTask, () =>
       this.judges().map((judge) => ({ label: `${judge.label}/${judge.model}`, client: judge.client })),
     )
-    return benchmark.run({
+    const run = await benchmark.run({
       tasks,
       currentProfile: current?.promptAddendum ?? '',
       candidateProfile: candidate.promptAddendum,
       currentProfileId: current?.id ?? null,
+      // The verdict has to name the ruler it was measured on, including presses
+      // that are already in force. Injected tasks are their own ruler.
+      ...(options.tasks ? {} : { suiteVersion: this.adaptiveVersion() }),
       ...(options.rootDir ? { rootDir: options.rootDir } : {}),
     })
+    // 注入题目时不做自适应：那一轮的任务集就是调用方给的那一套。
+    return options.adapt === false ? run : this.adaptSuite(run, options.tasks ? [] : tasks)
+  }
+
+  /**
+   * 本次比较实际要跑的任务集：基础题库 + 已生效的派生任务。
+   * 调用方显式传入任务时不走这里（注入的题就是那一轮的全部题目）。
+   */
+  private adaptiveTasks(): BenchmarkTask[] {
+    const state = this.store.benchmarkAdapt()
+    // 派生题是「加难」而不是「换题」：父任务必须留在题库里，否则旧判定
+    // 与新判定量的不再是同一批题，历史对比就失去了意义。
+    return suiteWithAdaptations(DEFAULT_BENCHMARK_TASKS, state.specs)
+  }
+
+  /** Revision of the task library a fresh run will use. */
+  private adaptiveVersion(): number {
+    return Math.max(BENCHMARK_SUITE_VERSION, this.store.benchmarkAdapt().version)
+  }
+
+  /**
+   * 把「这把尺子测不出差别」变成「下一轮换一把尺子」。
+   *
+   * 没有这一步时，饱和后的题库会一直报 `inconclusive`：每轮都在重复跑同一套
+   * 两侧都能过的题。计划写入 store 后重启仍然生效，下一轮 `adaptiveTasks()`
+   * 就会把派生题一起带上。
+   */
+  private async adaptSuite(run: BenchmarkRun, tasks: readonly BenchmarkTask[]): Promise<BenchmarkRun> {
+    if (tasks.length === 0) return run
+    const state = this.store.benchmarkAdapt()
+    const usedVersion = run.suite?.version ?? state.version
+    const plan = planAdaptation({
+      tasks,
+      samples: run.samples,
+      ...(run.ceiling ? { ceiling: run.ceiling } : {}),
+      ...(run.discrimination ? { discrimination: run.discrimination } : {}),
+      existingSpecs: state.specs,
+      version: usedVersion,
+    })
+    const taskIds = plan.specs.map((spec) => adaptedTaskId(spec.parentId, spec.depth))
+    if (plan.changed && plan.specs.length > 0) {
+      const saved = await this.store.saveBenchmarkAdapt({
+        version: plan.version,
+        specs: [...state.specs, ...plan.specs],
+      })
+      return {
+        ...run,
+        adapt: { usedVersion, nextVersion: saved.version, taskIds, reasons: plan.reasons },
+      }
+    }
+    return {
+      ...run,
+      adapt: { usedVersion, nextVersion: usedVersion, taskIds: [], reasons: plan.reasons },
+    }
   }
 
   private judgeLabels(): string[] {

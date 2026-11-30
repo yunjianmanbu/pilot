@@ -40,6 +40,15 @@ export interface EngineHostOptions {
   /** Root of the bundled quality baseline; empty when the host ships none. */
   packageRoot?: string
   /**
+   * Repaint the native window chrome when the theme changes.
+   *
+   * The renderer learns the new theme from `settings.changed`, but the title bar
+   * overlay and window background are native, so the host has to apply them.
+   * Headless hosts (server, rescue engine) leave it out and only the renderer
+   * follows. `pilot_app` set-theme uses this.
+   */
+  applyTheme?: (theme: 'dark' | 'light') => void
+  /**
    * Checkpoint tuning for this engine's own service.
    *
    * The rescue engine (super Pilot) passes `watch: false`: it must never spend
@@ -82,6 +91,7 @@ export function createEngine(options: EngineHostOptions): Engine {
     dataDir,
     options.getWindow ?? null,
     options.packageRoot ?? '',
+    options.applyTheme ?? null,
   )
   const scheduler = new AgentScheduler(store, runner, publish)
   // Reflection reads local evidence only and never calls a tool, so it can run

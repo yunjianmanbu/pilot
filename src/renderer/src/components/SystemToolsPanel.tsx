@@ -75,7 +75,7 @@ export function ToolCard({ tool }: { tool: ToolCatalogEntry }) {
 /**
  * 左下角「工具」：这个工作区里一次运行可能拿到的全部工具，跨会话累计调用次数。
  *
- * 与「会话资源 → 可用工具」的区别是范围：那边只看当前会话用过的次数，
+ * 与「任务资源 → 可用工具」的区别是范围：那边只看当前会话用过的次数，
  * 这里回答「我这套工具到底有哪些、哪些真的在用、哪些装了没用过」。
  */
 export function SystemToolsPanel({

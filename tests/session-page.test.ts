@@ -296,13 +296,27 @@ describe('aligning a tail boundary to run edges', () => {
     expect(alignTailStart(messages, 0, messages.length)).toBe(0)
   })
 
-  it('skips a run too large to pull in so it stays a placeholder', () => {
+  it('keeps a run that is too large to pull in instead of paging empty', () => {
     const huge = [user('u1')]
     for (let step = 0; step < 500; step += 1) huge.push(call(`c${step}`, 'run-huge'))
     huge.push(answer('a1', 'run-huge'))
     const boundary = huge.findIndex((message) => message.id === 'c450')
 
-    expect(alignTailStart(huge, boundary, huge.length)).toBe(huge.length)
+    // Skipping this run would leave nothing at or after `end`, so the window
+    // stays where it is and shows the run's newest slice.
+    expect(alignTailStart(huge, boundary, huge.length)).toBe(boundary)
+  })
+
+  it('skips a run too large to pull in when newer messages follow it', () => {
+    const huge: StoredMessage[] = [user('u1')]
+    for (let step = 0; step < 500; step += 1) huge.push(call(`c${step}`, 'run-huge'))
+    huge.push(answer('a1', 'run-huge'))
+    huge.push(...turn(2))
+    const boundary = huge.findIndex((message) => message.id === 'c450')
+
+    expect(alignTailStart(huge, boundary, huge.length)).toBe(
+      huge.findIndex((message) => message.id === 'u2'),
+    )
   })
 })
 
@@ -353,6 +367,20 @@ describe('opening a session page', () => {
     expect(page.session.messages).toHaveLength(TAIL_RUN_LIMIT * 4)
     // The question that introduced the oldest run stays with its steps.
     expect(ids[0]).toBe(`u${12 - TAIL_RUN_LIMIT + 1}`)
+    expect(page.hasMore).toBe(true)
+  })
+
+  it('never opens a conversation on an empty page when its last run is huge', () => {
+    // Reproduces the reported bug: one run of ~600 steps ends the transcript
+    // (the real session had 611). The window boundary lands inside it and the
+    // run is too big to pull in whole, so skipping it used to return zero
+    // messages — the renderer draws that as the welcome screen.
+    const messages: StoredMessage[] = [...turn(1), user('u2', '再跑一轮')]
+    for (let step = 0; step < 600; step += 1) messages.push(call(`c${step}`, 'run-long'))
+    const page = sessionPage(sessionOf(messages), undefined, 120)
+
+    expect(page.session.messages.length).toBe(120)
+    expect(page.session.messages.at(-1)?.id).toBe('c599')
     expect(page.hasMore).toBe(true)
   })
 

@@ -18,6 +18,7 @@ import { ephemeralDirSegment, looksEphemeralDirPath } from '../../shared/checkpo
 import { gitBashLoginEnvironment, resolveShellLaunch } from '../shell'
 import { diskSpace, diskWarning } from '../system-info'
 import { resolveForWrite, toPosix, workspaceRoot } from './shared'
+import { withPathLock } from './lock'
 
 export interface PatchEdit {
   oldText: string
@@ -197,40 +198,44 @@ export async function applyPatch(
   const path = typeof args['path'] === 'string' ? args['path'] : ''
   if (!path) throw new Error('path must be a non-empty string')
   const target = await resolveForWrite(root, path)
-  const info = await stat(target).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new Error(`File does not exist: ${path}. Create it with write_file first, or check the path.`)
+  // 读全文 → 在内存里改 → 整文件写回。两个会话交错时后写的会把前一个的改动抹掉，
+  // 所以从 stat 到 writeFile 整段串行。`identical` / `noop` 两个返回都在锁内。
+  return withPathLock(target, async () => {
+    const info = await stat(target).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new Error(`File does not exist: ${path}. Create it with write_file first, or check the path.`)
+      }
+      throw error
+    })
+    if (!info.isFile()) throw new Error('Target is not a file')
+    const text = (await readFile(target)).toString('utf8')
+    let after = text
+    const lines: number[] = []
+    for (const edit of edits) {
+      const outcome = applyEdit(after, edit)
+      if (!outcome.ok) throw new Error(outcome.error)
+      after = outcome.text
+      lines.push(outcome.line)
     }
-    throw error
-  })
-  if (!info.isFile()) throw new Error('Target is not a file')
-  const text = (await readFile(target)).toString('utf8')
-  let after = text
-  const lines: number[] = []
-  for (const edit of edits) {
-    const outcome = applyEdit(after, edit)
-    if (!outcome.ok) throw new Error(outcome.error)
-    after = outcome.text
-    lines.push(outcome.line)
-  }
-  if (after === text) {
-    // oldText and newText were identical (or normalized to the same text).
-    // The file already has the requested state; report that instead of an
-    // error that makes the model retry or rewrite the whole file.
-    const unchangedBase = await workspaceRoot(root)
-    const unchangedRel = toPosix(relative(unchangedBase, target))
+    if (after === text) {
+      // oldText and newText were identical (or normalized to the same text).
+      // The file already has the requested state; report that instead of an
+      // error that makes the model retry or rewrite the whole file.
+      const unchangedBase = await workspaceRoot(root)
+      const unchangedRel = toPosix(relative(unchangedBase, target))
+      return {
+        output: `No changes needed for ${unchangedRel}; the file already matches the requested edit.`,
+        diff: '',
+        metadata: { path: unchangedRel, edits: edits.length, noop: true },
+      }
+    }
+    await writeFile(target, after, 'utf8')
+    const base = await workspaceRoot(root)
+    const rel = toPosix(relative(base, target))
     return {
-      output: `No changes needed for ${unchangedRel}; the file already matches the requested edit.`,
-      diff: '',
-      metadata: { path: unchangedRel, edits: edits.length, noop: true },
+      output: `Patched ${rel} (${edits.length} edit${edits.length === 1 ? '' : 's'}; anchor line ${lines.join(', ')})`,
+      diff: createUnifiedDiff(rel, text, after),
+      metadata: { path: rel, edits: edits.length, bytes: Buffer.byteLength(after, 'utf8') },
     }
-  }
-  await writeFile(target, after, 'utf8')
-  const base = await workspaceRoot(root)
-  const rel = toPosix(relative(base, target))
-  return {
-    output: `Patched ${rel} (${edits.length} edit${edits.length === 1 ? '' : 's'}; anchor line ${lines.join(', ')})`,
-    diff: createUnifiedDiff(rel, text, after),
-    metadata: { path: rel, edits: edits.length, bytes: Buffer.byteLength(after, 'utf8') },
-  }
+  })
 }

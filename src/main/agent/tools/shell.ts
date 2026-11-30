@@ -47,7 +47,7 @@ export const shellTools: AgentToolDefinition[] = [
 {
     name: START_PROCESS,
     description:
-      'Start a long-lived program in the workspace (dev server, watcher, Electron shell, app preview) and keep it running across later tool calls. The process is jailed to the workspace, capped at 4 per run, and killed when the run ends. Pass readyPattern (regex matched against output), readyUrl, or port (localhost HTTP probe) to wait until the app is actually serving. Pass env for extra environment variables: use it to give an app a test database or to launch a second Pilot with its own PILOT_USER_DATA_DIR. Pilot always removes its own PILOT_API_KEY from the child environment. When you add --remote-debugging-port to a Chromium/Electron app, app_targets and app_control can then inspect and drive it. Use run_command for one-shot commands; do not use this for tests or builds. Returns a processId used by read_process_output and stop_process.',
+      'Start a long-lived program in the workspace (dev server, watcher, Electron shell, app preview) and keep it running. The process lives as long as Pilot, not as long as this turn: finishing, pausing, failing or being interrupted does not stop it, and up to 8 such processes may run at once across the whole Pilot. Pass readyPattern (regex matched against output), readyUrl, or port (localhost HTTP probe) to wait until the app is actually serving. Pass env for extra environment variables: use it to give an app a test database or to launch a second Pilot with its own PILOT_USER_DATA_DIR. Pilot always removes its own PILOT_API_KEY from the child environment. The user sees every running process in the bar above the chat and can close one by hand; when that happens you are told before your next step or at the start of the next turn. When you add --remote-debugging-port to a Chromium/Electron app, app_targets and app_control can then inspect and drive it. Use run_command for one-shot commands; do not use this for tests or builds. Returns a processId used by read_process_output and stop_process.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -100,7 +100,7 @@ export const shellTools: AgentToolDefinition[] = [
 {
     name: STOP_PROCESS,
     description:
-      'Stop a process started with start_process, including its child process tree. Returns the final output. Always stop servers you started once you no longer need them; the run also stops every remaining process automatically.',
+      'Stop a process started with start_process, including its child process tree. Returns the final output. A finished turn never stops processes for you: leaving a server running is the normal end state, so only stop one when it is genuinely no longer needed or the user asks. It is stopped automatically when Pilot exits.',
     inputSchema: {
       type: 'object',
       properties: { id: { type: 'string' } },
@@ -112,7 +112,8 @@ export const shellTools: AgentToolDefinition[] = [
   },
 {
     name: LIST_PROCESSES,
-    description: 'List processes started in this run, with status and command line.',
+    description:
+      'List the long-lived processes started in this session, with status and command line. They outlive the turn that started them.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     risk: 'read',
     source: 'builtin',
@@ -164,27 +165,30 @@ export async function runShellTool(
   if (name === START_PROCESS) {
   {
         if (!host.processes) throw new Error('Long-lived processes are not available in this context')
-        return host.processes.start(host.root, args, {
-          fullAutonomy: host.fullAutonomy === true,
-        })
+        return host.processes.start(
+          host.root,
+          args,
+          { fullAutonomy: host.fullAutonomy === true },
+          { sessionId: host.sessionId },
+        )
       }
   }
   if (name === READ_PROCESS_OUTPUT) {
   {
         if (!host.processes) throw new Error('Long-lived processes are not available in this context')
-        return host.processes.read(args)
+        return host.processes.read(args, host.sessionId)
       }
   }
   if (name === STOP_PROCESS) {
   {
         if (!host.processes) throw new Error('Long-lived processes are not available in this context')
-        return host.processes.stop(args)
+        return host.processes.stop(args, host.sessionId)
       }
   }
   if (name === LIST_PROCESSES) {
   {
         if (!host.processes) throw new Error('Long-lived processes are not available in this context')
-        return host.processes.list()
+        return host.processes.list(host.sessionId)
       }
   }
   return null

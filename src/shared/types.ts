@@ -811,6 +811,84 @@ export interface ToolCatalogEntry {
   calls?: number;
 }
 
+/**
+ * 工作区技能的一条摘要（`.pilot/skills/<名称>/SKILL.md`）。
+ *
+ * 技能本体是模型侧的工具（`use_skill` 读全文），这里只是把同一份文件
+ * 变成用户看得见、点得动的列表，所以字段与 SKILL.md 的 frontmatter 对齐。
+ */
+export interface SkillListItem {
+  name: string;
+  description: string;
+  /** frontmatter 里的 when_to_use：什么情况下该用这条技能。 */
+  whenToUse?: string;
+  /** 工作区相对路径，例如 `.pilot/skills/release/SKILL.md`。 */
+  path: string;
+  /** 正文长度（模型侧注入上限 24 000 字符），面板用它区分长短技能。 */
+  bodyChars: number;
+  /** 技能目录里除 SKILL.md 之外的附属文件名。 */
+  resources: string[];
+}
+
+/** 一条技能的完整内容，点「看全文」时才取。 */
+export interface SkillDetail extends SkillListItem {
+  body: string;
+}
+
+/**
+ * 技能库里的一条可安装技能。
+ *
+ * 技能库 = 随包分发的官方技能包（builtin-skills）＋ 远程索引（默认
+ * pilot.medpilot.cc）。两边都用同一份 index.json 描述，安装前一律校验
+ * SHA-256，所以「已安装」与「可更新」都以记账文件里的 sha256 为准，而不是
+ * 看目录名是否存在。
+ */
+export interface SkillMarketItem {
+  name: string;
+  title: string;
+  description: string;
+  whenToUse?: string;
+  version: string;
+  tags: string[];
+  /** 来源 id：`builtin` 或远程源 id（目前是 `remote`）。 */
+  sourceId: string;
+  sourceLabel: string;
+  /** 索引登记的正文 SHA-256，面板只展示前 12 位。 */
+  sha256: string;
+  /** `.pilot/skills/<name>/SKILL.md` 已存在。 */
+  installed: boolean;
+  /** 记账里记的已装版本；用户自己写的同名技能没有这一项。 */
+  installedVersion?: string;
+  /** 已装版本低于索引版本。 */
+  updatable: boolean;
+  /** 索引条目本身有问题时的说明（例如正文 sha256 与索引不符）。 */
+  error?: string;
+}
+
+/** 一个技能来源的可用性，失败原因直接给用户看，不静默吞掉。 */
+export interface SkillMarketSource {
+  id: string;
+  label: string;
+  url: string;
+  /** 内置包恒为 true；远程源必须 https 且 host 在可信名单里。 */
+  trusted: boolean;
+  skillCount: number;
+  error?: string;
+}
+
+export interface SkillMarketView {
+  sources: SkillMarketSource[];
+  skills: SkillMarketItem[];
+}
+
+/** 一次安装/更新的结果，路径是工作区相对路径。 */
+export interface SkillInstallResult {
+  name: string;
+  version: string;
+  path: string;
+  updated: boolean;
+}
+
 /** A message-content match returned by workspace-wide full-text search. */
 export interface MessageSearchHit {
   sessionId: string;
@@ -877,6 +955,11 @@ export interface SessionChange {
   removed: number;
   /** Whether the session has a checkpoint that can restore this file. */
   canRevert: boolean;
+  /**
+   * The file was touched by a shell command, so the write ledger has no content
+   * for it: the change cannot be undone line by line, only whole-file.
+   */
+  outsideLedger?: boolean;
   note?: string;
 }
 
@@ -884,6 +967,45 @@ export interface RevertChangeResult {
   path: string;
   restored: boolean;
   removed: boolean;
+  /**
+   * How the file was put back. `reverse-apply` rewinds only this session's own
+   * edits and leaves everyone else's lines alone; `whole-file` is the old
+   * baseline copy and can overwrite work done by another session; `none` means
+   * nothing on disk was touched.
+   */
+  strategy?: "reverse-apply" | "whole-file" | "none";
+  /** Present when the revert needs a model to merge instead of guessing. */
+  merge?: RevertMergeRequest;
+  /** Extra warning for the user, e.g. a whole-file overwrite because of a ledger gap. */
+  note?: string;
+}
+
+/**
+ * A revert that could not be done deterministically. The three texts are all the
+ * model needs to produce a merge: what the file looked like before the session,
+ * what the session meant it to become, and what is on disk right now.
+ */
+export interface RevertMergeRequest {
+  path: string;
+  /** Content at the session baseline; `null` when the file did not exist yet. */
+  baseline: string | null;
+  /** Content the revert was trying to reach (baseline with the session's edits removed). */
+  expected: string | null;
+  /** Content currently on disk (`null` when the file is gone). */
+  current: string | null;
+  /** Why the deterministic path gave up. */
+  reason:
+    | "match"
+    | "whole-file-write"
+    | "created-file-edited-later"
+    | "ledger-gap"
+    | "no-ledger"
+    | "file-missing"
+    | "binary"
+    | "too-large";
+  /** True when a shell command (not write_file/apply_patch) touched the file. */
+  outsideLedger: boolean;
+  truncated: boolean;
 }
 
 export interface PlanItem {
@@ -956,6 +1078,11 @@ export interface ScheduledTaskInput {
   cron?: string;
   /** For kind=once: minutes from now before the single run. */
   delayMinutes?: number;
+  /**
+   * For kind=once: absolute local run time, "YYYY-MM-DDTHH:mm" (datetime-local) or an
+   * ISO string. Wins over delayMinutes, and is what “move this task to tomorrow 9:00” uses.
+   */
+  runAt?: string;
   /** For kind=interval. */
   intervalMinutes?: number;
   /** For kind=daily, local time as "HH:mm". */
@@ -1006,6 +1133,32 @@ export interface SessionProcessSummary {
   stepCount: number;
   toolCount: number;
   failed: number;
+}
+
+/**
+ * 一条长驻进程的实时摘要，供聊天区上方的进程条使用。
+ *
+ * 它与 `SessionProcessSummary`（一次执行留下的步骤摘要）不是同一件事：这里
+ * 描述的是**仍然活着**的操作系统进程，会话结束后它们仍在，直到用户点关闭或
+ * Pilot 退出。
+ */
+export interface RunningProcessSummary {
+  /** 模型调用 stop_process / 界面点关闭时用的 id。 */
+  processId: string;
+  /** 启动时给的短名字，没有就由命令拼出来。 */
+  label: string;
+  command: string;
+  args: string[];
+  cwd: string;
+  pid: number | null;
+  /** 启动它的会话，界面据此只显示本会话的进程。 */
+  sessionId: string;
+  runId: string;
+  /** ISO 时间：跨进程传输不用 number，服务器模式与手机端都能直接格式化。 */
+  startedAt: string;
+  ready: boolean;
+  running: boolean;
+  exitCode: number | null;
 }
 
 export interface SessionSummary {
@@ -1349,10 +1502,34 @@ export interface ProfileBenchmarkRow {
   candidateJudgeScore?: number;
 }
 
+/** What the ruler itself looked like for one run: whether it could separate
+ * the two profiles at all, and which revision the next comparison will use. */
+export interface ProfileBenchmarkRuler {
+  /** Suite revision actually used, including presses already in force. */
+  version: number;
+  /** Paired tasks: both profiles ran them. */
+  pairs: number;
+  /** Tasks where exactly one profile solved it. */
+  separating: number;
+  tooEasy: number;
+  tooHard: number;
+  flaky: number;
+  /** One sentence: could this revision tell the two profiles apart? */
+  summary: string;
+  /** Next revision written by this run; equal to `version` when nothing changed. */
+  nextVersion: number;
+  /** Derived tasks the next revision adds. */
+  nextTaskIds: string[];
+  /** Why the suite was (or was not) upgraded. */
+  nextReasons: string[];
+}
+
 /** Result of replaying the fixed suite under both profiles. */
 export interface ProfileBenchmarkReport {
   comparison: ProfileComparison;
   rows: ProfileBenchmarkRow[];
+  /** How good this run's ruler was, and what the next revision will be. */
+  ruler?: ProfileBenchmarkRuler;
 }
 
 /** Compact, persisted summary of a paired active-vs-candidate benchmark. */
@@ -1389,6 +1566,13 @@ export interface ProfileComparison {
   /** True when every run at the hardest tier passed *and* none was flaky: a
    * tier that only passes on some attempts still separates profiles. */
   suiteSaturated?: boolean;
+  /** Paired tasks where exactly one side passed: the only tasks that can
+   * support a verdict. Absent on comparisons recorded before this was counted. */
+  discriminatingTasks?: number;
+  /** Paired tasks that could not separate the versions (both passed, neither
+   * passed, or the result was unstable). A verdict with 0 discriminating tasks
+   * says the suite measured nothing, not that the two versions are equal. */
+  undiscriminatingTasks?: number;
   /** Profile id the "current" side was measured under; null when the workspace
    * had no active profile at the time, which makes an empty baseline explicit. */
   currentId?: string | null;
@@ -2341,6 +2525,26 @@ export interface CompanionStatus {
   error: string | null;
 }
 
+/**
+ * A 端（只当界面的电脑）已配对的一台远程执行机。
+ *
+ * 这是“界面能看”的那部分：凭据（令牌与两把方向密钥）只在主进程内用
+ * safeStorage 加密存放，永不出现在这个结构里。`state` 是进程内连接状态，
+ * 重启后回到 `idle`。
+ */
+export interface RemoteHostView {
+  id: string;
+  deviceId: string;
+  deviceName: string;
+  /** 只保留 `wss://host:port`，准入码片段不发给界面。 */
+  relayHost: string;
+  addedAt: string;
+  state: "idle" | "connecting" | "online" | "error";
+  /** 上一次连接失败的原因。 */
+  error?: string;
+  connectedAt?: string;
+}
+
 export interface CompanionPairing {
   url: string;
   qrDataUrl: string;
@@ -2552,6 +2756,16 @@ export type RunEvent =
   | { type: "todos.changed"; sessionId: string; todos: TodoItem[] }
   | { type: "scheduled.changed"; sessionId: string }
   | { type: "session.changed"; sessionId: string; plan?: Plan | null }
+  /**
+   * 侧栏列表本身变了（新建/改名/导入包）：只给 workspacePath，界面重读该工作区的
+   * 会话列表。`session.changed` 只带一条会话的 plan，重画不出别人的标题。
+   */
+  | { type: "sessions.changed"; workspacePath: string }
+  /**
+   * 「把界面切到这个会话」。会话工具（`pilot_app` 的 open-session/open-workspace）
+   * 与手机端都可能触发；只改主进程 activeSession 时窗口是看不到反应的。
+   */
+  | { type: "session.activated"; sessionId: string; workspacePath: string }
   | { type: "memory.changed"; workspacePath: string }
   /** 用户画像（userData/user-profile.json）变了：界面上的画像页需要重读。 */
   | { type: "user-profile.changed" }
@@ -2603,6 +2817,11 @@ export type RunEvent =
     }
   /** Desktop in-app update progress, mirrored to paired phones. */
   | { type: "update.changed"; state: UpdateState }
+  /**
+   * 长驻进程集合变了（启动、退出、被关闭）。没有 sessionId：
+   * 进程条是 Pilot 级别的，一条会话关了进程仍在。
+   */
+  | { type: "process.changed"; processes: RunningProcessSummary[] }
   | {
       type: "notice";
       level: "info" | "warn" | "error";
@@ -3012,6 +3231,17 @@ export interface PilotBridge {
     /** 用户确认「端口上那个窗口就是本账号」后补启动标记，之后才能被复用。 */
     adopt(id: string): Promise<import("./browser-accounts").BrowserAdoptResult>;
     close(id: string): Promise<import("./browser-accounts").BrowserCloseResult>;
+    /** 检查一个号登录态：打开着的窗口里是不是还是它，结论同时落盘。 */
+    check(
+      id: string,
+    ): Promise<import("./browser-accounts").BrowserAuthCheckResponse>;
+    /**
+     * 一次检查本机所有已打开的号；没开的窗口跳过，不拿未知覆盖上次结论。
+     *
+     * 传 `maxAgeMs` 是自动检查（打开页面就认一遍）用的节流：结论够新、且已经
+     * 认得出昵称的号直接跳过，界面手动点按钮时不传，永远全部重探。
+     */
+    checkAll(options?: import("./browser-accounts").BrowserAuthCheckAllOptions): Promise<import("./browser-accounts").BrowserAuthCheckAllResponse>;
     /** 本会话主动放开「我在操作这个窗口」，绑定关系保留。 */
     release(
       id: string,
@@ -3050,6 +3280,33 @@ export interface PilotBridge {
   companionRoots(): Promise<string[]>;
   addCompanionRoot(path: string): Promise<string[]>;
   removeCompanionRoot(path: string): Promise<string[]>;
+
+  /**
+   * A 端（只当界面的电脑）的远程执行机。
+   *
+   * 配对用 B 端生成的接入码（就是手机扫码用的那条 `pilot://pair#...`），
+   * 不需要在 B 端为「另一台 Pilot 接入」另开开关。凭据只存主进程。
+   */
+  remoteHosts(): Promise<RemoteHostView[]>;
+  pairRemoteHost(linkText: string, name?: string): Promise<RemoteHostView>;
+  connectRemoteHost(id: string): Promise<RemoteHostView>;
+  disconnectRemoteHost(id: string): Promise<RemoteHostView>;
+  removeRemoteHost(id: string): Promise<RemoteHostView[]>;
+  /** 远程会话列表（与手机端用同一个 `sessions.list`）。 */
+  remoteSessions(id: string): Promise<unknown>;
+  remoteWorkspaces(id: string): Promise<unknown>;
+  openRemoteSession(
+    id: string,
+    sessionId: string,
+  ): Promise<{ session: unknown; history: unknown }>;
+  sendRemoteMessage(
+    id: string,
+    sessionId: string,
+    content: string,
+    options?: { images?: unknown; references?: unknown },
+  ): Promise<unknown>;
+  stopRemoteSession(id: string, sessionId: string): Promise<unknown>;
+  createRemoteSession(id: string, workspacePath: string): Promise<unknown>;
 
   pickFolder(title?: string): Promise<string | null>;
   /**
@@ -3127,6 +3384,24 @@ export interface PilotBridge {
   toolsCatalog(sessionId: string): Promise<ToolCatalogEntry[]>;
   /** 同一个工具箱，但按工作区汇总所有会话的调用次数（左下角「工具」用）。 */
   toolsCatalogForWorkspace(workspacePath: string): Promise<ToolCatalogEntry[]>;
+  /**
+   * 这个工作区里的技能清单（`.pilot/skills/<名称>/SKILL.md`）。
+   * 只带摘要与字数，正文按需用 readSkill 取，免得一次传回几十份 24 KB 文档。
+   */
+  skillsList(workspacePath: string): Promise<SkillListItem[]>;
+  /** 一份技能的完整正文；名称不存在时返回 null。 */
+  readSkill(workspacePath: string, name: string): Promise<SkillDetail | null>;
+  /**
+   * 技能库：随包内置的官方技能 + 远程索引（可信域名、SHA-256 登记）。
+   * 只读，不会改工作区；安装要再调 installSkill。
+   */
+  skillsMarket(workspacePath: string): Promise<SkillMarketView>;
+  /** 从技能库安装/更新一条技能到 `.pilot/skills/<name>/SKILL.md`。 */
+  installSkill(
+    workspacePath: string,
+    name: string,
+    overwrite?: boolean,
+  ): Promise<SkillInstallResult>;
   /**
    * 全部节点与功能的模型提示词：当前文本、触发条件、源码位置与变更历史。
    * 调用本身会顺手记录一次快照，因此打开设置页就等于「这一刻的版本已留档」。
@@ -3267,6 +3542,17 @@ export interface PilotBridge {
 
   forkSession(sessionId: string): Promise<Session>;
   getSessionArtifacts(sessionId: string): Promise<SessionArtifact[]>;
+
+  /**
+   * 仍在运行的长驻进程。会话结束后它们不会消失，只有模型调用
+   * stop_process、用户点关闭、或 Pilot 退出的时候才结束。
+   */
+  listProcesses(sessionId?: string): Promise<RunningProcessSummary[]>;
+  /**
+   * 用户手动关闭一个进程。主进程会顺便告诉智能体（它下一步就能看到），
+   * 返回关闭后仍在运行的列表。
+   */
+  stopProcess(processId: string, sessionId?: string): Promise<RunningProcessSummary[]>;
 
   sandboxStatus(): Promise<SandboxStatus>;
   /** Host environment facts; `workspacePath` only selects which volume is measured. */

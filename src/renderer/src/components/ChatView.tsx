@@ -12,8 +12,8 @@ import type {
   ApprovalMode,
   ApprovalRequest,
   MessageDelivery,
-  ProjectInstructionFile,
   RunRecord,
+  RunningProcessSummary,
   ScheduledTask,
   ScheduledTaskInput,
   Session,
@@ -30,6 +30,7 @@ import { buildTranscript, liveAnswerText, liveProcess, processParts, withPending
 import { nextFollow } from '../scroll-follow'
 import { motionScrollBehavior, prefersReducedMotion } from '../a11y/reduced-motion'
 import { Markdown } from './Markdown'
+import { RunningProcessBar } from './RunningProcessBar'
 import { StreamAnnouncer } from './StreamAnnouncer'
 import { FileChangeBar } from './FileChangeBar'
 import type { TranscriptUsage } from '../tokens'
@@ -40,6 +41,11 @@ import { normalizeSelectionText } from '../selection'
 import { t } from '../i18n'
 import { ApprovalDock } from './chat/approval'
 import { Composer } from './chat/composer'
+import {
+  persistComposerPanels,
+  readComposerPanels,
+  type ComposerPanelVisibility,
+} from './chat/composer-state'
 import { AssistantMessageRow, UserMessageRow } from './chat/message-rows'
 import { ContinueBar, LiveElapsed, QueuePanel, ThinkingIndicator, Welcome } from './chat/panels'
 
@@ -63,7 +69,6 @@ export interface ChatViewProps {
   hasEarlier: boolean
   loadingEarlier: boolean
   contextUsage: TranscriptUsage | null
-  projectInstructions: ProjectInstructionFile[]
   focusMessageId: string | null
   /** A prompt inserted by another panel; `key` makes repeated seeds distinct. */
   composerSeed: { key: number; text: string } | null
@@ -71,6 +76,14 @@ export interface ChatViewProps {
   /** Execution runs the loaded pages skipped; each expands into its own steps. */
   pendingProcesses: SessionProcessSummary[]
   onLoadProcess: (runId: string) => Promise<boolean>
+  /**
+   * 本会话仍然活着的外部进程（dev server、监听器、Electron 壳）。它们跟着
+   * Pilot 活，所以这里只负责展示与关闭，不随一轮对话结束而消失。
+   */
+  runningProcesses: RunningProcessSummary[]
+  /** 正在关闭的那个进程 id；null 表示没有正在进行的关闭。 */
+  closingProcess: string | null
+  onCloseProcess: (processId: string) => void
   onSend: (
     text: string,
     delivery: MessageDelivery,
@@ -144,12 +157,14 @@ export function ChatView({
   hasEarlier,
   loadingEarlier,
   contextUsage,
-  projectInstructions,
   focusMessageId,
   composerSeed,
   onLoadEarlier,
   pendingProcesses,
   onLoadProcess,
+  runningProcesses,
+  closingProcess,
+  onCloseProcess,
   onSend,
   onStop,
   onPause,
@@ -212,6 +227,15 @@ export function ChatView({
   const emptyTranscriptRef = useRef(true)
   emptyTranscriptRef.current = !session || session.messages.length === 0
   const [showJump, setShowJump] = useState(false)
+  // 输入框上方两块面板（待办 / 定时任务）的显隐，默认都开，选择记在本机。
+  const [panels, setPanels] = useState<ComposerPanelVisibility>(readComposerPanels)
+  const togglePanel = useCallback((panel: keyof ComposerPanelVisibility) => {
+    setPanels((previous) => {
+      const next = { ...previous, [panel]: !previous[panel] }
+      persistComposerPanels(next)
+      return next
+    })
+  }, [])
   // 正文里滑动选中后弹出的「添加待办」菜单；null = 没有选中。
   const [selectionMenu, setSelectionMenu] = useState<SelectionMenuState | null>(null)
   // null = never customized; the welcome screen then shows the built-in prompts.
@@ -642,6 +666,13 @@ export function ChatView({
         active={Boolean(live && live.status === 'running')}
         resetKey={live?.runId ?? session?.id ?? ''}
       />
+      {/* 进程条固定在会话正文上方：会话结束后进程仍在跑，用户要随时看得到、
+          随手能关，不用翻回启动它的那一步。 */}
+      <RunningProcessBar
+        processes={runningProcesses}
+        closing={closingProcess}
+        onClose={onCloseProcess}
+      />
       <div
         className="messages-scroll"
         ref={scrollRef}
@@ -690,11 +721,7 @@ export function ChatView({
                   key={message.id}
                   focused={focusMessageId === message.id}
                   busy={running}
-                  canDelete={
-                    !running &&
-                    !message.control &&
-                    message.id === transcript[transcript.length - 1]?.id
-                  }
+                  canDelete={!running && !message.control}
                   onEdit={onEditMessage}
                   onDelete={onDeleteMessage}
                 />
@@ -870,7 +897,8 @@ export function ChatView({
           hasKey={hasKey}
           hideKeyWarning={showWelcome}
           contextUsage={contextUsage}
-          projectInstructions={projectInstructions}
+          panels={panels}
+          onTogglePanel={togglePanel}
           composerSeed={composerSeed}
           onSend={onSend}
           onStop={onStop}

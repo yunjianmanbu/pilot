@@ -15,7 +15,7 @@ export const screenTools: AgentToolDefinition[] = [
 {
     name: SCREENSHOT,
     description:
-      'Capture a screenshot so you can visually check the UI you just changed or started. Default target is a single window: pass windowId (exact id from list_windows), windowTitle (part of the title) or omit it to capture Pilot own window. Use windowId when two windows share a title. target "screen" captures the primary display and is only for cases where a window cannot be identified. For a Chromium/Electron app with --remote-debugging-port, prefer app_control action "screenshot": it captures the rendered frame directly and is not affected by window stacking. The compressed image is attached to the conversation as an observation; the tool output also reports the saved file path. Requires the configured model to accept image input. Use this after starting an app and after a visible UI edit; do not take screenshots in a loop.',
+      'Capture a screenshot so you can visually check the UI you just changed or started. Default target is a single window: pass windowId (exact id from list_windows), windowTitle (part of the title) or omit it to capture Pilot own window. Use windowId when two windows share a title. target "screen" captures the primary display and is only for cases where a window cannot be identified. On Windows a window capture also reports the window rect in physical pixels and the pixel scale (window width / image width), so a point seen in the image converts to a real click coordinate: x = rect.left + imageX * scale. For a Chromium/Electron app with --remote-debugging-port, prefer app_control action "screenshot": it captures the rendered frame directly and is not affected by window stacking. The compressed image is attached to the conversation as an observation; the tool output also reports the saved file path. Requires the configured model to accept image input. Use this after starting an app and after a visible UI edit; do not take screenshots in a loop.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -44,7 +44,7 @@ export const screenTools: AgentToolDefinition[] = [
 {
     name: LIST_WINDOWS,
     description:
-      'List capturable desktop windows with their stable ids and titles. Call this before screenshot when more than one window could match a title (for example two running Pilot instances). The ids are desktopCapturer source ids and can be passed straight to screenshot as windowId.',
+      'List capturable desktop windows with their stable ids and titles. On Windows each window also carries its screen rect (size and top-left corner, physical pixels) plus hidden/minimized flags, so a screenshot pixel can be converted into a click coordinate without guessing the scale. Call this before screenshot when more than one window could match a title (for example two running Pilot instances). The ids are desktopCapturer source ids and can be passed straight to screenshot as windowId.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     risk: 'read',
     source: 'builtin',
@@ -281,8 +281,27 @@ export async function runScreenTool(
         if (windows.length === 0) return { ok: true, output: 'No capturable windows found.' }
         return {
           ok: true,
-          output: windows.map((entry) => `${entry.id} | ${entry.title}`).join('\n'),
-          metadata: { count: windows.length },
+          // 矩形直接写进输出：模型拿它把截图坐标换回屏幕坐标，
+          // 不必再自己从截图尺寸猜缩放比（那次会话在这里错了两次）。
+          output: windows
+            .map((entry) => {
+              const rect = entry.bounds
+              const geometry = rect
+                ? `\n  rect: ${rect.width}x${rect.height} at (${rect.left},${rect.top})` +
+                  (rect.visible ? '' : ' hidden') +
+                  (rect.minimized ? ' minimized' : '')
+                : ''
+              return `${entry.id} | ${entry.title}${geometry}`
+            })
+            .join('\n'),
+          metadata: {
+            count: windows.length,
+            windows: windows.map((entry) => ({
+              id: entry.id,
+              title: entry.title,
+              ...(entry.bounds ? { bounds: entry.bounds } : {}),
+            })),
+          },
         }
       }
   }

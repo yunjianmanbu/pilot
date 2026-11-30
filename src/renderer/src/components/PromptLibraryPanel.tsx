@@ -3,6 +3,7 @@ import type { PromptCatalogItem, PromptForm, PromptView } from '../../../shared/
 import { PROMPT_NODES, PROMPT_REVISIONS_PER_ENTRY } from '../../../shared/prompts'
 import { copyText } from '../clipboard'
 import { t } from '../i18n'
+import { excerptAround, Highlighted } from '../search-highlight'
 
 /**
  * 设置 →「提示词」。
@@ -118,7 +119,9 @@ export function PromptLibraryPanel({ refreshKey }: { refreshKey?: number }) {
                 {group.node}
                 <em>{group.items.length}</em>
               </span>
-              {group.items.map((item) => (
+              {group.items.map((item) => {
+                const hint = promptHitHint(item, query)
+                return (
                 <button
                   key={item.id}
                   type="button"
@@ -128,10 +131,19 @@ export function PromptLibraryPanel({ refreshKey }: { refreshKey?: number }) {
                     setRevisionAt('')
                   }}
                 >
-                  <span>{item.title}</span>
+                  <span>
+                    <Highlighted text={item.title} query={query} />
+                  </span>
+                  {hint ? (
+                    <span className="prompt-library-hit">
+                      {hint.field} ·{' '}
+                      <Highlighted text={excerptAround(hint.text, query, 64)} query={query} />
+                    </span>
+                  ) : null}
                   <em>{formLabel(item.form)}</em>
                 </button>
-              ))}
+                )
+              })}
             </div>
           ))}
           {groups.length === 0 ? <p className="settings-hint">{t('没有匹配的提示词。')}</p> : null}
@@ -141,17 +153,23 @@ export function PromptLibraryPanel({ refreshKey }: { refreshKey?: number }) {
           {selected ? (
             <>
               <div className="prompt-library-title">
-                <h4>{selected.title}</h4>
+                <h4>
+                  <Highlighted text={selected.title} query={query} />
+                </h4>
                 <span className={`prompt-library-tag form-${selected.form}`}>{formLabel(selected.form)}</span>
                 <span className="prompt-library-tag">{selected.node}</span>
               </div>
 
               <dl className="prompt-library-facts">
                 <dt>{t('触发条件')}</dt>
-                <dd>{selected.trigger}</dd>
+                <dd>
+                  <Highlighted text={selected.trigger} query={query} />
+                </dd>
                 <dt>{t('源码位置')}</dt>
                 <dd>
-                  <code>{selected.source}</code>
+                  <code>
+                    <Highlighted text={selected.source} query={query} />
+                  </code>
                   <button
                     type="button"
                     className="button ghost small"
@@ -166,7 +184,9 @@ export function PromptLibraryPanel({ refreshKey }: { refreshKey?: number }) {
                     <dd>
                       <ul className="prompt-library-inputs">
                         {selected.inputs.map((input) => (
-                          <li key={input}>{input}</li>
+                          <li key={input}>
+                            <Highlighted text={input} query={query} />
+                          </li>
                         ))}
                       </ul>
                     </dd>
@@ -199,10 +219,14 @@ export function PromptLibraryPanel({ refreshKey }: { refreshKey?: number }) {
               </div>
 
               {revision ? (
-                <pre className="prompt-library-text">{revision.text}</pre>
+                <pre className="prompt-library-text">
+                  <Highlighted text={revision.text} query={query} />
+                </pre>
               ) : selected.text !== null ? (
                 <>
-                  <pre className="prompt-library-text">{selected.text}</pre>
+                  <pre className="prompt-library-text">
+                    <Highlighted text={selected.text} query={query} />
+                  </pre>
                   <p className="settings-note">
                     {t('这段文本直接取自源码常量：想改它，改源码位置那一处，改完再刷新这里。')}
                   </p>
@@ -260,6 +284,33 @@ export function PromptLibraryPanel({ refreshKey }: { refreshKey?: number }) {
       </p>
     </div>
   )
+}
+
+/**
+ * 列表行只画标题，但搜索范围是标题 + 触发条件 + 源码位置 + 注入上下文 + 全文。
+ *
+ * 标题没命中时这一行会一个字也不高亮，看着像搜错了；这里给出「命中的是哪个字段
+ * 里的哪一段」，按页面里字段的顺序取第一个命中的。
+ */
+function promptHitHint(
+  item: PromptCatalogItem,
+  query: string,
+): { field: string; text: string } | null {
+  const needle = query.trim().toLowerCase()
+  if (!needle) return null
+  if (item.title.toLowerCase().includes(needle)) return null
+  if (item.trigger.toLowerCase().includes(needle)) {
+    return { field: t('触发条件'), text: item.trigger }
+  }
+  if (item.source.toLowerCase().includes(needle)) {
+    return { field: t('源码位置'), text: item.source }
+  }
+  const input = item.inputs?.find((value) => value.toLowerCase().includes(needle))
+  if (input) return { field: t('注入的上下文'), text: input }
+  if (item.text && item.text.toLowerCase().includes(needle)) {
+    return { field: t('正文'), text: item.text }
+  }
+  return null
 }
 
 /** 按节点分组：顺序照 `PROMPT_NODES`，catalog 里出现的其它节点排在后面。 */

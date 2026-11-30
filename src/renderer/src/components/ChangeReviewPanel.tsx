@@ -96,8 +96,12 @@ export function ChangeReviewPanel({
 
   const current = changes.find((change) => change.path === selected) ?? null
   const revert = async (change: SessionChange) => {
-    const label =
-      change.status === 'added'
+    const label = change.outsideLedger
+      ? t(
+          "这个文件由终端命令改过，写账本里没有它的内容。撤销会用会话最早的快照整文件覆盖 {v1}，可能冲掉其他会话在这个文件里写的行。继续？",
+          { v1: change.path },
+        )
+      : change.status === 'added'
         ? t("撤销后 {v1} 会被移到回退点的回收目录，而不是直接删除。继续？", { v1: change.path })
         : t("用会话最早的快照覆盖 {v1}？当前内容会被替换。", { v1: change.path })
     if (!window.confirm(t("{v1}\n\n这个操作只处理这一个文件。", { v1: label }))) return
@@ -107,9 +111,12 @@ export function ChangeReviewPanel({
       onReverted(change.path)
       setRefreshKey((value) => value + 1)
       const action = result.restored ? t("已恢复") : result.removed ? t("已移入回收目录") : t("没有变化")
+      const overwritten = Boolean(result.note)
+        ? t("（整文件覆盖：其他会话写的行可能已丢失，旧内容在回退点的回收目录里）")
+        : ''
       onNotice(
         result.restored || result.removed
-          ? t("已撤销 {v1}：{v2}。", { v1: change.path, v2: action })
+          ? t("已撤销 {v1}：{v2}。", { v1: change.path, v2: action + overwritten })
           : t("{v1} 没有可撤销的内容。", { v1: change.path }),
       )
     } catch (error) {
@@ -169,6 +176,7 @@ export function ChangeReviewPanel({
                   >
                     <span className={`change-status status-${change.status}`}>
                       {STATUS_LABELS[change.status]}
+                      {change.outsideLedger ? ` · ${t("终端")}` : ''}
                     </span>
                     <span className="change-name">{change.name}</span>
                     <span className="change-path">{change.path}</span>
@@ -188,6 +196,7 @@ export function ChangeReviewPanel({
                     </span>
                     <span className={`change-status status-${current.status}`}>
                       {STATUS_LABELS[current.status]}
+                      {current.outsideLedger ? ` · ${t("终端")}` : ''}
                     </span>
                     <button
                       type="button"
@@ -195,7 +204,9 @@ export function ChangeReviewPanel({
                       disabled={!current.canRevert || reverting === current.path}
                       title={
                         current.canRevert
-                          ? t("用会话最早的快照恢复这个文件")
+                          ? current.outsideLedger
+                            ? t("这个文件由终端命令修改，撤销会整文件覆盖")
+                            : t("用会话最早的快照恢复这个文件")
                           : t("没有可用的基线快照，无法撤销")
                       }
                       onClick={() => void revert(current)}

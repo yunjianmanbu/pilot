@@ -119,6 +119,10 @@ export function scheduleInput(
   if (typeof params['startDate'] === 'string') {
     input.startDate = params['startDate'].trim().slice(0, 10)
   }
+  // 手机端「改到某个具体时间」传本地 "YYYY-MM-DD HH:mm"；合法性同样由 store 统一校验。
+  if (typeof params['runAt'] === 'string' && params['runAt'].trim()) {
+    input.runAt = params['runAt'].trim().slice(0, 40)
+  }
   if (typeof params['enabled'] === 'boolean') input.enabled = params['enabled']
   return input
 }

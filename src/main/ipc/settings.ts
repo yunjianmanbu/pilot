@@ -5,6 +5,12 @@ import { app, clipboard, dialog, nativeImage, session, shell } from "electron";
 import { basename, join } from "node:path";
 import { buildToolCatalog, countToolCalls } from "../../shared/tools-catalog";
 import { promptCatalog, promptSnapshots } from "../agent/prompt-catalog";
+import { SkillsService } from "../agent/skills";
+import {
+  ensureBuiltinSkills,
+  installSkill as installSkillFromMarket,
+  listSkillMarket,
+} from "../agent/skills-market";
 import { promptHash, recordPromptRevisions } from "../prompt-history";
 import type { PromptView } from "../../shared/prompts";
 import { crashEntry } from "../app-audit";
@@ -51,6 +57,10 @@ import type {
   ReviewSessionInput,
   Session,
   SettingsUpdate,
+  SkillDetail,
+  SkillInstallResult,
+  SkillListItem,
+  SkillMarketView,
   ThemeMode,
 } from "../../shared/types";
 import type { ModuleCheckSettings } from "../../shared/module-check";
@@ -709,6 +719,69 @@ export function registerSettingsIpc(ctx: IpcContext): void {
 
   ctx.handle("pilot:tools-list", async (path: string) =>
     (await ctx.toolRegistryFor(path)).list(),
+  );
+
+  /**
+   * 技能入口：把 `.pilot/skills/<名称>/SKILL.md` 变成用户看得见的列表。
+   *
+   * 每次调用都新建 SkillsService（不缓存），用户在面板里点刷新就能看到刚
+   * 由模型 write_skill 写下的新技能，不必重启。一个技能写坏了只会从列表里
+   * 消失（SkillsService.load 里 catch 掉），不会让整个面板报错。
+   */
+  const skillDetail = (doc: NonNullable<ReturnType<SkillsService["read"]>>): SkillDetail => ({
+    name: doc.name,
+    description: doc.description,
+    ...(doc.whenToUse ? { whenToUse: doc.whenToUse } : {}),
+    path: `.pilot/skills/${doc.dir}/SKILL.md`,
+    bodyChars: doc.body.length,
+    resources: doc.resources,
+    body: doc.body,
+  });
+
+  ctx.handle("pilot:skills-list", async (path: string): Promise<SkillListItem[]> => {
+    // 内置办公技能是「默认拥有」的：第一次打开技能页时补装，用户自己写过
+    // 的同名技能不会被覆盖（ensureBuiltinSkills 内部判断）。失败不影响列表。
+    try {
+      await ensureBuiltinSkills(path);
+    } catch {
+      // 内置包缺失或安装失败时，下面照常返回工作区里已有的技能。
+    }
+    const service = new SkillsService(path);
+    const summaries = await service.load();
+    return summaries.map((summary) => {
+      const doc = service.read(summary.name);
+      if (!doc) return { ...summary, path: `.pilot/skills/${summary.name}/SKILL.md`, bodyChars: 0, resources: [] };
+      const { body: _body, ...rest } = skillDetail(doc);
+      return rest;
+    });
+  });
+
+  ctx.handle(
+    "pilot:skills-market",
+    async (path: string): Promise<SkillMarketView> => listSkillMarket(path),
+  );
+
+  ctx.handle(
+    "pilot:skills-install",
+    async (
+      path: string,
+      name: string,
+      overwrite?: boolean,
+    ): Promise<SkillInstallResult> => {
+      // 安装后必须让下一次 run 重新看到新技能：这里不缓存，SkillsService 每次新建。
+      const result = await installSkillFromMarket(path, name, { overwrite: overwrite === true });
+      return result;
+    },
+  );
+
+  ctx.handle(
+    "pilot:skills-read",
+    async (path: string, name: string): Promise<SkillDetail | null> => {
+      const service = new SkillsService(path);
+      await service.load();
+      const doc = service.read(name);
+      return doc ? skillDetail(doc) : null;
+    },
   );
 
   ctx.handle(

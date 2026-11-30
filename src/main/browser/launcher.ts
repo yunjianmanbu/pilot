@@ -270,6 +270,76 @@ export async function launchAccount(
   )
 }
 
+/**
+ * 读这个浏览器里的 cookie **名字与域名**（不读值），包含 `HttpOnly` 的那些。
+ *
+ * 为什么不能只用 `document.cookie`：真正的会话凭据几乎都是 `HttpOnly`
+ * （微信公众号的 `slave_sid`、小红书的 `x-user-id-*` 都是），页面上根本读不到，
+ * 于是一个登着的号会被判成「读不出信号」。这里走 CDP 的 `Storage.getCookies`，
+ * 只拿名字、域名和是否 HttpOnly，不把 cookie 值带进内存之后的任何地方。
+ *
+ * 失败（旧版浏览器不支持该方法、连接超时）一律返回空数组：探测多层信号叠加，
+ * 少一层不能让整体报错。
+ */
+export async function listCdpCookieNames(
+  port: number,
+): Promise<Array<{ name: string; domain: string; httpOnly: boolean }>> {
+  if (!(await isCdpAlive(port))) return []
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/json/version`, {
+      signal: AbortSignal.timeout(2000),
+    })
+    const body = (await response.json()) as { webSocketDebuggerUrl?: string }
+    const url = body.webSocketDebuggerUrl
+    if (!url) return []
+    return await new Promise((resolve) => {
+      const socket = new WebSocket(url, { handshakeTimeout: 3000 })
+      const timer = setTimeout(() => {
+        try {
+          socket.close()
+        } catch {
+          // 连接可能已经断了。
+        }
+        resolve([])
+      }, 4000)
+      socket.once('open', () => {
+        socket.send(JSON.stringify({ id: 1, method: 'Storage.getCookies', params: {} }))
+      })
+      socket.once('message', (raw) => {
+        clearTimeout(timer)
+        try {
+          socket.close()
+        } catch {
+          // 连接可能已经断了。
+        }
+        try {
+          const parsed = JSON.parse(String(raw)) as {
+            result?: { cookies?: Array<Record<string, unknown>> }
+          }
+          const list = Array.isArray(parsed.result?.cookies) ? parsed.result.cookies : []
+          resolve(
+            list
+              .map((item) => ({
+                name: typeof item['name'] === 'string' ? item['name'] : '',
+                domain: typeof item['domain'] === 'string' ? item['domain'] : '',
+                httpOnly: item['httpOnly'] === true,
+              }))
+              .filter((item) => item.name !== ''),
+          )
+        } catch {
+          resolve([])
+        }
+      })
+      socket.once('error', () => {
+        clearTimeout(timer)
+        resolve([])
+      })
+    })
+  } catch {
+    return []
+  }
+}
+
 /** 通过 CDP 关掉这个账号自己的浏览器（只关它，不影响其他账号）。 */
 export async function closeAccount(port: number): Promise<boolean> {
   if (!(await isCdpAlive(port))) return false

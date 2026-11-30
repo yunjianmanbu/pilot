@@ -1,6 +1,7 @@
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { desktopCapturer, type BrowserWindow, type NativeImage } from 'electron'
+import { readWindowBounds, type WindowBounds } from './window-bounds'
 
 /**
  * Screenshot capture for the agent. Privacy boundaries:
@@ -31,16 +32,31 @@ export interface ScreenshotRequest {
 export interface CapturableWindow {
   id: string
   title: string
+  /**
+   * 屏幕坐标系下的窗口矩形（物理像素，含 visible/minimized）。Windows 之外或
+   * 读取失败时省略；它让模型能把截图里的像素换算成点击坐标，不必再手算。
+   */
+  bounds?: WindowBounds
 }
 
 /** List capturable windows with their stable desktopCapturer ids. */
-export async function listCapturableWindows(): Promise<CapturableWindow[]> {
+export async function listCapturableWindows(root?: string): Promise<CapturableWindow[]> {
   const sources = await desktopCapturer.getSources({
     types: ['window'],
     thumbnailSize: { width: 0, height: 0 },
     fetchWindowIcons: false,
   })
-  return sources.map((source) => ({ id: source.id, title: source.name }))
+  const windows: CapturableWindow[] = sources.map((source) => ({ id: source.id, title: source.name }))
+  if (!root || windows.length === 0) return windows
+  const bounds = await readWindowBounds(
+    root,
+    windows.map((window) => window.id),
+  )
+  if (bounds.size === 0) return windows
+  return windows.map((window) => {
+    const rect = bounds.get(window.id)
+    return rect ? { ...window, bounds: rect } : window
+  })
 }
 
 export interface ScreenshotCapture {
@@ -50,6 +66,13 @@ export interface ScreenshotCapture {
   target: string
   path: string | null
   bytes: number
+  /** 截图前的图像尺寸（缩略图原始像素）。 */
+  sourceWidth: number
+  sourceHeight: number
+  /** 截图像素 -> 窗口像素的比例（windowBounds.width / width）；未知时为 1。 */
+  scale: number
+  /** 截图对应的窗口矩形（屏幕坐标，物理像素）；未知时省略。 */
+  windowBounds?: WindowBounds
 }
 
 function safeLabel(value: string | undefined): string {
@@ -64,7 +87,14 @@ function safeLabel(value: string | undefined): string {
 export function encodeJpegDataUrl(
   image: NativeImage,
   maxWidth = DEFAULT_MAX_WIDTH,
-): { dataUrl: string; width: number; height: number; bytes: number } {
+): {
+  dataUrl: string
+  width: number
+  height: number
+  bytes: number
+  originalWidth: number
+  originalHeight: number
+} {
   const original = image.getSize()
   if (original.width < 1 || original.height < 1) throw new Error('Captured image is empty')
   const targetWidth = Math.min(maxWidth, original.width)
@@ -83,7 +113,14 @@ export function encodeJpegDataUrl(
       const dataUrl = `data:image/jpeg;base64,${jpeg.toString('base64')}`
       if (dataUrl.length <= MAX_SCREENSHOT_DATA_URL_CHARS) {
         const size = scaled.getSize()
-        return { dataUrl, width: size.width, height: size.height, bytes: jpeg.length }
+        return {
+          dataUrl,
+          width: size.width,
+          height: size.height,
+          bytes: jpeg.length,
+          originalWidth: original.width,
+          originalHeight: original.height,
+        }
       }
     }
   }
@@ -124,6 +161,8 @@ export async function captureScreenshot(input: {
   window: BrowserWindow | null
   saveDir: string
   request: ScreenshotRequest
+  /** 工作区根目录；传入后才会读取窗口矩形（Windows 专用，失败即省略）。 */
+  root?: string
 }): Promise<ScreenshotCapture> {
   const { request } = input
   const target = request.target === 'screen' ? 'screen' : 'window'
@@ -134,6 +173,7 @@ export async function captureScreenshot(input: {
 
   let image: NativeImage
   let targetLabel = target
+  let capturedSourceId = ''
   const title = request.windowTitle?.trim() ?? ''
   const windowId = request.windowId?.trim() ?? ''
 
@@ -172,10 +212,18 @@ export async function captureScreenshot(input: {
       )
     }
     image = source.thumbnail
+    capturedSourceId = source.id
     targetLabel = target === 'screen' ? 'screen' : `window:${source.name}`
   }
 
   const encoded = encodeJpegDataUrl(image, maxWidth)
+  // 窗口矩形只在窗口截图上才有意义；屏幕截图没有可点击的窗口原点。
+  const bounds =
+    capturedSourceId && target === 'window' && input.root
+      ? (await readWindowBounds(input.root, [capturedSourceId])).get(capturedSourceId)
+      : undefined
+  const scale =
+    bounds && encoded.width > 0 ? Math.round((bounds.width / encoded.width) * 1_000) / 1_000 : 1
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   const path = await saveImage(
     input.saveDir,
@@ -189,5 +237,9 @@ export async function captureScreenshot(input: {
     target: targetLabel,
     path,
     bytes: encoded.bytes,
+    sourceWidth: encoded.originalWidth,
+    sourceHeight: encoded.originalHeight,
+    scale,
+    ...(bounds ? { windowBounds: bounds } : {}),
   }
 }

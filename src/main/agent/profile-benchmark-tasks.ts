@@ -11,6 +11,7 @@
  * stated task instead of a nearby one.
  */
 import type { BenchmarkTask } from './profile-benchmark'
+import { buildPressureTasks } from './profile-benchmark-pressure'
 
 const nodeCheck = (script: string): BenchmarkTask['check'] => ({
   command: process.platform === 'win32' ? 'node.exe' : 'node',
@@ -49,7 +50,7 @@ const BROKEN_JSON_CHECK = [
   '',
 ].join('\n')
 
-export const DEFAULT_BENCHMARK_TASKS: BenchmarkTask[] = [
+const BASE_BENCHMARK_TASKS: BenchmarkTask[] = [
   {
     id: 'fix-bug',
     difficulty: 'L1',
@@ -630,4 +631,15 @@ export const DEFAULT_BENCHMARK_TASKS: BenchmarkTask[] = [
       ].join('\n'),
     ),
   },
+]
+
+/**
+ * The run set is the baseline fixtures plus the pressed L3 variants derived
+ * from them. Keeping the derivation in code means a saturated ceiling produces
+ * a revision that is reproducible from the repository, and every pressed task
+ * still carries its parent's fixture and check instead of replacing it.
+ */
+export const DEFAULT_BENCHMARK_TASKS: BenchmarkTask[] = [
+  ...BASE_BENCHMARK_TASKS,
+  ...buildPressureTasks(BASE_BENCHMARK_TASKS),
 ]

@@ -1510,3 +1510,138 @@ button.header-title:hover {
   font-size: calc(11.5px * var(--font-scale));
 }
 
+/* ── 运行中的长驻进程条 ───────────────────────────────────────────────
+ * 位置：会话正文上方、不随滚动走。进程跟 Pilot 活，会话结束后仍要能看能关，
+ * 所以它不能像步骤卡那样沉在正文里。
+ */
+.running-process-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 8px 24px 0;
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.running-process-bar-title {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--resume-soft);
+  color: var(--resume);
+  font-size: calc(11.5px * var(--font-scale));
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.running-process-count {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+
+.running-process-list {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.running-process-list::-webkit-scrollbar {
+  display: none;
+}
+
+.running-process-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  max-width: 320px;
+  padding: 0 4px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  font-size: calc(11.5px * var(--font-scale));
+  color: var(--text-soft);
+}
+
+.running-process-chip.pending {
+  border-style: dashed;
+  opacity: 0.8;
+}
+
+.running-process-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.running-process-dot.live {
+  background: var(--resume);
+  box-shadow: 0 0 0 3px var(--resume-soft);
+}
+
+.running-process-name {
+  min-width: 0;
+  max-width: 140px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-weight: 550;
+}
+
+.running-process-meta {
+  flex: none;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.running-process-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+
+.running-process-close:hover:not(:disabled) {
+  background: var(--stop-soft);
+  color: var(--stop);
+}
+
+.running-process-close:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.running-process-close .spinner {
+  width: 10px;
+  height: 10px;
+  border-width: 1.5px;
+}
+

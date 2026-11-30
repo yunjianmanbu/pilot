@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "updatedAt": "2026-11-30",
+  "skills": [
+    {
+      "name": "excel-workbooks",
+      "title": "Excel 工作簿（.xlsx）",
+      "description": "用 openpyxl 生成与读取 .xlsx：多工作表、表头样式、数字/日期格式、冻结窗格、公式、数据校验、条件格式与图表，并读回验证。",
+      "when_to_use": "用户要生成 Excel 报表、把 CSV/JSON 转成 .xlsx、清洗或汇总表格、加公式与图表、检查工作簿结构时。",
+      "version": "1.0.0",
+      "tags": [
+        "office",
+        "excel",
+        "xlsx",
+        "table"
+      ],
+      "sha256": "66909184ee3be570937afec0875a164c5b0de5ba896fdf9a97a49ef045ed66a5",
+      "bodyUrl": "./excel-workbooks/SKILL.md"
+    },
+    {
+      "name": "image-processing",
+      "title": "图片处理",
+      "description": "用 Pillow 批量处理图片：缩放裁剪、格式转换、压到目标体积、EXIF 方向纠正、水印与拼图，并读回验证尺寸与字节数。",
+      "when_to_use": "用户要压缩图片、批量改尺寸或格式、加水印、做缩略图/拼图、检查图片尺寸与 EXIF 方向时。",
+      "version": "1.0.0",
+      "tags": [
+        "office",
+        "image",
+        "pillow",
+        "batch"
+      ],
+      "sha256": "b7e3f8169c1fd787c221d27d1cc22b1221a8cd78ac2fb0cc157f5a8d3d415fa7",
+      "bodyUrl": "./image-processing/SKILL.md"
+    },
+    {
+      "name": "markdown-docs",
+      "title": "Markdown 文档",
+      "description": "写、校验与转换 Markdown：标题层级与锚点检查、链接与代码围栏校验、用 pandoc 转 docx/pdf/pptx，并读回验证转换结果。",
+      "when_to_use": "用户要写 README/说明文档/技术方案、把 Markdown 转成 Word 或 PDF、检查文档结构与死链、整理一批 .md 文件时。",
+      "version": "1.0.0",
+      "tags": [
+        "office",
+        "markdown",
+        "docs",
+        "pandoc"
+      ],
+      "sha256": "8580f23129803e0f34d69489ba6bea2b5e506638c9ae188ca385b900c7d1a6b0",
+      "bodyUrl": "./markdown-docs/SKILL.md"
+    },
+    {
+      "name": "pdf-documents",
+      "title": "PDF 文档",
+      "description": "生成、合并、拆分、提取与检查 PDF：pypdf 做页面操作、PyMuPDF 做渲染与文本抽取、reportlab 生成中文 PDF，并逐页验证。",
+      "when_to_use": "用户要合并/拆分/删除 PDF 页面、提取文字或表格、给 PDF 加水印、把图片或文本生成 PDF、检查 PDF 页数与内容时。",
+      "version": "1.0.0",
+      "tags": [
+        "office",
+        "pdf",
+        "document"
+      ],
+      "sha256": "61c8e0a86a45462fe2fc938e8f9ed27b71475414d7e12dfa8313b63b3cff74a9",
+      "bodyUrl": "./pdf-documents/SKILL.md"
+    },
+    {
+      "name": "powerpoint-decks",
+      "title": "PowerPoint 演示文稿（.pptx）",
+      "description": "用 python-pptx 生成 .pptx 演示文稿：16:9 画布、封面/目录/内容页版式、表格图片、备注页，并用网格估算文字溢出。",
+      "when_to_use": "用户要做 PPT 课件、汇报材料、路演稿，或把大纲/文档变成可交付的 .pptx 时。",
+      "version": "1.0.0",
+      "tags": [
+        "office",
+        "ppt",
+        "pptx",
+        "slide"
+      ],
+      "sha256": "917841ea7540ddce24c91a8205689805de9b523274bfe4b6a8ec71f96f1e54e2",
+      "bodyUrl": "./powerpoint-decks/SKILL.md"
+    },
+    {
+      "name": "word-documents",
+      "title": "Word 文档（.docx）",
+      "description": "用 python-docx 生成与修改 .docx：标题层级、表格、页眉页脚页码、图片、中文字体，并在交付前读回验证结构。",
+      "when_to_use": "用户要生成或改写 Word 文档、把 Markdown/表格/数据变成 .docx、批量填模板或检查文档结构时。",
+      "version": "1.0.0",
+      "tags": [
+        "office",
+        "word",
+        "docx"
+      ],
+      "sha256": "82d583976de0df3a5ea8fb1be019b5110f66150d0f3acf49df9a757fc629e0ec",
+      "bodyUrl": "./word-documents/SKILL.md"
+    }
+  ]
+}

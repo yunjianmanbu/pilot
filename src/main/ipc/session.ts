@@ -268,6 +268,21 @@ export function registerSessionIpc(ctx: IpcContext): void {
     return localizeChanges(await listSessionChanges(session, ctx.checkpoints), ctx.store.uiLocale())
   })
 
+  // 长驻进程：它们的生命周期是 Pilot 的，不属于某一轮对话，所以不走
+  // session.changed，而是自己的两个通道 + `process.changed` 事件。
+  ctx.handle('pilot:processes-list', (sessionId?: string) => ctx.runner.listProcesses(sessionId))
+
+  ctx.handle('pilot:processes-stop', async (processId: string, sessionId?: string) => {
+    const remaining = await ctx.runner.stopProcess(processId, sessionId)
+    const label = ctx.store.uiLocale() === 'en' ? 'closed' : '已关闭'
+    ctx.broadcast({
+      type: 'notice',
+      level: 'info',
+      message: `进程 ${processId} ${label}，并已通知智能体。`,
+    })
+    return remaining
+  })
+
   ctx.handle('pilot:change-revert', async (sessionId: string, path: string) => {
     const session = ctx.store.session(sessionId)
     if (!session) throw new Error('Session not found')

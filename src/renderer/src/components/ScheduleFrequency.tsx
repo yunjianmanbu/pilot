@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { cronFromPreset, describeCron, parseCron } from '../../../shared/cron'
+import type { ScheduledTask } from '../../../shared/types'
+import { cronFromPreset, describeCron, parseCron, presetFromCron } from '../../../shared/cron'
 import { getLocale, t } from '../i18n'
 import { SelectMenu } from './SelectMenu'
 
@@ -9,9 +10,14 @@ import { SelectMenu } from './SelectMenu'
  * 用户不该为了设个每天 9 点的任务去背 cron，所以主路径是选项 + 时间框；真正提交给
  * store 的仍然是一条 cron 表达式，面板底部一直显示这条表达式和它的人话翻译，看得见
  * 就不会有「界面设的和实际跑的不一样」的疑问。想写复杂节奏时切到「自定义」。
+ *
+ * 改已有任务的时间时传 `initial`（`frequencyFromTask` 生成）：组件只在挂载时读一次，
+ * 所以父组件换任务必须换 `key`，否则输入框还是上一条任务的值。
  */
 export type FrequencyMode =
+  | 'at'
   | 'once'
+  | 'interval'
   | 'minutes'
   | 'hourly'
   | 'hours'
@@ -25,6 +31,10 @@ export interface FrequencyValue {
   mode: FrequencyMode
   /** mode=once：多少分钟后跑一次。 */
   delayMinutes: number
+  /** mode=at：一次性任务的绝对时间，datetime-local 的形状 "YYYY-MM-DDTHH:mm"。 */
+  runAt: string
+  /** mode=interval：从保存时刻起每隔多少分钟执行一次。 */
+  intervalMinutes: number
   /** 周期任务的 cron 表达式；自定义输入非法时为空串。 */
   cron: string
   /** mode=daily 时的时间点 "HH:mm"，给「从某天起」那条老路径用。 */
@@ -36,7 +46,9 @@ export interface FrequencyValue {
 }
 
 const MODE_OPTIONS: Array<{ value: FrequencyMode; label: string }> = [
+  { value: 'at', label: t('指定时间') },
   { value: 'once', label: t('稍后一次') },
+  { value: 'interval', label: t('固定间隔') },
   { value: 'minutes', label: t('每隔几分钟') },
   { value: 'hourly', label: t('每小时') },
   { value: 'hours', label: t('每隔几小时') },
@@ -57,6 +69,8 @@ const WEEKDAY_OPTIONS = [
   { value: '0', label: t('周日') },
 ]
 
+const pad2 = (value: number): string => String(value).padStart(2, '0')
+
 function clampInt(text: string, min: number, max: number, fallback: number): number {
   const value = Number(text)
   if (!Number.isFinite(value)) return fallback
@@ -74,34 +88,177 @@ function splitClock(text: string): [number, number] {
   return [hour, minute]
 }
 
+/** Date → datetime-local 的字符串（本地时间，不是 UTC）。 */
+export function localInputValue(date: Date): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(
+    date.getHours(),
+  )}:${pad2(date.getMinutes())}`
+}
+
+/** 「指定时间」的默认值：一小时后的整 5 分钟，避免手输时出现分钟数是 47 这种值。 */
+export function defaultRunAt(from: Date = new Date()): string {
+  const date = new Date(from.getTime() + 60 * 60_000)
+  date.setMinutes(Math.ceil(date.getMinutes() / 5) * 5, 0, 0)
+  return localInputValue(date)
+}
+
+/** datetime-local 的值 → Date（本地时区），非法/空返回 null。 */
+export function parseRunAtInput(text: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(text.trim())
+  if (!match) return null
+  const date = new Date(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Number(match[4]),
+    Number(match[5]),
+    0,
+    0,
+  )
+  return Number.isNaN(date.getTime()) ? null : date
+}
+
+/** 面板里多个输入框的初值，从 `FrequencyValue`（通常来自 `frequencyFromTask`）反解。 */
+interface FrequencySeed {
+  mode: FrequencyMode
+  delay: string
+  runAt: string
+  intervalMinutes: string
+  minutesStep: string
+  minutesAt: string
+  hoursStep: string
+  clock: string
+  weekday: string
+  monthDay: string
+  custom: string
+  startDate: string
+}
+
+function seedFromValue(initial?: Partial<FrequencyValue>): FrequencySeed {
+  const seed: FrequencySeed = {
+    mode: initial?.mode ?? 'daily',
+    delay: String(initial?.delayMinutes ?? 20),
+    runAt: initial?.runAt || defaultRunAt(),
+    intervalMinutes: String(initial?.intervalMinutes ?? 60),
+    minutesStep: '15',
+    minutesAt: '0',
+    hoursStep: '2',
+    clock: initial?.timeOfDay ?? '09:00',
+    weekday: '1',
+    monthDay: '1',
+    custom: initial?.cron ?? '0 9 * * 1-5',
+    startDate: initial?.startDate ?? '',
+  }
+  // 编辑已有 cron 任务时把表达式拆回各个输入框，否则用户一打开编辑看到的就是默认值，
+  // 保存后会把「工作日 9 点」改成「每天 9 点」。
+  const cron = initial?.cron?.trim() ?? ''
+  if (!cron) return seed
+  const preset = presetFromCron(cron)
+  if (!preset) return seed
+  if (preset.every === 'minutes') seed.minutesStep = String(preset.minutes)
+  else if (preset.every === 'hourly') seed.minutesAt = String(preset.minute)
+  else if (preset.every === 'hours') {
+    seed.hoursStep = String(preset.hours)
+    seed.minutesAt = String(preset.minute)
+  } else {
+    seed.clock = `${pad2(preset.hour)}:${pad2(preset.minute)}`
+    if (preset.every === 'weekly') seed.weekday = String(preset.weekday)
+    if (preset.every === 'monthly') seed.monthDay = String(preset.day)
+  }
+  return seed
+}
+
+/**
+ * 已有任务 → 面板初值。
+ *
+ * once 用「指定时间」而不是「N 分钟后」：编辑一条已经存在的任务时，相对时间每次打开
+ * 都要重新算，用户说的「改到明天 9 点」必须落到一个具体时间点上。已经过期的一次性
+ * 任务退回默认值（明天的一小时后），因为把过去的时间填进去只能保存失败。
+ */
+export function frequencyFromTask(task: ScheduledTask, now: Date = new Date()): FrequencyValue {
+  const base: FrequencyValue = {
+    mode: 'daily',
+    delayMinutes: 20,
+    runAt: defaultRunAt(now),
+    intervalMinutes: task.intervalMinutes ?? 60,
+    cron: '',
+    timeOfDay: task.timeOfDay ?? '09:00',
+    startDate: task.startDate ?? '',
+    error: '',
+  }
+  if (task.kind === 'once') {
+    const at = new Date(task.nextRunAt)
+    const future = !Number.isNaN(at.getTime()) && at.getTime() > now.getTime()
+    return { ...base, mode: 'at', runAt: future ? localInputValue(at) : base.runAt }
+  }
+  if (task.kind === 'interval') return { ...base, mode: 'interval' }
+  if (task.kind === 'daily') return { ...base, mode: 'daily' }
+  const cron = task.cron ?? ''
+  const preset = cron ? presetFromCron(cron) : null
+  const mode: FrequencyMode = preset
+    ? preset.every === 'minutes'
+      ? 'minutes'
+      : preset.every === 'hourly'
+        ? 'hourly'
+        : preset.every === 'hours'
+          ? 'hours'
+          : preset.every === 'daily'
+            ? 'daily'
+            : preset.every === 'weekdays'
+              ? 'weekdays'
+              : preset.every === 'weekly'
+                ? 'weekly'
+                : 'monthly'
+    : 'custom'
+  return { ...base, mode, cron }
+}
+
 export function ScheduleFrequency({
   onChange,
   disabled,
+  initial,
 }: {
   onChange: (value: FrequencyValue) => void
   disabled?: boolean
+  initial?: Partial<FrequencyValue>
 }) {
-  const [mode, setMode] = useState<FrequencyMode>('daily')
-  const [delay, setDelay] = useState('20')
-  const [minutesStep, setMinutesStep] = useState('15')
-  const [minutesAt, setMinutesAt] = useState('0')
-  const [hoursStep, setHoursStep] = useState('2')
-  const [clock, setClock] = useState('09:00')
-  const [weekday, setWeekday] = useState('1')
-  const [monthDay, setMonthDay] = useState('1')
-  const [custom, setCustom] = useState('0 9 * * 1-5')
-  const [startDate, setStartDate] = useState('')
+  const [seed] = useState(() => seedFromValue(initial))
+  const [mode, setMode] = useState<FrequencyMode>(seed.mode)
+  const [delay, setDelay] = useState(seed.delay)
+  const [runAt, setRunAt] = useState(seed.runAt)
+  const [intervalText, setIntervalText] = useState(seed.intervalMinutes)
+  const [minutesStep, setMinutesStep] = useState(seed.minutesStep)
+  const [minutesAt, setMinutesAt] = useState(seed.minutesAt)
+  const [hoursStep, setHoursStep] = useState(seed.hoursStep)
+  const [clock, setClock] = useState(seed.clock)
+  const [weekday, setWeekday] = useState(seed.weekday)
+  const [monthDay, setMonthDay] = useState(seed.monthDay)
+  const [custom, setCustom] = useState(seed.custom)
+  const [startDate, setStartDate] = useState(seed.startDate)
 
   const value = useMemo<FrequencyValue>(() => {
     const delayMinutes = clampInt(delay, 1, 10_080, 20)
+    const intervalMinutes = clampInt(intervalText, 1, 10_080, 60)
     const [hour, minute] = splitClock(clock)
     const base = {
       mode,
       delayMinutes,
-      timeOfDay: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+      intervalMinutes,
+      runAt: runAt.trim(),
+      timeOfDay: `${pad2(hour)}:${pad2(minute)}`,
       startDate: mode === 'daily' ? startDate.trim() : '',
     }
+    if (mode === 'at') {
+      const at = parseRunAtInput(runAt)
+      const error = !at
+        ? t('选一个执行时间')
+        : at.getTime() <= Date.now()
+          ? t('执行时间要晚于现在')
+          : ''
+      return { ...base, cron: '', error }
+    }
     if (mode === 'once') return { ...base, cron: '', error: '' }
+    if (mode === 'interval') return { ...base, cron: '', error: '' }
     if (mode === 'custom') {
       const parsed = parseCron(custom)
       return {
@@ -133,6 +290,8 @@ export function ScheduleFrequency({
   }, [
     mode,
     delay,
+    runAt,
+    intervalText,
     minutesStep,
     minutesAt,
     hoursStep,
@@ -147,13 +306,18 @@ export function ScheduleFrequency({
 
   const english = getLocale() === 'en'
   const hint =
-    value.mode === 'once'
-      ? t('{v1} 分钟后执行一次', { v1: value.delayMinutes })
-      : value.error
-        ? value.error
-        : `${describeCron(value.cron, english ? 'en' : 'zh')}${
-            value.startDate ? t('（从 {v1} 起）', { v1: value.startDate }) : ''
-          }`
+    value.mode === 'at'
+      ? value.error ||
+        t('{v1} 执行一次', { v1: localLabel(value.runAt) })
+      : value.mode === 'once'
+        ? t('{v1} 分钟后执行一次', { v1: value.delayMinutes })
+        : value.mode === 'interval'
+          ? t('从保存时刻起每 {v1} 分钟执行一次', { v1: value.intervalMinutes })
+          : value.error
+            ? value.error
+            : `${describeCron(value.cron, english ? 'en' : 'zh')}${
+                value.startDate ? t('（从 {v1} 起）', { v1: value.startDate }) : ''
+              }`
 
   return (
     <div className="schedule-frequency">
@@ -165,6 +329,17 @@ export function ScheduleFrequency({
           ariaLabel={t('频率')}
           disabled={disabled}
         />
+        {mode === 'at' ? (
+          <label className="schedule-param">
+            <input
+              className="todo-add-input"
+              type="datetime-local"
+              value={runAt}
+              disabled={disabled}
+              onChange={(event) => setRunAt(event.target.value)}
+            />
+          </label>
+        ) : null}
         {mode === 'once' ? (
           <label className="schedule-param">
             <input
@@ -176,6 +351,21 @@ export function ScheduleFrequency({
               onChange={(event) => setDelay(event.target.value)}
             />
             <span>{t('分钟后')}</span>
+          </label>
+        ) : null}
+        {mode === 'interval' ? (
+          <label className="schedule-param">
+            <span>{t('每')}</span>
+            <input
+              className="todo-add-input"
+              type="number"
+              min={1}
+              max={10_080}
+              value={intervalText}
+              disabled={disabled}
+              onChange={(event) => setIntervalText(event.target.value)}
+            />
+            <span>{t('分钟')}</span>
           </label>
         ) : null}
         {mode === 'minutes' ? (
@@ -303,9 +493,21 @@ export function ScheduleFrequency({
       ) : null}
 
       <div className={value.error ? 'schedule-cron-row is-error' : 'schedule-cron-row'}>
-        {value.mode === 'once' ? null : <code className="schedule-cron-code">{value.cron || '—'}</code>}
+        {value.cron ? <code className="schedule-cron-code">{value.cron}</code> : null}
         <span>{hint}</span>
       </div>
     </div>
   )
+}
+
+/** "YYYY-MM-DDTHH:mm" → 用户看得懂的本地时间；解析失败时原样返回。 */
+function localLabel(text: string): string {
+  const date = parseRunAtInput(text)
+  if (!date) return text
+  return date.toLocaleString(getLocale() === 'en' ? 'en-US' : 'zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
 }

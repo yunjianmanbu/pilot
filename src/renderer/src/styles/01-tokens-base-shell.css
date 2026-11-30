@@ -365,7 +365,6 @@ button:not(:disabled):hover,
 .active-chip,
 .retired-chip,
 .tools-chip,
-.project-instruction-chip,
 .attachment-chip,
 .running-pill {
   cursor: default;
@@ -677,24 +676,6 @@ a:hover {
 .titlebar-icon.is-active {
   background: var(--hover-strong);
   color: var(--accent);
-}
-
-/* 待确认的进化草稿：进化收进设置后，这个计数只能挂在齿轮上。 */
-.titlebar-icon-badge {
-  position: absolute;
-  top: 2px;
-  right: 1px;
-  min-width: calc(13px * var(--font-scale));
-  height: calc(13px * var(--font-scale));
-  padding: 0 3px;
-  border-radius: 7px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-size: calc(9px * var(--font-scale));
-  font-weight: 700;
-  line-height: calc(13px * var(--font-scale));
-  text-align: center;
-  pointer-events: none;
 }
 
 /* 标题栏右侧的图标组：铃铛 / 深浅模式 / 手机连接 / 设置。
@@ -1572,9 +1553,8 @@ a:hover {
 }
 
 /* 底部快捷入口一排 4 列：300px 侧栏去掉左右内边距还剩 272px，每列约 64px，
-   两个汉字与角标放得下。入口从 11 个涨到 13 个后第四行只剩两格，收起态只铺三行，
-   溢出的一律收到第 12 格的「更多」里；点「更多」不再就地铺第四行（会把底栏撑高、
-   把会话列表挤上去），而是向上弹出浮层，底栏高度始终是三行。 */
+   两个汉字与角标放得下。入口全部就地铺开，不再有「更多」那一层，也不向上弹浮层；
+   嫌它占地方就把整块底栏收起来（版本行最左那颗把手）。 */
 .footer-nav {
   position: relative;
   display: grid;
@@ -1582,55 +1562,6 @@ a:hover {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
   margin-top: 6px;
-}
-
-/* 「更多 / 收起」与普通入口同一行高，只是图标换成折叠箭头，颜色淡一格。 */
-.footer-nav-toggle {
-  color: var(--sidebar-muted);
-}
-
-.footer-nav-toggle:hover {
-  color: var(--sidebar-text);
-}
-
-/* 展开后箭头掉头朝上：收起态朝下表示「还有更多」。 */
-.footer-nav-toggle[aria-expanded='true'] svg {
-  transform: rotate(180deg);
-}
-
-/* 「更多」的浮层：贴着底栏向上弹出，覆盖会话列表尾部而不改变侧栏布局。
-   列数与底栏一致（每列宽 =（容器宽 - 3 个间隙）/ 4），面板宽度随实际列数收缩，
-   这样只折叠了 2 个入口时不会横铺一条半空的长条。 */
-.footer-nav-popover {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 8px);
-  z-index: 30;
-  /* 列宽跟底栏网格对齐：容器宽减 3 个 4px 间隙后四等分。 */
-  --popover-col: calc((100% - 12px) / 4);
-  /* 默认铺满底栏的 4 列；折叠数少于 4 时由 Sidebar 用内联 style 覆盖成实际列数。
-     写在这里而不是只在 var() 里留 fallback，是为了让 token 检查能看见它已定义。 */
-  --popover-columns: 4;
-  width: calc(
-    var(--popover-columns, 4) * var(--popover-col) +
-      (var(--popover-columns, 4) - 1) * 4px + 16px
-  );
-  display: grid;
-  grid-template-columns: repeat(var(--popover-columns, 4), minmax(0, 1fr));
-  gap: 4px;
-  padding: 8px;
-  /* 入口特别多时浮层自己滚，不把面板拉出视口顶部。 */
-  max-height: min(60vh, 320px);
-  overflow-y: auto;
-  border: 1px solid var(--sidebar-line-strong);
-  border-radius: 12px;
-  background: var(--sidebar-bg-2);
-  box-shadow: var(--shadow-soft);
-}
-
-/* 浮层里的格子沿用底栏样式，只是底色换成面板色，避免与浮层背景混在一起。 */
-.footer-nav-popover .footer-nav-item:hover {
-  background: var(--sidebar-hover);
 }
 
 .footer-nav-item {
@@ -1658,6 +1589,61 @@ a:hover {
   color: var(--sidebar-accent);
 }
 
+/* 工作区栏的右键菜单：坐标是 event.clientX/clientY（视口坐标），所以用 fixed；
+   左侧 300px 侧栏右缘可能只够半张菜单，用 max-width 加换行兜住长路径。 */
+.sidebar-context-menu {
+  position: fixed;
+  z-index: 260;
+  min-width: 168px;
+  max-width: 280px;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--float-shadow);
+  animation: select-pop 0.12s ease;
+}
+
+/* 右击工作区弹出来的第一行：把完整磁盘路径显出来，长路径单行截尾，
+   鼠标悬停看全。它不是可点的菜单项，所以颜色压暗。 */
+.sidebar-context-path {
+  padding: 4px 8px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-context-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(12px * var(--font-scale));
+  text-align: left;
+  cursor: pointer;
+}
+
+.sidebar-context-item:hover,
+.sidebar-context-item:focus-visible {
+  background: var(--panel-2);
+  outline: none;
+}
+
+.sidebar-context-item svg {
+  flex: none;
+  color: var(--faint);
+}
+
 .footer-nav-label {
   display: flex;
   align-items: center;
@@ -1679,6 +1665,37 @@ a:hover {
 .footer-nav-item.is-active .footer-badge {
   background: color-mix(in srgb, var(--sidebar-accent) 18%, transparent);
   color: var(--sidebar-accent);
+}
+
+/* 底部菜单的折叠把手：放在版本行最左，网格收起后这一行还在，靠它再展开。
+   箭头只在展开态朝上（点它收起），不额外加一颗文字按钮，免得吃掉版本行的宽度。 */
+.footer-nav-fold {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-left: -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--sidebar-muted);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.footer-nav-fold:hover {
+  background: var(--sidebar-hover);
+  color: var(--sidebar-text);
+}
+
+.footer-nav-fold svg {
+  transition: transform 0.12s ease;
+}
+
+.footer-nav-fold[aria-expanded='true'] svg {
+  transform: rotate(180deg);
 }
 
 .footer-links {

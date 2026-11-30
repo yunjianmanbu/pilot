@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type { ModelCatalog } from '../../../shared/model-catalog'
 import { ChevronDownIcon, RefreshIcon } from '../icons'
 import { t } from '../i18n'
+import { Highlighted } from '../search-highlight'
 import { isClipped } from './SelectMenu'
 
 /**
@@ -235,7 +236,9 @@ export function ModelNameField({
             onMouseEnter={() => setActive(index)}
             onClick={() => choose(entry.id)}
           >
-            <span className="select-option-label">{entry.id}</span>
+            <span className="select-option-label">
+              <Highlighted text={entry.id} query={query} />
+            </span>
             {entry.known ? <span className="select-option-note">{t("推荐")}</span> : null}
           </button>
         ))

@@ -3,7 +3,7 @@ import { realpath, stat } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { normalizeModelTag } from '../shared/model-label'
-import { nextCronRun, requireCron } from '../shared/cron'
+import { nextCronRun, replaceCronTime, requireCron } from '../shared/cron'
 import type { BillingAccount } from './billing'
 import { resolveLocale, AppLocale } from '../shared/i18n'
 import type { ApprovalMode, EvolutionCycle, EvolutionPolicy, EvolutionPolicyVersion, EvolutionState, JudgeProvider, JudgeProviderInput, MemoryCategory, MemoryEntry, ModelResource, ModelResourceInput, ModelSettingsView, MessageSearchFilter, MessageSearchHit, ProfileEvidence, ProfileExplanation, ProfileReview, ProfileStrategy, ProfileVersion, QualityCandidate, QualityState, QuickCommand, QuickCommandInput, ReviewReport, ReviewScope, RunFeedback, RunRecord, ScheduleKind, ScheduledTask, ScheduledTaskGroup, ScheduledTaskInput, Session, SessionKind, SessionSummary, SettingsUpdate, SettingsView, StoredMessage, TodoGroup, TodoItem, TodoPriority, WorkspaceDetail, WorkspaceSummary } from '../shared/types'
@@ -29,12 +29,14 @@ import {
   JudgeTarget,
   PersistedModelResource,
   PersistedSettings,
+  PersistedRemoteHost,
   PersistedWorkspace,
   PersistedState,
   STATE_VERSION,
   MAX_QUICK_COMMANDS,
   MAX_QUICK_COMMAND_CHARS,
   MAX_PHONE_ROOTS,
+  MAX_REMOTE_HOSTS,
   MAX_WORKSPACES,
   SECRET_PATTERN,
   WEAKEN_PATTERN,
@@ -54,6 +56,7 @@ import {
   cleanTimeOfDay,
   cleanStartDate,
   nextDailyRun,
+  parseLocalDateTime,
   MAX_JUDGE_PROVIDERS,
   MAX_MODEL_RESOURCES,
   MAX_EVALUATION_MODELS,
@@ -61,6 +64,7 @@ import {
   validateModelResources,
   resourceId,
   normalizeProviderBaseUrl,
+  normalizeRemoteHosts,
   sanitize,
   validApprovalMode,
   BODY_KEYS,
@@ -69,7 +73,9 @@ import {
   MAX_SCHEDULED_RUNS,
   SessionBodyRef,
   sanitizeScheduledTask,
+  sanitizeBenchmarkAdaptState,
 } from './store-schema'
+import type { BenchmarkAdaptState } from './store-schema'
 
 // 导出/导入包的接线。类型走 `import type`，避免把 jszip 拖进 store 的运行时依赖。
 import { emptyWorkspaceSecrets } from '../shared/workspace-pack'
@@ -537,6 +543,8 @@ export class Store {
       reflectionReports: this.state.reflectionReports,
       // 自愈记录同理：它是进化素材，重启后还要能在面板里复盘。
       selfHealRecords: this.state.selfHealRecords,
+      // 题库自升级 spec 不写进 core 就等于重启即丢：下一次比较又会拿回旧题。
+      benchmarkAdapt: this.state.benchmarkAdapt,
       reflectLastScheduledAt: this.state.reflectLastScheduledAt,
       scheduled: this.state.scheduled,
       quickCommands: this.state.quickCommands,
@@ -1280,6 +1288,42 @@ export class Store {
     return this.phoneRoots()
   }
 
+  /**
+   * A 端（只当界面的电脑）已配对的远程执行机。
+   *
+   * 凭据（配对令牌 + 两把方向密钥）写入前已由 remote-service 用 `seal()` 加密，
+   * 所以这里拿到的是密文字符串，不能直接当连接参数用。
+   */
+  remoteHosts(): PersistedRemoteHost[] {
+    return this.state.settings.remoteHosts.map((host) => ({ ...host }))
+  }
+
+  async addRemoteHost(input: PersistedRemoteHost): Promise<PersistedRemoteHost[]> {
+    // 同一台执行机重新配对时旧记录要被替掉：令牌已经变了，留着只会连出一堆
+    // `auth_failed`。这里用 deviceId 去重，而不是只看记录 id。
+    const kept = this.state.settings.remoteHosts.filter(
+      (entry) => entry.id !== input.id && entry.deviceId !== input.deviceId,
+    )
+    const next = normalizeRemoteHosts([...kept, { ...input, addedAt: input.addedAt || now() }])
+    if (!next.some((entry) => entry.id === input.id)) {
+      throw new Error('远程主机信息不完整，无法保存')
+    }
+    if (next.length > MAX_REMOTE_HOSTS) {
+      throw new Error(`最多保存 ${MAX_REMOTE_HOSTS} 台远程电脑`)
+    }
+    this.state.settings.remoteHosts = next
+    await this.save()
+    return this.remoteHosts()
+  }
+
+  async removeRemoteHost(id: string): Promise<PersistedRemoteHost[]> {
+    this.state.settings.remoteHosts = this.state.settings.remoteHosts.filter(
+      (entry) => entry.id !== id,
+    )
+    await this.save()
+    return this.remoteHosts()
+  }
+
   async addWorkspace(
     pathInput: string,
     options: { activate?: boolean } = {},
@@ -1655,11 +1699,13 @@ export class Store {
   }
 
   /**
-   * Remove a user instruction that has not been answered yet. Only the final
-   * message can be removed: once anything follows it the turn already produced
-   * output, and edit/regenerate is the correct path instead.
+   * Delete one user instruction together with every message generated after it.
+   * The transcript is a timeline: a reply only makes sense under the instruction
+   * it answered, so keeping later turns would leave orphaned output that can
+   * never be replayed. Returns how many messages were dropped, the instruction
+   * itself included.
    */
-  async removeUnansweredMessage(sessionId: string, messageId: string): Promise<void> {
+  async deleteInstruction(sessionId: string, messageId: string): Promise<number> {
     const session = this.state.sessions.find((entry) => entry.id === sessionId)
     if (!session) throw new Error('Session not found')
     const index = session.messages.findIndex((message) => message.id === messageId)
@@ -1667,13 +1713,12 @@ export class Store {
     const message = session.messages[index]!
     if (message.role !== 'user') throw new Error('Only user messages can be deleted')
     if (message.control) throw new Error('Continuation markers cannot be deleted')
-    if (index !== session.messages.length - 1) {
-      throw new Error('This instruction already has a reply')
-    }
-    session.messages.splice(index, 1)
+    const removed = session.messages.length - index
+    session.messages = session.messages.slice(0, index)
     this.markMessagesRewrite(session)
     session.updatedAt = now()
     await this.save()
+    return removed
   }
 
   /** Rewind the transcript to a checkpoint boundary. */
@@ -1946,6 +1991,27 @@ export class Store {
     return next.map((command) => ({ ...command }))
   }
 
+  /**
+   * 基准题库的自升级状态。返回拷贝：调用方拿到的列表再被改写，不能影响内存里
+   * 的状态，否则「磁盘上是什么」与「内存里是什么」会对不上。
+   */
+  benchmarkAdapt(): BenchmarkAdaptState {
+    return {
+      version: this.state.benchmarkAdapt.version,
+      specs: this.state.benchmarkAdapt.specs.map((spec) => ({
+        ...spec,
+        frozenFiles: [...spec.frozenFiles],
+      })),
+    }
+  }
+
+  /** 写入派生题库计划。落盘后重启仍能从同一份 spec 重建同一套题。 */
+  async saveBenchmarkAdapt(next: BenchmarkAdaptState): Promise<BenchmarkAdaptState> {
+    this.state.benchmarkAdapt = sanitizeBenchmarkAdaptState(next)
+    await this.save()
+    return this.benchmarkAdapt()
+  }
+
   scheduledTasks(sessionId: string): ScheduledTask[] {
     return this.state.scheduled
       .filter((task) => task.sessionId === sessionId)
@@ -1994,6 +2060,7 @@ export class Store {
       timeOfDay?: string
       startDate?: string
       delayMinutes?: number
+      runAt?: string
       cron?: string
     },
     from = new Date(),
@@ -2028,6 +2095,14 @@ export class Store {
       kind === 'interval'
         ? Math.round(clampNumber(input.intervalMinutes, 60, 1, 10_080))
         : Math.round(clampNumber(input.delayMinutes, 10, 1, 10_080))
+    // 一次性任务可以给绝对时间（「改到明天 9 点」），它比 delayMinutes 优先：
+    // 模型算「从现在起多少分钟」时容易在跨日、跨时区上错，直接给时间点最稳。
+    if (kind === 'once' && typeof input.runAt === 'string' && input.runAt.trim()) {
+      const at = parseLocalDateTime(input.runAt)
+      if (!at) throw new Error('执行时间要像 2026-12-01 09:00')
+      if (at.getTime() <= from.getTime()) throw new Error('一次性任务的执行时间要晚于现在')
+      return { nextRunAt: at.toISOString() }
+    }
     return {
       nextRunAt: new Date(from.getTime() + minutes * 60_000).toISOString(),
       ...(kind === 'interval' ? { intervalMinutes: minutes } : {}),
@@ -2085,14 +2160,27 @@ export class Store {
         ? input.kind
         : input.kind === 'once'
           ? 'once'
-          : // 只给表达式不给 kind：意图就是换成这个 cron 节奏，攒成旧 kind 会被静默忽略。
-            typeof input.cron === 'string' && input.cron.trim()
-            ? 'cron'
-            : task.kind
+          : // 给「具体几点执行」就是一次性任务，kind 靠推断而不是要求调用方同时传。
+            typeof input.runAt === 'string' && input.runAt.trim()
+            ? 'once'
+            : // 只给表达式不给 kind：意图就是换成这个 cron 节奏，攒成旧 kind 会被静默忽略。
+              typeof input.cron === 'string' && input.cron.trim()
+              ? 'cron'
+              : task.kind
+    // 「把工作日 9 点改成 10 点」通常只给 timeOfDay、不给完整表达式：
+    // 这时改的是分/时两段，日/月/周必须留着，否则会从「工作日」变成「每天」。
+    let cronArg = input.cron !== undefined ? input.cron : task.cron
+    if (nextKind === 'cron' && input.cron === undefined && input.timeOfDay !== undefined) {
+      const tod = cleanTimeOfDay(input.timeOfDay)
+      if (!tod) throw new Error('时间要像 09:30')
+      const base = task.cron ?? (task.timeOfDay ? `${task.timeOfDay.slice(3)} ${task.timeOfDay.slice(0, 2)} * * *` : '0 9 * * *')
+      cronArg = replaceCronTime(base, tod)
+    }
     const scheduleChanged =
       input.kind !== undefined ||
       input.cron !== undefined ||
       input.delayMinutes !== undefined ||
+      input.runAt !== undefined ||
       input.intervalMinutes !== undefined ||
       input.timeOfDay !== undefined ||
       input.startDate !== undefined
@@ -2100,8 +2188,9 @@ export class Store {
       // 改动时间时要按目标 kind 重新算；没给的字段从现有任务里继承，否则
       // 「只把起始日期往后挪一天」会因为缺 timeOfDay 被当成非法输入。
       const schedule = this.scheduleNext(nextKind, {
-        ...(input.cron !== undefined ? { cron: input.cron } : task.cron !== undefined ? { cron: task.cron } : {}),
+        ...(cronArg !== undefined ? { cron: cronArg } : {}),
         ...(input.delayMinutes !== undefined ? { delayMinutes: input.delayMinutes } : {}),
+        ...(input.runAt !== undefined ? { runAt: input.runAt } : {}),
         ...(input.intervalMinutes !== undefined ? { intervalMinutes: input.intervalMinutes } : {}),
         ...(input.timeOfDay !== undefined
           ? { timeOfDay: input.timeOfDay }
@@ -2124,6 +2213,10 @@ export class Store {
       if (schedule.intervalMinutes !== undefined) task.intervalMinutes = schedule.intervalMinutes
       if (schedule.timeOfDay) task.timeOfDay = schedule.timeOfDay
       if (schedule.startDate) task.startDate = schedule.startDate
+      // 一次性任务跑完自动停用：这时改时间几乎只有一个意思——再跑一次。
+      // 没显式传 enabled 就重新武装，否则用户会看到「时间改了但不会触发」。
+      // 周期任务的暂停是显式动作，改时间不替用户打开。
+      if (nextKind === 'once' && input.enabled === undefined) task.enabled = true
     }
     if (input.enabled !== undefined) {
       if (input.enabled && !task.enabled) {
@@ -2793,7 +2886,11 @@ export class Store {
       cycles: this.state.evolutionCycles
         .filter((cycle) => cycle.workspacePath === workspacePath)
         .sort((a, b) => b.startedAt.localeCompare(a.startedAt)),
-      benchmarkSuiteVersion: BENCHMARK_SUITE_VERSION,
+      // The suite revision in force: the shipped one until adaptation adds a
+      // revision, then that one. A verdict measured against the older revision
+      // must be shown as stale, otherwise pressing the suite changes nothing the
+      // user can see.
+      benchmarkSuiteVersion: Math.max(BENCHMARK_SUITE_VERSION, this.state.benchmarkAdapt.version),
     }
   }
 

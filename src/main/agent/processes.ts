@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { basename } from 'node:path'
-import type { ToolResult } from '../../shared/types'
+import type { RunningProcessSummary, ToolResult } from '../../shared/types'
 import { planCommand, type CommandScope } from '../workspace'
 import { killWindowsTree } from '../workspace/process-tree'
 
@@ -8,13 +8,23 @@ import { killWindowsTree } from '../workspace/process-tree'
  * Long-lived processes the agent starts while working on a project (dev
  * servers, watchers, an Electron shell). Every process is:
  * - started through the same deny list / cwd scope as run_command,
- * - capped per run and killed when the run ends,
+ * - capped for the whole Pilot process rather than per run,
  * - observed through a bounded output ring buffer, never an unbounded pipe.
  *
- * The manager is intentionally per-run: a continuation starts a fresh one and
- * must restart whatever it still needs. That keeps cleanup deterministic.
+ * 生命周期跟 Pilot 绑定，不跟一轮对话绑定。以前是 per-run 管理器，run 一结束
+ * （包括暂停、报错、用户点停止）就在 finally 里 stopAll，于是「会话结束了，
+ * 程序也莫名其妙没了」，甚至模型刚跑起来的 dev server 在它写第一行结论时就
+ * 被自己关掉。现在关闭只有三个来源：模型自己调 stop_process、用户点界面上的
+ * 关闭、Pilot 退出（`stopAll`）。
+ *
+ * 条目仍然记着启动它的 sessionId：工具只能读/关本会话的进程，界面上也只显示
+ * 本会话的进程，避免两个会话互相误关。
  */
-const MAX_PROCESSES = 4
+const MAX_PROCESSES = 8
+/** 上限对测试可见：改上限时不必再回来改断言里的那个数字。 */
+export const PROCESS_LIMIT = MAX_PROCESSES
+/** 已退出条目保留上限：界面只显示运行中的条目，这里只为防止 Map 无限增长。 */
+const MAX_RETAINED = 64
 const MAX_OUTPUT_CHARS = 64_000
 const MAX_START_WAIT_MS = 20_000
 const DEFAULT_GRACE_MS = 700
@@ -46,6 +56,9 @@ interface Entry {
   error: string | null
   ready: boolean
   readyDetail: string | null
+  /** 启动它的会话；工具与界面都按它做归属过滤。 */
+  sessionId: string
+  runId: string
 }
 
 interface LaunchSpec {
@@ -226,16 +239,32 @@ export class ProcessManager {
   private counter = 0
   private disposed = false
 
+  /**
+   * `onChange` 在运行集合变化时调用（启动、自然退出、被关闭、退出时清空）。
+   * 它是给界面推送进程徽标的旁路，所以异常必须自己吞掉：通知失败不能让
+   * 一个已经起来的进程变得「无法记录」。
+   */
+  constructor(private readonly onChange?: () => void) {}
+
+  private changed(): void {
+    try {
+      this.onChange?.()
+    } catch {
+      // 界面没跟上不影响进程本身。
+    }
+  }
+
   async start(
     root: string,
     args: Record<string, unknown>,
     scope: CommandScope = {},
+    owner: { sessionId?: string; runId?: string } = {},
   ): Promise<ToolResult> {
-    if (this.disposed) throw new Error('This run has ended; no new processes can be started')
+    if (this.disposed) throw new Error('Pilot is shutting down; no new processes can be started')
     const running = [...this.entries.values()].filter((entry) => entry.running)
     if (running.length >= MAX_PROCESSES) {
       throw new Error(
-        `Already running ${running.length} processes (max ${MAX_PROCESSES}). Stop one with stop_process first: ${running
+        `Pilot is already running ${running.length} long-lived processes (max ${MAX_PROCESSES}). Close one with stop_process or from the process bar first: ${running
           .map((entry) => entry.id)
           .join(', ')}`,
       )
@@ -307,18 +336,24 @@ export class ProcessManager {
       error: null,
       ready: false,
       readyDetail: null,
+      sessionId: owner.sessionId ?? '',
+      runId: owner.runId ?? '',
     }
     this.entries.set(entry.id, entry)
+    this.prune()
+    this.changed()
 
     child.stdout?.on('data', (chunk: Buffer) => appendOutput(entry, chunk))
     child.stderr?.on('data', (chunk: Buffer) => appendOutput(entry, chunk))
     child.on('error', (error) => {
       entry.running = false
       entry.error = error.message
+      this.changed()
     })
     child.on('close', (code) => {
       entry.running = false
       entry.exitCode = code
+      this.changed()
     })
 
     const deadline = Date.now() + waitMs
@@ -381,8 +416,8 @@ export class ProcessManager {
     }
   }
 
-  read(args: Record<string, unknown>): ToolResult {
-    const entry = this.require(args['id'])
+  read(args: Record<string, unknown>, sessionId?: string): ToolResult {
+    const entry = this.require(args['id'], sessionId)
     const tailLines = clampInteger(args['tailLines'], 120, 1, 1_000)
     const lines = entry.output.replace(/\r\n/g, '\n').split('\n')
     const body = lines.slice(-tailLines).join('\n')
@@ -401,10 +436,16 @@ export class ProcessManager {
     }
   }
 
-  list(): ToolResult {
-    const entries = [...this.entries.values()]
+  list(sessionId?: string): ToolResult {
+    const entries = [...this.entries.values()].filter(
+      (entry) => !sessionId || entry.sessionId === sessionId,
+    )
     if (entries.length === 0) {
-      return { ok: true, output: 'No processes have been started in this run.' }
+      return {
+        ok: true,
+        output:
+          'No long-lived processes have been started in this session. (They stay alive when a turn ends; Pilot closing is what stops them.)',
+      }
     }
     return {
       ok: true,
@@ -419,8 +460,34 @@ export class ProcessManager {
     }
   }
 
-  async stop(args: Record<string, unknown>): Promise<ToolResult> {
-    const entry = this.require(args['id'])
+  /** 界面用的运行中进程摘要；传 sessionId 就只返回那条会话启动的进程。 */
+  summaries(sessionId?: string): RunningProcessSummary[] {
+    return [...this.entries.values()]
+      .filter((entry) => entry.running)
+      .filter((entry) => !sessionId || entry.sessionId === sessionId)
+      .map((entry) => ({
+        processId: entry.id,
+        label: entry.label,
+        command: entry.command,
+        args: entry.args,
+        cwd: entry.cwd,
+        pid: entry.pid,
+        sessionId: entry.sessionId,
+        runId: entry.runId,
+        startedAt: new Date(entry.startedAt).toISOString(),
+        ready: entry.ready,
+        running: entry.running,
+        exitCode: entry.exitCode,
+      }))
+  }
+
+  /** 用户在界面上点关闭：与模型自己调 stop_process 走同一条终止路径。 */
+  stopById(processId: string, sessionId?: string): Promise<ToolResult> {
+    return this.stop({ id: processId }, sessionId)
+  }
+
+  async stop(args: Record<string, unknown>, sessionId?: string): Promise<ToolResult> {
+    const entry = this.require(args['id'], sessionId)
     if (!entry.running) {
       return {
         ok: true,
@@ -431,6 +498,7 @@ export class ProcessManager {
     await killTree(entry.child)
     const deadline = Date.now() + 3_500
     while (entry.running && Date.now() < deadline) await delay(100)
+    this.changed()
     if (entry.running) {
       // taskkill is asynchronous; report the truth rather than claiming success.
       return {
@@ -455,17 +523,56 @@ export class ProcessManager {
     while (running.some((entry) => entry.running) && Date.now() < deadline) {
       await delay(100)
     }
+    // 没杀干净的条目不能一并丢掉：`process.on('exit')` 里的 killNow 是它们最后
+    // 一次被终止的机会，账本先清了，兜底就无从下手。
+    const survivors = running.filter((entry) => entry.running)
     this.entries.clear()
+    for (const entry of survivors) this.entries.set(entry.id, entry)
+    this.changed()
   }
 
-  private require(id: unknown): Entry {
+  /**
+   * 最后一道兜底：`process.on('exit')` 里只能同步干活，所以这里直接对每个还活着的
+   * 根进程调 `child.kill()`（Windows 上是 TerminateProcess）。走 `before-quit` 的
+   * 路径已经在 `stopAll` 里做了带等待的整树终止；这里处理的是「Pilot 被
+   * `app.exit()` 或未捕获异常带走」那种来不及等的场景：子树可能残留，但由 Pilot
+   * 直接启动的那个进程不会活成孤儿。
+   */
+  killNow(): void {
+    this.disposed = true
+    for (const entry of this.entries.values()) {
+      if (!entry.running || !entry.child.pid) continue
+      try {
+        entry.child.kill('SIGKILL')
+      } catch {
+        // 已经退出或句柄已关，同步路径上没有补救余地。
+      }
+    }
+  }
+
+  private prune(): void {
+    if (this.entries.size <= MAX_RETAINED) return
+    for (const [id, entry] of [...this.entries]) {
+      if (this.entries.size <= MAX_RETAINED) break
+      if (!entry.running) this.entries.delete(id)
+    }
+  }
+
+  private require(id: unknown, sessionId?: string): Entry {
     const key = typeof id === 'string' ? id.trim() : ''
     const entry = key ? this.entries.get(key) : undefined
-    if (!entry) {
-      const known = [...this.entries.keys()].join(', ') || 'none'
-      throw new Error(`Unknown process id "${key || '(missing)'}". Known ids: ${known}`)
+    if (entry && (!sessionId || entry.sessionId === sessionId)) return entry
+    const known =
+      [...this.entries.values()]
+        .filter((candidate) => !sessionId || candidate.sessionId === sessionId)
+        .map((candidate) => candidate.id)
+        .join(', ') || 'none'
+    if (entry) {
+      throw new Error(
+        `Process ${key} was started by another session; only that session can read or close it.`,
+      )
     }
-    return entry
+    throw new Error(`Unknown process id "${key || '(missing)'}". Known ids: ${known}`)
   }
 
   private metadata(entry: Entry): Record<string, unknown> {
@@ -478,6 +585,8 @@ export class ProcessManager {
       command: entry.command,
       args: entry.args,
       cwd: entry.cwd,
+      sessionId: entry.sessionId,
+      runId: entry.runId,
     }
   }
 }

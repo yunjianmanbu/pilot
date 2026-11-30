@@ -273,9 +273,10 @@ describe('sharded session persistence', () => {
     await store.flush()
 
     const rewrite = vi.spyOn(SessionStorage.prototype, 'writeSessionMessages')
-    await store.removeUnansweredMessage(session.id, 'message-3')
+    const removed = await store.deleteInstruction(session.id, 'message-3')
     await store.flush()
 
+    expect(removed).toBe(1)
     expect(rewrite).toHaveBeenCalledTimes(1)
     expect(store.session(session.id)?.messages.map((item) => item.id)).toEqual([
       'message-1',
@@ -286,7 +287,7 @@ describe('sharded session persistence', () => {
     expect(lines).toHaveLength(2)
   })
 
-  it('refuses to delete an instruction that already has a reply', async () => {
+  it('deletes an instruction together with every message generated after it', async () => {
     const { store, workspacePath } = await setup()
     const session = await store.createSession(workspacePath)
     await store.addMessages(session.id, [
@@ -298,9 +299,72 @@ describe('sharded session persistence', () => {
         createdAt: '2026-01-01T00:00:01.000Z',
       },
     ])
-    await expect(store.removeUnansweredMessage(session.id, 'message-1')).rejects.toThrow(
-      'already has a reply',
+    // 时间线语义：回复只能挂在它回答的那条指令下，删指令就一并丢掉后面的输出，
+    // 否则会留下永远回放不出来的孤儿消息。返回被删掉的条数。
+    await expect(store.deleteInstruction(session.id, 'message-1')).resolves.toBe(2)
+    expect(store.session(session.id)?.messages).toEqual([])
+  })
+
+  it('persists the cascade so a restart reads the shortened transcript back', async () => {
+    const { store, dir, workspacePath } = await setup()
+    const session = await store.createSession(workspacePath)
+    await store.addMessages(session.id, [
+      message('message-1', '保留的指令'),
+      {
+        id: 'message-2',
+        role: 'assistant' as const,
+        content: '保留的回答',
+        createdAt: '2026-01-01T00:00:01.000Z',
+      },
+      message('message-3', '要删的指令'),
+      {
+        id: 'message-4',
+        role: 'assistant' as const,
+        content: '要删的回答',
+        createdAt: '2026-01-01T00:00:03.000Z',
+      },
+    ])
+    await store.flush()
+
+    expect(await store.deleteInstruction(session.id, 'message-3')).toBe(2)
+    await store.flush()
+
+    // The bytes on disk must already be the shortened transcript: a reload that
+    // still merged the old tail would leave the deleted answer on screen.
+    const transcript = join(dir, SESSIONS_DIR, messagesFileName(session.id))
+    const raw = await readFile(transcript, 'utf8')
+    expect(raw).toContain('保留的指令')
+    expect(raw).not.toContain('要删的')
+
+    const reopened = new Store()
+    await reopened.load()
+    expect(reopened.session(session.id)?.messages.map((item) => item.id)).toEqual([
+      'message-1',
+      'message-2',
+    ])
+  })
+
+  it('refuses to delete an answer or a continuation marker', async () => {
+    const { store, workspacePath } = await setup()
+    const session = await store.createSession(workspacePath)
+    await store.addMessages(session.id, [
+      message('message-1', '指令'),
+      {
+        id: 'message-2',
+        role: 'assistant' as const,
+        content: '回答',
+        createdAt: '2026-01-01T00:00:01.000Z',
+      },
+      { ...message('message-3', '继续'), control: true },
+    ])
+
+    await expect(store.deleteInstruction(session.id, 'message-2')).rejects.toThrow(
+      'Only user messages can be deleted',
     )
+    await expect(store.deleteInstruction(session.id, 'message-3')).rejects.toThrow(
+      'Continuation markers cannot be deleted',
+    )
+    expect(store.session(session.id)?.messages).toHaveLength(3)
   })
 
   it('migrates an inline version-1 shard into an append-only transcript', async () => {

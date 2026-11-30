@@ -37,6 +37,16 @@ export interface NotificationCenterProps {
   notices: NoticeEntry[]
   /** 正在等用户决定的工具调用条数；它们的审批卡在会话里，这里只做汇总提醒。 */
   pendingApprovals: number
+  /**
+   * 待确认的进化草稿条数。
+   *
+   * 它原来挂在设置齿轮的角标上，但齿轮在最右侧，角标必然挤在相邻按钮上方；
+   * 而「有几件事等你处理」本来只该有一个出口，所以计数并进铃铛，
+   * 面板里再给一条能跳到设置的路。
+   */
+  pendingDrafts?: number
+  /** 点了草稿那一条：打开设置。没给就只做文字提醒，按钮不渲染成可点。 */
+  onOpenDrafts?: () => void
   onOpenChange: (open: boolean) => void
   onMarkAllRead: () => void
   onClear: () => void
@@ -96,6 +106,8 @@ export function NotificationCenter({
   open,
   notices,
   pendingApprovals,
+  pendingDrafts = 0,
+  onOpenDrafts,
   onOpenChange,
   onMarkAllRead,
   onClear,
@@ -121,8 +133,8 @@ export function NotificationCenter({
   }, [open, onOpenChange])
 
   const unread = unreadCount(notices)
-  /** 角标只数「还没看过的提醒 + 正在等你的审批」。质量候选另有自己的菜单项角标。 */
-  const badge = unread + pendingApprovals
+  /** 角标数「还没看过的提醒 + 正在等你的审批 + 待确认的进化草稿」。 */
+  const badge = unread + pendingApprovals + pendingDrafts
 
   return (
     <div className="quality-bell notice-center" ref={rootRef}>
@@ -132,7 +144,7 @@ export function NotificationCenter({
         onClick={() => onOpenChange(!open)}
         title={
           badge > 0
-            ? t('{v1} 条未读通知', { v1: badge })
+            ? t('{v1} 项待处理提醒', { v1: badge })
             : pendingApprovals > 0
               ? t('{v1} 个工具调用等待审批', { v1: pendingApprovals })
               : t('通知与提醒')
@@ -141,6 +153,8 @@ export function NotificationCenter({
         aria-expanded={open}
       >
         <BellIcon width={16} height={16} />
+        {/* 数字与铃铛并排、不叠在它上面：角标压在图标右上角时，两位数就会盖住
+            钟身；按钮宽度随数字增长，也不会溢出到旁边的主题按钮上。 */}
         {badge > 0 ? (
           <span className="quality-bell-badge">{badge > 99 ? '99+' : badge}</span>
         ) : null}
@@ -154,7 +168,9 @@ export function NotificationCenter({
               <span className="quality-pop-sub">
                 {unread > 0
                   ? t('{v1} 条未读', { v1: unread })
-                  : t('没有未读通知：提醒会留在列表里')}
+                  : pendingDrafts > 0
+                    ? t('{v1} 项进化草稿待确认', { v1: pendingDrafts })
+                    : t('没有未读通知：提醒会留在列表里')}
               </span>
             </div>
             <div className="quality-pop-actions">
@@ -197,6 +213,27 @@ export function NotificationCenter({
               <p className="notice-pending">
                 <InfoIcon width={14} height={14} />
                 {t('{v1} 个工具调用等待你审批，请在会话里处理。', { v1: pendingApprovals })}
+              </p>
+            )
+          ) : null}
+          {pendingDrafts > 0 ? (
+            onOpenDrafts ? (
+              <button
+                type="button"
+                className="notice-pending"
+                onClick={onOpenDrafts}
+                title={t('打开设置里的进化草稿')}
+              >
+                <InfoIcon width={14} height={14} />
+                <span>
+                  {t('{v1} 项进化草稿等待你确认，在设置里查看。', { v1: pendingDrafts })}
+                </span>
+                <ChevronIcon width={14} height={14} />
+              </button>
+            ) : (
+              <p className="notice-pending">
+                <InfoIcon width={14} height={14} />
+                {t('{v1} 项进化草稿等待你确认，在设置里查看。', { v1: pendingDrafts })}
               </p>
             )
           ) : null}

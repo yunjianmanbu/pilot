@@ -1,5 +1,5 @@
 /**
- * 「会话资源」抽屉的跨打开缓存。
+ * 「任务资源」抽屉的跨打开缓存。
  *
  * 抽屉是挂载 / 卸载的：关掉就把 state 一起丢掉，再打开等于从零拉一遍。而分类
  * 上的数量要在**打开那一刻**就显示出来，所以缓存必须活在组件外面。
@@ -92,7 +92,7 @@ export function clearSessionResources(sessionId?: string | null): void {
 
 /**
  * 只作废某几类，其余保留。用于「工具清单变了」这种只影响一类的广播：
- * 没必要连带把已经算好的链接、知识库一起丢掉重拉。
+ * 没必要连带把已经算好的链接、会话记录一起丢掉重拉。
  */
 export function invalidateSessionResources(
   sessionId: string | null | undefined,

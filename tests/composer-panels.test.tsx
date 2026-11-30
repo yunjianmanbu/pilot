@@ -1,0 +1,159 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it, vi } from 'vitest'
+import { setLocale } from '../src/renderer/src/i18n'
+import { Composer } from '../src/renderer/src/components/chat/composer'
+import {
+  COMPOSER_PANELS_KEY,
+  persistComposerPanels,
+  readComposerPanels,
+  type ComposerPanelStorage,
+} from '../src/renderer/src/components/chat/composer-state'
+import type { Session } from '../src/shared/types'
+
+/**
+ * 输入框上方的两块面板（待办 / 定时任务）由输入框下方的两颗圆点控制显隐。
+ *
+ * 钉住三件事：
+ * 1. 默认开启——面板是入口不是噪声，第一次打开就藏起来，用户不会知道待办和
+ *    定时任务在这儿；
+ * 2. 选择落盘并在「重启」后回显——换一个全新的模块实例读同一个存储，等价冷启动；
+ * 3. 关掉后面板整块不渲染，而圆点自己还在（否则关掉就再也打不开）。
+ */
+
+setLocale('zh-CN')
+
+/** 只实现 getItem/setItem 的最小存储；raw 供断言写进去的原始字节。 */
+function memoryStorage(seed: Record<string, string> = {}): ComposerPanelStorage & {
+  raw: Map<string, string>
+} {
+  const raw = new Map<string, string>(Object.entries(seed))
+  return {
+    raw,
+    getItem: (key) => raw.get(key) ?? null,
+    setItem: (key, value) => {
+      raw.set(key, value)
+    },
+  }
+}
+
+function composer(panels: { todos: boolean; schedule: boolean }): string {
+  const session = { id: 's1', todos: [] } as unknown as Session
+  const noop = vi.fn()
+  return renderToStaticMarkup(
+    <Composer
+      session={session}
+      workspaces={[]}
+      running={false}
+      planSettled
+      hasKey
+      hideKeyWarning
+      contextUsage={null}
+      panels={panels}
+      onTogglePanel={noop}
+      composerSeed={null}
+      onSend={noop}
+      onStop={noop}
+      onPause={noop}
+      onOpenSettings={noop}
+      onAddTodo={async () => undefined}
+      onUpdateTodo={async () => undefined}
+      onRemoveTodo={async () => undefined}
+      onSendTodo={async () => undefined}
+      onSendAllTodos={async () => undefined}
+      onClearSentTodos={async () => undefined}
+      onScheduleTodo={noop}
+      onSetTodoPriority={async () => undefined}
+      scheduleSeed={null}
+      onScheduleSeedUsed={noop}
+      onConvertTodoToSchedule={async () => null}
+      onConvertScheduleToTodo={async () => undefined}
+      onNotice={noop}
+    />,
+  )
+}
+
+describe('composer panel visibility', () => {
+  it('both panels are on when nothing was ever stored', () => {
+    expect(readComposerPanels(null)).toEqual({ todos: true, schedule: true })
+    // 空存储（首次打开）也必须按开启处理。
+    expect(readComposerPanels(memoryStorage())).toEqual({ todos: true, schedule: true })
+  })
+
+  it('a closed panel is written as raw JSON and comes back after a restart', () => {
+    const storage = memoryStorage()
+    persistComposerPanels({ todos: false, schedule: true }, storage)
+    // 先断言真的写进了存储里的原始字符串，不是只改了内存里的对象。
+    expect(storage.raw.get(COMPOSER_PANELS_KEY)).toBe('{"todos":false,"schedule":true}')
+
+    // 换一个全新的存储包装读同一份底层数据 = 冷启动后重新读一遍。
+    const restarted = memoryStorage(Object.fromEntries(storage.raw))
+    expect(readComposerPanels(restarted)).toEqual({ todos: false, schedule: true })
+  })
+
+  it('only an explicit false closes a panel', () => {
+    const cases: Array<[string, { todos: boolean; schedule: boolean }]> = [
+      ['not json at all', { todos: true, schedule: true }],
+      ['"false"', { todos: true, schedule: true }],
+      ['{"todos":"false","schedule":"no"}', { todos: true, schedule: true }],
+      ['{"todos":0}', { todos: true, schedule: true }],
+      ['{"todos":false}', { todos: false, schedule: true }],
+      ['{}', { todos: true, schedule: true }],
+    ]
+    for (const [raw, expected] of cases) {
+      expect(readComposerPanels(memoryStorage({ [COMPOSER_PANELS_KEY]: raw })), raw).toEqual(
+        expected,
+      )
+    }
+  })
+
+  it('a storage that throws does not hide the panels', () => {
+    const throwing: ComposerPanelStorage = {
+      getItem() {
+        throw new Error('quota denied')
+      },
+      setItem() {
+        throw new Error('quota denied')
+      },
+    }
+    expect(readComposerPanels(throwing)).toEqual({ todos: true, schedule: true })
+  })
+
+  it('renders both panels and both dots when they are on', () => {
+    const html = composer({ todos: true, schedule: true })
+    expect(html).toContain('todo-panel')
+    expect(html).toContain('aria-pressed="true"')
+    // 圆点带着「点了会发生什么」的名字，读屏用户才知道它们是开关。
+    expect(html).toContain('title="隐藏待办面板"')
+    expect(html).toContain('title="隐藏定时任务面板"')
+  })
+
+  it('labels each toggle with its panel title and sits after the attach buttons', () => {
+    const html = composer({ todos: true, schedule: true })
+    // 只有两颗小圆点时没人知道它们管什么，标题文字必须跟着渲染。
+    expect(html).toContain('待办</button>')
+    expect(html).toContain('定时任务</button>')
+    // 位置：排在附件 / 投递方式一排的末尾，不再顶在输入栏最左边。
+    const attach = html.indexOf('composer-attach')
+    const dots = html.indexOf('composer-panel-dots')
+    expect(attach).toBeGreaterThan(-1)
+    expect(dots).toBeGreaterThan(attach)
+  })
+
+  it('hides the panels but keeps the dots once they are off', () => {
+    const html = composer({ todos: false, schedule: false })
+    expect(html).not.toContain('todo-panel')
+    expect(html).toContain('composer-panel-dot')
+    expect(html).toContain('aria-pressed="false"')
+    expect(html).toContain('title="显示待办面板"')
+    expect(html).toContain('title="显示定时任务面板"')
+  })
+
+  it('no longer prints the approval / project-instruction status line', () => {
+    // 那一行（「全部自动 · 本地工作区」「项目指令 · AGENTS.md」）整个去掉了：
+    // 审批模式在顶栏和审批卡上都能看到，再挂一行只是占掉输入框正上方一条。
+    const html = composer({ todos: true, schedule: true })
+    expect(html).not.toContain('本地工作区')
+    expect(html).not.toContain('项目指令')
+    expect(html).not.toContain('composer-hint')
+  })
+})

@@ -124,6 +124,7 @@ describe('accounts snapshot window', () => {
       lastOpenedAt: '2026-01-01T00:00:00.000Z',
       authState: 'unknown',
       authCheckedAt: '',
+      authAccountName: '',
       lease: null,
       running: false,
       owned: false,

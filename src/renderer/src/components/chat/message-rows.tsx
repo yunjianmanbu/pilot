@@ -381,12 +381,11 @@ function UserMessage({
                 <button
                   type="button"
                   className="user-copy danger"
-                  onClick={() => {
-                    if (!window.confirm(t("删除这条还没有回复的指令？"))) return
-                    void onDelete(message.id)
-                  }}
-                  title={t("删除这条还没有回复的指令？")}
-                  aria-label={t("删除这条还没有回复的指令？")}
+                  // The confirmation lives in App.deleteMessage, which knows how
+                  // many turns would go with the instruction.
+                  onClick={() => void onDelete(message.id)}
+                  title={t("删除这条指令")}
+                  aria-label={t("删除这条指令")}
                 >
                   <XIcon width={12} height={12} />
                 </button>

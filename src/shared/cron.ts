@@ -332,6 +332,20 @@ export function cronFromPreset(preset: CronPreset): string {
   return `${minute} ${hour} ${day} * *`
 }
 
+/**
+ * 只替换 cron 的「分 时」两段，日/月/周原样保留。
+ *
+ * 「把工作日 9 点改成 10 点」时模型往往只给 timeOfDay 不给完整表达式，
+ * 直接重建一条 `0 10 * * *` 会把「工作日」丢掉，所以这里保留其余三段。
+ */
+export function replaceCronTime(expression: string, timeOfDay: string): string {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(timeOfDay.trim())
+  if (!match) return expression
+  const parts = expression.trim().split(/\s+/)
+  if (parts.length !== 5) return expression
+  return [match[2], match[1], ...parts.slice(2)].join(' ')
+}
+
 /** cron → 预设；不是预设能表达的形态时返回 null（让界面切到「自定义」）。 */
 export function presetFromCron(expression: string): CronPreset | null {
   const parsed = parseCron(expression)

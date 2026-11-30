@@ -860,13 +860,23 @@
 
 /* ── 产出质量小铃铛 ─────────────────────────────────────────────
    铃铛是窗口标题栏（.titlebar-actions）里的一个图标按钮，与会话顶栏无关；
-   未读数用角标；弹层复用卡片色与 --surface 悬浮层，和其他下拉保持同一套层级。 */
+   未读数就写在铃铛右侧，弹层复用卡片色与 --surface 悬浮层，和其他下拉保持同一套层级。 */
 .quality-bell {
   position: relative;
 }
 
+/* 数字与图标并排，不再叠在图标右上角：2 位以上的数字叠上去会盖住钟身，
+   角标一旦溢出按钮盒又会压到相邻的主题按钮。这里让按钮宽度随数字增长，
+   图标始终完整可见，也不会跨出自己的盒子。 */
 .quality-bell-button {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: auto;
+  min-width: 26px;
+  padding: 0 5px;
 }
 
 .quality-bell-button.alert {
@@ -875,19 +885,18 @@
 }
 
 .quality-bell-badge {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  min-width: 14px;
-  height: 14px;
+  flex: none;
+  min-width: calc(12px * var(--font-scale));
+  height: calc(14px * var(--font-scale));
   padding: 0 3px;
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--accent);
   color: var(--bg);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(9.5px * var(--font-scale));
   font-weight: 700;
   line-height: calc(14px * var(--font-scale));
   text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ── 通知中心（顶栏铃铛） ────────────────────────────────────────

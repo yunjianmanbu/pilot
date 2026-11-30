@@ -51,6 +51,8 @@ import { clampSmtpPort, normalizeSmtpSecurity } from './reflect/mail'
 import { isMemoryCategory, MEMORY_STORE_LIMIT } from '../shared/memory'
 import { normalizeSelfSourceSettings } from './self-source-git'
 import { sanitizeProfileComparison } from './agent/profile-benchmark'
+import { BENCHMARK_SUITE_VERSION } from './agent/profile-benchmark-suite'
+import type { AdaptedTaskSpec } from './agent/profile-benchmark-adapt'
 import { sanitizeJudgeUsage } from './agent/judge-runtime'
 import { settlePlan } from './agent/plan'
 import { PLAN_ITEM_LIMIT } from '../shared/plan-limits'
@@ -248,6 +250,11 @@ export interface PersistedSettings {
   relayUrl: string
   /** 手机端可以在这些目录下新建工作区（已 realpath 的绝对路径）。 */
   phoneRoots: string[]
+  /**
+   * 已配对的远程 Pilot（A 端当界面、B 端执行）。凭据只在这台机器上，
+   * 令牌与两把方向密钥经 `seal()` 加密后存储。
+   */
+  remoteHosts: PersistedRemoteHost[]
   /** Painted theme; only `dark` and `light` exist, so it is stored as-is. */
   theme: ThemeMode
   fontSize: FontSizePreference
@@ -287,6 +294,12 @@ export interface PersistedState {
   selfHealRecords: SelfHealRecord[]
   /** 上一次排定触发被处理的时间，避免到点后每轮 tick 重复跑。 */
   reflectLastScheduledAt: string | null
+  /**
+   * 基准题库的自升级记录：饱和或无区分度时派生出的更严/更宽任务。
+   * 题目每次都从 `DEFAULT_BENCHMARK_TASKS` + 这里的 spec 重建，所以落盘是
+   * 让它跨重启生效的唯一途径（只写内存 = 重启即丢，下一次比较又用回旧题）。
+   */
+  benchmarkAdapt: BenchmarkAdaptState
   /** null = built-in quick prompts; an explicit array (including []) is customized. */
   quickCommands: QuickCommand[] | null
   activeWorkspace: string | null
@@ -428,6 +441,7 @@ export function defaults(): PersistedState {
           ? (normalizeRelayUrl(process.env['PILOT_RELAY_URL']) ?? '')
           : '',
       phoneRoots: [],
+      remoteHosts: [],
       theme: 'dark',
       fontSize: 'standard',
       locale: 'auto',
@@ -445,10 +459,78 @@ export function defaults(): PersistedState {
     reflectionReports: [],
     selfHealRecords: [],
     reflectLastScheduledAt: null,
+    benchmarkAdapt: { version: BENCHMARK_SUITE_VERSION, specs: [] },
     quickCommands: null,
     activeWorkspace: null,
     activeSession: null,
   }
+}
+
+/**
+ * 基准题库自升级状态。题目本身不落盘（它由代码里的基础题库 + 这份 spec 重建），
+ * 落盘的是「怎样派生的」，于是同一份 spec 在任意机器上都能重建同一题库，
+ * 而一条旧判定也始终可以追到它当时用的是哪一版尺子。
+ */
+export interface BenchmarkAdaptState {
+  version: number
+  specs: AdaptedTaskSpec[]
+}
+
+/** 与 ADAPT_LIMITS.maxTotal 对齐：再多就不是「同一题库的加压版」而是新题库了。 */
+export const MAX_BENCHMARK_ADAPT_SPECS = 8
+
+/** 派生题的 id 形状：`<根>-t<层数>`，历史数据里叠过两层（`-t1-t1`）。 */
+const DERIVED_TASK_SUFFIX = /-t\d+(?:-t\d+)*$/
+
+/**
+ * spec.parentId 的约定是「根题 id」。旧版本曾把派生 id（`money-rounding-t1`）写进来，
+ * 而那道派生题并不在基础题库里：重建时按 id 找不到父题，整道加压题会被静默跳过，
+ * 于是「题库已升级」只写在版本号里，下一次比较量的还是同一批题。
+ * 剥掉尾部的 `-t<层数>` 就回到可重建的根；加压了几层由 spec.depth 单独表达。
+ */
+export function rootBenchmarkTaskId(parentId: string): string {
+  return parentId.replace(DERIVED_TASK_SUFFIX, '')
+}
+const ADAPT_SPEC_MAX_STEPS = 64
+const ADAPT_SPEC_MAX_DEPTH = 3
+
+export function sanitizeBenchmarkAdaptState(value: unknown): BenchmarkAdaptState {
+  const record = value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+  const rawVersion = record['version']
+  const version =
+    typeof rawVersion === 'number' && Number.isFinite(rawVersion) && rawVersion > 0
+      ? Math.floor(rawVersion)
+      : BENCHMARK_SUITE_VERSION
+  const seen = new Set<string>()
+  const specs = (Array.isArray(record['specs']) ? record['specs'] : [])
+    .map((entry): AdaptedTaskSpec | null => {
+      if (!entry || typeof entry !== 'object') return null
+      const spec = entry as Record<string, unknown>
+      const rule = spec['rule'] === 'relax' ? 'relax' : spec['rule'] === 'tighten' ? 'tighten' : null
+      const parentId = rootBenchmarkTaskId(
+        typeof spec['parentId'] === 'string' ? spec['parentId'].trim() : '',
+      )
+      const depth = typeof spec['depth'] === 'number' ? Math.floor(spec['depth']) : 0
+      const maxSteps = typeof spec['maxSteps'] === 'number' ? Math.floor(spec['maxSteps']) : 0
+      if (!rule || !parentId || depth < 1 || depth > ADAPT_SPEC_MAX_DEPTH) return null
+      if (maxSteps < 1 || maxSteps > ADAPT_SPEC_MAX_STEPS) return null
+      const id = `${parentId}-t${depth}`
+      // 同 id 只留一条：两份同深度的 spec 会派生两个同名任务，配对样本就乱了。
+      if (seen.has(id)) return null
+      seen.add(id)
+      const attempts =
+        typeof spec['attempts'] === 'number'
+          ? Math.min(3, Math.max(1, Math.floor(spec['attempts'])))
+          : 1
+      const frozenFiles = (Array.isArray(spec['frozenFiles']) ? spec['frozenFiles'] : [])
+        .filter((path): path is string => typeof path === 'string' && path.trim().length > 0)
+        .slice(0, 12)
+      const evidence = typeof spec['evidence'] === 'string' ? spec['evidence'].slice(0, 300) : ''
+      return { rule, parentId, depth, maxSteps, attempts, frozenFiles, evidence }
+    })
+    .filter((spec): spec is AdaptedTaskSpec => Boolean(spec))
+    .slice(0, MAX_BENCHMARK_ADAPT_SPECS)
+  return { version, specs }
 }
 
 export function normalizeText(value: unknown, fallback: string, max = 500): string {
@@ -540,6 +622,74 @@ export function normalizeTestTargets(value: unknown): string[] {
 export function isWithin(parent: string, child: string): boolean {
   const rel = relative(parent, child)
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+/**
+ * 一台已配对的远程 Pilot。
+ *
+ * 这里存的是「以后还能不能连上它」，不是当前连接状态：
+ * 连接是进程内的事，进程重启后应该自己重新连，而不是把这个列表清掉。
+ * `tokenSealed` 与 `keysSealed` 是 `companion/helpers.ts` 的 `seal()`
+ * 产物（safeStorage 可用时真加密，否则退化 base64 并带 `p1:` 前缀），
+ * 因此写盘时看到的是不可直接使用的字符串。
+ */
+export interface PersistedRemoteHost {
+  /** 本地记录 id，同一台电脑重新配对会替换旧记录。 */
+  id: string
+  /** B 端自报的设备标识，握手时必须与它一致。 */
+  deviceId: string
+  deviceName: string
+  relayUrl: string
+  access: string
+  room: string
+  roomKey: string
+  phoneId: string
+  tokenSealed: string
+  keysSealed: string
+  addedAt: string
+}
+
+export const MAX_REMOTE_HOSTS = 8
+
+/** 读侧白名单：字段缺失或格式不对的那条记录直接丢掉，不让残记录进内存。 */
+export function normalizeRemoteHosts(value: unknown): PersistedRemoteHost[] {
+  const list = Array.isArray(value) ? value : []
+  const out: PersistedRemoteHost[] = []
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue
+    const record = entry as Record<string, unknown>
+    const text = (key: string, max: number): string => {
+      const raw = record[key]
+      return typeof raw === 'string' ? raw.trim().slice(0, max) : ''
+    }
+    const id = text('id', 64)
+    const deviceId = text('deviceId', 64)
+    const relayUrl = text('relayUrl', 500)
+    const room = text('room', 64)
+    const roomKey = text('roomKey', 128)
+    const phoneId = text('phoneId', 64)
+    const tokenSealed = text('tokenSealed', 2_000)
+    const keysSealed = text('keysSealed', 2_000)
+    // 七样少一样都连不上，没有必要留半条记录让人在界面上点出一个必然失败的连接。
+    if (!id || !deviceId || !relayUrl || !room || !roomKey || !phoneId) continue
+    if (!tokenSealed || !keysSealed) continue
+    if (out.some((host) => host.id === id)) continue
+    out.push({
+      id,
+      deviceId,
+      deviceName: text('deviceName', 80) || '远程电脑',
+      relayUrl,
+      access: text('access', 200),
+      room,
+      roomKey,
+      phoneId,
+      tokenSealed,
+      keysSealed,
+      addedAt: text('addedAt', 40) || new Date().toISOString(),
+    })
+    if (out.length >= MAX_REMOTE_HOSTS) break
+  }
+  return out
 }
 
 export function normalizePhoneRoots(value: unknown): string[] {
@@ -1364,6 +1514,47 @@ export function nextDailyRun(timeOfDay: string, from: Date, startDate?: string):
   return next.toISOString()
 }
 
+/**
+ * 「2026-12-01T09:00」这类本地时间串（datetime-local 的格式，也接受空格分隔和秒）。
+ * 带 Z / 偏移的 ISO 串交给 Date 原样解析。
+ */
+export const LOCAL_DATE_TIME_PATTERN = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/
+
+/**
+ * 解析一次「具体到分钟」的执行时间。
+ *
+ * 不带时区的串按**本地时间**解析（用户在界面/对话里说的 9 点就是他手表上的 9 点），
+ * 带 Z 或偏移的 ISO 按原样解析。2 月 31 日这种会滚到下个月的日期直接判非法，
+ * 否则会把用户的错字静默挪到别的日子。
+ */
+export function parseLocalDateTime(value: unknown): Date | null {
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  if (!text) return null
+  const local = LOCAL_DATE_TIME_PATTERN.exec(text)
+  if (local) {
+    const [year, month, day, hour, minute, second] = [
+      Number(local[1]),
+      Number(local[2]),
+      Number(local[3]),
+      Number(local[4]),
+      Number(local[5]),
+      Number(local[6] ?? 0),
+    ]
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null
+    if (hour > 23 || minute > 59 || second > 59) return null
+    const date = new Date(year, month - 1, day, hour, minute, second, 0)
+    if (Number.isNaN(date.getTime())) return null
+    // Date 会把越界日期滚到下个月：回读分量不一致就说明这一天不存在。
+    if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+      return null
+    }
+    return date
+  }
+  const parsed = new Date(text)
+  return Number.isNaN(parsed.getTime()) ? null : parsed
+}
+
 export const START_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 
 /** 本地日期 "YYYY-MM-DD"；2 月 31 日这类不存在的日期返回 null。 */
@@ -1902,6 +2093,7 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
     mcpEnabled: settingsRaw['mcpEnabled'] === true,
     relayUrl: normalizeRelayUrl(settingsRaw['relayUrl']) ?? '',
     phoneRoots: normalizePhoneRoots(settingsRaw['phoneRoots']),
+    remoteHosts: normalizeRemoteHosts(settingsRaw['remoteHosts']),
     /** Only `dark` and `light` are stored; anything else falls back to `dark`. */
     theme: isThemeMode(settingsRaw['theme']) ? settingsRaw['theme'] : 'dark',
     fontSize: isFontSizePreference(settingsRaw['fontSize']) ? settingsRaw['fontSize'] : 'standard',
@@ -1959,6 +2151,8 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
     .map(sanitizeEvolutionCycle)
     .filter((cycle): cycle is EvolutionCycle => Boolean(cycle))
   const quality = sanitizeQualityState(record['quality'])
+  // 题库自升级 spec：不读回来等于重启就被打回旧题，所以它是白名单里的必选项。
+  const benchmarkAdapt = sanitizeBenchmarkAdaptState(record['benchmarkAdapt'])
   // 反思报告只留最近的若干份：它是“快照”而非账本，旧报告留太多只会胀大状态文件。
   const reflectionReports = (Array.isArray(record['reflectionReports']) ? record['reflectionReports'] : [])
     .map(sanitizeReflectionReport)
@@ -1998,6 +2192,7 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
     quality,
     reflectionReports,
     selfHealRecords,
+    benchmarkAdapt,
     reflectLastScheduledAt:
       typeof record['reflectLastScheduledAt'] === 'string' && record['reflectLastScheduledAt']
         ? record['reflectLastScheduledAt']

@@ -107,6 +107,9 @@ const en: Record<string, string> = {
     'No usable key yet, so this is the list fetched last time.',
   '填入 API Key 后可以一键获取该厂商的最新模型名。':
     "Add an API key to fetch this provider's current model names in one click.",
+  '本机更新目录里的安装包路径无效，请重新出包。':
+    'The installer path in the local update folder is invalid; build the dev package again.',
+  '本机安装包 SHA-256 与清单不一致。': "The local installer's SHA-256 does not match the manifest.",
 }
 
 const bashInUse = /^使用 Git Bash：(.+)$/
@@ -136,6 +139,28 @@ const catalogBadStatus = /^(.+) 返回 (\d+)，暂时拿不到模型列表。$/
 const catalogEmptyList = /^(.+) 返回了空的模型列表，先手动填写模型名。$/
 const catalogNoEndpointCached = /^(.+) 没有模型列表接口，显示上次拉到的列表；也可以直接手填模型名。$/
 const catalogNoEndpointFresh = /^(.+) 没有模型列表接口，请手动填写模型名。$/
+
+// 开发版的更新只看本机目录（`update/local-source.ts`），不经过服务器。这些消息带版本、
+// 字节数和目录路径，桌面英文界面与手机拿到的是同一条 `message`，所以按形状翻译。
+const devLocalPendingMiss = /^(.+)（本机更新目录暂无可读构建：(.+)）$/
+const devLocalPendingFail = /^(.+)（本次检查本机构建失败：(.+)）$/
+const devLocalChecking = /^正在检查本机更新目录…$/
+const devLocalOffline = /^开发版不联网：(.+)。先跑 package-dev\.mjs 出包（脚本会把安装包自动投放进来），再检查更新。$/
+const devLocalUnusable = /^本机更新目录不可用：(.+)$/
+const devLocalNewerThanFetched = /^本机目录里有新构建 v(.+?)（(.+)），比已取到的 v(.+) 更新。$/
+const devLocalNewer = /^本机目录里有新构建 v(.+?)（(.+)，无需联网）。$/
+const devLocalUpToDate = /^已是最新构建：本机目录里没有比 v(.+) 更新的安装包。$/
+const devLocalCopying = /^正在从本机更新目录取 v(.+)…$/
+const devLocalReady = /^v(.+) 已从本机更新目录取到并通过 SHA-256 校验，重启后安装。$/
+const devLocalCopyFailed = /^读取本机安装包失败：(.+)$/
+const devLocalDirMissing = /^本机更新目录还不存在（(.+)）$/
+const devLocalNoInstaller = /^本机更新目录里还没有开发版安装包（(.+)）$/
+const devLocalBadJson = /^latest\.json 不是有效的 JSON$/
+const devLocalNotObject = /^latest\.json 内容不是一个对象$/
+const devLocalBadVersion = /^latest\.json 的 version 不是合法版本号$/
+const devLocalFileName = /^latest\.json 的 file 必须是本机更新目录里的文件名$/
+const devLocalInstallerMissing = /^latest\.json 指向的安装包不存在：(.+)$/
+const devLocalSizeMismatch = /^(.+) 的实际大小 (\d+) 与清单声明的 (\d+) 不一致$/
 
 const untrustedUpdateHost = /^不允许从 (.+) 下载更新。$/
 const manifestMissing = /^更新清单缺少(.+)。$/
@@ -236,6 +261,54 @@ export function localizeMain(source: string, locale: AppLocale): string {
     return `${match[1]} has no model list endpoint; showing the list fetched last time, and typing a name still works.`
   match = source.match(catalogNoEndpointFresh)
   if (match) return `${match[1]} has no model list endpoint; type the model name.`
+  // 拼接型：前缀是上一条状态，括号里是本次原因，两段都要继续翻。
+  match = source.match(devLocalPendingMiss)
+  if (match)
+    return `${localizeMain(match[1] ?? '', locale)} (no readable build in the local update folder right now: ${localizeMain(match[2] ?? '', locale)})`
+  match = source.match(devLocalPendingFail)
+  if (match)
+    return `${localizeMain(match[1] ?? '', locale)} (checking the local build failed this time: ${localizeMain(match[2] ?? '', locale)})`
+  match = source.match(devLocalChecking)
+  if (match) return 'Checking the local update folder…'
+  match = source.match(devLocalOffline)
+  if (match)
+    return `The dev build stays offline: ${localizeMain(match[1] ?? '', locale)}. Run package-dev.mjs first (the script drops the installer in automatically), then check again.`
+  match = source.match(devLocalUnusable)
+  if (match)
+    return `The local update folder is unusable: ${localizeMain(match[1] ?? '', locale)}`
+  match = source.match(devLocalNewerThanFetched)
+  if (match)
+    return `A newer local build v${match[1]} is ready (${match[2]}); it is newer than the v${match[3]} already fetched.`
+  match = source.match(devLocalNewer)
+  if (match) return `A newer local build v${match[1]} is ready (${match[2]}, no network needed).`
+  match = source.match(devLocalUpToDate)
+  if (match)
+    return `Already the newest build: the local update folder has nothing newer than v${match[1]}.`
+  match = source.match(devLocalCopying)
+  if (match) return `Copying v${match[1]} from the local update folder…`
+  match = source.match(devLocalReady)
+  if (match)
+    return `v${match[1]} was copied from the local update folder and passed the SHA-256 check; it installs after a restart.`
+  match = source.match(devLocalCopyFailed)
+  if (match)
+    return `Reading the local installer failed: ${localizeMain(match[1] ?? '', locale)}`
+  match = source.match(devLocalDirMissing)
+  if (match) return `The local update folder does not exist yet (${match[1]})`
+  match = source.match(devLocalNoInstaller)
+  if (match) return `The local update folder has no dev installer yet (${match[1]})`
+  match = source.match(devLocalBadJson)
+  if (match) return 'latest.json is not valid JSON'
+  match = source.match(devLocalNotObject)
+  if (match) return 'latest.json does not contain a JSON object'
+  match = source.match(devLocalBadVersion)
+  if (match) return 'the version in latest.json is not a valid version number'
+  match = source.match(devLocalFileName)
+  if (match) return 'the file field in latest.json must be a file name inside the local update folder'
+  match = source.match(devLocalInstallerMissing)
+  if (match) return `latest.json points at an installer that does not exist: ${match[1]}`
+  match = source.match(devLocalSizeMismatch)
+  if (match)
+    return `${match[1]} is ${match[2]} bytes but the manifest declares ${match[3]}`
   match = source.match(untrustedUpdateHost)
   if (match) return `Updates cannot be downloaded from ${match[1]}.`
   match = source.match(manifestMissing)

@@ -85,4 +85,28 @@ describe('benchmark tool policy', () => {
     expect(toolResults.join('\n')).toContain('BENCH_EXEC_OK')
     expect(toolResults.join('\n')).not.toContain('no approval handler')
   })
+
+  it('stops a pressed task at the step count its prompt promises', async () => {
+    // 加压题把「3 步以内做完」写进了题面，所以它必须真的在第 3 步停下。
+    // 生产会话的动态预算会把这个数抬到 85 步（以免长任务被切断），一旦那套
+    // 预算渗进题库，加压就不再是加压：两个版本都能走到 24 步。
+    const root = await mkdtemp(join(tmpdir(), 'pilot-bench-cap-'))
+    const workspacePath = join(root, 'run')
+    await mkdir(workspacePath, { recursive: true })
+    try {
+      const listing = { name: 'list_directory', arguments: { path: '.' } }
+      const { client } = scripted(Array.from({ length: 12 }, () => listing))
+      const runner = createBenchmarkTaskRunner({ client, addendumFor: () => '', shellMode: true })
+      const result = await runner({
+        task: { ...TASK, maxSteps: 3, finishWithinBudget: true },
+        variant: 'current',
+        workspacePath,
+      })
+      // loop 的步数计数器在耗尽时会走到 N+1，所以上限看 N+1 而不是 N。
+      expect(result.steps).toBeLessThanOrEqual(4)
+      expect(result.ok).toBe(false)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
 })

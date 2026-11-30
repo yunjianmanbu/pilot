@@ -28,6 +28,11 @@ extraResources:
   # signed with the workspace key — nothing is auto-enabled.
   - from: builtin-plugins
     to: builtin-plugins
+  # 默认技能库：6 条办公技能（Word/PPT/Excel/PDF/Markdown/图片）。首次打开
+  # 技能页或首轮运行时幂等装进 `.pilot/skills`，用户自己写的同名技能不覆盖；
+  # 装之前按 index.json 里的 SHA-256 逐字节校验。
+  - from: builtin-skills
+    to: builtin-skills
   - from: src
     to: source/src
   - from: tests

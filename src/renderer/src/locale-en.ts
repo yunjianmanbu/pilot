@@ -6,7 +6,6 @@
  */
 export const en: Record<string, string> = {
   " · 含思考": " · includes thinking",
-  " · 已截断": " · truncated",
   " · 有项目记忆": " · has project memory",
   " 先在设置中配置 API Key。": " Set an API key in Settings first.",
   " 继续完成几个任务即可。": " Complete a few more tasks to continue.",
@@ -18,8 +17,8 @@ export const en: Record<string, string> = {
   "5 分钟": "5 minutes",
   "Ctrl+Enter 保存 · 敏感信息（Key、Token）不会被保存":
     "Ctrl+Enter to save · secrets (keys, tokens) are not saved",
-  "Enter 发送 · Shift+Enter 换行 · 可附图/参照":
-    "Enter to send · Shift+Enter for a new line · attach images/references",
+  "Enter 发送 · Shift+Enter 换行 · 可附图/参照 · @ 调技能":
+    "Enter to send · Shift+Enter for a new line · attach images/references · @ for skills",
   "Linux 版": "Linux",
   "MCP 服务器": "MCP servers",
   "OS 沙箱": "OS sandbox",
@@ -104,7 +103,7 @@ export const en: Record<string, string> = {
   "。连续 7 天未使用会自动失效。": ". Expires automatically after 7 days without use.",
   "一次": "once",
   "一次复盘最多读取 8 个目录。": "A review reads at most 8 directories.",
-  "三级知识库": "Three-level knowledge base",
+  "三级会话记录": "Three levels of session transcript",
   "上下文预算": "Context budget",
   "token 总量上限": "Token budget per task",
   "单次任务累计；不限制则跑满步数为止": "Counted across one task; unlimited runs to the step cap",
@@ -169,8 +168,8 @@ export const en: Record<string, string> = {
   "仅局域网": "LAN only",
   "仅文件": "Files only",
   "仍然启用": "still enable",
-  "从上方选择一个会话，或打开一个会话后点击顶部的知识库按钮。":
-    "Pick a session above, or open one and click the knowledge button in its top bar.",
+  "从上方选择一个会话，或打开一个会话后在「任务资源」里查看会话记录。":
+    "Pick a session above, or open one and read its transcript in Task resources.",
   "从上次中断的地方继续，Pilot 会先检查工作区现状，避免重复已完成步骤。":
     "Continue from the interruption; Pilot checks the workspace first to avoid repeating finished steps.",
   "从中断处继续任务": "Resume task",
@@ -207,7 +206,7 @@ export const en: Record<string, string> = {
   "会话排序": "Session order",
   "会话操作": "Session actions",
   "更多会话操作": "More session actions",
-  "会话知识库": "Session knowledge",
+  "会话记录": "Session transcript",
   "低": "Low",
   "你写入": "You",
   "例如：评估 2026-11-10 的发布流程，重点检查版本号、签名和下载清单是否一致。":
@@ -237,8 +236,8 @@ export const en: Record<string, string> = {
   "允许读取的目录": "Readable directories",
   "先从侧边栏选择一个本地文件夹。": "Pick a local folder in the sidebar first.",
   "先和 Pilot 完成一轮问答，再来查看。": "Finish one Q&A round with Pilot, then come back.",
-  "先在左上角选择一个工作区，再查看它的项目知识库。":
-    "Pick a workspace in the top left to view its project knowledge.",
+  "先在左上角选择一个工作区，再查看它的工作区会话。":
+    "Pick a workspace in the top left to view the sessions in it.",
   "先完成评估并生成报告": "Finish the review and generate a report first",
   "先梳理一下这个项目的结构、技术栈和启动方式":
     "First outline this project's structure, stack and startup steps",
@@ -252,14 +251,13 @@ export const en: Record<string, string> = {
   "全局指令文件": "Global instructions file",
   "全局生效中": "Active globally",
   "全局画像": "Global profile",
-  "全局知识库": "Global knowledge",
+  "全局会话": "All sessions",
   "全部": "All",
   "全部发送（": "Send all (",
   "全部发送这 {v1} 条待办？": "Send all {v1} todos?",
   "全部工作区": "All workspaces",
   "全部时间": "All time",
   "全部自动": "Full auto",
-  "全部自动 · 本地工作区": "Full auto · local workspace",
   "共": "Total",
   "关闭": "Close",
   "关闭时使用网络命名空间隔离。打开后无法阻止沙箱内程序外联，安全性会降低；需要联网安装依赖时再打开。":
@@ -281,8 +279,19 @@ export const en: Record<string, string> = {
   "删除会话": "Delete session",
   "删除定时任务": "Delete scheduled task",
   "删除待办": "Delete todo",
-  "删除这条还没有回复的指令？": "Delete this unanswered instruction?",
   "删除这条待办？": "Delete this todo?",
+  "删除这条指令？": "Delete this instruction?",
+  "删除中…": "Deleting…",
+  "已删除这条指令及其后的 {v1} 条消息。":
+    "Deleted this instruction and the {v1} messages after it.",
+  "这条指令之后的所有生成结果会一并删除。":
+    "Everything generated after this instruction is deleted with it.",
+  "确认后会删除这条指令和它之后的 {v1} 条消息，删除后无法恢复。":
+    "Confirming deletes this instruction and the {v1} messages after it. This cannot be undone.",
+  "确认后这条指令会被删除，无法恢复。":
+    "Confirming deletes this instruction. This cannot be undone.",
+  "工作区文件和检查点不会被删除。":
+    "Workspace files and checkpoints are kept.",
   "删除草稿": "Delete draft",
   "删除记忆": "Delete memory",
   "删除这条项目记忆？Pilot 之后不会再使用它。":
@@ -326,7 +335,6 @@ export const en: Record<string, string> = {
   "只读复盘 ·": "Read-only review ·",
   "只读审查会话与代码，产出带分值的报告":
     "Read-only examination of sessions and code that ends in a scored report",
-  "只读复盘 · 不写入、不执行命令": "Read-only review · no writes, no commands",
   "只读复盘评估": "Read-only review",
   "只读当前项目下的会话，范围最窄。":
     "Only sessions in the current project; the narrowest scope.",
@@ -358,6 +366,8 @@ export const en: Record<string, string> = {
   "命令已经被 OS 沙箱限制时，不再逐次询问。显式询问/拒绝规则仍然优先。":
     "Commands already confined by the OS sandbox are not asked about again. Explicit ask/deny rules still win.",
   "回到最新": "Back to latest",
+  "正文": "Body",
+  "回复": "Reply",
   "回复中": "Replying",
   "回滚全局版本": "Roll back global version",
   "回滚到上一个全局版本？当前全局版本会退役，但不会被删除；所有工作区都会受到影响。":
@@ -532,8 +542,11 @@ export const en: Record<string, string> = {
   "开发模式下只验证下载与校验流程，不执行安装。":
     "In development mode only download and verification run; nothing is installed.",
   "开发版": "Dev build",
-  "开发版：装在本机的自用构建，不参与在线更新":
-    "Dev build: a local self-build that does not update online",
+  "开发版：装在本机的自用构建，更新只从本机更新目录取，不联网":
+    "Dev build: a local self-build; it updates only from the local update folder, never from a server",
+  "取用本机构建": "Use local build",
+  "开发版不请求任何更新服务器：检查、取包与校验都在本机完成。新的构建由 package-dev.mjs 出包后投放到本机更新目录，安装仍需要重启并手动确认。":
+    "A dev build never contacts an update server: checking, copying and verifying all happen on this machine. package-dev.mjs drops each new build into the local update folder; installing still needs a restart and your confirmation.",
   "开启后 Pilot 会在本机启动配对服务。同一局域网可直接连接，跨网络需先配置自建中继器。":
     "Enabling starts the pairing service on this machine. The same LAN connects directly; cross-network needs a relay.",
   "开启后即可配对": "Enable to start pairing",
@@ -695,8 +708,8 @@ export const en: Record<string, string> = {
   "撤销此文件": "Undo this file",
   "撤销清除": "Undo clear",
   "收起": "Collapse",
-  "更多": "More",
-  "展开其余 {v1} 个入口": "Show the other {v1} entries",
+  "收起底部菜单": "Collapse bottom menu",
+  "展开底部菜单": "Expand bottom menu",
   "效率": "Efficiency",
   "文件": "Files",
   "文件 + 对话": "Files + chat",
@@ -706,8 +719,8 @@ export const en: Record<string, string> = {
   "新增": "New",
   "新建": "New",
   "新建任务": "New task",
-  "新建任务并完成对话后，消息会自动进入知识库。":
-    "Start a task and finish one exchange; messages enter the knowledge base automatically.",
+  "新建任务并完成对话后，消息会自动进入会话记录。":
+    "Start a task and finish one exchange; messages enter the session transcript automatically.",
   "新建复盘评估": "New review",
   "新建普通编码会话处理报告中的问题":
     "Start a normal coding session to fix the reported issues",
@@ -719,6 +732,11 @@ export const en: Record<string, string> = {
   "时间": "Time",
   "显示": "Show",
   "显示全部会话": "Show all sessions",
+  "显示待办面板": "Show the todo panel",
+  "显示定时任务面板": "Show the scheduled tasks panel",
+  "待办与定时任务面板开关": "Todo and scheduled task panel toggles",
+  "隐藏待办面板": "Hide the todo panel",
+  "隐藏定时任务面板": "Hide the scheduled tasks panel",
   "暂停": "Pause",
   "暂停当前任务，可随时继续": "Pause the current task; resume anytime",
   "暂停当前任务？暂停后可随时点「继续」接着执行。":
@@ -791,8 +809,8 @@ export const en: Record<string, string> = {
   "检索所有工作区里的历史会话，找到结论、决策和原始消息并直接跳回。":
     "Search history across all workspaces; find conclusions, decisions and original messages, and jump straight back.",
   "网页服务": "Web service",
-  "打开后，浏览器访问下面这个端口看到的就是当前窗口这套界面（会话、知识库、设置都一样），操作与 `pilot serve` 启动的网页服务完全相同。服务只在本机与局域网内监听；关掉开关即停止。":
-    "Once enabled, opening the port below in a browser shows exactly this window's interface (sessions, knowledge and settings included) and behaves like the web service `pilot serve` starts. It listens on this machine and the LAN only; switching it off stops it.",
+  "打开后，浏览器访问下面这个端口看到的就是当前窗口这套界面（会话、会话记录、设置都一样），操作与 `pilot serve` 启动的网页服务完全相同。服务只在本机与局域网内监听；关掉开关即停止。":
+    "Once enabled, opening the port below in a browser shows exactly this window's interface (sessions, session transcript and settings included) and behaves like the web service `pilot serve` starts. It listens on this machine and the LAN only; switching it off stops it.",
   "开启网页服务": "Enable web service",
   "任一应用内的电脑都能用浏览器打开。若不打开这个开关，浏览器访问只能看到手机配对面板。":
     "Any computer on the same network can open it in a browser. With the switch off, a browser only finds the phone pairing panel.",
@@ -959,6 +977,9 @@ export const en: Record<string, string> = {
     " takes effect. Profiles are stored per workspace; switching shows each one's version.",
   "生效中": "Active",
   "用会话最早的快照恢复这个文件": "Restore this file from the session's earliest snapshot",
+  "这个文件由终端命令修改，撤销会整文件覆盖":
+    "A shell command changed this file, so undoing overwrites the whole file",
+  "终端": "shell",
   "用户创建": "Created by you",
   "用户发送的图片": "Images you sent",
   "用手机相机或浏览器扫描，会打开 Pilot Link 并确认配对。":
@@ -989,8 +1010,7 @@ export const en: Record<string, string> = {
   "目录别名不能重复，工具靠它区分根目录。":
     "Directory aliases must be unique; tools use them to identify roots.",
   "真实运行": "Real runs",
-  "知识库": "Knowledge",
-  "知识库层级": "Knowledge levels",
+  "会话层级": "Session levels",
   "移到待办，确认后手动发送": "Move to todos; send manually after confirming",
   "移除": "Remove",
   "移除参照": "Remove reference",
@@ -999,6 +1019,16 @@ export const en: Record<string, string> = {
   "移除授权": "Remove authorization",
   "移除这个目录": "Remove this directory",
   "稍后一次": "Later once",
+  "指定时间": "At a set time",
+  "固定间隔": "Fixed interval",
+  "改时间": "Change time",
+  "选一个执行时间": "Pick a run time",
+  "执行时间要晚于现在": "The run time must be in the future",
+  "{v1} 执行一次": "Runs once at {v1}",
+  "从保存时刻起每 {v1} 分钟执行一次": "Runs every {v1} minutes from the moment it is saved",
+  "间隔至少 1 分钟": "The interval must be at least 1 minute",
+  "定时任务时间已更新。": "Scheduled task time updated.",
+  "到点要做什么": "What should it do when it fires?",
   "第": "Round ",
   "等大型目录，也不追踪工作区外的副作用。":
     " and other large directories, and does not track side effects outside the workspace.",
@@ -1122,6 +1152,13 @@ export const en: Record<string, string> = {
   "达到步数上限": "Step limit reached",
   "达到步数上限，任务已暂停。": "Step limit reached; the task is paused.",
   "运行中": "Running",
+  "运行中的进程": "Running processes",
+  "关闭这个进程，并通知智能体": "Close this process and tell the agent",
+  "关闭 {label}": "Close {label}",
+  "已运行 {time}": "up {time}",
+  "刚刚启动": "just started",
+  "{n} 分钟": "{n} min",
+  "{n} 小时 {m} 分": "{n} h {m} min",
   "运行中遇到工具报错会先即时反思并调整方案；失败、工具报错或负反馈后还会结合报错细节自动复盘。":
     "Tool errors during a run trigger immediate reflection and a plan adjustment; failures, tool errors and negative feedback also trigger a review with the actual error details.",
   "运行参数": "Run parameters",
@@ -1237,8 +1274,7 @@ export const en: Record<string, string> = {
   "需要先配置 API Key": "Set an API key first",
   "需要处理": "Needs attention",
   "项目": "Project",
-  "项目指令 ·": "Project instructions ·",
-  "项目知识库": "Project knowledge",
+  "工作区会话": "Workspace sessions",
   "项目记忆": "Project memory",
   "项目记忆已更新。": "Project memory updated.",
   "频率": "Frequency",
@@ -1255,9 +1291,10 @@ export const en: Record<string, string> = {
   "（参照项目：{v1}）": "(references: {v1})",
   "（附带 {v1} 张图片）": "({v1} images attached)",
   "{v1}\n\n这个操作只处理这一个文件。": "{v1}\n\nThis only affects this file.",
-  "{v1} · {v2}{v3}": "{v1} · {v2}{v3}",
-  "{v1} · 本地工作区": "{v1} · local workspace",
   "{v1} · 点击管理工作区": "{v1} · click to manage workspaces",
+  "这个会话已经不在本地了，可能已被删除或移入回收站":
+    "This conversation is no longer on disk — it may have been deleted or moved to the trash",
+  "打开会话失败：{v1}": "Could not open the conversation: {v1}",
   "{v1} {v2} 轮{v3}": "{v1} {v2} rounds{v3}",
   "{v1} 分钟前": "{v1} minutes ago",
   "{v1} 分钟后": "in {v1} minutes",
@@ -1371,6 +1408,8 @@ export const en: Record<string, string> = {
   "移除工作区「{v1}」？\n\n会话、项目记忆和自我进化版本将一并从此设备删除，不会删除磁盘上的文件夹。":
     "Remove workspace “{v1}”?\n\nSessions, project memory and evolution versions are deleted from this device; the folder on disk is kept.",
   "已撤销 {v1}：{v2}。": "Undid {v1}: {v2}.",
+  "（整文件覆盖：其他会话写的行可能已丢失，旧内容在回退点的回收目录里）":
+    " (whole-file overwrite: lines another session wrote may be gone; the old content is in the checkpoint recycle folder)",
   "已发送 {v1} 项，{v2} 项失败。": "Sent {v1}; {v2} failed.",
   "已发送 {v1} 项待办。": "Sent {v1} todos.",
   "已回滚到版本 v{v1}。": "Rolled back to version v{v1}.",
@@ -1397,6 +1436,8 @@ export const en: Record<string, string> = {
     "Enable global profile v{v1} at your own risk?\n\nIt applies to every workspace; a failed review may degrade several projects at once. You can roll back anytime.",
   "用会话最早的快照覆盖 {v1}？当前内容会被替换。":
     "Overwrite {v1} with the session's earliest snapshot? The current content is replaced.",
+  "这个文件由终端命令改过，写账本里没有它的内容。撤销会用会话最早的快照整文件覆盖 {v1}，可能冲掉其他会话在这个文件里写的行。继续？":
+    "A shell command changed this file and the write ledger has no record of it. Undoing overwrites {v1} with the session's earliest snapshot, which can wipe lines another session wrote. Continue?",
   "在「{v1}」新建任务": "New task in “{v1}”",
   "这些内容会在每次运行「{v1}」时注入系统提示，帮助 Pilot 记住你的偏好和踩过的坑。":
     "This is injected into the system prompt on every run in “{v1}” so Pilot remembers your preferences and past pitfalls.",
@@ -1674,6 +1715,77 @@ export const en: Record<string, string> = {
   "这个版本还没有构建和测试过。跨文件逻辑可能在合并或改动后不一致，确认现在提交？":
     "This version has not been built or tested. Cross-file logic may be inconsistent after a merge or edit. Submit anyway?",
   "工具": "Tools",
+  "技能": "Skills",
+  "选择技能": "Choose a skill",
+  "没有匹配的技能": "No matching skills",
+  "↑↓ 选择 · Enter 插入 · Esc 关闭": "↑↓ to choose · Enter to insert · Esc to close",
+  "移除技能": "Remove skill",
+  "使用技能 {v1}：先调用 use_skill 读完它，再按它的步骤处理下面的任务。":
+    "Use skill {v1}: call use_skill to read it first, then follow its steps for the task below.",
+  "技能：这个工作区里可复用的多步流程，点开可看全文或指定这次用哪一条":
+    "Skills: reusable multi-step procedures in this workspace. Open one to read it in full, or pick it for this run.",
+  "工作区技能": "Workspace skill",
+  "{v1} 字符": "{v1} characters",
+  "{v1} 个附属文件": "{v1} attached files",
+  "看这份技能的完整说明": "Read the full instructions for this skill",
+  "看全文": "Read",
+  "把这条技能带进输入框": "Put this skill into the composer",
+  "用这条": "Use this one",
+  "什么时候用": "When to use",
+  "技能放在工作区的 .pilot/skills 里，因此先选一个工作区才能看到它们。":
+    "Skills live in a workspace's .pilot/skills folder, so pick a workspace first to see them.",
+  "选择一个工作区后，这里会列出它的全部技能。":
+    "Once you pick a workspace, its skills are listed here.",
+  "技能是可复用的多步流程，存在于 {v1} 的 .pilot/skills 里。Pilot 会自己按需加载；你也可以点「用这条」指定这次用哪一条。":
+    "Skills are reusable multi-step procedures stored in .pilot/skills of {v1}. Pilot loads them on demand; you can also click \"Use this one\" to pick one for this run.",
+  "条技能": "skills",
+  "条带附属文件": "with attached files",
+  "字符正文": "characters of instructions",
+  "技能操作": "Skill actions",
+  "全部技能": "All skills",
+  "让 Pilot 把这套流程写成技能": "Have Pilot write this process as a skill",
+  "新建技能": "New skill",
+  "技能库": "Skill library",
+  "官方内置技能包与在线技能库，可拉取到工作区":
+    "The bundled official pack and the online library, both installable into the workspace",
+  "到技能库里装一条": "Install one from the library",
+  "正在读取技能库…": "Reading the skill library…",
+  "技能库读取失败": "Could not read the skill library",
+  "技能库里暂时没有可安装的技能": "No skills are available to install right now",
+  "内置包缺失或在线库连不上时这里会是空的，原因写在上面每个来源后面。":
+    "This is empty when the bundled pack is missing or the online library is unreachable; each source above says why.",
+  "技能库只从可信来源安装：内置包随安装包分发，在线库只接受 https 且域名在可信名单里的索引；每条正文写入前都要通过 SHA-256 校验，校验不过就一个字节都不写。":
+    "The library only installs from trusted sources: the bundled pack ships with the app, and the online library must be https on an allowlisted host. Every body is checked against its SHA-256 before a single byte is written.",
+  "更新到 {v1}": "Update to {v1}",
+  "覆盖安装": "Overwrite",
+  "已安装 {v1}": "Installed {v1}",
+  "安装到工作区": "Install to workspace",
+  "v{v1}": "v{v1}",
+  "已装 {v1}，可更新": "Installed {v1}, update available",
+  "工作区已有同名技能": "Workspace has a skill with this name",
+  "会覆盖工作区里你自己写的同名技能，点之前会再确认一次":
+    "Overwrites the skill you wrote yourself under the same name; you will be asked once more",
+  "从可信来源拉取并校验 SHA-256 后写入 .pilot/skills":
+    "Fetches from a trusted source, verifies SHA-256, then writes into .pilot/skills",
+  "sha256 {v1}…": "sha256 {v1}…",
+  "可信来源": "Trusted source",
+  "不在可信名单": "Not on the trust list",
+  "{v1} 条": "{v1} skills",
+  "工作区里已经有同名技能「{v1}」，它不是技能库安装的。覆盖会替换 .pilot/skills/{v1}/SKILL.md，确认继续？":
+    "The workspace already has a skill named \"{v1}\" that was not installed from the library. Overwriting replaces .pilot/skills/{v1}/SKILL.md. Continue?",
+  "技能「{v1}」已更新到 v{v2}": "Skill \"{v1}\" updated to v{v2}",
+  "技能「{v1}」已安装到工作区（v{v2}）": "Skill \"{v1}\" installed into the workspace (v{v2})",
+  "重新读取技能清单": "Reload the skill list",
+  "正在读取技能清单…": "Reading skills…",
+  "这个工作区还没有技能": "This workspace has no skills yet",
+  "技能由 Pilot 写下来：把做过一遍的流程让它整理成技能，下次就能复用。":
+    "Pilot writes skills down: once it has done a process, have it record the steps so you can reuse them next time.",
+  "技能是文档，不是可执行代码：它不会越过审批、沙箱与凭据规则。改 .pilot/skills 里的文件后点刷新即可看到。":
+    "A skill is documentation, not executable code: it never bypasses approval, sandbox or credential rules. Edit files under .pilot/skills and reload to see the change.",
+  "请使用工作区技能「{v1}」。先调用 use_skill 读完它，再用简短的话说明它要求什么、你会按哪几步做，然后问我要处理的具体内容。先不要动文件，等我确认。":
+    "Use the workspace skill \"{v1}\". Call use_skill to read it first, then briefly say what it asks for and which steps you will take, and ask me for the concrete task. Do not touch any files until I confirm.",
+  "把我刚才让你做过的那套流程整理成一个工作区技能：用 create_skill 写到 .pilot/skills/<简短英文名>/SKILL.md，description 一句话说清它做什么，when_to_use 写清什么情况下该用，正文写成分步可执行的步骤，并把怎么验证成功一起写进去。如果一时想不起具体流程，先问我要整理哪一件。":
+    "Turn the process I just had you run into a workspace skill: use create_skill to write .pilot/skills/<short-english-name>/SKILL.md. Describe in one line what it does, state clearly in when_to_use when to use it, write the body as step-by-step instructions, and include how to verify success. If you cannot tell which process I mean, ask me first.",
   "测试目标最多 20 个。": "You can list at most 20 test targets.",
   "测试目标必须是 http:// 或 https:// 地址，且不能包含用户名或密码：{v1}":
     "A test target must be an http:// or https:// URL without a username or password: {v1}",
@@ -1838,6 +1950,18 @@ export const en: Record<string, string> = {
     "This record was measured against task library v{v2}, while the current one is v{v1}; the two are not comparable. Measure again before trusting it.",
   "样本不足": "Not enough samples",
   "候选 {v1} 胜 / {v2} 负 / {v3} 平": "candidate: {v1} better / {v2} worse / {v3} tied",
+  "尺子：题库 v{v1} 的 {v2}/{v3} 组任务真正分开了两个版本。":
+    "Ruler: in task library v{v1}, {v2} of {v3} paired tasks really did separate the two versions.",
+  "尺子：题库 v{v1} 的 {v2} 组任务里没有一组能分开两个版本——这是「题测不出来」，不是「两版一样」。":
+    "Ruler: in task library v{v1}, none of the {v2} paired tasks could separate the two versions — that means the tasks cannot tell them apart, not that the versions are equal.",
+  "下一轮换题库 v{v1}：新增 {v2}。":
+    "Next comparison uses task library v{v1}, which adds {v2}.",
+  "题库维持 v{v1}：{v2}": "Task library stays at v{v1}: {v2}",
+  "本轮没有可升级的方向": "there is nothing to upgrade this run",
+  "区分度：{v1} 组任务真正分开了两个版本，{v2} 组测不出差异（两侧都过、都没过或不稳定）。":
+    "Separation: {v1} paired task(s) really told the two versions apart; {v2} showed no difference (both passed, both failed, or the result was flaky).",
+  "区分度：本次没有任何一组任务能分开两个版本，结论是「这组题测不出来」，不是「两版能力相同」。":
+    "Separation: no paired task told the two versions apart this run. The conclusion is “these tasks cannot measure the difference”, not “the two versions are equally capable”.",
   "任务通过率": "Tasks passed",
   "平均 token": "Avg tokens",
   "第三方评分": "Reviewer score",
@@ -1847,8 +1971,6 @@ export const en: Record<string, string> = {
   "这次评审消耗：输入 {v1} / 输出 {v2} / 缓存命中 {v3}，共 {v4} 次请求":
     "This review cost: input {v1} / output {v2} / cache hits {v3}, {v4} requests",
   "部分评审模型没有给出评分：{v1}": "Some reviewers returned no score: {v1}",
-  "{v1}\n候选 {v2} 胜 / {v3} 负 / {v4} 平\n\n{v5}":
-    "{v1}\nCandidate: {v2} better / {v3} worse / {v4} tied\n\n{v5}",
   "问题反馈": "Feedback",
   "反馈问题": "Report a problem",
   "提需求": "Request a feature",
@@ -1902,7 +2024,6 @@ export const en: Record<string, string> = {
   "在独立窗口打开，不影响正在执行的任务":
     "Open in its own window, leaving the running task alone",
   "新窗口": "New window",
-  "关闭窗口": "Close window",
   "重新读取文件": "Reload the file",
   "缺少文件参数，请从主界面重新打开。":
     "No file was given; open it again from the main window.",
@@ -1971,7 +2092,11 @@ export const en: Record<string, string> = {
   "已打包发布": "Packaged",
   "打包失败": "Packaging failed",
   "通知与提醒": "Notifications and reminders",
-  "{v1} 条未读通知": "{v1} unread notification(s)",
+  "{v1} 项待处理提醒": "{v1} item(s) waiting for you",
+  "{v1} 项进化草稿待确认": "{v1} evolution draft(s) awaiting your confirmation",
+  "{v1} 项进化草稿等待你确认，在设置里查看。":
+    "{v1} evolution draft(s) need your confirmation; review them in Settings.",
+  "打开设置里的进化草稿": "Open the evolution drafts in Settings",
   "{v1} 个工具调用等待审批": "{v1} tool call(s) awaiting approval",
   "{v1} 个工具调用等待你审批，请在会话里处理。": "{v1} tool call(s) are waiting for your approval; handle them in the session.",
   "{v1} 条未读": "{v1} unread",
@@ -2293,15 +2418,14 @@ export const en: Record<string, string> = {
   "重复文件": "Duplicate file",
   "缺少验证脚本": "Missing verification script",
 
-  // 会话资源抽屉（工作区文件 / 相关链接 / 可用工具 / 会话知识库 / 产出文件）
-  "会话资源": "Session resources",
-  "会话资源分类": "Session resource categories",
+  // 任务资源抽屉（工作区文件 / 相关链接 / 可用工具 / 会话记录 / 产出文件）
+  "任务资源": "Task resources",
+  "任务资源分类": "Task resource categories",
   "相关链接": "Links",
   "可用工具": "Tools",
   "新增/修改文件": "Changed files",
   "内置": "Built-in",
   "自写": "Custom",
-  "独立窗口打开": "Open in window",
   "搜索这个会话的问答": "Search this session's Q&A",
   "也可能是内容都被忽略规则隐藏了。":
     "Or everything here is hidden by the ignore rules.",
@@ -2353,16 +2477,17 @@ export const en: Record<string, string> = {
     "The catalog matches runtime: this is exactly what the run could call.",
   "我的指令": "My instruction",
   "跳到这条回复": "Jump to this reply",
-  "这条指令在知识库里是截断后的版本。":
-    "This instruction is stored truncated in the knowledge base.",
+  "这条指令在会话记录里是截断后的版本。":
+    "This instruction is stored truncated in the session transcript.",
   "（这一轮没有文字回复）": "(no text reply in this round)",
-  "这条回复在知识库里是截断后的版本。":
-    "This reply is stored truncated in the knowledge base.",
+  "这条回复在会话记录里是截断后的版本。":
+    "This reply is stored truncated in the session transcript.",
   "链接来自本次会话正文 · 只汇总不抓取":
     "Links from this session's transcript · listed, never fetched",
   "清单与运行时一致 · 只读展示": "Catalog matches runtime · read-only",
-  "按轮次整理的会话知识库 · 只读预览":
-    "Session knowledge base by round · read-only preview",
+  "按轮次整理的会话记录 · 只读预览":
+    "Session transcript by round · read-only preview",
+  "在文件夹中打开": "Open containing folder",
 
   // Session resources, todos and priority pickers.
   "这个会话已不在列表里，可能被删除了。":
@@ -2388,10 +2513,10 @@ export const en: Record<string, string> = {
   "最急": "Urgent",
   "默认": "Default",
   "可以等": "Can wait",
-  "模型服务已连接 · 点击打开设置":
-    "Model service connected · click to open settings",
-  "尚未配置 API Key · 点击打开设置":
-    "API key not set · click to open settings",
+  "模型服务已连接 · 点击打开模型配置":
+    "Model service connected · click to open model settings",
+  "尚未配置 API Key · 点击打开模型配置":
+    "API key not set · click to open model settings",
   "已连接": "Connected",
   "未连接": "Not connected",
   "当前会话调用 {v1} 次": "Called {v1} times in this session",
@@ -2731,7 +2856,6 @@ export const en: Record<string, string> = {
     "Models: every endpoint referenced by sessions, review and evaluation",
   "模型密钥与偏好见左下角「模型」「偏好」。":
     "Model keys and preferences live in “Models” and “Preferences” at the bottom left.",
-  "设置（{v1} 项进化草稿待确认）": "Settings ({v1} evolution draft(s) awaiting review)",
   "对话卡点":
     "Run trail",
   "看这次运行停在哪一步、停了多久":
@@ -3064,15 +3188,14 @@ export const en: Record<string, string> = {
   "正在导入…": "Importing…",
   "选择导出包并导入": "Choose a package and import",
   "工作区已导入。": "Workspace imported.",
-  "全局知识": "Global knowledge",
   "全局链接": "Global links",
-  "全局文档": "Global documents",
   "全局资源": "Global resources",
-  "知识": "Knowledge",
+  "会话检索": "Session search",
+  "全局文档": "Global documents",
   "链接": "Links",
   "文档": "Documents",
-  "全局知识：所有会话的提问与回复，可按项目、会话筛选":
-    "Global knowledge: every question and answer across sessions, filterable by project and session",
+  "全局会话：所有会话的提问与回复，可按项目、会话筛选":
+    "All sessions: every question and answer across sessions, filterable by project and session",
   "全局链接：所有会话里出现过的网址":
     "Global links: every URL that appeared in any session",
   "全局文档：所有会话产出的办公文档与 Markdown 报告，不含代码与脚本":
@@ -3192,6 +3315,50 @@ export const en: Record<string, string> = {
     "\"{v1}\" has {v2} accounts bound, at most one per platform; binding only affects which one gets picked, sign-ins always live in each account's own profile.",
   "绑定会话只影响「这次该用哪个号」的选择；一个会话可以绑多个平台，但每个平台只绑一个号。":
     "Binding only picks which account gets used: a session can span several platforms but keeps one account per platform.",
+
+  // 登录态检查：卡片上的徽标、收件箱式的一句话结论，以及两个检查按钮
+  "检查登录态": "Check sign-in",
+  "检查已打开的号": "Check open accounts",
+  "需要重新登录": "Sign-in expired",
+  "还没检查登录态": "Sign-in not checked yet",
+  "判不出登录态": "Sign-in state unclear",
+  "还没检查过登录态": "Never checked",
+  "登录态检查于 {v1}": "Sign-in checked {v1}",
+  "个已登录": "signed in",
+  "个已登录 · {v1} 个掉登录": "signed in · {v1} need a new sign-in",
+  "窗口里是「{v1}」": "Window shows \"{v1}\"",
+  "账号「{v1}」": "Account \"{v1}\"",
+  "「{v1}」这个窗口里是「{v2}」": "Window for \"{v1}\" is signed in as \"{v2}\"",
+  "读一下这个窗口里的页面，确认登的还是不是「{v1}」":
+    "Read the page in this window to confirm it is still \"{v1}\"",
+  "改名为「{v1}」": "Rename to \"{v1}\"",
+  "登记名「{v1}」": "registered as \"{v1}\"",
+  "平台没给出昵称，这个号登记为「{v1}」":
+    "The platform did not expose a nickname; this account is registered as \"{v1}\"",
+  "保存名字": "Save name",
+  "改个名字": "Give it a name",
+  "新名字不能为空。": "The new name cannot be empty.",
+  "起一个一眼能认出是谁的名字": "A name you will recognise at a glance",
+  "已改名为「{v1}」：以后不用打开窗口也认得出这个号。":
+    "Renamed to \"{v1}\": you can tell which account it is without opening the window.",
+  "给这个号起个你自己认得出的名字，下次不用开窗口也分得清":
+    "Name this account so you can tell it apart without opening the window",
+  "把登记的「{v1}」换成窗口里真真实实登着的「{v2}」，下次不看窗口也能认出它":
+    "Replace the registered name \"{v1}\" with the account actually signed in (\"{v2}\") so it is recognisable without opening the window",
+  "已把账号名改成「{v1}」：以后不用打开窗口也认得出这个号。":
+    "Account renamed to \"{v1}\": you can tell which account it is without opening the window.",
+  "这个号现在没开窗口：先点「打开」，登录完再回来检查":
+    "No window open for this account: click Open, sign in, then come back to check",
+  "读一遍每个开着的窗口，回答「登的还是不是这个号」；结论会存下来，重启后仍在。":
+    "Read every open window and answer \"is it still this account\"; the result is saved and survives a restart.",
+  "现在没有开着的账号窗口：先点「打开」，再回来检查登录态。":
+    "No account window is open: click Open first, then come back to check the sign-in.",
+  "现在没有打开着的账号窗口，先点「打开」，再检查登录态。":
+    "No account window is open right now; click Open first, then check the sign-in.",
+  "检查了 {v1} 个开着的窗口：": "Checked {v1} open windows: ",
+  "{v1} 个已登录": "{v1} signed in",
+  "{v1} 个需要重新登录": "{v1} need a new sign-in",
+  "{v1} 个判断不出": "{v1} undecided",
   "端口被别的窗口占着": "Port held by another window",
   "别的会话正在用": "Another session is driving it",
   "「{v1}」正在另一个会话里操作这个账号的窗口，同时用会互相打断。等它做完，或者点这里接管。":
@@ -3540,4 +3707,58 @@ export const en: Record<string, string> = {
     "A fix session is open; its result will be written back to the self-heal record.",
   "已忽略这条，10 分钟内不再提同一句错误。":
     "Ignored; the same error will not be raised again for 10 minutes.",
+  "读取 {v1} 的会话失败：{v2}": "Could not read {v1}'s sessions: {v2}",
+  "已连上 {v1}": "Connected to {v1}",
+  "连接 {v1} 失败：{v2}": "Could not connect to {v1}: {v2}",
+  "远程电脑": "remote computer",
+  "断开失败：{v1}": "Could not disconnect: {v1}",
+  "移除「{v1}」？这条记录与密钥会从本机删掉，再连接需要在对方电脑上重新生成接入码。":
+    "Remove “{v1}”? Its record and keys are deleted from this computer; reconnecting needs a new access code from that computer.",
+  "已移除远程电脑 {v1}": "Removed {v1}",
+  "移除失败：{v1}": "Could not remove: {v1}",
+  "已接入 {v1}。点它的组头插头按钮建立连接。":
+    "Added {v1}. Click the plug on its group header to connect.",
+  "连接中…": "Connecting…",
+  "连接失败": "Connection failed",
+  "远程会话": "Remote session",
+  "本机会话": "Local sessions",
+  "断开": "Disconnect",
+  "还没有连上 {v1}，连上之后才能读取对方的会话。":
+    "Not connected to {v1} yet; its sessions appear after you connect.",
+  "正在读取远程会话…": "Reading the remote session…",
+  "这条会话还没有内容，在下面输入第一句。":
+    "This session is empty. Type the first message below.",
+  "在 {v1} 上继续这条任务…": "Continue this task on {v1}…",
+  "连接断开后不能发送消息": "You cannot send messages while disconnected",
+  "停止远程执行": "Stop the remote run",
+  "停止": "Stop",
+  "任务在 {v1}（{v2}）上执行，本机只显示结果。":
+    "The task runs on {v1} ({v2}); this computer only shows the result.",
+  "执行过程 · {v1} 步": "Steps · {v1}",
+  "连接中": "Connecting",
+  "远程执行机": "Remote computers",
+  "{count} 台远程执行机，{sessions} 条远程会话":
+    "{count} remote computers, {sessions} remote sessions",
+  "接入远程电脑": "Add a remote computer",
+  "断开 {v1}": "Disconnect {v1}",
+  "连接 {v1}": "Connect {v1}",
+  "连接": "Connect",
+  "移除这台远程电脑": "Remove this remote computer",
+  "未连接。点组头的插头按钮连上后才会显示对方的会话。":
+    "Not connected. Click the plug on the group header; the other computer's sessions appear after that.",
+  "这台电脑上还没有会话。": "No sessions on that computer yet.",
+  "在这台远程电脑上执行": "Runs on this remote computer",
+  "远程": "Remote",
+  "接入后，这里的会话列表会多出一组远程电脑：任务在对方电脑上执行，本机只负责显示和输入。":
+    "After pairing, this session list gains a remote-computer group: the task runs on that computer while this one only shows and types.",
+  "在要执行任务的那台电脑上打开 Pilot，点顶栏的手机连接按钮。":
+    "Open Pilot on the computer that should run the task and click the phone button in the top bar.",
+  "复制其中的接入码（以 pilot://pair# 开头）。":
+    "Copy the access code there (it starts with pilot://pair#).",
+  "粘贴到下面，然后在对方电脑上确认这次接入。":
+    "Paste it below, then confirm this pairing on that computer.",
+  "凭据只保存在这台电脑上，并且加密存放；随时可以移除。":
+    "The credentials stay on this computer, encrypted; you can remove them at any time.",
+  "正在配对…": "Pairing…",
+  "接入": "Add"
 }

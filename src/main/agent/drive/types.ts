@@ -74,6 +74,34 @@ export type DriveStepDo =
   | 'adb'
   | 'tool'
 
+export type UiaActionName =
+  | 'read'
+  | 'invoke'
+  | 'setText'
+  | 'focus'
+  | 'click'
+  | 'keys'
+  | 'paste'
+  | 'sequence'
+
+export type UiaAction = UiaActionName
+
+/** sequence 里的一个动作；字段与 DriveStep 同名，省得再想第二套命名。 */
+export interface UiaActionSpec {
+  action: Exclude<UiaActionName, 'read' | 'sequence'>
+  name?: string
+  automationId?: string
+  value?: string
+  text?: string
+  keys?: string[]
+  x?: number
+  y?: number
+  xPercent?: number
+  yPercent?: number
+  relativeTo?: 'window' | 'screen'
+  waitMs?: number
+}
+
 export interface DriveStep {
   do: DriveStepDo
   description?: string
@@ -103,12 +131,27 @@ export interface DriveStep {
   expectOutput?: string
   tool?: string
   toolArgs?: Record<string, unknown>
-  uiaAction?: 'read' | 'invoke' | 'setText'
+  /**
+   * uia 动作。read/invoke/setText 是 UIA 原生访问；focus/click/keys/paste 走
+   * Win32 输入层（窗口焦点被抢时靠 AttachThreadInput 兑底）；sequence 把多个
+   * 动作放进同一个 PowerShell 进程，避免每次新起控制台又把焦点抢走。
+   */
+  uiaAction?: UiaAction
   name?: string
   /** Target a control by UIA AutomationId when it has no accessible name. */
   automationId?: string
   value?: string
   windowTitle?: string
+  /** uia keys：如 ["ctrl","v"]，末项为主键。 */
+  keys?: string[]
+  /** uia click 坐标空间：window（默认，相对窗口左上）或 screen（屏幕绝对坐标）。 */
+  relativeTo?: 'window' | 'screen'
+  xPercent?: number
+  yPercent?: number
+  /** uia：动作前等待（sequence 里每个动作之间也用这个值）。 */
+  waitMs?: number
+  /** uia sequence：在同一进程里顺序执行的多个动作。 */
+  actions?: UiaActionSpec[]
   adbAction?: 'dump' | 'tap' | 'text' | 'shell'
   x?: number
   y?: number

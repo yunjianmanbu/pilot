@@ -8,10 +8,11 @@ import type {
   MessageDelivery,
   MessageOptions,
   MessageSearchHit,
-  ProjectInstructionFile,
   QualityState,
+  RemoteHostView,
   ReviewReport,
   RunEvent,
+  RunningProcessSummary,
   ScheduledTaskInput,
   Session,
   SessionArtifact,
@@ -20,6 +21,7 @@ import type {
   SessionSummary,
   SelfHealRecord,
   SettingsView,
+  SkillListItem,
   StoredMessage,
   TodoItem,
   TodoPriority,
@@ -41,7 +43,11 @@ import { ChangeReviewPanel } from "./components/ChangeReviewPanel";
 import { BrowserAccountsPanel } from "./components/BrowserAccountsPanel";
 import { SessionAccountBar } from "./components/SessionAccountBar";
 import { ChatView } from "./components/ChatView";
+import { RemoteChatView } from "./components/RemoteChatView";
+import { RemotePairDialog } from "./components/RemotePairDialog";
+import { orderProcessesForSession } from "./components/RunningProcessBar";
 import { CheckpointDialog } from "./components/CheckpointDialog";
+import { DeleteInstructionDialog } from "./components/DeleteInstructionDialog";
 import {
   CommandPalette,
   type PaletteCommand,
@@ -60,6 +66,11 @@ import { ResourceMeters } from "./components/ResourceMeters";
 import { RunningPill } from "./components/RunningPill";
 import { SystemResourceDialog } from "./components/SystemResourceDialog";
 import { SystemToolsPanel } from "./components/SystemToolsPanel";
+import {
+  SkillsPanel,
+  createSkillPrompt,
+  skillPrompt,
+} from "./components/SkillsPanel";
 import { AllTodosPanel } from "./components/AllTodosPanel";
 import { AllScheduledPanel } from "./components/AllScheduledPanel";
 import { GlobalLibraryPanel } from "./components/GlobalLibraryPanel";
@@ -154,6 +165,7 @@ import {
   restoreCachedRuns,
   runsWithSteps,
   stripIpcWrapper,
+  trackAnswerCall,
   type CachedRun,
   type LiveRun,
   type MainView,
@@ -169,6 +181,7 @@ import {
   LOADED_RUN_CACHE_SIZE,
   INITIAL_UPDATE,
   errorMessage,
+  pickRemoteSessionList,
   summaryOf,
   omit,
   updateLive,
@@ -187,6 +200,27 @@ export function App() {
   const [activeWorkspace, setActiveWorkspace] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  /**
+   * 已配对的远程执行机（A 端视角）。连接是进程内的，重启后回到 `idle`，
+   * 所以这里只保存「登记了哪几台」，连接状态由主进程回报。
+   */
+  const [remoteHosts, setRemoteHosts] = useState<RemoteHostView[]>([]);
+  /** 每台远程机器上的会话列表；未连接时为空。 */
+  const [remoteSessions, setRemoteSessions] = useState<
+    Record<string, SessionSummary[]>
+  >({});
+  /**
+   * 当前正在看的远程会话。非空时主区整个让给 `RemoteChatView`：那边的一行
+   * 输出、一次工具调用都发生在对方电脑上，和本机会话混在同一个视图里会误导。
+   */
+  const [remoteActive, setRemoteActive] = useState<{
+    hostId: string;
+    sessionId: string;
+  } | null>(null);
+  const [remoteBusyId, setRemoteBusyId] = useState<string | null>(null);
+  const [remotePairOpen, setRemotePairOpen] = useState(false);
+  const [remotePairBusy, setRemotePairBusy] = useState(false);
+  const [remotePairError, setRemotePairError] = useState("");
   const [session, setSession] = useState<Session | null>(null);
   const [detail, setDetail] = useState<WorkspaceDetail | null>(null);
   /** 质量闸门正在评估/打包：质量弹窗里的按钮在此期间不能重入。 */
@@ -208,7 +242,7 @@ export function App() {
   const [qualityOpen, setQualityOpen] = useState(false);
   const [view, setView] = useState<MainView>("chat");
   /**
-   * 左下角「全局知识」页里选中的会话。与当前打开的会话分开：在这里选会话只是
+   * 左下角「全局会话」页里选中的会话。与当前打开的会话分开：在这里选会话只是
    * 缩小检索范围，不应真的把主视图切走。
    */
   const [librarySessionId, setLibrarySessionId] = useState<string | null>(null);
@@ -245,8 +279,8 @@ export function App() {
     workspaceName: string | null;
   } | null>(null);
   /**
-   * 会话资源抽屉：null 表示关闭，否则是当前分类。工作区文件、相关链接、可用
-   * 工具、会话知识库和本次产出的文件共用这一个抽屉，切换分类不用另开面板。
+   * 任务资源抽屉：null 表示关闭，否则是当前分类。工作区文件、相关链接、可用
+   * 工具、会话记录和本次产出的文件共用这一个抽屉，切换分类不用另开面板。
    */
   const [resourcesTab, setResourcesTab] = useState<ResourceTab | null>(null);
   /** File the抽屉 should preview right away, set by an answer's change bar. */
@@ -256,6 +290,17 @@ export function App() {
   } | null>(null);
   const artifactSeedKey = useRef(0);
   const [checkpointsOpen, setCheckpointsOpen] = useState(false);
+  /**
+   * 待确认的指令删除。会话是一条时间线：删掉一条指令，它之后的回答就失去了
+   * 所问的问题，所以确认框先把「会连带删掉多少条」算好再问。
+   */
+  const [pendingInstructionDelete, setPendingInstructionDelete] = useState<{
+    sessionId: string;
+    messageId: string;
+    removing: number;
+    preview: string;
+  } | null>(null);
+  const [deletingInstruction, setDeletingInstruction] = useState(false);
   /** 顶栏资源条点开的详情弹框。 */
   const [resourceDialogOpen, setResourceDialogOpen] = useState(false);
   const [scheduleRevision, setScheduleRevision] = useState(0);
@@ -278,6 +323,24 @@ export function App() {
   const [pendingProcesses, setPendingProcesses] = useState<
     SessionProcessSummary[]
   >([]);
+  /**
+   * 仍然活着的长驻进程（全量）。进程跟着 Pilot 活，不跟着某一轮对话，
+   * 所以这里不随会话切换清空；显示时再按 sessionId 过滤。
+   */
+  const [runningProcesses, setRunningProcesses] = useState<
+    RunningProcessSummary[]
+  >([]);
+  /** 正在关闭的进程 id：按钮置灰，避免连点两次。 */
+  const [closingProcess, setClosingProcess] = useState<string | null>(null);
+  /**
+   * 进程条显示的是 Pilot 里所有活着的进程，不只本会话：切换会话、新开一个会话
+   * 都不会让之前启动的 dev server 从界面上消失（那看起来就像「程序被关掉了」）。
+   * 排序把本会话的排在前面，因为那几条最可能是用户此刻要关的。
+   */
+  const visibleProcesses = useMemo(
+    () => orderProcessesForSession(runningProcesses, session?.id ?? null),
+    [runningProcesses, session],
+  );
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [continuing, setContinuing] = useState(false);
   const [companionOpen, setCompanionOpen] = useState(false);
@@ -299,9 +362,6 @@ export function App() {
   /** 浏览器的全屏状态。桌面端没有这条入口，所以永远保持 false。 */
   const [fullscreen, setFullscreen] = useState(false);
   const [update, setUpdate] = useState<UpdateState>(INITIAL_UPDATE);
-  const [projectInstructions, setProjectInstructions] = useState<
-    ProjectInstructionFile[]
-  >([]);
   const [focusMessageId, setFocusMessageId] = useState<string | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -315,6 +375,15 @@ export function App() {
 
   const activeSessionRef = useRef<string | null>(null);
   const activeWorkspaceRef = useRef<string | null>(null);
+  /**
+   * 「刷新某工作区会话列表」与「切到某会话」的出口。
+   *
+   * `handleEvent` 定义在它们之前（事件归约是热点路径，不想为了两个 case 把它
+   * 排到最后），所以用 ref 转发：这两个动作依赖 sessions / 工作区等 state，
+   * 直接引用会拿到首次渲染时的闭包。
+   */
+  const refreshSessionsRef = useRef<((workspacePath: string) => Promise<void>) | null>(null);
+  const openSessionRef = useRef<((sessionId: string) => void) | null>(null);
   /** 每个工作区每次启动只预览一次快照覆盖范围，不重复走目录。 */
   const previewedWorkspacesRef = useRef<Set<string>>(new Set());
   const composerSeedKeyRef = useRef(0);
@@ -482,7 +551,7 @@ export function App() {
    * 浏览器里没有原生窗口按钮，全屏只能走 Fullscreen API。必须由用户手势触发
    * （双击顶栏算手势，但还是可能被策略或 iframe 拒绝，要告诉用户而不是静默失败）。
    * 顶栏不放全屏按钮：那条只剩系统级入口，多一个四角箭头容易被读成
-   * 「展开/收拢」这类面板开关，真正的开关留在会话资源抽屉头部。
+   * 「展开/收拢」这类面板开关，真正的开关留在任务资源抽屉头部。
    */
   const toggleFullscreen = useCallback(() => {
     const enter = document.fullscreenElement === null;
@@ -604,6 +673,17 @@ export function App() {
           );
           setSessionLoading(false);
         }
+        if (page && !page.session) {
+          // The store answered but has no such session any more. Show why instead
+          // of quietly falling back to the start screen, which reads as "my
+          // conversation turned into a new one".
+          if (activeSessionRef.current === sessionId) {
+            setSession(null);
+            setSessionLoading(false);
+            showError(t("这个会话已经不在本地了，可能已被删除或移入回收站"));
+          }
+          return null;
+        }
         if (next) {
           setSessions((previous) => {
             const summary = summaryOf(next);
@@ -615,12 +695,19 @@ export function App() {
           });
         }
         return next;
-      } catch {
-        if (activeSessionRef.current === sessionId) setSessionLoading(false);
+      } catch (caught) {
+        if (activeSessionRef.current === sessionId) {
+          setSessionLoading(false);
+          showError(
+            t("打开会话失败：{v1}", {
+              v1: caught instanceof Error ? caught.message : String(caught),
+            }),
+          );
+        }
         return null;
       }
     },
-    [setSessionHasMoreBoth],
+    [setSessionHasMoreBoth, showError],
   );
 
   const loadEarlier = useCallback(async (): Promise<boolean> => {
@@ -733,9 +820,36 @@ export function App() {
     [notify],
   );
 
+  /**
+   * 用户点进程条上的关闭：主进程会终止进程树，并把它作为一条备注交给下一轮
+   * （本轮还在跑就塞进下一步的消息流），所以智能体不用自己发现端口没了。
+   */
+  const closeProcess = useCallback(
+    async (processId: string): Promise<void> => {
+      if (closingProcess) return;
+      // 按启动它的会话去关：进程条现在跨会话可见，用当前会话的 id 会被主进程
+      // 当成「别的会话的进程」拒绝。
+      const target = runningProcesses.find(
+        (process) => process.processId === processId,
+      );
+      setClosingProcess(processId);
+      try {
+        const remaining = await window.pilot.stopProcess(
+          processId,
+          target?.sessionId || undefined,
+        );
+        setRunningProcesses(remaining);
+      } catch (caught) {
+        notify(errorMessage(caught), "error");
+      } finally {
+        setClosingProcess(null);
+      }
+    },
+    [closingProcess, notify, runningProcesses],
+  );
+
   const loadDetail = useCallback(
-    async (workspacePath: string): Promise<void> => {
-      const seq = ++detailSeq.current;
+    async (workspacePath: string): Promise<void> => {      const seq = ++detailSeq.current;
       try {
         const next = await window.pilot.getWorkspaceDetail(workspacePath);
         if (detailSeq.current !== seq) return;
@@ -783,6 +897,8 @@ export function App() {
     },
     [],
   );
+  // 事件路径（会话工具改名、导入工作区包）通过 ref 调它。
+  refreshSessionsRef.current = refreshSessions;
 
   const refreshAllSessions = useCallback(
     async (list: WorkspaceSummary[]): Promise<void> => {
@@ -857,6 +973,12 @@ export function App() {
       setSession(null);
       setSessionHasMoreBoth(false);
       setDetail(null);
+      // 远程登记表只随启动读一次：连接是进程内状态、重启后回到 idle，
+      // 所以这里不会把上次的连接恢复回来，用户必须自己点「连接」。
+      void window.pilot
+        .remoteHosts()
+        .then((list) => setRemoteHosts(list))
+        .catch(() => undefined);
       setLiveRuns({});
       setActiveRuns({});
       setApprovals([]);
@@ -870,6 +992,11 @@ export function App() {
       if (data.activeWorkspace) void loadDetail(data.activeWorkspace);
       if (data.activeSession) void loadSession(data.activeSession);
       else setSessionLoading(false);
+      // 首屏拉一次正在跑的进程；之后的变更由 `process.changed` 推送。
+      void window.pilot
+        .listProcesses()
+        .then((list) => setRunningProcesses(list))
+        .catch(() => undefined);
       if (data.workspaces.length > 0) void refreshAllSessions(data.workspaces);
       if (data.activeWorkspace) previewWorkspaceCoverage(data.activeWorkspace);
     },
@@ -1119,9 +1246,12 @@ export function App() {
               // step box grows: a report stays the answer, and a recap written
               // after it is carried into the process instead of replacing it.
               const settled = settleLiveAnswer(live, `n-${tool.id}`);
+              // 报告之后还有第二次调用，说明那段只是中途小结：与存储侧的
+              // answerMessageIds 同一规则，把已冻结的答案退回过程框。
+              const tracked = trackAnswerCall(live, settled, `n-${tool.id}`);
               // 思考在增量到达时就已经是步骤里的一步（appendLiveReasoning），
               // 这里只在异常路径没留下记录时补一条，否则同一步会渲染两行思考。
-              const parts: ProcessPart[] = [...(settled.parts ?? [])];
+              const parts: ProcessPart[] = [...(tracked.parts ?? [])];
               if (
                 reasoning &&
                 !parts.some(
@@ -1142,12 +1272,12 @@ export function App() {
                 toolId: tool.id,
               });
               return {
-                ...settled,
+                ...tracked,
                 reasoning: "",
                 processReasoning: reasoning
-                  ? [...settled.processReasoning, reasoning]
-                  : settled.processReasoning,
-                tools: [...settled.tools, tool],
+                  ? [...tracked.processReasoning, reasoning]
+                  : tracked.processReasoning,
+                tools: [...tracked.tools, tool],
                 parts,
               };
             }),
@@ -1399,6 +1529,12 @@ export function App() {
           setScheduleRevision((value) => value + 1);
           return;
         }
+        case "process.changed": {
+          // 长驻进程的生命周期是 Pilot 的：启动、自然退出、用户关闭、退出清理
+          // 都走这条推送，界面只负责重画进程条。
+          setRunningProcesses(event.processes);
+          return;
+        }
         case "session.changed": {
           const sessionId = event.sessionId;
           // Apply the plan from the event immediately instead of waiting for
@@ -1430,6 +1566,17 @@ export function App() {
             .bootstrap()
             .then((data) => setWorkspaces(data.workspaces))
             .catch(() => undefined);
+          return;
+        }
+        case "sessions.changed": {
+          // 会话工具改了侧栏（新建/改名）或导入了工作区包：重读该工作区的列表。
+          void refreshSessionsRef.current?.(event.workspacePath);
+          return;
+        }
+        case "session.activated": {
+          // 会话里说「切到那个会话」或「打开这个工作区」：真的把界面切过去，
+          // 不只是改主进程的 activeSession（那样用户看到的是「没反应」）。
+          openSessionRef.current?.(event.sessionId);
           return;
         }
         case "memory.changed": {
@@ -1627,25 +1774,6 @@ export function App() {
     },
     [],
   );
-
-  useEffect(() => {
-    if (!activeWorkspace) {
-      setProjectInstructions([]);
-      return;
-    }
-    let cancelled = false;
-    void window.pilot
-      .projectInstructions(activeWorkspace)
-      .then((list) => {
-        if (!cancelled) setProjectInstructions(list);
-      })
-      .catch(() => {
-        if (!cancelled) setProjectInstructions([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeWorkspace]);
 
   const openModuleCheckSession = useCallback(
     async (sessionId: string): Promise<void> => {
@@ -2097,9 +2225,185 @@ export function App() {
     ],
   );
 
+  /**
+   * 技能面板的两个动作都只是把一段提示词放进输入框：技能本体是模型侧的工具
+   * （`use_skill` 读全文、`create_skill` 写入），界面不执行它也不替用户发出去，
+   * 用户能在发送前把「具体任务」改成自己的说法。
+   */
+  const seedComposer = useCallback(
+    async (text: string) => {
+      // 先复用当前会话；手上还没有会话时建一个，否则输入框里的提示词没有去处。
+      if (!session) {
+        const target = activeWorkspaceRef.current;
+        if (target) await newSession(target);
+      }
+      composerSeedKeyRef.current += 1;
+      setComposerSeed({ key: composerSeedKeyRef.current, text });
+      setView("chat");
+    },
+    [session, newSession],
+  );
+
+  const useSkillFromPanel = useCallback(
+    (skill: SkillListItem) => void seedComposer(skillPrompt(skill.name)),
+    [seedComposer],
+  );
+
+  const createSkillFromPanel = useCallback(
+    () => void seedComposer(createSkillPrompt()),
+    [seedComposer],
+  );
+
+  // ── 远程执行机（A 端）───────────────────────────────────────────────
+  // 登记表由主进程持有，这里只在配对/连接/断开/移除之后重新拉一次；
+  // 所有业务调用都直接转发给 B 端，成功与失败都落到铃铛里，不弹浮层。
+
+  const refreshRemoteHosts = useCallback(async (): Promise<RemoteHostView[]> => {
+    const list = await window.pilot.remoteHosts();
+    setRemoteHosts(list);
+    return list;
+  }, []);
+
+  /** 拉某一台机器上的会话。失败只影响这一组，不把其他机器也变成错误。 */
+  const loadRemoteSessions = useCallback(
+    async (hostId: string, deviceName: string): Promise<void> => {
+      try {
+        const raw = await window.pilot.remoteSessions(hostId);
+        setRemoteSessions((previous) => ({
+          ...previous,
+          [hostId]: pickRemoteSessionList(raw),
+        }));
+      } catch (error) {
+        notify(
+          t("读取 {v1} 的会话失败：{v2}", {
+            v1: deviceName,
+            v2: errorMessage(error),
+          }),
+          "error",
+        );
+      }
+    },
+    [notify],
+  );
+
+  const connectRemoteHost = useCallback(
+    async (hostId: string): Promise<void> => {
+      const host = remoteHosts.find((entry) => entry.id === hostId);
+      setRemoteBusyId(hostId);
+      try {
+        const view = await window.pilot.connectRemoteHost(hostId);
+        setRemoteHosts((previous) =>
+          previous.map((entry) => (entry.id === hostId ? view : entry)),
+        );
+        notify(t("已连上 {v1}", { v1: view.deviceName }));
+        await loadRemoteSessions(hostId, view.deviceName);
+      } catch (error) {
+        notify(
+          t("连接 {v1} 失败：{v2}", {
+            v1: host?.deviceName ?? t("远程电脑"),
+            v2: errorMessage(error),
+          }),
+          "error",
+        );
+        // 主进程会把这次失败记在连接状态上，重拉一次让组头显示原因。
+        await refreshRemoteHosts().catch(() => undefined);
+      } finally {
+        setRemoteBusyId(null);
+      }
+    },
+    [loadRemoteSessions, notify, refreshRemoteHosts, remoteHosts],
+  );
+
+  const disconnectRemoteHost = useCallback(
+    async (hostId: string): Promise<void> => {
+      setRemoteBusyId(hostId);
+      try {
+        const view = await window.pilot.disconnectRemoteHost(hostId);
+        setRemoteHosts((previous) =>
+          previous.map((entry) => (entry.id === hostId ? view : entry)),
+        );
+        setRemoteSessions((previous) => ({ ...previous, [hostId]: [] }));
+        setRemoteActive((current) =>
+          current?.hostId === hostId ? null : current,
+        );
+      } catch (error) {
+        notify(t("断开失败：{v1}", { v1: errorMessage(error) }), "error");
+      } finally {
+        setRemoteBusyId(null);
+      }
+    },
+    [notify],
+  );
+
+  const removeRemoteHost = useCallback(
+    async (host: RemoteHostView): Promise<void> => {
+      if (
+        !window.confirm(
+          t(
+            "移除「{v1}」？这条记录与密钥会从本机删掉，再连接需要在对方电脑上重新生成接入码。",
+            { v1: host.deviceName },
+          ),
+        )
+      ) {
+        return;
+      }
+      setRemoteBusyId(host.id);
+      try {
+        const list = await window.pilot.removeRemoteHost(host.id);
+        setRemoteHosts(list);
+        setRemoteSessions((previous) => {
+          const next = { ...previous };
+          delete next[host.id];
+          return next;
+        });
+        setRemoteActive((current) =>
+          current?.hostId === host.id ? null : current,
+        );
+        notify(t("已移除远程电脑 {v1}", { v1: host.deviceName }));
+      } catch (error) {
+        notify(t("移除失败：{v1}", { v1: errorMessage(error) }), "error");
+      } finally {
+        setRemoteBusyId(null);
+      }
+    },
+    [notify],
+  );
+
+  const pairRemoteHost = useCallback(
+    async (linkText: string): Promise<void> => {
+      setRemotePairBusy(true);
+      setRemotePairError("");
+      try {
+        const view = await window.pilot.pairRemoteHost(linkText);
+        setRemotePairOpen(false);
+        await refreshRemoteHosts();
+        notify(
+          t("已接入 {v1}。点它的组头插头按钮建立连接。", { v1: view.deviceName }),
+        );
+      } catch (error) {
+        // 配对失败的原因（码过期、对方拒绝、中继不可达）要留在弹框里，
+        // 关上弹框再让人去铃铛里找，就没法边看原因边重试了。
+        setRemotePairError(errorMessage(error));
+      } finally {
+        setRemotePairBusy(false);
+      }
+    },
+    [notify, refreshRemoteHosts],
+  );
+
+  const selectRemoteSession = useCallback(
+    (hostId: string, target: SessionSummary): void => {
+      setView("chat");
+      setRemoteActive({ hostId, sessionId: target.id });
+    },
+    [],
+  );
+
   const selectSession = useCallback(
     (target: SessionSummary) => {
       const sessionId = target.id;
+      // 选中本机会话就离开远程视图：两边共用同一个主区，不留下两条“当前会话”。
+      setRemoteActive(null);
       setView("chat");
       setReviewReportOpen(false);
       setFocusMessageId(null);
@@ -2138,6 +2442,8 @@ export function App() {
     },
     [notify, selectSession, sessions],
   );
+  // 会话工具（`pilot_app` 的 open-session）与手机端都靠事件触发切换，走 ref 取最新的会话列表。
+  openSessionRef.current = openSessionById;
 
   /**
    * 点了铃铛里「N 个工具调用等待审批」：关面板，跳到最早那条调用所在的会话。
@@ -2394,25 +2700,57 @@ export function App() {
     [loadSession, notify],
   );
 
+  /**
+   * Open the confirmation for deleting one instruction. The count is taken from
+   * the transcript the user is looking at, so the dialog can name how many
+   * results go with it instead of warning in the abstract.
+   */
+  const requestDeleteMessage = useCallback((messageId: string) => {
+    const sessionId = activeSessionRef.current;
+    const current = sessionRef.current;
+    if (!sessionId || !current) return;
+    const index = current.messages.findIndex((message) => message.id === messageId);
+    if (index < 0) return;
+    setPendingInstructionDelete({
+      sessionId,
+      messageId,
+      removing: current.messages.length - index - 1,
+      preview: (current.messages[index]?.content ?? "").trim().slice(0, 160),
+    });
+  }, []);
+
   const deleteMessage = useCallback(
     async (messageId: string) => {
-      const sessionId = activeSessionRef.current;
-      if (!sessionId) return;
-      try {
-        await window.pilot.deleteMessage(sessionId, messageId);
-        setFocusMessageId(null);
-        // The main process rewrote the transcript; drop the cached copy so
-        // loadSession reads the shortened one instead of merging the old one.
-        sessionRef.current = null;
-        setSession(null);
-        await loadSession(sessionId);
-        notify(t("指令已删除。"), "info");
-      } catch (error) {
-        notify(errorMessage(error), "error");
-      }
+      requestDeleteMessage(messageId);
     },
-    [loadSession, notify],
+    [requestDeleteMessage],
   );
+
+  const confirmDeleteMessage = useCallback(async () => {
+    const pending = pendingInstructionDelete;
+    if (!pending) return;
+    setDeletingInstruction(true);
+    try {
+      await window.pilot.deleteMessage(pending.sessionId, pending.messageId);
+      setPendingInstructionDelete(null);
+      setFocusMessageId(null);
+      // The main process rewrote the transcript; drop the cached copy so
+      // loadSession reads the shortened one instead of merging the old one.
+      sessionRef.current = null;
+      setSession(null);
+      await loadSession(pending.sessionId);
+      notify(
+        pending.removing > 0
+          ? t("已删除这条指令及其后的 {v1} 条消息。", { v1: pending.removing })
+          : t("指令已删除。"),
+        "info",
+      );
+    } catch (error) {
+      notify(errorMessage(error), "error");
+    } finally {
+      setDeletingInstruction(false);
+    }
+  }, [loadSession, notify, pendingInstructionDelete]);
 
   const regenerate = useCallback(async () => {
     const sessionId = activeSessionRef.current;
@@ -3466,8 +3804,8 @@ export function App() {
     [activeWorkspace, workspaces],
   );
 
-  // 会话资源抽屉是挂载 / 卸载的，但分类上的数量要在**打开那一刻**就有：会话切好
-  // 之后在空闲时把链接、工具、知识库、产出文件先预取进缓存
+  // 任务资源抽屉是挂载 / 卸载的，但分类上的数量要在**打开那一刻**就有：会话切好
+  // 之后在空闲时把链接、工具、会话记录、产出文件先预取进缓存
   // （`session-resources-cache`），第一次打开抽屉也是现成数字，不必先空着再逐个
   // 补齐；之后的每次打开都直接命中同一份快照，不重算。
   // 账号库单独一份：它不属于某个会话，而且逐号探端口是这里最贵的一类，
@@ -3621,7 +3959,7 @@ export function App() {
       ),
       viewCommand(
         "view-knowledge",
-        t("知识"),
+        t("全局会话"),
         "knowledge",
         <BookOpenIcon width={16} height={16} />,
         ["knowledge", "search", "library"],
@@ -3659,7 +3997,16 @@ export function App() {
         t("工具"),
         "tools",
         <WrenchIcon width={16} height={16} />,
-        ["tool", "skill"],
+        // 「工具」页只列系统工具；技能另有 view-skills 一页，所以这里不再挂 skill 关键字，
+        // 否则命令面板里搜 skill 会同时列出两页，点「工具」却看不到技能。
+        ["tool", "mcp"],
+      ),
+      viewCommand(
+        "view-skills",
+        t("技能"),
+        "skills",
+        <LayersIcon width={16} height={16} />,
+        ["skill", "workflow", "技能", "流程"],
       ),
       viewCommand(
         "view-scheduled",
@@ -3773,15 +4120,33 @@ export function App() {
   const activeRunError = activeSessionId
     ? runErrors[activeSessionId]
     : undefined;
-  // 产品版没有进化入口：草稿徽标不该在齿轮上冒出来，即使库里还留着旧草稿。
+  // 产品版没有进化入口：草稿数不该报出来，即使库里还留着旧草稿。
+  // 数出来的值只给铃铛：设置齿轮原先也挂角标，两处计数会互相打架。
   const draftProfileCount = evolutionEnabled
     ? (detail?.profiles.filter((profile) => profile.status === "draft")
         .length ?? 0)
     : 0;
-  // 左下角入口打开的每一页（待办 / 定时 / 记忆 / 工具 / 插件 / 模型 / 偏好，以及知识 /
+  // 左下角入口打开的每一页（待办 / 定时 / 记忆 / 工具 / 插件 / 模型 / 偏好，以及会话 /
   // 链接 / 文档三个全局资源页）都占用右侧整块区域：标题、统计与筛选在页面自己身上，
   // 会话顶栏在这里只剩和这一页无关的控件，所以整条不渲染（见 hidesSessionTopbar）。
   const fullBleed = hidesSessionTopbar(view);
+  /**
+   * 当前正在看的远程会话。远程视图自己带一条机器身份条（设备名、中继、状态、
+   * 会话标题、断开），所以顶栏整个让位：否则顶栏会显示本机工作区和本机会话标题，
+   * 而主区内容其实来自另一台电脑，两行身份互相矛盾。
+   */
+  const remoteViewOpen = view === "chat" && remoteActive !== null;
+  // 远程视图的「顶栏」就是机器身份条：上面那条本机顶栏连同它显示的本地工作区
+  // 一起隐藏，避免「本机工作区 + 远程会话内容」这种错配的两行身份。
+  const chromeHidden = fullBleed || remoteViewOpen;
+  const activeRemoteHost = remoteActive
+    ? remoteHosts.find((entry) => entry.id === remoteActive.hostId) ?? null
+    : null;
+  const activeRemoteTitle = remoteActive
+    ? remoteSessions[remoteActive.hostId]?.find(
+        (entry) => entry.id === remoteActive.sessionId,
+      )?.title ?? ""
+    : "";
 
   // Context usage is estimated locally from the transcript (and the answer
   // currently streaming), so the readout never costs a model request and never
@@ -3815,7 +4180,7 @@ export function App() {
       active: reportOpen,
       onSelect: () => setReportOpen(true),
     });
-    // 「会话资源」只保留导航栏右侧那一个图标，避免两个入口互相抢焦点。
+    // 「任务资源」只保留导航栏右侧那一个图标，避免两个入口互相抢焦点。
     if (session.kind !== "review") {
       sessionMenuItems.push({
         key: "fork",
@@ -3936,6 +4301,11 @@ export function App() {
             open={noticesOpen}
             notices={notices}
             pendingApprovals={approvals.length}
+            pendingDrafts={draftProfileCount}
+            onOpenDrafts={() => {
+              setNoticesOpen(false)
+              openSettings()
+            }}
             onOpenChange={setNoticesOpen}
             onMarkAllRead={markAllNoticesRead}
             onClear={clearNotices}
@@ -3970,22 +4340,16 @@ export function App() {
           </button>
 
           {/* 设置放在最后：它属于「这台机器」这一组，也不跟会话操作混在一起。
-              「进化」收进设置后，待确认草稿数改成这颗齿轮上的徽标：进化入口只此一个。 */}
+              进化草稿的待确认数不再挂在齿轮上：计数统一由铃铛显示，
+              齿轮上多一个角标就会遮住左侧的手机连接按钮。 */}
           <button
             type="button"
             className={`titlebar-icon${settingsOpen ? " is-active" : ""}`}
-            title={
-              draftProfileCount > 0
-                ? t("设置（{v1} 项进化草稿待确认）", { v1: draftProfileCount })
-                : t("设置")
-            }
+            title={t("设置")}
             aria-label={t("设置")}
             onClick={() => openSettings()}
           >
             <SettingsIcon width={15} height={15} />
-            {draftProfileCount > 0 ? (
-              <span className="titlebar-icon-badge">{draftProfileCount}</span>
-            ) : null}
           </button>
         </div>
       </div>
@@ -4015,14 +4379,24 @@ export function App() {
           onCheckUpdate={checkForUpdates}
           onDownloadUpdate={downloadUpdate}
           onInstallUpdate={installUpdate}
-          onRevealWorkspace={() => {
-            if (activeWorkspace) void revealWorkspace(activeWorkspace);
-          }}
+          onRevealWorkspace={(path) => void revealWorkspace(path)}
           memoryCount={detail?.memory.length ?? 0}
+          remoteHosts={remoteHosts}
+          remoteSessions={remoteSessions}
+          activeRemote={remoteActive}
+          remoteBusyId={remoteBusyId}
+          onPairRemote={() => {
+            setRemotePairError("");
+            setRemotePairOpen(true);
+          }}
+          onConnectRemote={(hostId) => void connectRemoteHost(hostId)}
+          onDisconnectRemote={(hostId) => void disconnectRemoteHost(hostId)}
+          onRemoveRemote={(host) => void removeRemoteHost(host)}
+          onSelectRemoteSession={selectRemoteSession}
         />
 
         <main className="main-area">
-          {fullBleed ? null : (
+          {chromeHidden ? null : (
             <header className="topbar">
               <div className="topbar-left">
                 <button
@@ -4050,12 +4424,14 @@ export function App() {
                         ? t("用户画像")
                         : view === "tools"
                           ? t("系统工具")
-                          : view === "todos"
+                          : view === "skills"
+                            ? t("技能")
+                            : view === "todos"
                             ? t("全部待办")
                             : view === "scheduled"
                               ? t("全部定时任务")
                               : view === "knowledge"
-                                ? t("全局知识")
+                                ? t("全局会话")
                                 : view === "links"
                                   ? t("全局链接")
                                   : view === "documents"
@@ -4070,6 +4446,12 @@ export function App() {
               </div>
 
               <div className="topbar-right">
+                {/* 「执行中」是这一屏最先该看到的状态，放在模型下拉之前；
+                    排在末尾会被模型、连接状态、更新、执行模式挤到最右边。 */}
+                {running ? (
+                  <RunningPill startedAt={runningSince} step={live?.step} />
+                ) : null}
+
                 {view === "chat" && session && session.kind !== "review" ? (
                   <SelectMenu
                     className="approval-menu session-model-menu"
@@ -4083,15 +4465,20 @@ export function App() {
                   />
                 ) : null}
 
-                {/* 模型服务状态：只说连没连，模型名称由左边的下拉负责。 */}
+                {/* 模型服务状态：只说连没连，模型名称由左边的下拉负责。点它落到
+                    「模型」页而不是设置弹框：API Key、模型列表、测速都在那一页，
+                    设置弹框里没有密钥输入框。先关弹框，否则旧弹框会盖在新页面上。 */}
                 <button
                   type="button"
                   className="topbar-model"
-                  onClick={() => openSettings()}
+                  onClick={() => {
+                    setSettingsOpen(false);
+                    setView("models");
+                  }}
                   title={
                     settings?.hasKey
-                      ? t("模型服务已连接 · 点击打开设置")
-                      : t("尚未配置 API Key · 点击打开设置")
+                      ? t("模型服务已连接 · 点击打开模型配置")
+                      : t("尚未配置 API Key · 点击打开模型配置")
                   }
                 >
                   <span className={`key-dot${settings?.hasKey ? " ok" : ""}`} />
@@ -4155,16 +4542,12 @@ export function App() {
                   />
                 ) : null}
 
-                {running ? (
-                  <RunningPill startedAt={runningSince} step={live?.step} />
-                ) : null}
-
                 <button
                   type="button"
                   className={`topbar-icon${resourcesTab ? " is-active" : ""}`}
                   onClick={() => toggleResources(resourcesTab ?? "files")}
-                  title={t("会话资源")}
-                  aria-label={t("会话资源")}
+                  title={t("任务资源")}
+                  aria-label={t("任务资源")}
                 >
                   <FilesIcon width={16} height={16} />
                 </button>
@@ -4172,7 +4555,16 @@ export function App() {
             </header>
           )}
 
-          {view === "chat" ? (
+          {remoteViewOpen && activeRemoteHost && remoteActive ? (
+            <RemoteChatView
+              host={activeRemoteHost}
+              sessionId={remoteActive.sessionId}
+              title={activeRemoteTitle}
+              onBack={() => setRemoteActive(null)}
+              onDisconnect={() => void disconnectRemoteHost(remoteActive.hostId)}
+              onError={showError}
+            />
+          ) : view === "chat" ? (
             sessionLoading && !stagedSession ? (
               <div className="session-loading-view">
                 <i className="spinner" />
@@ -4229,12 +4621,14 @@ export function App() {
                   hasEarlier={sessionHasMore}
                   loadingEarlier={loadingEarlier}
                   contextUsage={contextUsage}
-                  projectInstructions={projectInstructions}
                   focusMessageId={focusMessageId}
                   composerSeed={composerSeed}
                   onLoadEarlier={loadEarlier}
                   pendingProcesses={pendingProcesses}
                   onLoadProcess={loadProcess}
+                  runningProcesses={visibleProcesses}
+                  closingProcess={closingProcess}
+                  onCloseProcess={(processId) => void closeProcess(processId)}
                   onSend={sendMessage}
                   onStop={() => void stopRun()}
                   onPause={() => void pauseRun()}
@@ -4325,6 +4719,14 @@ export function App() {
             />
           ) : view === "tools" ? (
             <SystemToolsPanel workspace={workspace} onError={showError} />
+          ) : view === "skills" ? (
+            <SkillsPanel
+              workspace={workspace}
+              onUse={useSkillFromPanel}
+              onCreate={createSkillFromPanel}
+              onError={showError}
+              onNotice={(message) => notify(message, "info")}
+            />
           ) : view === "scheduled" ? (
             <AllScheduledPanel
               revision={scheduleRevision}
@@ -4440,6 +4842,16 @@ export function App() {
         />
       ) : null}
 
+      {pendingInstructionDelete ? (
+        <DeleteInstructionDialog
+          preview={pendingInstructionDelete.preview}
+          removing={pendingInstructionDelete.removing}
+          busy={deletingInstruction}
+          onCancel={() => setPendingInstructionDelete(null)}
+          onConfirm={() => void confirmDeleteMessage()}
+        />
+      ) : null}
+
       {checkpointsOpen && session && settings ? (
         <CheckpointDialog
           session={session}
@@ -4485,6 +4897,17 @@ export function App() {
           onError={showError}
         />
       ) : null}
+
+      <RemotePairDialog
+        open={remotePairOpen}
+        busy={remotePairBusy}
+        error={remotePairError}
+        onClose={() => {
+          if (remotePairBusy) return;
+          setRemotePairOpen(false);
+        }}
+        onSubmit={(linkText) => void pairRemoteHost(linkText)}
+      />
 
       {settingsOpen && settings ? (
         <SettingsDialog

@@ -235,7 +235,9 @@ export async function runDrive(
             index,
             do: step.do,
             ...(step.description ? { description: step.description } : {}),
-            surface,
+            // outcome.surface 只在跨表面步骤（非 cdp 流程里的截图）上出现；
+            // 报告要写真实干活的表面，current 仍停在候选表面，下一步顺序不乱。
+            surface: outcome.surface ?? surface,
             ok: true,
             output: outcome.output,
             durationMs,

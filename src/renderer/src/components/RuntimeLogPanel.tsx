@@ -3,6 +3,7 @@ import type { AppLogView, DiagnosticsSnapshot } from '../../../shared/types'
 import { formatLogRecords } from '../../../shared/app-log-view'
 import { copyText } from '../clipboard'
 import { t } from '../i18n'
+import { excerptAround, Highlighted } from '../search-highlight'
 
 /**
  * 设置 →「运行日志」。
@@ -331,7 +332,9 @@ export function RuntimeLogPanel({ onOpenSession }: { onOpenSession?: (sessionId:
 
       <div className="diag-log">
         {records.length > 0 ? (
-          records.map((record, index) => <LogLine key={`${record.at}-${index}`} record={record} />)
+          records.map((record, index) => (
+            <LogLine key={`${record.at}-${index}`} record={record} query={query} />
+          ))
         ) : (
           <p className="settings-hint">{t('没有匹配的日志。')}</p>
         )}
@@ -346,15 +349,25 @@ export function RuntimeLogPanel({ onOpenSession }: { onOpenSession?: (sessionId:
   )
 }
 
-function LogLine({ record }: { record: AppLogView }) {
+function LogLine({ record, query }: { record: AppLogView; query: string }) {
   const detail = record.detail && Object.keys(record.detail).length > 0 ? record.detail : null
   return (
     <div className={`diag-log-line level-${record.level}`}>
       <span className="diag-log-time">{shortTime(record.at)}</span>
       <span className={`diag-badge level-${record.level}`}>{record.level}</span>
-      <span className="diag-log-area">{record.area}</span>
-      <span className="diag-log-event">{record.event}</span>
-      {detail ? <span className="diag-log-detail">{JSON.stringify(detail).slice(0, 400)}</span> : null}
+      <span className="diag-log-area">
+        <Highlighted text={record.area} query={query} />
+      </span>
+      <span className="diag-log-event">
+        <Highlighted text={record.event} query={query} />
+      </span>
+      {detail ? (
+        <span className="diag-log-detail">
+          {/* 过滤看的是完整 JSON；只截前 400 字会让落在后面的命中看不见，
+              所以按命中位置取窗口。 */}
+          <Highlighted text={excerptAround(JSON.stringify(detail), query, 400)} query={query} />
+        </span>
+      ) : null}
     </div>
   )
 }

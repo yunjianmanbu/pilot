@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { UpdateState } from '../src/shared/types'
 
@@ -82,15 +86,18 @@ describe('dev channel', () => {
 
   it('never offers an online update, even where the product build would', () => {
     // 本机装的 dev 版被一份 stable 包顶掉，等于把正在改的代码连同自升级基线一起换掉。
+    // 但「不联网」不等于「不能更新」：更新只能来自本机更新目录。
     const state = devState('win32')
-    expect(state.status).toBe('disabled')
-    expect(state.canInstall).toBe(false)
+    expect(state.status).not.toBe('disabled')
     expect(state.channel).toBe('dev')
-    expect(state.message).toContain('开发版')
+    expect(state.message).toContain('本机更新目录')
+    expect(state.message).toContain('不联网')
   })
 
-  it('stays disabled on macOS too, where the product build updates', () => {
-    expect(devState('darwin').status).toBe('disabled')
+  it('stays on the local path on macOS too, where the product build updates', () => {
+    const state = devState('darwin')
+    expect(state.status).not.toBe('disabled')
+    expect(state.message).toContain('本机更新目录')
   })
 
   it('keeps the product build on the normal path', () => {
@@ -108,16 +115,109 @@ describe('dev channel', () => {
     expect(state.message).not.toContain('开发版')
   })
 
-  it('checks nothing over the network when it is a dev build', async () => {
+  it('reads the local update dir instead of the network as a dev build', async () => {
     const service = new UpdaterService({
-      currentVersion: '1.5.2-dev',
+      currentVersion: '1.5.2-dev.202611301200',
       userDataDir: 'C:\\tmp\\pilot-update-test',
       isPackaged: true,
       channel: 'dev',
       onState: () => undefined,
     })
-    // 网络在模块级就被 mock 成抛错：一旦 dev 版真的去查，这里会红。
+    // 网络在模块级就被 mock 成抛错：开发版一旦真的去查，这里会红。
+    const state = await service.check()
+    // 本机目录不存在：不是“不可用”，而是“还没出包”，而且不能因此变成 error。
+    expect(state.status).toBe('idle')
+    expect(state.message).toContain('本机更新目录')
+  })
+
+  it('stays disabled for an unpackaged dev instance', async () => {
+    const service = new UpdaterService({
+      currentVersion: '1.5.2-dev.202611301200',
+      userDataDir: 'C:\\tmp\\pilot-update-test',
+      isPackaged: false,
+      channel: 'dev',
+      onState: () => undefined,
+    })
     const state = await service.check()
     expect(state.status).toBe('disabled')
+  })
+
+  it('checks, copies and verifies a build from the local folder without the network', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pilot-dev-update-'))
+    const localDir = join(root, 'dev-updates')
+    const userDataDir = join(root, 'userdata')
+    await mkdir(localDir, { recursive: true })
+    const bytes = Buffer.from('installer-bytes-for-local-update')
+    const name = 'Pilot-Dev-1.5.2-dev.202611301900-x64-setup.exe'
+    await writeFile(join(localDir, name), bytes)
+    await writeFile(
+      join(localDir, 'latest.json'),
+      JSON.stringify({
+        version: '1.5.2-dev.202611301900',
+        file: name,
+        size: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        notes: '本地增量更新',
+      }),
+      'utf8',
+    )
+
+    try {
+      const service = new UpdaterService({
+        currentVersion: '1.5.2-dev.202611301200',
+        userDataDir,
+        isPackaged: true,
+        channel: 'dev',
+        devUpdateDir: localDir,
+        onState: () => undefined,
+      })
+      // 模块级 net.fetch 抛错：这条路一旦碰到网络就红。
+      const checked = await service.check()
+      expect(checked.status).toBe('available')
+      expect(checked.release?.version).toBe('1.5.2-dev.202611301900')
+      expect(checked.release?.url.startsWith('file:')).toBe(true)
+      expect(checked.release?.notes).toBe('本地增量更新')
+
+      const downloaded = await service.download()
+      expect(downloaded.status).toBe('ready')
+      expect(downloaded.message).toContain('SHA-256')
+
+      // 复制到 updates/ 的副本必须与源字节一致，安装器指向的是这个副本。
+      const copy = join(userDataDir, 'updates', name)
+      expect((await stat(copy)).size).toBe(bytes.length)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('reports a ready-to-install build as unchanged when nothing newer exists', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pilot-dev-update-'))
+    const localDir = join(root, 'dev-updates')
+    await mkdir(localDir, { recursive: true })
+    const bytes = Buffer.from('only-one-build')
+    const name = 'Pilot-Dev-1.5.2-dev.202611302000-x64-setup.exe'
+    await writeFile(join(localDir, name), bytes)
+    try {
+      const service = new UpdaterService({
+        currentVersion: '1.5.2-dev.202611301200',
+        userDataDir: join(root, 'userdata'),
+        isPackaged: true,
+        channel: 'dev',
+        devUpdateDir: localDir,
+        onState: () => undefined,
+      })
+      // 没有 latest.json 时靠扫目录兜底：把 exe 拖进目录就能更新。
+      const checked = await service.check()
+      expect(checked.status).toBe('available')
+      expect(checked.release?.version).toBe('1.5.2-dev.202611302000')
+      const ready = await service.download()
+      expect(ready.status).toBe('ready')
+
+      const again = await service.check()
+      expect(again.status).toBe('ready')
+      expect(again.release?.version).toBe('1.5.2-dev.202611302000')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })

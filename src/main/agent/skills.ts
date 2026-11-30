@@ -8,6 +8,8 @@ export interface SkillSummary {
 }
 
 export interface SkillDocument extends SkillSummary {
+  /** Directory name under `.pilot/skills`, so the panel can show the real file path. */
+  dir: string
   body: string
   resources: string[]
 }
@@ -170,6 +172,7 @@ export class SkillsService {
         const resources = await this.listResources(name)
         this.documents.push({
           name: skillName,
+          dir: name,
           description: description.slice(0, 300),
           ...(meta['when_to_use'] ? { whenToUse: meta['when_to_use'].slice(0, 300) } : {}),
           body: body.slice(0, MAX_BODY_CHARS),

@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 /**
- * 「会话资源」抽屉各分类的载入器：命中缓存直接返回，未命中才发一次 IPC 并写回缓存。
+ * 「任务资源」抽屉各分类的载入器：命中缓存直接返回，未命中才发一次 IPC 并写回缓存。
  *
  * 单独一个模块，是因为「打开抽屉就有数字」有两类调用方：
  *
@@ -30,7 +30,7 @@ import {
   type SessionResourceSnapshot,
 } from './session-resources-cache'
 
-/** 知识库一次取多少条。计数用返回的 `total`，不用 `pairs.length`。 */
+/** 会话记录一次取多少条。计数用返回的 `total`，不用 `pairs.length`。 */
 export const RESOURCE_PAIR_LIMIT = 60
 
 export interface SessionResourceContext {

@@ -56,6 +56,28 @@ export function browserAccountService(userDataDir: string): BrowserAccountServic
   return created
 }
 
+/**
+ * 自动检查的节流判据：上次结论够新、而且已经认得出「登的是谁」，就跳过。
+ *
+ * 为什么需要：打开「账号」页时自动把开着的窗口都认一遍，用户才不用逐个手点；
+ * 但如果每次都重新探测十几个窗口，页面会明显变卡。登录态与昵称在十分钟内不会
+ * 自己变（除非用户刚扫完码，那一次是他的主动动作），所以「刚检查过 + 有昵称」的号
+ * 交给 `authCheckedAt` 自己说明。反过来，昵称还没认出来或上次判不出（unknown）的号
+ * 一定要重探——那正是用户看不懂「这是谁」的情形。
+ */
+export function shouldSkipAuthCheck(
+  account: BrowserAccount,
+  maxAgeMs: number,
+  now = Date.now(),
+): boolean {
+  if (!Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return false
+  if (!account.authAccountName) return false
+  if (account.authState === 'unknown') return false
+  const at = Date.parse(account.authCheckedAt)
+  if (!Number.isFinite(at)) return false
+  return now - at < maxAgeMs
+}
+
 /** 仅测试用：清掉缓存，避免用例之间共享上一次的账号库。 */
 export function resetBrowserAccountService(): void {
   instances.clear()
@@ -192,8 +214,46 @@ export class BrowserAccountService {
     const account = await this.store.get(accountId)
     if (!account) throw new Error(`没有这个账号：${accountId}`)
     const probe = await probeAccountAuth(account)
-    await this.store.markAuth(accountId, probe.state)
+    // 只写到磁盘上「真读到了页面」的结论：窗口没开、页面还在加载时 probe 给的是
+    // unknown，如果照写，一次没开窗口的检查就会把上次确认的「已登录」抹成未知。
+    if (probe.url) await this.store.markAuth(accountId, probe.state, probe.accountName)
     return { account, probe }
+  }
+
+  /**
+   * 一次检查本机所有已打开账号的登录态。
+   *
+   * 只探端口上真有浏览器的号：没开的窗口一律跳过，不拿 unknown 去覆盖上次结论。
+   * 串行而不是并发：每个探测都要连一次 CDP，十几个窗口同时连会互相拖慢，
+   * 而这一个动作本来就不要求秒级完成。
+   *
+   * `maxAgeMs` 是给「打开页面时自动认一遍」用的节流：结论够新、且已经认得出是谁
+   * 的号直接跳过（见 `shouldSkipAuthCheck`）。手动按钮不传，永远重新探。
+   */
+  async checkAuthAll(
+    options: { maxAgeMs?: number } = {},
+  ): Promise<{ probes: BrowserAuthProbe[]; snapshot: BrowserAccountsSnapshot; skipped: number }> {
+    const accounts = await this.store.list()
+    const probes: BrowserAuthProbe[] = []
+    let skipped = 0
+    for (const account of accounts) {
+      if (!(await isCdpAlive(account.port))) continue
+      if (shouldSkipAuthCheck(account, options.maxAgeMs ?? 0)) {
+        skipped += 1
+        continue
+      }
+      try {
+        probes.push((await this.checkAuth(account.id)).probe)
+      } catch (reason) {
+        probes.push({
+          accountId: account.id,
+          state: 'unknown',
+          reason: reason instanceof Error ? reason.message : String(reason),
+          checkedAt: new Date().toISOString(),
+        })
+      }
+    }
+    return { probes, snapshot: await this.snapshot(), skipped }
   }
 
   /**
