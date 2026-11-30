@@ -219,6 +219,34 @@ bin/pilot.js    CLI entry
 tests/          vitest suites (agent loop, workspace jail, approvals, theme, ...)
 ```
 
+## Three release lines: dev / product / open source
+
+One code base publishes three version numbers. The gap always sits in the **middle number (minor)**, so the number alone tells you which line you are looking at:
+
+| Line | Who uses it | Version | Where it ships |
+| --- | --- | --- | --- |
+| **Dev** (Pilot Dev) | local self-testing, installed next to the product build | product minor **+ 2** plus a build stamp: `1.7.4-dev.202611301430` | `pilot/release-dev` only — never on the site, in a Release, or in auto-update |
+| **Product** (Pilot) | regular users | `1.5.4` | installers on the [download page](https://pilot.medpilot.cc/#download) and in GitHub / Gitee Releases |
+| **Open source** | people reading or building the source | product minor **− 2**: `1.3.4` | the source in this repository (`version` in `package.json`) |
+
+Three rules, each checkable arithmetic (`1.5.4` above is the worked example):
+
+1. **The dev build leads the product build by two iterations** (minor + 2). Two steps, not just a `-dev` suffix, so the middle number shows the line: with both builds installed on one machine, a bug report's version string never needs the suffix read letter by letter.
+2. **The product build leads the open-source build by two major versions** (minor − 2). What you can read here is the source and the capabilities of two minors before the current product build; for the newest capabilities, use the installer from the site.
+3. **Only minor counts; patch follows the product build.** Every product release re-derives the other two, so there is no second counter to keep in sync.
+
+"Major version" and "iteration" here both mean **one generation of product features**, and both land in the middle number (minor); the leading number (major) stays `1`, so this is not a semver-style jump to `2.0.0`. The same commit therefore carries three numbers exactly two minors apart:
+
+| Same code | Version | Reading the middle number |
+| --- | --- | --- |
+| Open source | `1.3.4` | minor = 3 |
+| Product | `1.5.4` | minor = 5 = open source + **2** (leads the open-source build by two major versions) |
+| Dev | `1.7.4-dev.202611301430` | minor = 7 = product + **2** (leads the product build by two iterations) |
+
+In short: the product build is two generations newer than the open-source build, and the dev build is two generations newer than the product build — add or subtract 2 on any line to get the other two.
+
+The rule is code, not just prose: the gaps live in `scripts/lib/open-source-version.mjs` (`pilot/scripts/lib/` in the main workspace) as `DEV_MINOR_LEAD` and `MIN_MINOR_GAP_BY_REPO` (2 for the desktop client; 0 for the phone app and the relay, whose source *is* their product). Repo splitting, the GitHub / Gitee pushes and Release publishing all read those constants, so an open-source version that is not two minors behind fails loudly instead of shipping quietly; versions already published (`EXEMPT_OPEN_VERSIONS`) are not retroactively changed.
+
 ## Development
 
 ```bash
