@@ -1,9 +1,22 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServer, type Server } from 'node:http'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
+
+// 导入链里 tools → screen → e2e/screenshots 会真实拉进 electron。CI 的 Linux runner
+// 不下载 Electron 二进制（postinstall 被批准策略拦着），载入即抛「Electron failed to
+// install correctly」。这些用例只走 CDP 与工具分派，不启动 Electron，所以把它换成桩，
+// 让同一个用例在本地和 CI 上测同一条代码路径。
+vi.mock('electron', () => ({
+  nativeImage: {
+    createFromPath: () => ({ isEmpty: () => true, toPNG: () => Buffer.alloc(0) }),
+    createFromBuffer: () => ({ isEmpty: () => true, toPNG: () => Buffer.alloc(0) }),
+  },
+  desktopCapturer: { getSources: async () => [] },
+  app: { getVersion: () => '0.0.0-test', isPackaged: false, getPath: () => tmpdir() },
+}))
 import {
   listAppTargets,
   normalizePort,
