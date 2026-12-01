@@ -80,7 +80,7 @@ jobs:
       # ad-hoc 签名。否则 arm64 包在 Apple Silicon 上一启动就被系统杀掉。
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # 版本取自 package.json 的 packageManager 字段，与 ci.yml 一致
       - uses: pnpm/action-setup@v4
