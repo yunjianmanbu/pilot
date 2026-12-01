@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # 版本取自 package.json 的 packageManager 字段，不在这里写死
       - uses: pnpm/action-setup@v4
