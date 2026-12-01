@@ -83,7 +83,7 @@ jobs:
       - uses: actions/checkout@v4
 
       # 版本取自 package.json 的 packageManager 字段，与 ci.yml 一致
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
       - uses: actions/setup-node@v4
         with:
