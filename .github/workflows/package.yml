@@ -28,6 +28,13 @@ on:
         type: choice
         options: [all, windows, macos, linux]
         default: all
+      version:
+        # 开源仓的 package.json 写的是开源线号（比产品版落后两条 minor）。产品版要出包时
+        # 不能把产品号提交进这个仓库，所以在打包前临时覆盖 package.json 的 version。
+        # 留空＝用仓库里的号（开源线发版与 push tag 都走这条路）。
+        description: '覆盖 package.json 的版本号（留空用仓库里的号）'
+        type: string
+        default: ''
   push:
     tags: ['v*']
 
@@ -96,7 +103,16 @@ jobs:
       - name: Read version
         id: version
         shell: bash
-        run: node -e "console.log('version=' + require('./package.json').version)" >> "$GITHUB_OUTPUT"
+        # 覆盖放在 Install 之后、Package 之前：只影响产物名与 Release tag，不改提交内容。
+        env:
+          TARGET_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -n "${TARGET_VERSION:-}" ]; then
+            node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync("package.json","utf8"));p.version=process.env.TARGET_VERSION.trim();fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n")'
+            echo "版本已覆盖为 $TARGET_VERSION"
+          fi
+          node -e "console.log('version=' + require('./package.json').version)" >> "$GITHUB_OUTPUT"
 
       # 为什么不用 `pnpm package:mac -- -c.directories.output=release`：pnpm 会把额外
       # 参数追加到脚本串末尾，连 `--` 一起交给 electron-builder，而 yargs 把 `--` 之后的
@@ -107,7 +123,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pnpm prepare:self-source
+          # 发出去的三个平台包都是产品化版：不带源码（--no-source）。
+          pnpm prepare:self-source:product
           pnpm build:all
           pnpm exec electron-builder ${{ matrix.flags }} -c.directories.output=release
 
