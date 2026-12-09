@@ -31,6 +31,8 @@ const settingsDialog = read(
   'components',
   'SettingsDialog.tsx',
 )
+/** 设置索引与它的过滤规则搬到了这里：日常/专业模式同样靠它收窄。 */
+const settingsSections = read('src', 'renderer', 'src', 'settings-sections.ts')
 const mailNotifySettings = read(
   'src',
   'renderer',
@@ -154,9 +156,14 @@ describe('渲染层在产品版不显示进化入口与通知', () => {
   })
 
   it('设置索引与进化页签按开关收窄', () => {
-    expect(settingsDialog).toContain('settingSections(evolutionEnabled)')
+    // 索引过滤已搬到 settings-sections：弹窗负责渲染，规则集中在一处。
+    expect(settingsDialog).toContain('settingSections(evolutionEnabled, uiMode)')
+    // 首帧深链也要先问一次可见性（产品版停在「进化」会开出空面板）。
+    expect(settingsDialog).toContain(
+      'settingSections(evolutionEnabled, settings.uiMode)',
+    )
     expect(settingsDialog).toContain('{evolutionEnabled && evolutionTabs ? (')
-    expect(settingsDialog).toContain("entry.id !== \"evolution\"")
+    expect(settingsSections).toContain("entry.id === 'evolution'")
   })
 
   it('空态欢迎页不再宣传「自我进化」', () => {

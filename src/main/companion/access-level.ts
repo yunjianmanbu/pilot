@@ -52,8 +52,6 @@ export function roleOfAccess(access: AccessLevel): 'host' | 'client' {
  * 而 `workspaces.browse` 会枚举整块磁盘的目录树，只给本机。
  */
 export const LOCAL_ONLY_PREFIXES: readonly string[] = [
-  // 让这台电脑下载并安装任意版本，等于把代码执行权交出去。
-  'update.',
   // 改写自己的提示词、策略、人格。
   'evolution.',
   // 反思配置里有 SMTP 凭据，`reflect.now` 还会立刻消耗一轮模型调用。
@@ -103,6 +101,22 @@ export function isLocalOnlyMethod(method: string): boolean {
   if (!method) return false
   if (LOCAL_ONLY_METHODS.has(method)) return true
   return LOCAL_ONLY_PREFIXES.some((prefix) => method.startsWith(prefix))
+}
+
+/**
+ * 只给「能管这台电脑的人」，但不是本机专属：更新这件事本身就发生在电脑上，
+ * 配对手机与主机用户只是替人按下按钮——否则手机上看到更新已下载好却点不动。
+ * 客户机用户（独立身份的浏览器访客）仍然被挡：它不该改这台电脑上的软件。
+ */
+export const HOST_ONLY_PREFIXES: readonly string[] = [
+  // 安装是一次真实的软件替换。本体来自官方清单 + HTTPS + SHA-256 校验，
+  // 目标版本不可由调用方指定，但决定权仍属于这台电脑的主人。
+  'update.',
+]
+
+export function isHostOnlyMethod(method: string): boolean {
+  if (!method) return false
+  return HOST_ONLY_PREFIXES.some((prefix) => method.startsWith(prefix))
 }
 
 /** 远端访问拿到这个错误，前端据此显示「请在电脑上操作」。 */

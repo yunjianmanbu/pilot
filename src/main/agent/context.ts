@@ -1,9 +1,21 @@
 import type { AgentMessage } from '../../shared/types'
 
 /**
- * Conservative character-based estimate. ASCII/code averages ~3.6 chars per
- * token; CJK is close to one token per character. Counting them separately
- * keeps the budget honest for Chinese prompts and reports.
+ * Character-to-token ratios behind the estimator. ASCII/code averages ~3.6
+ * chars per token; CJK is close to one token per character.
+ *
+ * The ASCII ratio is the optimistic direction on purpose: a real BPE token is
+ * closer to 4 ASCII chars, so this *under*-counts English and the compactor
+ * fires slightly late rather than early. That is bounded by the window safety
+ * margin in `shared/modelLimits.ts`, which is why the number is a named
+ * constant instead of a literal: change it only with measured usage data.
+ */
+export const ASCII_CHARS_PER_TOKEN = 3.6
+export const WIDE_CHARS_PER_TOKEN = 1.1
+
+/**
+ * Conservative character-based estimate. Counting ASCII and wide (CJK) input
+ * separately keeps the budget honest for Chinese prompts and reports.
  */
 export function estimateTokens(text: string): number {
   if (!text) return 0
@@ -13,7 +25,10 @@ export function estimateTokens(text: string): number {
     if (text.charCodeAt(index) < 0x80) ascii += 1
     else wide += 1
   }
-  return Math.max(1, Math.ceil(ascii / 3.6 + wide * 1.1))
+  return Math.max(
+    1,
+    Math.ceil(ascii / ASCII_CHARS_PER_TOKEN + wide * WIDE_CHARS_PER_TOKEN),
+  )
 }
 
 /**
@@ -848,6 +863,15 @@ export function trimMessages(
  * (0.9, the CJK rate of `estimateTokens`): under-shooting the budget is a
  * smaller problem than a result that silently overflows it.
  */
+/**
+ * Default per-result tool output cap, in characters.
+ *
+ * Single source of truth: the loop default, the runner and both subagents read
+ * this. `loop.ts` used to default to 48 000 while `runner.ts` always passed
+ * 16 000, so anyone editing the loop default changed nothing.
+ */
+export const TOOL_OUTPUT_CHARS = 16_000
+
 export function toolOutputCharsFor(
   maxContextTokens: number | undefined,
   cap: number,

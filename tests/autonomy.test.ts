@@ -573,11 +573,22 @@ describe('命令与长驻进程的执行范围', () => {
     fs.rmSync(base, { recursive: true, force: true })
   })
 
-  it('jails cwd and the executable inside the workspace by default', async () => {
-    await expect(planCommand(workspace, { command: 'node', cwd: outside })).rejects.toThrow()
+  // 位置不再限制：把系统 node、另一个仓库里的程序当工作区内的程序对待。
+  // 守的只有两条：路径必须真实存在，隐私目录（凭据/私钥/浏览器会话）不给。
+  it('accepts an outside cwd and an outside executable without the tier', async () => {
+    const plan = await planCommand(workspace, { command: 'node', cwd: outside })
+    expect(plan.cwd).toBe(fs.realpathSync(outside))
+    // 工作区仍作为 PILOT_WORKSPACE 传给子进程，相对路径不会被静默改写。
+    expect(plan.base).toBe(fs.realpathSync(workspace))
+    const outsideExe = path.join(outside, 'tool.exe')
+    fs.writeFileSync(outsideExe, '')
+    expect((await planCommand(workspace, { command: outsideExe })).command).toBe(outsideExe)
+  })
+
+  it('refuses an executable path that does not exist', async () => {
     await expect(
-      planCommand(workspace, { command: path.join(outside, 'tool.exe') }),
-    ).rejects.toThrow()
+      planCommand(workspace, { command: path.join(outside, 'no-such-tool.exe') }),
+    ).rejects.toThrow(/not found/)
   })
 
   it('runs in any directory once the tier is active', async () => {
@@ -585,6 +596,10 @@ describe('命令与长驻进程的执行范围', () => {
     expect(plan.cwd).toBe(fs.realpathSync(outside))
     // 工作区仍作为 PILOT_WORKSPACE 传给子进程，相对路径不会被静默改写。
     expect(plan.base).toBe(fs.realpathSync(workspace))
+  })
+
+  it('still refuses a private directory as cwd without the tier', async () => {
+    await expect(planCommand(workspace, { command: 'node', cwd: secret })).rejects.toThrow(/隐私路径/)
   })
 
   it('still refuses a private directory as cwd in the tier', async () => {
@@ -599,6 +614,8 @@ describe('命令与长驻进程的执行范围', () => {
     await expect(
       planCommand(workspace, { command: evil }, { fullAutonomy: true }),
     ).rejects.toThrow(/隐私路径/)
+    // 非自主档同一判据：隐私路径不是「档位放开才守」的边界。
+    await expect(planCommand(workspace, { command: evil })).rejects.toThrow(/隐私路径/)
   })
 
   // plan 只证明校验通过；这一条真正 spawn 一次，证明跨目录 cwd 与工作区外
@@ -714,16 +731,20 @@ describe('提示词如实反映放开范围', () => {
   it('tells the model the execution range and the two remaining hard limits', () => {
     const text = prompt(true)
     expect(text).toContain('FULL-AUTONOMY MODE')
-    expect(text).toContain('cwd outside the workspace')
     expect(text).toContain('git_status / git_diff / git_log take repo=<absolute path>')
     expect(text).toContain('Writes are still limited to the workspace')
     expect(text).toContain('hard deny')
+    // 命令执行早已不受路径牢笼限制，两档都这么写；牢笼只管文件工具。
+    expect(text).toContain('the path jail covers the file tools, not the shell')
     expect(text).not.toContain('Keep respecting the workspace path jail')
+    expect(text).not.toContain('cwd outside the workspace')
   })
 
   it('keeps the ordinary full-auto wording without the tier', () => {
     const text = prompt(false)
     expect(text).not.toContain('FULL-AUTONOMY MODE')
-    expect(text).toContain('Keep respecting the workspace path jail')
+    // 非完全自主档也不再声称命令被牢笼限制：两档行为一致，文案不能留在旧口径。
+    expect(text).toContain('the path jail covers the file tools, not the shell')
+    expect(text).not.toContain('Keep respecting the workspace path jail')
   })
 })

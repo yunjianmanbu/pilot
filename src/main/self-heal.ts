@@ -15,6 +15,7 @@ import {
   classifyHealable,
   healFingerprint,
   normalizeHealError,
+  pickFailureEvidence,
   ruleDiagnose,
   type SelfHealKind,
   type SelfHealRecord,
@@ -103,7 +104,9 @@ export class SelfHealService {
     this.proposedAt.set(fingerprint, this.now().getTime())
 
     const error = normalizeHealError(input.error)
-    const evidence = (input.evidence ?? []).map((item) => normalizeHealError(item, 300)).filter(Boolean)
+    // 存盘前就用同一个过滤器：记录里的 evidence 会进修复会话的 prompt，也会
+    // 在进化页当「失败证据」展示，不能留策略拒绝/计划门这类引导文本。
+    const evidence = pickFailureEvidence(input.evidence ?? [], 6)
     const diagnosis = ruleDiagnose(error, verdict.kind as SelfHealKind, evidence)
     const record: SelfHealRecord = {
       id: `heal_${randomUUID()}`,
@@ -229,7 +232,8 @@ export class SelfHealService {
         this.tracked.set(record.healSessionId, record.id)
       }
       if (record.status === 'pending') {
-        // 重启后重新允许弹窗：pending 记录还在，面板里有入口，不必重复弹。
+        // 重启后重新允许提醒（不是弹框）：pending 记录还在，面板里有入口，
+        // 这里只负责把去重时间重置，让新失败还能再投一条通知。
         this.proposedAt.set(healFingerprint(record.workspacePath, record.error), this.now().getTime())
       }
     }

@@ -271,7 +271,16 @@ export async function runFileTool(
   {
         const { root, path } = await writeTarget(host, args)
         const content = typeof args['content'] === 'string' ? args['content'] : null
-        if (content === null) throw new Error('content must be a string')
+        if (content === null) {
+          // 最常见的错法是把整个参数对象序列化成一个字符串字段（如 `_raw`）。
+          // 报出实际收到的键名，模型下一句就能改对，不必再猜一次 schema。
+          const received = Object.keys(args).filter((key) => key !== 'content')
+          throw new Error(
+            `content must be a string. Received key(s): ${
+              received.length > 0 ? received.join(', ') : '(none)'
+            }; expected {"path": string, "content": string}.`,
+          )
+        }
         // Markdown 是 Pilot 写给人看的产出：末尾统一加一行脚注，`.pilot/` 元数据除外。
         const result = await writeTextFile(
           root,

@@ -123,6 +123,8 @@ export async function handlePairJoin(
     inSeq: 0,
     // 扫码配对 = 本人设备；浏览器直接打开网址申请 = 受限访问者。
     via: offer.viaAccess ? 'browser' : 'qr',
+    // 登记码只换得到「提交节点登记」这一项能力，不能当一台可用设备用。
+    ...(offer.enrollOnly ? { purpose: 'enroll' as const } : {}),
     // 浏览器凭据记下审批身份：host 与本机同权同数据，client 只有独立数据面。
     ...(offer.viaAccess && decidedRole ? { role: decidedRole } : {}),
     pairedAt,
@@ -286,6 +288,15 @@ export async function completeHello(
       // ignore
     }
   }
+  // 每次重连都开一个新的序号空间：`inSeq` 记的是这条 phoneId 收到过的最大
+  // 序号，而控制端（`RemotePilotLink`）每次 `connect()` 都从 1 重新编号。
+  // 不在这里归零，重连后的每条上行帧都会命中 `decoded.seq <= phone.inSeq`
+  // 被当成重放静默丢弃——握手是明文帧所以照样成功、界面显示已连上，但之后
+  // 每个请求都等满 60 秒（`REQUEST_TIMEOUT_MS`）才超时，表现为「连接很慢、
+  // 连上了却拉不回对端的工作区与会话」。只有重新扫码配对（换一份 phone 记录）
+  // 才会重置，所以「连过一次之后再连」必现。
+  // `outSeq` 不归零：对端的 `inSeq` 可能是持久化的，服务端序号必须单调递增。
+  phone.inSeq = 0
   connection.authed = true
   connection.phoneId = phoneId
   connection.pendingPhoneId = undefined

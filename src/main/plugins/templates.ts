@@ -1,4 +1,6 @@
 import type { PluginTemplateId } from '../../shared/types'
+import { APP_TEMPLATES } from './app-templates'
+import { PROTOCOL_HELPERS } from './template-protocol'
 
 /**
  * Scaffolding templates for the plugin assistant.
@@ -24,72 +26,29 @@ export interface PluginTemplate {
   summary: string
   /** One line describing the generated behaviour, reused in README. */
   about: string
+  /**
+   * `plugin` 扩展客户端自己的能力（工具、路由、身份）；`app` 是一套独立业务，
+   * 装在 `.pilot/apps`，页面由手机端按 `app.json` 渲染。两边的模板不通用，
+   * 插件面板也不会列出 app 模板，否则又回到「插件和应用混在一起」。
+   */
+  kind: 'plugin' | 'app'
   permissions: string[]
   provides: 'session' | null
   routes: PluginTemplateRoute[]
   entry: string
+  /** 页面描述；写盘时由 studio 注入 id/名称/说明，产物是 app.json。 */
+  appSpec?: Record<string, unknown>
+  /**
+   * 生成的应用在「插件设置」里能改的值（key/label/type/placeholder/description）。
+   *
+   * 为什么模板要自带：门店要巡哪几项、一次预约多少分钟，只有用的人知道；
+   * 没有这个入口，用户每换一个场景就得让 Agent 改 index.mjs，模板也就
+   * 只剩演示价值。声明在这里的值会写进 plugin.json 的 settings，
+   * 用户在设置页填完，下次 activate 以 `config` 传给插件。
+   */
+  settings?: Record<string, unknown>[]
 }
 
-const PROTOCOL_HELPERS = String.raw`
-function reply(id, result) {
-  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: id, result: result }) + '\n')
-}
-
-function replyError(id, code, message) {
-  process.stdout.write(
-    JSON.stringify({ jsonrpc: '2.0', id: id, error: { code: code, message: message } }) + '\n',
-  )
-}
-
-async function handleLine(line) {
-  let message = null
-  try {
-    message = JSON.parse(line)
-  } catch (error) {
-    return
-  }
-  if (!message || typeof message !== 'object') return
-  const id = message.id
-  const method = message.method
-  const params = message.params && typeof message.params === 'object' ? message.params : {}
-  try {
-    if (method === 'plugin.activate') return reply(id, await activate(params))
-    if (method === 'plugin.session') return reply(id, resolveSession(params))
-    if (method === 'plugin.request') return reply(id, await request(params))
-    if (method === 'plugin.deactivate') return reply(id, { ok: true })
-    return replyError(id, 400, 'unknown method ' + String(method))
-  } catch (error) {
-    return replyError(id, 500, error instanceof Error ? error.message : String(error))
-  }
-}
-
-function resolveSession() {
-  return null
-}
-
-let buffer = ''
-// Lines are handled one at a time: a request must never overtake the activate
-// that sets up state, and replies must leave in the order they were produced.
-let queue = Promise.resolve()
-process.stdin.setEncoding('utf8')
-process.stdin.on('data', (chunk) => {
-  buffer += chunk
-  let index = buffer.indexOf('\n')
-  while (index >= 0) {
-    const line = buffer.slice(0, index).trim()
-    buffer = buffer.slice(index + 1)
-    if (line) queue = queue.then(() => handleLine(line))
-    index = buffer.indexOf('\n')
-  }
-})
-// Set the exit code instead of calling process.exit(): stdout is a pipe here, and
-// exiting early drops replies that have not been flushed yet.
-process.stdin.on('end', () => {
-  queue.then(() => {
-    process.exitCode = 0
-  })
-})
-`
 
 const HTTP_ENTRY =
   String.raw`#!/usr/bin/env node
@@ -242,12 +201,279 @@ async function request(params) {
 }
 ` + PROTOCOL_HELPERS
 
+const APP_ENTRY =
+  String.raw`#!/usr/bin/env node
+/**
+ * Pilot mini app — generated scaffold.
+ *
+ * 这一层就是业务逻辑本身：每写一笔都追加到 <stateDir>/records.jsonl，重启
+ * 从文件重放，所以换手机、重装 App 都不会掉数据。home 只负责把账本整理成
+ * 手机端能直接渲染的形状（summary / items / empty），页面长什么样由 app.json
+ * 决定，不需要改手机端代码。
+ */
+import { appendFile, mkdir, readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+let stateDir = '.'
+const FILE = 'records.jsonl'
+
+async function activate(params) {
+  const dir = params && typeof params.stateDir === 'string' ? params.stateDir : ''
+  if (dir) stateDir = dir
+  await mkdir(stateDir, { recursive: true })
+  return { ok: true, api: params.api, plugin: params.plugin && params.plugin.id }
+}
+
+async function readRows() {
+  try {
+    const raw = await readFile(join(stateDir, FILE), 'utf8')
+    const rows = []
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue
+      try {
+        const row = JSON.parse(line)
+        if (row && typeof row === 'object') rows.push(row)
+      } catch (error) {
+        // 坏行跳过：宁可少一行，不要让整个账本读不出来。
+      }
+    }
+    return rows
+  } catch (error) {
+    return []
+  }
+}
+
+function money(cents) {
+  const value = Number(cents)
+  const amount = Number.isFinite(value) ? value : 0
+  const sign = amount < 0 ? '-' : ''
+  return sign + '¥' + (Math.abs(amount) / 100).toFixed(2)
+}
+
+function monthOf(iso) {
+  return String(iso || '').slice(0, 7)
+}
+
+async function home() {
+  const rows = await readRows()
+  const thisMonth = monthOf(new Date().toISOString())
+  let monthCents = 0
+  for (const row of rows) {
+    if (monthOf(row.at) === thisMonth) monthCents += Number(row.cents) || 0
+  }
+  const items = rows
+    .slice(-10)
+    .reverse()
+    .map((row) => ({
+      title: String(row.note || '一笔记录'),
+      sub: String(row.at || '').slice(0, 16).replace('T', ' '),
+      amount: money(row.cents),
+      tone: Number(row.cents) < 0 ? 'out' : '',
+    }))
+  return {
+    status: 200,
+    body: {
+      summary: [
+        { label: '本月合计', value: money(monthCents) },
+        { label: '记录数', value: String(rows.length) },
+      ],
+      items: items,
+      empty: {
+        title: '还没有记录',
+        hint: '点下面的按钮记第一笔；数据存在电脑端的插件目录里，换手机也不会丢。',
+      },
+      hint: '',
+    },
+  }
+}
+
+async function record(body) {
+  const cents = Number(body.cents)
+  if (!Number.isFinite(cents) || cents === 0) {
+    return { status: 400, body: { error: '金额不能是 0' } }
+  }
+  const requestId = typeof body.requestId === 'string' ? body.requestId.trim().slice(0, 96) : ''
+  const rows = await readRows()
+  if (requestId) {
+    const same = rows.find((row) => row.requestId === requestId)
+    // 手机网络超时后用户会再点一次：同一个 requestId 返回上次那条，不重复记。
+    if (same) return { status: 200, body: { record: same, duplicated: true } }
+  }
+  const row = {
+    id: rows.length + 1,
+    cents: cents,
+    note: typeof body.note === 'string' ? body.note.trim().slice(0, 200) : '',
+    requestId: requestId,
+    at: new Date().toISOString(),
+  }
+  await appendFile(join(stateDir, FILE), JSON.stringify(row) + '\n', 'utf8')
+  return { status: 201, body: { record: row } }
+}
+
+async function request(params) {
+  const route = params && params.route && typeof params.route === 'object' ? params.route : {}
+  const body = params && params.body && typeof params.body === 'object' && params.body ? params.body : {}
+  const path = String(route.path || '')
+  if (path === 'home') return home()
+  if (path === 'record') return record(body)
+  return { status: 404, body: { error: 'unknown route ' + String(route.method) + ' ' + path } }
+}
+` + PROTOCOL_HELPERS
+
+/**
+ * 网页应用模板的示例页面（`web/index.html`）。
+ *
+ * 网页应用带自己的 HTML，在电脑浏览器或内置浏览器里打开；它调业务逻辑的方式
+ * 与小程序完全一样——POST `./call`，body 里写 `{ route, method, body }`。
+ * 所以同一个 `index.mjs` 既能给小程序用，也能给网页应用用，只是页面画法不同。
+ *
+ * 模板里不写 `${`：String.raw 仍会做插值，页面一律用字符串拼接。
+ */
+export const WEB_APP_PAGE = String.raw`<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>记录本</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { margin: 0; padding: 24px; font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+      h1 { margin: 0 0 4px; font-size: 20px; }
+      .muted { opacity: .65; font-size: 12px; }
+      .cards { display: flex; gap: 12px; flex-wrap: wrap; margin: 16px 0; }
+      .card { flex: 1 1 140px; padding: 12px 14px; border: 1px solid rgba(128,128,128,.3); border-radius: 10px; }
+      .card b { display: block; font-size: 18px; }
+      form { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+      input { padding: 8px 10px; border: 1px solid rgba(128,128,128,.4); border-radius: 8px; background: transparent; color: inherit; }
+      button { padding: 8px 16px; border: 0; border-radius: 8px; background: #3b82f6; color: #fff; cursor: pointer; }
+      button:disabled { opacity: .55; cursor: default; }
+      ul { list-style: none; padding: 0; margin: 12px 0 0; }
+      li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid rgba(128,128,128,.2); }
+      .out { color: #ef4444; }
+      .error { color: #ef4444; min-height: 20px; }
+    </style>
+  </head>
+  <body>
+    <h1>记录本</h1>
+    <p class="muted">网页应用示例：数据存在电脑端的应用目录里，浏览器关掉也不会丢。</p>
+
+    <div class="cards" id="summary"></div>
+
+    <form id="form">
+      <input id="cents" type="number" step="0.01" placeholder="金额，支出填负数" required />
+      <input id="note" type="text" placeholder="备注" />
+      <button id="submit" type="submit">记一笔</button>
+    </form>
+    <p class="error" id="error"></p>
+
+    <ul id="items"></ul>
+
+    <script>
+      // injectWebBridge 会先注入 window.PILOT_APP；票据同时写在 cookie 里，
+      // 这里再带一次 header，外部浏览器里也能用。
+      var app = window.PILOT_APP || {};
+
+      function el(tag, text, className) {
+        var node = document.createElement(tag);
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        if (className) node.className = className;
+        return node;
+      }
+
+      function call(route, body) {
+        return fetch('./call', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-pilot-app-token': app.token || '',
+          },
+          body: JSON.stringify({ route: route, method: 'POST', body: body || {} }),
+        }).then(function (res) {
+          return res.json().catch(function () { return {}; }).then(function (data) {
+            if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+            return data;
+          });
+        });
+      }
+
+      function renderSummary(cards) {
+        var box = document.getElementById('summary');
+        box.textContent = '';
+        (cards || []).forEach(function (card) {
+          var node = el('div', undefined, 'card');
+          node.appendChild(el('span', card.label, 'muted'));
+          node.appendChild(el('b', card.value));
+          box.appendChild(node);
+        });
+      }
+
+      function renderItems(items, empty) {
+        var list = document.getElementById('items');
+        list.textContent = '';
+        if (!items || !items.length) {
+          list.appendChild(el('li', (empty && empty.title) || '还没有记录'));
+          return;
+        }
+        items.forEach(function (item) {
+          var row = el('li');
+          var left = el('div');
+          left.appendChild(el('div', item.title));
+          left.appendChild(el('div', item.sub, 'muted'));
+          row.appendChild(left);
+          row.appendChild(el('span', item.amount, item.tone === 'out' ? 'out' : ''));
+          list.appendChild(row);
+        });
+      }
+
+      function refresh() {
+        return call('home', {}).then(function (data) {
+          renderSummary(data.summary);
+          renderItems(data.items, data.empty);
+        }).catch(function (error) {
+          document.getElementById('error').textContent = '读取失败：' + error.message;
+        });
+      }
+
+      document.getElementById('form').addEventListener('submit', function (event) {
+        event.preventDefault();
+        var button = document.getElementById('submit');
+        var cents = Number(document.getElementById('cents').value);
+        var note = document.getElementById('note').value;
+        document.getElementById('error').textContent = '';
+        if (!isFinite(cents) || cents === 0) {
+          document.getElementById('error').textContent = '金额不能是 0';
+          return;
+        }
+        button.disabled = true;
+        call('record', {
+          // 后端用分存金额；界面按元输入。
+          cents: Math.round(cents * 100),
+          note: note,
+          requestId: String(Date.now()) + '-' + Math.random().toString(16).slice(2),
+        }).then(function () {
+          document.getElementById('cents').value = '';
+          document.getElementById('note').value = '';
+          return refresh();
+        }).catch(function (error) {
+          document.getElementById('error').textContent = '保存失败：' + error.message;
+        }).then(function () {
+          button.disabled = false;
+        });
+      });
+
+      refresh();
+    </script>
+  </body>
+</html>
+`
+
 export const PLUGIN_TEMPLATES: PluginTemplate[] = [
   {
     id: 'http',
     name: 'HTTP 路由插件',
     summary: '带 GET/POST 路由的最小服务端插件，适合把内部接口接给 Agent。',
     about: '内存列表：GET items 读取，POST items 追加并写入 stateDir/items.jsonl。',
+    kind: 'plugin',
     permissions: ['items:read', 'items:write'],
     provides: null,
     routes: [
@@ -262,6 +488,7 @@ export const PLUGIN_TEMPLATES: PluginTemplate[] = [
     name: '身份提供者插件',
     summary: '提供 session 能力：其他插件用它校验 Bearer 令牌，可替换成员工目录或 SSO。',
     about: 'POST login 发放令牌，GET me 返回身份；令牌存在内存里，进程重启即失效。',
+    kind: 'plugin',
     permissions: [],
     provides: 'session',
     routes: [
@@ -275,6 +502,7 @@ export const PLUGIN_TEMPLATES: PluginTemplate[] = [
     name: '事件回调插件',
     summary: '接收外部事件并落盘成 jsonl，适合订单、支付、库存变更这类异步消息。',
     about: 'POST events 追加事件，GET events 返回最近 20 条，数据在 stateDir/events.jsonl。',
+    kind: 'plugin',
     permissions: ['events:read', 'events:write'],
     provides: null,
     routes: [
@@ -283,6 +511,53 @@ export const PLUGIN_TEMPLATES: PluginTemplate[] = [
     ],
     entry: WEBHOOK_ENTRY,
   },
+  {
+    id: 'app',
+    name: '记录型应用',
+    summary: '自己的账本：记一笔、看本月合计和历史记录，页面在 app.json 里，手机端直接打开。',
+    about: 'POST home 返回汇总与最近记录，POST record 追加一笔并落盘到 stateDir/records.jsonl。',
+    kind: 'app',
+    permissions: ['records:read', 'records:write'],
+    provides: null,
+    routes: [
+      { method: 'POST', path: 'home', auth: 'required', permission: 'records:read', description: '首页汇总与最近记录' },
+      { method: 'POST', path: 'record', auth: 'required', permission: 'records:write', description: '记一笔' },
+    ],
+    entry: APP_ENTRY,
+    appSpec: {
+      title: '记录本',
+      description: '记一笔、看本月合计——把字段和路由改成你自己的业务就能用',
+      // 应用列表、手机端和内置浏览器都拿它当 logo；换成一两个 emoji 最省事，
+      // 想用真的图片就在应用目录里放 icon.png 并写 icon: "icon.png"。
+      icon: '📒',
+      version: 1,
+      home: { route: 'home', method: 'POST', body: {} },
+      refreshSeconds: 0,
+      actions: [
+        {
+          id: 'record',
+          label: '记一笔',
+          route: 'record',
+          method: 'POST',
+          requestId: true,
+          fields: [
+            {
+              key: 'cents',
+              label: '金额（元）',
+              type: 'money',
+              required: true,
+              signed: true,
+              hint: '支出填负数，收入填正数',
+            },
+            { key: 'note', label: '备注', type: 'text', hint: '这一笔记的是什么' },
+          ],
+        },
+      ],
+    },
+  },
+  // 应用模板（kind=app）的标准套件：名录、待办、库存、巡检打卡……共十六套。
+  // 每一个都是能直接干活的应用，不是示例代码；插件页不列它们，见 templateViews。
+  ...APP_TEMPLATES,
 ]
 
 export function findTemplate(id: PluginTemplateId): PluginTemplate {

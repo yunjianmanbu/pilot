@@ -98,6 +98,7 @@ export const TOOL_DESCRIPTIONS_ZH: Record<string, string> = {
   remember_preference: '记一条跟着人走的长期偏好，换工作区也保留。',
   update_plan: '维护当前任务的可见步骤清单。',
   add_todo: '把待办追加到本次会话的待办面板，留到之后的新消息里做。',
+  plan_batches: '把一个大任务拆成按顺序执行的批次（每批一次独立运行），一批跑完主进程自动接下一批。',
   schedule_task: '用对话创建、查看、暂停或删除定时任务，到点后在本会话自动执行。',
   propose_self_update: '生成一份自我改进草稿，需要用户启用才会生效。',
   learning_research: '只读抓取一个白名单来源并存档，用于自主学习取证。',

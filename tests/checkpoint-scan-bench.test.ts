@@ -105,6 +105,15 @@ async function measure(label: string, patterns: string[]): Promise<number[]> {
 }
 
 it.skipIf(!workspace)('snapshots a real workspace with an ignore list', async () => {
+  // A single configuration is enough when only the phase split is in question:
+  // measuring a 780k-file workspace twice takes minutes per pass.
+  if (process.env['PILOT_BENCH_ONCE'] === '1') {
+    const only = await measure('single', ignore)
+    console.log(
+      `[bench] single config: first=${only[0]}ms second=${only[1]}ms shell=${only[2]}ms`,
+    )
+    return
+  }
   // Both configurations run in this one test so the comparison shares the OS
   // file cache; the ignore list is the only difference.
   const before = await measure('no ignore list', [])

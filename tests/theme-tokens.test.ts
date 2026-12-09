@@ -179,6 +179,22 @@ describe('stylesheet tokens', () => {
     ].map((match) => match[0])
     expect(offenders, `仍有写死兜底：${offenders.join(' ')}`).toEqual([])
   })
+
+  it('gives the thinking row a surface of its own inside the process box', () => {
+    // 浅色主题里 --bg-elev 与 --panel-2 同为 #f3f4f6，--border 又是透明的：
+    // 思考条以前直接取 --panel-2，于是和执行过程框、计划面板是同一块灰，
+    // 整条边界消失（用户报的就是「看不到思考条的颜色」）。
+    for (const selector of [':root', ":root[data-theme='light']"]) {
+      expect(block(selector)['--reasoning-bg'], `${selector} 缺少 --reasoning-bg`).toBeTruthy()
+    }
+    const light = { ...block(':root'), ...block(":root[data-theme='light']") }
+    for (const sibling of ['--panel-2', '--bg-elev', '--panel']) {
+      expect(light['--reasoning-bg'], `浅色思考条底不能等于 ${sibling}`).not.toBe(light[sibling])
+    }
+    // 组件里也必须真的用上它，否则上面的 token 只是摆设。
+    const row = ruleBody('.reasoning-block')
+    expect(row, '思考条底没走 --reasoning-bg').toContain('var(--reasoning-bg)')
+  })
 })
 
 describe('status colours on their own cards', () => {
@@ -254,6 +270,65 @@ describe('user message action buttons', () => {
       expect(failures, `\n${failures.join('\n')}\n`).toEqual([])
     })
   }
+})
+
+describe('shadows', () => {
+  /**
+   * 深色主题不画阴影：层次靠底色分档（page < card < surface < panel-3）。
+   * 深色画布上叠 rgb(0 0 0 / 0.4~0.55) 的投影只会糊出一圈脏边，用户明确要求去掉。
+   * 取值必须是「零尺寸透明阴影」而不是 none：`--shadow-soft` 出现在
+   * `.composer:focus-within` 的 `0 0 0 3px var(--accent-faint), var(--shadow-soft)`
+   * 里，none 会让整条声明失效、焦点环跟着消失。
+   */
+  const SHADOW_TOKENS = [
+    '--shadow',
+    '--shadow-soft',
+    '--shadow-hairline',
+    '--shadow-up',
+    '--float-shadow',
+    '--sidebar-primary-shadow',
+  ]
+
+  it('dark theme draws no drop shadow at all', () => {
+    const dark = block(':root')
+    for (const token of SHADOW_TOKENS) {
+      const value = dark[token]
+      expect(value, `深色缺少 ${token}`).toBeTruthy()
+      expect(
+        value,
+        `${token} 在深色下不该有投影：${value}`,
+      ).toMatch(/^(?:none|0 0 0 0 (?:transparent|rgba\(0, 0, 0, 0\)))$/)
+    }
+  })
+
+  it('light theme keeps its own shadows', () => {
+    const light = block(":root[data-theme='light']")
+    // 浅色白压白，浮层没有投影会糊成一片，所以这几档必须还在，且不能是透明的。
+    for (const token of ['--shadow-soft', '--shadow-hairline', '--shadow-up', '--float-shadow']) {
+      const value = light[token]
+      expect(value, `浅色缺少 ${token}`).toBeTruthy()
+      expect(value, `浅色的 ${token} 不能透明`).not.toMatch(/transparent|none/)
+    }
+    expect(light['--sidebar-primary-shadow'], '浅色主按钮的光晕丢了').toBeTruthy()
+  })
+
+  it('never hardcodes a blurred drop shadow', () => {
+    // 新写一个浮层时最容易直接丢一行 `box-shadow: 0 8px 24px rgba(0,0,0,.4)`，
+    // 深色下就又冒出一圈黑影。走 token 的声明由上面两条守，这里只管字面值。
+    const offenders = [...CSS.matchAll(/box-shadow\s*:\s*([^;}]+)/gi)]
+      .map((match) => (match[1] as string).trim())
+      .filter((value) => {
+        if (/var\(\s*--/.test(value)) return false
+        const hasColour = /rgba?\(|#|color-mix|oklab/.test(value)
+        // 零模糊的焦点环 / 内描边（0 0 0 Npx …、inset 0 0 0 Npx …）是允许的。
+        const allZero = /^(?:inset\s+)?0(?:px)?\s+0(?:px)?\s+0(?:px)?(?:\s|$)/.test(value)
+        return hasColour && !allZero
+      })
+    expect(
+      offenders,
+      `这些 box-shadow 写了字面投影，改成 var(--float-shadow) 之类的 token：\n${offenders.join('\n')}`,
+    ).toEqual([])
+  })
 })
 
 describe('syntax colours inside code blocks', () => {

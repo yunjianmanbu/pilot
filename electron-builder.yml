@@ -28,37 +28,27 @@ extraResources:
   # signed with the workspace key — nothing is auto-enabled.
   - from: builtin-plugins
     to: builtin-plugins
+  # 内置小程序（独立业务）：装到 <workspace>/.pilot/apps/<id>，与插件分开展示。
+  - from: builtin-apps
+    to: builtin-apps
   # 默认技能库：6 条办公技能（Word/PPT/Excel/PDF/Markdown/图片）。首次打开
-  # 技能页或首轮运行时幂等装进 `.pilot/skills`，用户自己写的同名技能不覆盖；
+  # 技能页或首轮运行时幂等装进**用户级**技能目录 `~/.pilot/skills`（不再往每个
+  # 工作区的 .pilot/skills 复制一份）；用户自己写的同名技能不覆盖；
   # 装之前按 index.json 里的 SHA-256 逐字节校验。
   - from: builtin-skills
     to: builtin-skills
-  - from: src
-    to: source/src
-  - from: tests
-    to: source/tests
-  - from: companion
-    to: source/companion
-  - from: scripts
-    to: source/scripts
-  - from: SELF.md
-    to: source/SELF.md
-  # package.json itself stays an app file; ship the generated copy instead.
-  - from: build/self-source-package.json
-    to: source/package.json
+  # 内置源码副本：**只有开发版有内容**。scripts/prepare-self-source.mjs 按模式
+  # 填充这个目录——`--with-source`（开发版 / 自建版）放完整源码树，`--no-source`
+  # （产品化版）只放一份 README。因此同一份打包配置既能出开发包也能出产品包，
+  # 产品包 resources 下不会出现任何 .ts 源码。
+  - from: build/self-source
+    to: source
   # Official remote of the checkout this installer was built from, so installed
   # builds can pin their evolution baseline to a real commit without asking the
-  # user to type a URL. Written by scripts/prepare-self-source.mjs.
+  # user to type a URL. Written by scripts/prepare-self-source.mjs — 两种模式都写，
+  # 产品版靠它把官方源码拉到 userData。
   - from: build/self-source-git.json
     to: self-source-git.json
-  - from: pnpm-lock.yaml
-    to: source/pnpm-lock.yaml
-  - from: electron.vite.config.ts
-    to: source/electron.vite.config.ts
-  - from: electron-builder.yml
-    to: source/electron-builder.yml
-  - from: builtin-tools
-    to: source/builtin-tools
   # Window and tray icon for the installed build: the taskbar reads the window
   # icon (WM_GETICON), which needs a real file inside resources. build/ is the
   # electron-builder resources dir and is not packed into the asar.
@@ -66,28 +56,12 @@ extraResources:
     to: build/icon.ico
   - from: build/icon.png
     to: build/icon.png
-  # dev 版图标（右下角圆点是白色）也要随包发出：安装后的窗口/托盘图标从
+  # dev 版图标（右下角圆点是绿色）也要随包发出：安装后的窗口/托盘图标从
   # resources/build 读文件，没有这一份就会回退成产品版图标。
   - from: build/icon-dev.ico
     to: build/icon-dev.ico
   - from: build/icon-dev.png
     to: build/icon-dev.png
-  - from: pnpm-workspace.yaml
-    to: source/pnpm-workspace.yaml
-  - from: tsconfig.node.json
-    to: source/tsconfig.node.json
-  - from: tsconfig.web.json
-    to: source/tsconfig.web.json
-  - from: build/icon.ico
-    to: source/build/icon.ico
-  - from: build/icon.png
-    to: source/build/icon.png
-  - from: build/icon-dev.ico
-    to: source/build/icon-dev.ico
-  - from: build/icon-dev.png
-    to: source/build/icon-dev.png
-  - from: build/installer.nsh
-    to: source/build/installer.nsh
 
 win:
   executableName: Pilot

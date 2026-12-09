@@ -93,6 +93,7 @@ export function portableSettingsPatch(raw: unknown): SettingsUpdate {
     'qualityTuneEvery',
     'checkpointRetention',
     'checkpointMaxBytes',
+    'checkpointIntervalMinutes',
     'reflectIntervalMinutes',
     'reflectSmtpPort',
   ] as const) {
@@ -112,6 +113,7 @@ export function portableSettingsPatch(raw: unknown): SettingsUpdate {
     'learningShellIsolation',
     'qualityGate',
     'checkpointShell',
+    'checkpointEnabled',
     'notifyDesktop',
     'hooksEnabled',
     'mcpEnabled',
@@ -128,6 +130,7 @@ export function portableSettingsPatch(raw: unknown): SettingsUpdate {
     'classifierModel',
     'sandboxMode',
     'qualityPublishTarget',
+    'checkpointGranularity',
     'reflectScheduleMode',
     'reflectDailyTime',
     'reflectSmtpHost',

@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import type {
+  ApiKeyState,
   ApprovalMode,
   ApprovalRequest,
   MessageDelivery,
@@ -22,6 +23,7 @@ import type {
   TodoItem,
   TodoPriority,
   QuickCommand,
+  UiMode,
   WorkspaceSummary,
 } from '../../../shared/types'
 import { artifactsFromCalls, collectArtifactsByRun } from '../../../shared/artifacts'
@@ -48,6 +50,7 @@ import {
 } from './chat/composer-state'
 import { AssistantMessageRow, UserMessageRow } from './chat/message-rows'
 import { ContinueBar, LiveElapsed, QueuePanel, ThinkingIndicator, Welcome } from './chat/panels'
+import { SessionIndex } from './chat/session-index'
 
 export interface ChatViewProps {
   workspace: WorkspaceSummary | null
@@ -58,6 +61,8 @@ export interface ChatViewProps {
   approvals: ApprovalRequest[]
   runError: string | undefined
   hasKey: boolean
+  /** 与 `hasKey` 搭配：区分「没配过」与「配过但本机解不开」。 */
+  keyState?: ApiKeyState
   /**
    * 首启引导卡，由 App 渲染好传进来（这里只认「内容流最前面放一块东西」）。
    * 必须落在 `.messages-inner` 里面而不是 `.chat-stage` 里：放在 stage 里会占掉
@@ -69,6 +74,8 @@ export interface ChatViewProps {
   hasEarlier: boolean
   loadingEarlier: boolean
   contextUsage: TranscriptUsage | null
+  /** 界面模式：日常不展示上下文用量这类运行细节。 */
+  uiMode: UiMode
   focusMessageId: string | null
   /** A prompt inserted by another panel; `key` makes repeated seeds distinct. */
   composerSeed: { key: number; text: string } | null
@@ -152,11 +159,13 @@ export function ChatView({
   approvals,
   runError,
   hasKey,
+  keyState,
   onboarding,
   running,
   hasEarlier,
   loadingEarlier,
   contextUsage,
+  uiMode,
   focusMessageId,
   composerSeed,
   onLoadEarlier,
@@ -242,6 +251,8 @@ export function ChatView({
   const [quickCommands, setQuickCommands] = useState<QuickCommand[] | null>(null)
   /** Runs whose box stayed open across the placeholder → loaded swap. */
   const [expandedRuns, setExpandedRuns] = useState<ReadonlySet<string>>(() => new Set())
+  /** 刚由右侧竖轴跳过来的那条指令：播一次「找到了」的闪烁，1.8s 后自动收掉。 */
+  const [flashMessageId, setFlashMessageId] = useState<string | null>(null)
 
   /** Load a run and keep its box open; the placeholder is replaced on success. */
   const loadProcessSteps = useCallback(
@@ -473,6 +484,34 @@ export function ChatView({
       behavior: motionScrollBehavior(prefersReducedMotion()),
     })
   }, [focusMessageId, session?.messages.length, stopFollowing])
+
+  /**
+   * 右侧竖轴点一下：把那条指令滚到视口中间，并按 `.message.is-focused` 的样式
+   * 闪一下。不走 App 的 `focusMessageId`——那个是「从搜索/通知跳进某个会话」的
+   * 入口，会话内自己滚动不该改外面的选中目标。
+   */
+  const jumpToMessage = useCallback(
+    (messageId: string) => {
+      const element = scrollRef.current?.querySelector<HTMLElement>(
+        `[data-message-id="${CSS.escape(messageId)}"]`,
+      )
+      if (!element) return
+      stopFollowing()
+      element.scrollIntoView({
+        block: 'center',
+        behavior: motionScrollBehavior(prefersReducedMotion()),
+      })
+      setFlashMessageId(messageId)
+    },
+    [stopFollowing],
+  )
+
+  // 闪烁只播一次：留着这个 id 反而会让同一条再点一次时不重新触发动画。
+  useEffect(() => {
+    if (!flashMessageId) return
+    const timer = window.setTimeout(() => setFlashMessageId(null), 1800)
+    return () => window.clearTimeout(timer)
+  }, [flashMessageId])
 
   useEffect(() => {
     followLatest()
@@ -719,7 +758,7 @@ export function ChatView({
                 <UserMessageRow
                   message={message}
                   key={message.id}
-                  focused={focusMessageId === message.id}
+                  focused={focusMessageId === message.id || flashMessageId === message.id}
                   busy={running}
                   canDelete={!running && !message.control}
                   onEdit={onEditMessage}
@@ -839,6 +878,11 @@ export function ChatView({
         </div>
       </div>
 
+      {/* 右侧指令竖轴：只读会话记录本身，跳转由这里负责滚动与闪烁。 */}
+      {session && !showWelcome ? (
+        <SessionIndex messages={transcript} scrollRef={scrollRef} onJump={jumpToMessage} />
+      ) : null}
+
       {showJump ? (
         <button
           type="button"
@@ -895,8 +939,10 @@ export function ChatView({
           running={running}
           planSettled={planSettled}
           hasKey={hasKey}
+          keyState={keyState}
           hideKeyWarning={showWelcome}
           contextUsage={contextUsage}
+          uiMode={uiMode}
           panels={panels}
           onTogglePanel={togglePanel}
           composerSeed={composerSeed}

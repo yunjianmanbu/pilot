@@ -1,0 +1,93 @@
+{
+  "id": "ledger",
+  "title": "储值台账",
+  "icon": "💳",
+  "description": "记消费自动扣减，次卡充值与消费一并在册",
+  "version": 1,
+  "home": { "route": "home", "method": "POST", "body": {} },
+  "refreshSeconds": 0,
+  "actions": [
+    {
+      "id": "consume",
+      "label": "记消费",
+      "route": "consume",
+      "method": "POST",
+      "confirm": "确认扣减？",
+      "requestId": true,
+      "fields": [
+        { "key": "cardId", "label": "卡", "type": "select", "required": true },
+        { "key": "projectId", "label": "服务项目", "type": "select" },
+        {
+          "key": "cents",
+          "label": "金额（元）",
+          "type": "money",
+          "hint": "储值卡填金额；选了服务项目就按项目价格扣，这里留空"
+        },
+        { "key": "times", "label": "次数", "type": "number", "hint": "次卡填 1 或更多" },
+        { "key": "note", "label": "备注", "type": "text" }
+      ]
+    },
+    {
+      "id": "recharge",
+      "label": "充值 / 加次",
+      "route": "recharge",
+      "method": "POST",
+      "confirm": "确认充值？",
+      "requestId": true,
+      "fields": [
+        { "key": "cardId", "label": "卡", "type": "select", "required": true },
+        { "key": "cents", "label": "充值金额（元）", "type": "money", "hint": "储值卡填这里" },
+        { "key": "times", "label": "加次数", "type": "number", "hint": "次卡填这里" },
+        { "key": "note", "label": "备注", "type": "text" }
+      ]
+    },
+    {
+      "id": "card",
+      "label": "开卡",
+      "route": "card",
+      "method": "POST",
+      "requestId": true,
+      "fields": [
+        { "key": "name", "label": "卡名 / 客户", "type": "text", "required": true },
+        { "key": "customer", "label": "客户备注", "type": "text" },
+        {
+          "key": "cardType",
+          "label": "卡类型",
+          "type": "select",
+          "options": [
+            { "value": "value", "label": "储值卡" },
+            { "value": "count", "label": "次卡" }
+          ]
+        },
+        { "key": "initialCents", "label": "期初金额（元）", "type": "money" },
+        { "key": "initialTimes", "label": "期初次数", "type": "number", "hint": "次卡填这里" }
+      ]
+    },
+    {
+      "id": "project",
+      "label": "服务项目",
+      "route": "project",
+      "method": "POST",
+      "requestId": true,
+      "fields": [
+        { "key": "name", "label": "项目名称", "type": "text", "required": true },
+        { "key": "priceCents", "label": "价格（元）", "type": "money" },
+        { "key": "times", "label": "每次扣几次", "type": "number", "hint": "次卡用，默认 1" }
+      ]
+    },
+    {
+      "id": "adjust",
+      "label": "调账",
+      "route": "adjust",
+      "method": "POST",
+      "confirm": "调账会直接改余额，原因会记进流水。",
+      "requestId": true,
+      "fields": [
+        { "key": "cardId", "label": "卡", "type": "select", "required": true },
+        { "key": "cents", "label": "金额（元，可为负）", "type": "money", "signed": true },
+        { "key": "times", "label": "次数（可为负）", "type": "number", "signed": true },
+        { "key": "note", "label": "原因", "type": "textarea", "required": true }
+      ]
+    }
+  ]
+}

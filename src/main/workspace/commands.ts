@@ -15,10 +15,11 @@ import {
 } from '../../shared/media'
 import { ephemeralDirSegment, looksEphemeralDirPath } from '../../shared/checkpoint-ignore'
 import { buildSandboxPlan } from '../sandbox'
-import { gitBashLoginEnvironment, resolveShellLaunch } from '../shell'
+import { redactSecrets } from '../agent/redact'
+import { ensureGitBashToolPath, gitBashLoginEnvironment, resolveShellLaunch } from '../shell'
 import { diskSpace, diskWarning } from '../system-info'
 import { autonomyPathDenial } from '../../shared/autonomy'
-import { assertInside, MAX_COMMAND_OUTPUT_BYTES, resolveExisting, workspaceRoot } from './shared'
+import { MAX_COMMAND_OUTPUT_BYTES, workspaceRoot } from './shared'
 import { killWindowsTree } from './process-tree'
 
 export interface CommandOutput {
@@ -85,6 +86,30 @@ export function timeoutFailureMessage(timeoutMs: number): string {
   return `Command timed out after ${timeoutMs}ms (partial output included). Raise timeoutMs (max 600000) or split the command into smaller steps.`
 }
 
+/**
+ * 失败原因后面补上「跑的是什么、在哪个目录跑的」。
+ *
+ * 只给一句 `Command failed with exit code N (no output)` 时，模型分不清是路径
+ * 写错了、工具没装、还是 cwd 落在别的目录，只能再猜一次命令（本机日志里这条
+ * 文案出现 140 次，带上了它就不必重猜）。命令文本先过 `redactSecrets`：参数
+ * 里可能带 token，工具输出会原样进对话。
+ */
+function applyCommandContext(
+  message: string | undefined,
+  command: string,
+  cwd: string,
+  argv?: string[],
+): string | undefined {
+  if (!message) return undefined
+  // 用户主动暂停/取消不是命令本身的问题，补上下文只会让模型去修一个不存在的错。
+  if (message === 'Run cancelled') return message
+  const line = redactSecrets([command, ...(argv ?? [])].join(' '))
+    .replace(/\s+/g, ' ')
+    .trim()
+  const shown = line.length > 200 ? `${line.slice(0, 200)}…` : line || command
+  return `${message}\nRan: ${shown}\nDirectory: ${cwd}`
+}
+
 export interface PlannedCommand {
   /** Program name or workspace-relative executable path. */
   command: string
@@ -95,18 +120,31 @@ export interface PlannedCommand {
 }
 
 /**
- * 执行范围。默认就是工作区 jail；完全自主档下把 `cwd` 与可执行文件放到工作区外，
- * 但写入边界不变（沙箱仍只给工作区与 Pilot 自身源码可写）。
+ * 命令的执行范围。
+ *
+ * 这里曾经在非自主档下把 `cwd` 与可执行文件都锁进工作区，只在完全自主档放开。
+ * 那条限制留不住任何东西：`run_shell` 早就能在命令行里 `cd` 到任意位置、跑任意系统
+ * 程序（它只检查 `cwd` 参数，不解析命令字符串），于是同一台机器上「run_command 挡住
+ * `C:\Program Files\nodejs\node.exe`，run_shell 一条 `bash -c` 就绕过去」——真正挡住的
+ * 只是摩擦：要跑系统 node、要在另一个仓库里跑一次 `npm test`、要用 `EXCEL.EXE` 打开
+ * 一个文件，全都会被判成越界。
+ *
+ * 现在两档一致：可执行文件与 `cwd` 允许落在工作区外。真实边界一条都没动：
+ * 隐私路径（`autonomyPathDenial`）、命令拒绝表（`DENY_COMMANDS`）、
+ * 审批与审计层（`agent/permissions.ts`）、沙箱可写根（`runner.ts` 的
+ * `sandboxWritableRoots`）仍按原样生效。
  */
 export interface CommandScope {
+  /** 已不再影响执行范围，保留字段只为调用方与既有测试不必改写。 */
   fullAutonomy?: boolean
 }
 
 /**
- * 完全自主档下的 cwd 解析：接受工作区外的绝对路径，隐私路径仍然拒绝。
- * 非自主档不走这里，`resolveExisting` 的工作区 jail 保持不变。
+ * 解析命令的 cwd：接受工作区外的路径，隐私路径仍然拒绝。
+ *
+ * 不再按档位分成两个函数——分成两个正是上面那段「挡住与不挡成对出现」的来源。
  */
-async function resolveOpenCwd(base: string, input: string): Promise<string> {
+export async function resolveCommandCwd(base: string, input: string): Promise<string> {
   const raw = input.trim() === '' ? '.' : input
   const target = isAbsolute(raw) ? resolve(raw) : resolve(base, raw)
   const denial = autonomyPathDenial(target)
@@ -143,32 +181,36 @@ export async function planCommand(
   const argv = rawArgs.map((item) => String(item))
   const base = await workspaceRoot(root)
   const cwdInput = typeof args['cwd'] === 'string' ? args['cwd'] : '.'
-  const open = scope.fullAutonomy === true
-  const cwd = open ? await resolveOpenCwd(base, cwdInput) : await resolveExisting(root, cwdInput)
-  if (!open) {
-    const cwdInfo = await stat(cwd)
-    if (!cwdInfo.isDirectory()) throw new Error('cwd is not a directory')
-    assertInside(base, cwd)
-  }
+  const cwd = await resolveCommandCwd(base, cwdInput)
 
-  // Bare program names are resolved through PATH. Anything with a separator is
-  // a filesystem path, so it is checked explicitly: 非自主档必须落在工作区内
-  // （含符号链接解析后的真实路径），完全自主档允许工作区外但隐私路径仍拒。
+  // 裸命令名交给 PATH 解析；带分隔符的就是文件系统路径，必须真实存在，且不能落在
+  // 隐私路径下（凭据、私钥、浏览器会话、密码库）。位置本身不再限制：工作区外的
+  // node / python / EXCEL.EXE 与工作区内的程序同等对待。
   if (isAbsolute(command) || command.includes('/') || command.includes('\\')) {
     const candidate = isAbsolute(command) ? command : resolve(cwd, command)
-    if (open) {
-      const denial = autonomyPathDenial(candidate)
-      if (denial) throw new Error(denial)
-      const real = await realpath(candidate).catch(() => null)
-      if (!real) throw new Error('Command executable was not found')
-    } else {
-      assertInside(base, candidate)
-      const real = await realpath(candidate).catch(() => null)
-      if (real) assertInside(base, real)
-      else throw new Error('Command executable was not found')
-    }
+    const denial = autonomyPathDenial(candidate)
+    if (denial) throw new Error(denial)
+    const real = await realpath(candidate).catch(() => null)
+    if (!real) throw new Error('Command executable was not found')
+    // 符号链接可能把「看起来在工作区里」的名字指到隐私目录，按真实路径再查一次。
+    const realDenial = autonomyPathDenial(real)
+    if (realDenial) throw new Error(realDenial)
   }
   return { command, argv, cwd, base }
+}
+
+/**
+ * `spawn` 失败时补一句能直接照做的方向。
+ *
+ * Windows 上 pnpm / npx / npm 是 `.cmd` 垫片，不经 shell 的 spawn 找不到它们，
+ * 报错只有 ENOENT/EINVAL，看起来像「命令不存在」。这里只说明下一步，不替模型
+ * 换执行方式——自动包一层 shell 会改变审批与注入面。
+ */
+export function spawnFailureHint(code?: string): string {
+  if (code !== 'ENOENT' && code !== 'EINVAL') return ''
+  return process.platform === 'win32'
+    ? ' 提示：Windows 上 pnpm/npx/npm 这类命令是 .cmd 垫片，这里的 spawn 不经过 shell 找不到它们——改用 run_shell 执行整条命令行，或给出 .exe/.cmd 的绝对路径。'
+    : ' 提示：该命令不在 PATH 里——改用 run_shell 执行整条命令行，或给出可执行文件的绝对路径。'
 }
 
 export async function runCommand(
@@ -213,15 +255,19 @@ export async function runCommand(
           : warning
         : combined || (aborted ? '' : '(no output)')
       const { text, truncated } = truncateOutput(body)
-      const failure =
+      const failure = applyCommandContext(
         error ??
-        (timedOut
-          ? timeoutFailureMessage(timeoutMs)
-          : aborted
-            ? 'Run cancelled'
-            : exitCode !== 0
-              ? commandFailureMessage(exitCode)
-              : undefined)
+          (timedOut
+            ? timeoutFailureMessage(timeoutMs)
+            : aborted
+              ? 'Run cancelled'
+              : exitCode !== 0
+                ? commandFailureMessage(exitCode)
+                : undefined),
+        command,
+        cwd,
+        argv,
+      )
       const failed = Boolean(failure) || exitCode !== 0 || exitCode === null
       resolvePromise({
         ok: !failed,
@@ -276,7 +322,12 @@ export async function runCommand(
       if (stderr.length > MAX_COMMAND_OUTPUT_BYTES * 3) stderr = stderr.slice(-MAX_COMMAND_OUTPUT_BYTES * 3)
     })
     child.on('error', (error) =>
-      finish(null, `Failed to start "${command}" (working directory: ${cwd}): ${error.message}`),
+      finish(
+        null,
+        `Failed to start "${command}" (working directory: ${cwd}): ${error.message}${spawnFailureHint(
+          (error as NodeJS.ErrnoException).code,
+        )}`,
+      ),
     )
     child.on('close', (code) => finish(code))
   })
@@ -300,13 +351,7 @@ export async function runShell(
   if (!command || command.includes('\0')) throw new Error('command must be a non-empty string')
   const base = await workspaceRoot(root)
   const cwdInput = typeof args['cwd'] === 'string' ? args['cwd'] : '.'
-  const open = scope.fullAutonomy === true
-  const cwd = open ? await resolveOpenCwd(base, cwdInput) : await resolveExisting(root, cwdInput)
-  if (!open) {
-    const cwdInfo = await stat(cwd)
-    if (!cwdInfo.isDirectory()) throw new Error('cwd is not a directory')
-    assertInside(base, cwd)
-  }
+  const cwd = await resolveCommandCwd(base, cwdInput)
 
   const timeoutMs = Math.min(600_000, Math.max(1_000, Number(args['timeoutMs'] ?? 120_000) || 120_000))
   const sandboxPlan = sandbox
@@ -338,6 +383,11 @@ export async function runShell(
   if (launch?.label === 'Git Bash' && process.platform === 'win32') {
     const loginEnv = await gitBashLoginEnvironment(launch.file)
     if (loginEnv) Object.assign(env, loginEnv)
+    // The capture can fail (a 5s timeout while the machine is busy starting up),
+    // and then PATH carries only the Windows entries: no /usr/bin, so tail, head,
+    // grep and sed are all "command not found". This fallback does not depend on
+    // the profile and costs one existsSync per candidate directory.
+    ensureGitBashToolPath(env, launch.file)
   }
   // BASH_ENV/ENV would make every non-interactive shell source a startup file
   // again, defeating the cached environment.
@@ -411,15 +461,18 @@ export async function runShell(
           : warning
         : combined || (aborted ? '' : '(no output)')
       const { text, truncated } = truncateOutput(body)
-      const failure =
+      const failure = applyCommandContext(
         error ??
-        (timedOut
-          ? timeoutFailureMessage(timeoutMs)
-          : aborted
-            ? 'Run cancelled'
-            : exitCode !== 0
-              ? commandFailureMessage(exitCode)
-              : undefined)
+          (timedOut
+            ? timeoutFailureMessage(timeoutMs)
+            : aborted
+              ? 'Run cancelled'
+              : exitCode !== 0
+                ? commandFailureMessage(exitCode)
+                : undefined),
+        command,
+        cwd,
+      )
       const failed = Boolean(failure) || exitCode !== 0 || exitCode === null
       resolvePromise({
         ok: !failed,

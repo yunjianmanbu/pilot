@@ -22,6 +22,13 @@ export interface ModelPresetProvider {
   baseUrl: string
   /** 按推荐程度排列。可能过期，只作离线兜底，不覆盖 live 结果。 */
   models: string[]
+  /**
+   * 厂商只提供清单里的这几个模型：`live` 返回清单外的名字时不渲染。
+   *
+   * 用于 `/models` 落后于实际可用列表的厂商——列表里留着已经下线或改名前的
+   * 旧名字，点选之后请求必然失败。手填与「当前值」不受影响，仍然保留。
+   */
+  exclusive?: boolean
 }
 
 /**
@@ -34,7 +41,10 @@ export const PROVIDER_PRESETS: ModelPresetProvider[] = [
     label: 'DeepSeek',
     hosts: ['api.deepseek.com'],
     baseUrl: 'https://api.deepseek.com',
-    models: ['deepseek-chat', 'deepseek-reasoner'],
+    // 只有这两个可用；`/models` 里仍挂着 deepseek-chat / deepseek-reasoner 这类
+    // 旧名字，所以声明为封闭清单，免得下拉把人引到已经不通的名字上。
+    models: ['deepseek-flash', 'deepseek-v4-pro'],
+    exclusive: true,
   },
   {
     id: 'qwen',
@@ -62,7 +72,13 @@ export const PROVIDER_PRESETS: ModelPresetProvider[] = [
     label: 'Moonshot Kimi',
     hosts: ['api.moonshot.cn', 'api.moonshot.ai'],
     baseUrl: 'https://api.moonshot.cn/v1',
-    models: ['kimi-k2-0905-preview', 'moonshot-v1-128k', 'moonshot-v1-32k', 'moonshot-v1-8k'],
+    models: [
+      'kimi-3.1-pro',
+      'kimi-k2-0905-preview',
+      'moonshot-v1-128k',
+      'moonshot-v1-32k',
+      'moonshot-v1-8k',
+    ],
   },
   {
     id: 'openai',
@@ -229,8 +245,14 @@ export function buildCatalog(input: {
   note?: string
 }): ModelCatalog {
   const provider = providerFor(input.baseUrl)
-  const live = uniqueModels(input.live ?? [])
   const preset = provider?.models ?? []
+  const rawLive = uniqueModels(input.live ?? [])
+  // 封闭清单的厂商（如 DeepSeek）只认清单里的名字：`/models` 里多出来的
+  // 旧名字不渲染，否则用户点一下就会拿到一个已经不通的模型。
+  const live =
+    provider?.exclusive === true && preset.length > 0
+      ? rawLive.filter((id) => preset.includes(id))
+      : rawLive
   const current = (input.current ?? '').trim()
 
   const ordered: string[] = []

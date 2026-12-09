@@ -13,20 +13,43 @@
 :root {
   /* 字号设置：标准为 1；大/特大只改这一个乘数，字体声明统一走 calc。 */
   --font-scale: 1;
+  /* 系统滚动条的槽位宽度（::-webkit-scrollbar 用它取值）。会话区开了
+     scrollbar-gutter: stable，槽位常驻占宽；不滚动的输入框列要把同样的
+     宽度补进内边距，两边的内容才能落在同一条竖线上。 */
+  --scrollbar-slot: 10px;
+  /* 窗口原生按钮（最小化/最大化/关闭）占的那条高度。它是 `titleBarOverlay`
+     由系统直接画在网页之上的，z-index 拉多高都盖不住、点击也先被它吃掉，
+     所以全屏浮层只能让开这一条，不能靠叠层级去“遮挡”。
+     默认 0：文档窗、超级窗、浏览器里的网页端都没有这层覆盖。主窗口在
+     `html[data-host='desktop']` 下才置为 38（与 main/window-tray.ts 的
+     `titleBarOverlay.height` 同一个数，改一处要同时改另一处）。 */
+  --window-controls-height: 0px;
   color-scheme: dark;
-  --bg: #1d1e21;
+  --bg: #191c22;
   /* 页面画布：比卡片再沉一档，卡片才有浮起来的位置（IDEA 的 island 感）。 */
-  --page: #1a1b1f;
-  --bg-elev: #222429;
-  --panel: #2a2c31;
-  --panel-2: #32353a;
-  --panel-3: #3c3f46;
-  --panel-hover: #444951;
+  --page: #14161c;
+  --bg-elev: #1f232a;
+  --panel: #262b33;
+  --panel-2: #30353e;
+  --panel-3: #3b414b;
+  --panel-hover: #474e59;
   /* 悬浮底色：模态、抽屉、下拉、吐司共用，落在卡片与最深卡片之间；
      浅色档才不会白压白，深色档也不靠阴影分层。 */
-  --surface: #2f3239;
+  --surface: #2c313a;
   --surface-border: transparent;
-  --float-shadow: 0 22px 52px rgba(0, 0, 0, 0.55);
+  /* 思考条（执行过程里折叠成一行的那条）自己的底色。深色下 --panel-2 已经比
+     执行过程框的 --bg-elev 亮一档，层次本来就在，这里只是给它一个名字；
+     浅色下两块同值，必须另取一档，见 :root[data-theme='light'] 的说明。 */
+  --reasoning-bg: var(--panel-2);
+  --reasoning-bg-hover: var(--hover-strong);
+  /* 深色主题不画任何投影：层次已经由底色分档（page < card < surface <
+     deepest card）表达，投影在深色画布上只会糊出一圈脏边。浅色主题在
+     :root[data-theme='light'] 里逐项把值恢复，两套主题共用同一批变量名，
+     所以「移除深色阴影」只改这里，不需要到处加 !important 覆盖。
+     取值必须是「零尺寸透明阴影」而不是 none：box-shadow 语法里 none
+     只能单独出现，写成 `0 0 0 3px var(--accent-faint), var(--shadow-soft)`
+     这类组合时，none 会让整条声明失效，连焦点环一起丢掉。 */
+  --float-shadow: 0 0 0 0 transparent;
   --scrim: rgba(9, 10, 12, 0.5);
   /* 悬停态：半透明叠色，落在任何一级底色上都留同样的视觉台阶，
      所以换主题、换强调色都不必回头改 :hover。 */
@@ -34,7 +57,7 @@
   --hover-strong: rgba(223, 225, 230, 0.11);
   --border: transparent;
   --border-strong: transparent;
-  --text: #d1d5da;
+  --text: #e4e9f0;
   /* 真正要画出来的细线。--border / --border-strong 恒为 transparent 是刻意的
      无描边设计（卡片层次靠底色差），需要可见分隔线的地方用这四个。
      注意：`border: 1px solid var(--border)` 这种整圈描边要保留——它是为了
@@ -44,19 +67,32 @@
      --border-strong 名字看着更重，实际同样是 transparent，已经全部改成
      --line-strong，theme-tokens.test.ts 里守着「不得再被引用」。
      对比度高/低档由 gen-appearance-css.mjs 按档缩放这里的不透明度。 */
-  --line: rgba(255, 255, 255, 0.1);
-  --line-strong: rgba(255, 255, 255, 0.2);
-  --text-soft: #bbbfc6;
-  --muted: #aaaeb7;
+  --line: rgba(255, 255, 255, 0.13);
+  --line-strong: rgba(255, 255, 255, 0.24);
+  /* 过渡曲线：悬停/展开统一走 --ease-out（快起手、缓收尾），默认 ease 在
+     小面积 hover 上会有一段「按下去了但没反应」的空档。--ease-in-out 留给
+     需要对称的位移（展开高度、滑入）。曲线在 :root 里定义一次，浅色档继承。 */
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  /* 反馈时长：0.14s 是本机实测「看得见又不拖」的值，比它短读不出中间帧，
+     比它长会让连点两次的控件感觉粘手。 */
+  --t-feedback: 0.14s;
+  --text-soft: #ccd2db;
+  --muted: #c4cad4;
   /* Tertiary text sits on --panel-3 (#3C3F46) in cards and rows; 4.5:1 there
      needs a lighter gray than the old near-black ladder did, while staying
      under --muted to preserve the tier. */
-  --faint: #a7abb3;
-  --accent: #d0d2da;
-  --accent-strong: #e8eaef;
-  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
-  --accent-faint: color-mix(in srgb, var(--accent) 6%, transparent);
-  --accent-ink: #191a1c;
+  --faint: #b9bfc9;
+  /* 强调色取官网的品牌 mint/cyan（site/assets/site.css 的 --mint / --cyan），
+     而不是中性灰：界面里的选中态、主按钮、焦点环都指着它，灰强调色会让整套
+     UI 读起来没有色彩重心，这正是「暗淡」的来源。色相约 178°，与功能色
+     --blue(219°) / --green(150°) / --violet(252°) 都不重合，选中态不会被误读
+     成状态色。 */
+  --accent: #5fe2dc;
+  --accent-strong: #7bf0d0;
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --accent-faint: color-mix(in srgb, var(--accent) 7%, transparent);
+  --accent-ink: #07211f;
   /* Status colours follow IDEA's syntax/notification scale (blue/yellow/red/
      green 90-100) instead of the older desaturated set, so diffs, badges and
      syntax highlighting match the editor the theme is modelled on. */
@@ -66,7 +102,7 @@
   --amber-soft: rgba(237, 155, 31, 0.14);
   --red: #ff747b;
   --red-soft: rgba(255, 116, 123, 0.14);
-  --green: #63ba80;
+  --green: #4ed08a;
   --green-soft: rgba(99, 186, 128, 0.14);
   /* 状态语义别名：历史上模板里写过 --ok/--warn/--bad/--success/--warning/…
      这些名字，但从未定义，于是永远落到写死的兜底色上，不跟随配色与明暗。
@@ -78,7 +114,7 @@
   --violet-soft: rgba(163, 139, 255, 0.14);
   /* Function colors stay independent of the selected accent: knowledge, files,
      pause, stop and resume remain recognizable in every palette. */
-  --knowledge: #60b8ae;
+  --knowledge: #43cfc6;
   --knowledge-soft: rgba(96, 184, 174, 0.14);
   /* 执行过程里的步骤图标（见 .glyph-*）：一个动作一个色相，沿色相环按动作族
      排一圈——命令红 → 版本橙 → 写入琥珀 → 记忆金 → 计划黄绿 → 待办绿 →
@@ -114,7 +150,7 @@
   --resume-soft: var(--green-soft);
   --review: var(--violet);
   --review-soft: var(--violet-soft);
-  --code-bg: #181a1c;
+  --code-bg: #121419;
   --code-text: #cacdd2;
   --code-border: #3f4249;
   /* 代码块语法高亮：直接复用功能色，随配色、明暗、对比度、饱和度一起变。 */
@@ -126,12 +162,15 @@
   /* 多处样式引用 --font-mono 但从未定义，只能靠每处自带的兜底串。 */
   --font-mono: var(--mono);
   --backdrop: rgba(0, 0, 0, 0.72);
-  --shadow: 0 16px 44px rgba(0, 0, 0, 0.55);
-  --shadow-soft: 0 6px 20px rgba(0, 0, 0, 0.4);
-  --sidebar-bg: #1f2126;
-  --sidebar-bg-2: #27292e;
-  --sidebar-text: #d1d5da;
-  --sidebar-muted: #9fa3ab;
+  --shadow: 0 0 0 0 transparent;
+  --shadow-soft: 0 0 0 0 transparent;
+  /* 细投影（1~2px 的「贴纸」层）与向上投影（底部错误条）：深色同样关掉。 */
+  --shadow-hairline: 0 0 0 0 transparent;
+  --shadow-up: 0 0 0 0 transparent;
+  --sidebar-bg: #1b1f26;
+  --sidebar-bg-2: #232830;
+  --sidebar-text: #e4e9f0;
+  --sidebar-muted: #b3bac4;
   --sidebar-line: rgba(223, 225, 230, 0.07);
   --sidebar-line-strong: rgba(223, 225, 230, 0.12);
   --sidebar-line-soft: rgba(223, 225, 230, 0.04);
@@ -146,10 +185,13 @@
   --sidebar-scroll: rgba(223, 225, 230, 0.14);
   --sidebar-scroll-hover: rgba(223, 225, 230, 0.24);
   --sidebar-focus: color-mix(in srgb, var(--accent) 50%, transparent);
-  --sidebar-primary-from: #e8eaef;
-  --sidebar-primary-to: #c2c4cc;
-  --sidebar-primary-ink: #000000;
-  --sidebar-primary-glow: color-mix(in srgb, var(--accent) 16%, transparent);
+  /* 主 CTA 走品牌渐变（mint → cyan），与官网 hero 同一套色，深色字保证 ≥7:1。 */
+  --sidebar-primary-from: #7bf0d0;
+  --sidebar-primary-to: #4fb6f0;
+  --sidebar-primary-ink: #04201f;
+  /* 主按钮的强调色光晕也属于投影：深色下不发光，只靠浅色渐层按钮本身。 */
+  --sidebar-primary-glow: color-mix(in srgb, var(--accent) 26%, transparent);
+  --sidebar-primary-shadow: none;
   /* IDEA expUI 的圆角只有几档：卡片 "arc": 8，菜单/输入框更小，
      选中下划线 tabSelectionArc: 4。全文件的写死值已收摧到这三档 + 胶囊。 */
   --radius: 12px;
@@ -169,7 +211,7 @@
   --bg: #fbfbfb;
   /* 浅色页面底色压到 IDEA Islands Light 的 gray-150 一档，白色卡片和浮层
      才有东西可浮。 */
-  --page: #e5e6eb;
+  --page: #e3e5ea;
   --bg-elev: #f3f4f6;
   --panel: #fbfbfb;
   --panel-2: #f3f4f6;
@@ -185,12 +227,14 @@
   --border-strong: transparent;
   --text: #2a2c2f;
   --text-soft: #37393d;
-  --muted: #63676e;
-  --faint: #63666d;
-  --accent: #4a4e58;
-  --accent-strong: #25282d;
-  --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
-  --accent-faint: color-mix(in srgb, var(--accent) 5%, transparent);
+  --muted: #5b6069;
+  --faint: #61656d;
+  /* 浅色下品牌青绿压深到 -70/-80 档：作正文色时在白底 > 5:1，作主按钮底色
+     时配白字也 > 5:1，两端都不靠放大字号勉强合格。 */
+  --accent: #0b6b64;
+  --accent-strong: #08554e;
+  --accent-soft: color-mix(in srgb, var(--accent) 11%, transparent);
+  --accent-faint: color-mix(in srgb, var(--accent) 6%, transparent);
   --accent-ink: #ffffff;
   /* 浅底上的功能色取 IDEA 的 -70/-80 档：同色相、深一档才够 4.5:1。 */
   --blue: #1a57ce;
@@ -235,6 +279,13 @@
   --resume-soft: var(--green-soft);
   --review: var(--violet);
   --review-soft: var(--violet-soft);
+  /* 浅色里 --bg-elev 与 --panel-2 同为 #f3f4f6、--border 又是透明的，思考条
+     若继续用 --panel-2 就整个沉进执行过程框和计划面板里，什么也看不见。
+     这里改取 --panel-3（比过程框深一档）再拌一点思考类别色 --kind-think：
+     既离开中性灰，又和计划面板分得开。6% / 10% 是上限——再深 --muted 的
+     11px 文字就掉到 4.5:1 以下（theme-tokens.test.ts 断言两者不同值）。 */
+  --reasoning-bg: color-mix(in srgb, var(--kind-think) 6%, var(--panel-3));
+  --reasoning-bg-hover: color-mix(in srgb, var(--kind-think) 10%, var(--panel-3));
   --code-bg: #f3f4f6;
   --code-text: #2b2e32;
   --code-border: #ced0d6;
@@ -252,6 +303,8 @@
   --syn-function: #2f5eb9;
   --shadow: 0 16px 44px rgba(24, 26, 28, 0.14);
   --shadow-soft: 0 6px 20px rgba(24, 26, 28, 0.08);
+  --shadow-hairline: 0 1px 2px rgb(0 0 0 / 12%);
+  --shadow-up: 0 -6px 18px -10px rgba(0, 0, 0, 0.45);
   --sidebar-bg: #f3f4f6;
   --sidebar-bg-2: #fbfbfb;
   --sidebar-text: #2a2c2f;
@@ -270,10 +323,11 @@
   --sidebar-scroll: rgba(25, 26, 28, 0.18);
   --sidebar-scroll-hover: rgba(25, 26, 28, 0.3);
   --sidebar-focus: color-mix(in srgb, var(--accent) 45%, transparent);
-  --sidebar-primary-from: #25282d;
-  --sidebar-primary-to: #4a4e58;
+  --sidebar-primary-from: #0e7c73;
+  --sidebar-primary-to: #1a63b0;
   --sidebar-primary-ink: #ffffff;
   --sidebar-primary-glow: color-mix(in srgb, var(--accent) 14%, transparent);
+  --sidebar-primary-shadow: 0 6px 16px var(--sidebar-primary-glow);
 }
 
 /* ── Keyboard focus ────────────────────────────────────────────────────── */
@@ -285,6 +339,47 @@
 :focus-visible {
   outline: 2px solid var(--sidebar-focus);
   outline-offset: 2px;
+}
+
+/* ── Numerals ──────────────────────────────────────────────────────────── */
+
+/*
+ * 会变的数字统一用等宽字形。
+ *
+ * 计数、耗时、百分比、步数、tokens、PID 都是每次刷新就可能改位数的值：
+ * 比例数字下「9:41」→「10:03」或「93%」→「100%」时，后面的文字会被推一下，
+ * 常驻区域（顶栏读数、会话行尾、执行计时）一直在轻微跳。tabular-nums 只改
+ * 数字的字宽，中英文的字形与字宽都不受影响，所以这组选择器可以放心合并。
+ */
+.session-time,
+.session-meta,
+.session-meta-tail,
+.local-section-count,
+.session-group-count,
+.section-count,
+.footer-badge,
+.resource-meter,
+.resource-meter-value,
+.running-elapsed,
+.running-process-count,
+.running-process-meta,
+.running-process-panel-meta,
+.topbar-menu-badge,
+.topbar-menu-trigger-badge,
+.quick-commands-count,
+.user-time,
+.message-time,
+.run-badge,
+.run-meta,
+.process-meta,
+.process-elapsed,
+.process-time,
+.tool-duration,
+.tool-detail-meta,
+.thinking-elapsed,
+.diff-meta,
+.attach-count {
+  font-variant-numeric: tabular-nums;
 }
 
 /* ── Base ──────────────────────────────────────────────────────────────── */
@@ -332,12 +427,12 @@ button:disabled {
 button,
 [role='button'] {
   transition:
-    filter 0.15s ease,
-    background-color 0.15s ease,
-    border-color 0.15s ease,
-    color 0.15s ease,
-    box-shadow 0.15s ease,
-    transform 0.15s ease;
+    filter var(--t-feedback) var(--ease-out),
+    background-color var(--t-feedback) var(--ease-out),
+    border-color var(--t-feedback) var(--ease-out),
+    color var(--t-feedback) var(--ease-out),
+    box-shadow var(--t-feedback) var(--ease-out),
+    transform var(--t-feedback) var(--ease-out);
 }
 
 /*
@@ -385,8 +480,8 @@ a:hover {
 }
 
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: var(--scrollbar-slot);
+  height: var(--scrollbar-slot);
 }
 
 ::-webkit-scrollbar-track {
@@ -601,6 +696,11 @@ a:hover {
   margin: 0 0 10px;
 }
 
+/* 主窗口有 `titleBarOverlay`：顶栏右上的三颗按钮浮在网页之上。 */
+html[data-host='desktop'] {
+  --window-controls-height: 38px;
+}
+
 .titlebar {
   height: 38px;
   flex: none;
@@ -640,16 +740,18 @@ a:hover {
   align-items: center;
   gap: 8px;
   color: var(--accent);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   font-weight: 700;
-  letter-spacing: 0.2em;
+  /* 0.2em 是仪表盘铭牌的字距写法：全大写 + 宽字距读起来像设备标签。
+     收到 0.12em 后仍然是品牌感，但不再像面板标题。 */
+  letter-spacing: 0.12em;
 }
 
 .titlebar-tag {
   color: var(--faint);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 600;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.08em;
 }
 
 .titlebar-icon {
@@ -698,7 +800,7 @@ a:hover {
 /* 深浅模式切换：悬停时图标微微一转，提示这是一颗可点的开关。
    它只属于窗口标题栏，所以样式留在这一组里，不再借用会话顶栏的选择器。 */
 .titlebar-theme svg {
-  transition: transform 0.2s ease;
+  transition: transform var(--t-feedback) var(--ease-out);
 }
 
 .titlebar-theme:hover svg {
@@ -721,7 +823,7 @@ a:hover {
   text-align: right;
   color: var(--faint);
   font-family: var(--mono);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .app-shell {
@@ -755,8 +857,8 @@ a:hover {
   font-size: calc(13px * var(--font-scale));
   font-weight: 600;
   line-height: 1.2;
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease,
-    transform 0.12s ease;
+  transition: background var(--t-feedback) var(--ease-out), border-color var(--t-feedback) var(--ease-out), color var(--t-feedback) var(--ease-out),
+    transform var(--t-feedback) var(--ease-out);
   white-space: nowrap;
 }
 
@@ -816,7 +918,7 @@ a:hover {
 
 .button.tiny {
   padding: 4px 9px;
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   border-radius: 6px;
 }
 
@@ -840,7 +942,7 @@ a:hover {
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background var(--t-feedback) var(--ease-out), color var(--t-feedback) var(--ease-out);
   flex: none;
 }
 
@@ -869,7 +971,7 @@ a:hover {
   background: transparent;
   color: var(--muted);
   font-size: calc(12px * var(--font-scale));
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background var(--t-feedback) var(--ease-out), color var(--t-feedback) var(--ease-out);
 }
 
 .icon-text-button:hover:not(:disabled) {
@@ -926,10 +1028,10 @@ a:hover {
   border-radius: 8px;
   background: linear-gradient(135deg, var(--sidebar-primary-from), var(--sidebar-primary-to));
   color: var(--sidebar-primary-ink);
-  font-size: calc(12.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   font-weight: 700;
-  box-shadow: 0 6px 16px var(--sidebar-primary-glow);
-  transition: filter 0.15s ease, transform 0.12s ease;
+  box-shadow: var(--sidebar-primary-shadow);
+  transition: filter var(--t-feedback) var(--ease-out), transform var(--t-feedback) var(--ease-out);
 }
 
 .sidebar-primary:hover {
@@ -949,7 +1051,31 @@ a:hover {
   border-radius: 8px;
   background: var(--sidebar-field);
   color: var(--sidebar-text);
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  transition: background var(--t-feedback) var(--ease-out), border-color var(--t-feedback) var(--ease-out), color var(--t-feedback) var(--ease-out);
+}
+
+/* 「打开文件夹」与主按钮同行：带文字的次要按钮。纯图标 36×36 在侧栏里
+   既小又靠猜，而文件放哪是普通用户最先要弄清楚的事。 */
+.sidebar-secondary {
+  flex: none;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--sidebar-field);
+  color: var(--sidebar-text);
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background var(--t-feedback) var(--ease-out), border-color var(--t-feedback) var(--ease-out), color var(--t-feedback) var(--ease-out);
+}
+
+.sidebar-secondary:hover {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  color: var(--text);
 }
 
 .sidebar-icon-btn:hover {
@@ -983,7 +1109,7 @@ a:hover {
   color: var(--sidebar-text);
   outline: none;
   font-size: calc(12px * var(--font-scale));
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color var(--t-feedback) var(--ease-out), background var(--t-feedback) var(--ease-out);
 }
 
 .search-wrap input::placeholder {
@@ -1054,11 +1180,11 @@ a:hover {
   background: var(--select-bg);
   color: var(--select-text);
   font: inherit;
-  font-size: calc(12.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   text-align: left;
   outline: none;
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: background var(--t-feedback) var(--ease-out), border-color var(--t-feedback) var(--ease-out), box-shadow var(--t-feedback) var(--ease-out);
 }
 
 .select-trigger:hover:not(:disabled) {
@@ -1091,7 +1217,7 @@ a:hover {
 .select-chevron {
   flex: none;
   color: var(--select-muted);
-  transition: transform 0.15s ease;
+  transition: transform var(--t-feedback) var(--ease-out);
 }
 
 .select-menu.is-open .select-chevron {
@@ -1113,7 +1239,7 @@ a:hover {
   border-radius: 8px;
   background: var(--select-list-bg);
   box-shadow: var(--float-shadow);
-  animation: select-pop 0.12s ease;
+  animation: select-pop var(--t-feedback) var(--ease-out);
 }
 
 .select-list.align-end {
@@ -1166,7 +1292,7 @@ a:hover {
   border-radius: 6px;
   background: transparent;
   color: var(--select-text);
-  font-size: calc(12.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   text-align: left;
   cursor: pointer;
 }
@@ -1174,11 +1300,11 @@ a:hover {
 .filter-menu .select-trigger {
   height: 32px;
   padding: 0 8px 0 9px;
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
 }
 
 .filter-menu .select-option {
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
 }
 
 .select-option.is-active {
@@ -1233,7 +1359,7 @@ a:hover {
   border: 1px solid var(--select-line);
   border-radius: 4px;
   color: var(--select-muted);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 1.5;
   white-space: nowrap;
 }
@@ -1286,6 +1412,71 @@ a:hover {
   background-clip: content-box;
 }
 
+/* ── 「本地」基线 ────────────────────────────────────────────────────────
+ * 会话列表是本地工作区分组 + 远程执行机两段。本地一多，远程就被顶到最底部，
+ * 得一路滚下去才看得见；这一行是两段之间的界标，也是本地整块的收起开关。
+ * 收起后本地分组不再渲染，只剩这一行计数，远程机器回到第一屏。
+ */
+.local-section-head {
+  display: flex;
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+.local-section-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px 3px 3px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sidebar-muted);
+  font-size: calc(11px * var(--font-scale));
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--t-feedback) var(--ease-out), color var(--t-feedback) var(--ease-out);
+}
+
+.local-section-toggle:hover {
+  background: var(--sidebar-field-hover);
+  color: var(--sidebar-text);
+}
+
+.local-section-toggle:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.local-section-toggle:disabled:hover {
+  background: transparent;
+  color: var(--sidebar-muted);
+}
+
+/* 与工作区分组同一套箭头 semantics：收起时朝右。 */
+.local-section-head.collapsed .session-group-chevron {
+  transform: rotate(-90deg);
+}
+
+/* 收起后这一行就是本地唯一的痕迹，右侧计数不能因为窄而被裁掉。 */
+.local-section-name {
+  flex: none;
+}
+
+.local-section-count {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  text-align: right;
+}
+
 .session-group {
   margin-bottom: 7px;
 }
@@ -1319,7 +1510,7 @@ a:hover {
   border: 0;
   background: transparent;
   color: var(--sidebar-text);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   font-weight: 650;
   letter-spacing: 0.01em;
   text-align: left;
@@ -1334,7 +1525,7 @@ a:hover {
 .session-group-chevron {
   flex: none;
   opacity: 0.7;
-  transition: transform 0.15s ease;
+  transition: transform var(--t-feedback) var(--ease-out);
 }
 
 .session-group.collapsed .session-group-chevron {
@@ -1365,7 +1556,7 @@ a:hover {
   border-radius: 999px;
   background: var(--sidebar-count);
   color: var(--sidebar-muted);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 600;
   line-height: calc(16px * var(--font-scale));
   text-align: center;
@@ -1386,7 +1577,7 @@ a:hover {
   line-height: 1;
   cursor: pointer;
   opacity: 0.7;
-  transition: background 0.12s ease, color 0.12s ease, opacity 0.12s ease;
+  transition: background var(--t-feedback) var(--ease-out), color var(--t-feedback) var(--ease-out), opacity var(--t-feedback) var(--ease-out);
 }
 
 .session-group-add:hover,
@@ -1416,7 +1607,7 @@ a:hover {
   border-radius: 8px;
   background: transparent;
   color: var(--sidebar-text);
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition: background var(--t-feedback) var(--ease-out), border-color var(--t-feedback) var(--ease-out);
 }
 
 .session-item:hover {
@@ -1427,6 +1618,50 @@ a:hover {
   /* 选中态靠填充色认，不再额外描一圈边：侧栏里的线越少，列表越像一列
      可以点的条目，而不是一堆小卡片。 */
   background: var(--sidebar-accent-soft);
+}
+
+/* 跑完但没看过的会话：左侧一道竖条，扫一眼列表就知道哪几条有新结果。
+   与选中态不冲突——光标停在那条时说明已经打开了，徽标本身也会隐藏。 */
+.session-item.is-unread {
+  box-shadow: inset 2px 0 0 var(--sidebar-accent);
+}
+
+/* 侧栏顶部的「N 个任务已完成，点开查看」。手机端同位置的 unread-summary：
+   会话多了以后跑完的那条常常不在首屏，所以条数要单独说一句。 */
+.unread-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin: 2px 0 6px;
+  padding: 6px 9px;
+  border: 1px solid var(--sidebar-accent-soft);
+  border-radius: 8px;
+  background: var(--sidebar-accent-soft);
+  color: var(--sidebar-accent);
+  font-size: calc(11.5px * var(--font-scale));
+  text-align: left;
+  cursor: pointer;
+}
+
+.unread-summary:hover {
+  border-color: var(--sidebar-accent);
+}
+
+.unread-summary-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sidebar-accent);
+}
+
+.unread-summary-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .session-main {
@@ -1447,7 +1682,7 @@ a:hover {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: calc(12.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   font-weight: 600;
   line-height: 1.4;
 }
@@ -1474,7 +1709,7 @@ a:hover {
   align-items: center;
   gap: 6px;
   color: var(--sidebar-muted);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   white-space: nowrap;
   overflow: hidden;
 }
@@ -1501,10 +1736,17 @@ a:hover {
   color: var(--violet);
 }
 
-.session-project {
+/* 会话行上的工作区名：本地行靠分组头说明，远程行的组头是设备名，
+   所以这行由行自己带（`SessionRow` 的 `session-workspace`）。长工作区名要能
+   省略，否则会把右侧的时间与计数挤出窄侧栏。 */
+.session-workspace {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--sidebar-accent);
 }
 
@@ -1521,7 +1763,7 @@ a:hover {
   background: transparent;
   color: var(--sidebar-muted);
   opacity: 0;
-  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+  transition: opacity var(--t-feedback) var(--ease-out), background var(--t-feedback) var(--ease-out), color var(--t-feedback) var(--ease-out);
 }
 
 .session-item:hover .session-delete,
@@ -1535,11 +1777,19 @@ a:hover {
 }
 
 .session-empty {
-  padding: 26px 14px;
+  padding: 22px 14px;
+  /* 居中：这是一句提示语，不是正文段落，居中与侧栏其他空态写法一致。 */
   text-align: center;
   color: var(--sidebar-muted);
   font-size: calc(12px * var(--font-scale));
-  line-height: 1.7;
+  /* 1.7 在 12px 下是 20.4px，两行之间能看出间隙；收成 1.62 后这两行读起来是
+     一句提示，而不是两段。 */
+  line-height: 1.62;
+  /* 侧栏内宽 251px，这句 26 个字必定折成两行。默认断行会把第二行剩成「个本地
+     项目。」六个字，居中后像漏了一行；「balance」把两行调成等长（实测 12/12）。
+     代价是断点会跨词（「文 / 件夹」），中文没有词边界，浏览器拦不住——两行
+     体重平衡比保住一个词更重要时才用这个。 */
+  text-wrap: balance;
 }
 
 .sidebar-footer {
@@ -1552,19 +1802,32 @@ a:hover {
   gap: 6px;
 }
 
-/* 底部快捷入口一排 4 列：300px 侧栏去掉左右内边距还剩 272px，每列约 64px，
-   两个汉字与角标放得下。入口全部就地铺开，不再有「更多」那一层，也不向上弹浮层；
-   嫌它占地方就把整块底栏收起来（版本行最左那颗把手）。 */
+/* 底部快捷入口一排 4 列（13 项 = 4+4+4+1）：300px 侧栏去掉左右内边距还剩 272px，
+   每列约 63px，两个汉字与角标都放得下。入口全部就地铺开，不再有「更多」那一层，
+   也不向上弹浮层；嫌它占地方就把整块底栏收起来（版本行最左那颗把手）。 */
 .footer-nav {
   position: relative;
+  /*
+   * 用 grid 固定每行 4 个，而不是 flex-wrap + justify-content: center：
+   * grid 的末行总是从第一列开始排，13 项时最后那一个（「反馈」）贴左边，
+   * 不会被推到整行中间。之前用居中是为了让 5 列下 5+5+3 的末行看起来像
+   * 「收尾」，但只剩一格时居中反而像漏排了三个。
+   */
   display: grid;
-  /* 一排最多 4 个：入口多于 4 个时自动换行，比压成一行更好认。 */
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
+  justify-items: stretch;
+  /* 行间距单独放宽：column-gap 4px 是图标之间的呼吸，行间也 4px 时四行会粘成
+     一整块 13 项的图标墙（截图里像一张零件表）。行距 9px 让 4/4/4/1 各自成行。 */
+  column-gap: 4px;
+  row-gap: 9px;
   margin-top: 6px;
 }
 
 .footer-nav-item {
+  /* 列宽由网格的 4 等分决定（每格再减三个 4px 间隙），这里不再写死宽度：
+     写死 flex-basis 会让格子在 grid 里失去 1fr 的伸缩，窄侧栏下挤压标签。 */
+  width: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1574,9 +1837,12 @@ a:hover {
   border-radius: 8px;
   background: transparent;
   color: var(--sidebar-muted);
-  font-size: calc(10px * var(--font-scale));
-  line-height: 1;
-  transition: background 0.12s ease, color 0.12s ease;
+  font-size: calc(11px * var(--font-scale));
+  /* 11px 中文在 line-height:1 下上下沿会被裁掉半笔（「待办」的「办」最明显），
+     标签行必须留出字身的行距；1.45 让两字标签与 16px 图标凑成 32px 视觉块。 */
+  line-height: 1.45;
+  transition: background var(--t-feedback) var(--ease-out),
+    color var(--t-feedback) var(--ease-out);
 }
 
 .footer-nav-item:hover {
@@ -1601,7 +1867,7 @@ a:hover {
   border-radius: 8px;
   background: var(--surface);
   box-shadow: var(--float-shadow);
-  animation: select-pop 0.12s ease;
+  animation: select-pop var(--t-feedback) var(--ease-out);
 }
 
 /* 右击工作区弹出来的第一行：把完整磁盘路径显出来，长路径单行截尾，
@@ -1616,6 +1882,16 @@ a:hover {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* 默认工作区那一行的说明：告诉用户这里为什么没有「移除」，
+   以及该去哪儿换（菜单里的「改默认工作区…」会跳到设置）。 */
+.sidebar-context-note {
+  padding: 2px 8px 4px;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.4;
+  white-space: normal;
 }
 
 .sidebar-context-item {
@@ -1644,6 +1920,12 @@ a:hover {
   color: var(--faint);
 }
 
+/* 不可逆的那一项（移除工作区）：靠颜色暗示后果，别让它和「打开文件夹」看起来同样安全。 */
+.sidebar-context-item.is-danger,
+.sidebar-context-item.is-danger svg {
+  color: var(--red);
+}
+
 .footer-nav-label {
   display: flex;
   align-items: center;
@@ -1656,7 +1938,7 @@ a:hover {
   border-radius: 999px;
   background: var(--sidebar-count);
   color: var(--sidebar-muted);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 600;
   line-height: calc(14px * var(--font-scale));
   text-align: center;
@@ -1682,7 +1964,7 @@ a:hover {
   border-radius: 4px;
   background: none;
   color: var(--sidebar-muted);
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: background var(--t-feedback) var(--ease-out), color var(--t-feedback) var(--ease-out);
 }
 
 .footer-nav-fold:hover {
@@ -1691,7 +1973,7 @@ a:hover {
 }
 
 .footer-nav-fold svg {
-  transition: transform 0.12s ease;
+  transition: transform var(--t-feedback) var(--ease-out);
 }
 
 .footer-nav-fold[aria-expanded='true'] svg {
@@ -1708,7 +1990,7 @@ a:hover {
 .footer-version {
   color: var(--sidebar-muted);
   font-family: var(--mono);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   letter-spacing: 0.02em;
 }
 
@@ -1720,7 +2002,7 @@ a:hover {
   border: 0;
   background: none;
   color: var(--sidebar-muted);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   text-align: left;
 }
 
@@ -1743,7 +2025,7 @@ a:hover {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 500;
   letter-spacing: 0;
   color: var(--faint);

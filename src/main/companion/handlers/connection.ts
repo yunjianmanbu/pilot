@@ -17,6 +17,7 @@ import {
   nowIso,
   readRequestBody,
   STATIC_ROUTES,
+  withChannelIcons,
   withDesktopSurface,
 } from '../helpers'
 import type { ClientConnection, ConnectionSocket } from '../types'
@@ -77,10 +78,18 @@ export async function handleHttp(
     // Server mode paints the console like the desktop client; the phone PWA
     // served by the desktop app keeps the untouched stylesheet. The switch
     // lives in the HTML so one asset directory can serve both surfaces.
-    const body =
-      ext === '.html' && server.options.surface === 'desktop'
-        ? Buffer.from(withDesktopSurface(raw.toString('utf8')))
-        : raw
+    const isDevPanel = server.options.buildChannel === 'dev'
+    // 三个通道都要过一遍：桌面控制台补 `data-surface`，panel 的 favicon 与
+    // PWA manifest 按构建通道换图标（开发版绿点）。其它类型原样发送。
+    let body = raw
+    if (ext === '.html') {
+      const html = raw.toString('utf8')
+      const surfaced =
+        server.options.surface === 'desktop' ? withDesktopSurface(html) : html
+      body = Buffer.from(withChannelIcons(surfaced, isDevPanel))
+    } else if (ext === '.webmanifest') {
+      body = Buffer.from(withChannelIcons(raw.toString('utf8'), isDevPanel))
+    }
     const headers: Record<string, string | number> = {
       'Content-Type': CONTENT_TYPES[ext] ?? 'application/octet-stream',
       'Content-Length': body.length,

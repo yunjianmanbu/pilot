@@ -33,6 +33,8 @@ export type NoticeTarget =
   /** 用户画像：跟着人走的长期偏好，运行中模型补充条目后可以去这一页看。 */
   | { kind: 'user-profile' }
   | { kind: 'settings' }
+  /** 自愈提案：失败那一刻只留一条提醒，点它直接到「设置 → 进化 → 自愈记录」。 */
+  | { kind: 'self-heal' }
   | { kind: 'update' }
 
 /**

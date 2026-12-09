@@ -143,6 +143,7 @@ export async function resolveToolPolicy(input: ToolPolicyInput): Promise<ToolPol
     trustedCommands: settings.trustedCommands,
     sandboxed: sandboxEnabled && tool.name === RUN_SHELL,
     sandboxAutoAllow: settings.sandboxAutoAllow,
+    allowFileWrites: settings.allowFileWrites !== false,
     allowUnattendedBuild: settings.allowUnattendedBuild,
     fullAutonomy: autonomy.active,
     // 只有用户在设置里开启了 shell 隔离，学习探索才接管 shell 的外发限制。

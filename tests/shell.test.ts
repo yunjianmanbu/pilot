@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ensureGitBashToolPath,
+  gitBashToolDirs,
   parseLoginEnvironment,
   resolveShellLaunch,
   shellInterpreterStatus,
@@ -109,6 +111,66 @@ describe('parseLoginEnvironment', () => {
   it('drops absurdly large values', () => {
     const parsed = parseLoginEnvironment(`BLOB=${'x'.repeat(70_000)}\0PATH=/usr/bin\0`)
     expect(parsed).toEqual({ PATH: '/usr/bin' })
+  })
+})
+
+describe('gitBashToolDirs and ensureGitBashToolPath', () => {
+  const gitRoot = 'C:\\Program Files\\Git'
+  const bashPath = `${gitRoot}\\bin\\bash.exe`
+  const usrBin = `${gitRoot}\\usr\\bin`
+  const mingwBin = `${gitRoot}\\mingw64\\bin`
+  const exists = (path: string): boolean => path === usrBin || path === mingwBin
+
+  it('derives usr/bin from the bash.exe location alone', () => {
+    expect(gitBashToolDirs(bashPath, exists)).toEqual([usrBin, mingwBin])
+  })
+
+  it('works when bash.exe lives under usr/bin already', () => {
+    expect(gitBashToolDirs(`${usrBin}\\bash.exe`, exists)).toEqual([usrBin, mingwBin])
+  })
+
+  it('prepends the directories when the profile PATH has no usr/bin', () => {
+    const env: NodeJS.ProcessEnv = { PATH: 'C:\\Windows\\system32;C:\\Program Files\\nodejs' }
+    expect(ensureGitBashToolPath(env, bashPath, exists)).toBe(true)
+    expect(env['PATH']).toBe(`${usrBin};${mingwBin};C:\\Windows\\system32;C:\\Program Files\\nodejs`)
+  })
+
+  it('leaves a POSIX PATH that already carries /usr/bin untouched', () => {
+    const env: NodeJS.ProcessEnv = { PATH: '/usr/bin:/mingw64/bin:C:\\Windows\\system32' }
+    expect(ensureGitBashToolPath(env, bashPath, exists)).toBe(false)
+    expect(env['PATH']).toBe('/usr/bin:/mingw64/bin:C:\\Windows\\system32')
+  })
+
+  it('recognises the Windows form of usr/bin as already present', () => {
+    const env: NodeJS.ProcessEnv = { PATH: `${usrBin};C:\\Windows\\system32` }
+    expect(ensureGitBashToolPath(env, bashPath, exists)).toBe(false)
+  })
+
+  it('does nothing when no tool directory exists on disk', () => {
+    const env: NodeJS.ProcessEnv = { PATH: 'C:\\Windows\\system32' }
+    expect(ensureGitBashToolPath(env, bashPath, () => false)).toBe(false)
+    expect(env['PATH']).toBe('C:\\Windows\\system32')
+  })
+
+  it('falls back to the standard Git install when bash.exe is a System32 shim', () => {
+    // 现场：run_shell 的 bash 报 MSYSTEM 为空、PATH 没有 /usr/bin，type -p bash
+    // 指向 System32 的 shim。从 shim 推导不出 Git 目录，只能走安装位置回退。
+    const shim = 'C:\\Windows\\System32\\bash.exe'
+    const env: NodeJS.ProcessEnv = {
+      PATH: 'C:\\Windows\\system32;C:\\Program Files\\nodejs',
+      ProgramFiles: 'C:\\Program Files',
+    }
+    const exists = (path: string): boolean => path === usrBin
+    expect(gitBashToolDirs(shim, exists, env)).toEqual([usrBin])
+    expect(ensureGitBashToolPath(env, shim, exists)).toBe(true)
+    expect(env['PATH']).toBe(`${usrBin};C:\\Windows\\system32;C:\\Program Files\\nodejs`)
+  })
+
+  it('writes into the Path key when that is how the environment spells it', () => {
+    const env: NodeJS.ProcessEnv = { Path: 'C:\\Windows' }
+    expect(ensureGitBashToolPath(env, bashPath, exists)).toBe(true)
+    expect(env['Path']).toBe(`${usrBin};${mingwBin};C:\\Windows`)
+    expect(env['PATH']).toBeUndefined()
   })
 })
 

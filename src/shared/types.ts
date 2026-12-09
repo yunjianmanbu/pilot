@@ -1,6 +1,7 @@
 /** Types shared by the main process, preload bridge and renderer. */
 
 import type { FeedbackDraft, FeedbackRecord } from "./feedback";
+import type { RelayCapacity } from "./relay";
 import type { BuildChannel } from "./build-channel";
 import type { HostKind } from "./capabilities";
 import type { AppLocale, LocaleSetting } from "./i18n";
@@ -103,6 +104,13 @@ export type ThemeMode = "dark" | "light";
  * spacing and control sizes stay put.
  */
 export type FontSizePreference = "standard" | "large" | "xlarge";
+/**
+ * 界面模式的可见范围。`daily` 只把日常要用的设置项摆出来，`pro` 保持全量。
+ *
+ * 它只决定「露出多少」，不改权限、不改模型、不删能力：被收起的页面仍可
+ * 通过命令行与配置访问，所以老用户切回 `pro` 就能原样找回。
+ */
+export type UiMode = "daily" | "pro";
 /**
  * Captcha handling for authorized test targets. `off` never injects a value;
  * `fixture` injects a fixed test code; `header` injects a header value the
@@ -351,6 +359,13 @@ export type CheckpointRestoreMode = "code" | "conversation" | "both";
  * applies to both.
  */
 export type CheckpointScope = "all" | "code";
+/**
+ * 自动快照的生成粒度。大工程第一次扫描要几十秒，所以允许把频率降下来：
+ * `every-write` 每次运行前 + 每次 shell 前都拍；`per-run` 每轮只拍运行前那一次；
+ * `interval` 两次自动快照之间至少隔 `checkpointIntervalMinutes` 分钟。
+ * 手动创建与回退前安全快照不受粒度影响。
+ */
+export type CheckpointGranularity = "every-write" | "per-run" | "interval";
 
 /** A top-level directory the size budget left out of a snapshot. */
 export interface SnapshotDirHint {
@@ -481,6 +496,17 @@ export interface UpdateState {
    * directory and are kept.
    */
   relocatingToUserDir: boolean;
+  /**
+   * 「空闲重启」已排定：用户在有任务执行时点了安装，主进程不立即退出，
+   * 等所有任务结束后自动安装。任何离开 `ready` 的状态都会自动取消。
+   * 旧版电脑不带这个字段，界面按 `false` 处理。
+   */
+  installWhenIdle?: boolean;
+  /**
+   * 正在执行的任务数（跨工作区，含超级 Pilot）。桌面面板和手机用它决定
+   * 显示「重启并安装」还是「空闲时重启」，为空时表示旧版电脑未上报。
+   */
+  activeRuns?: number;
 }
 
 export interface ToolCall {
@@ -678,6 +704,8 @@ export interface AgentUsage {
   cacheHitTokens?: number;
   /** Prompt tokens that missed the cache. */
   cacheMissTokens?: number;
+  /** Anthropic cache writes: part of promptTokens, never cache hits. */
+  cacheCreationTokens?: number;
 }
 
 export interface QueuedTask {
@@ -709,6 +737,69 @@ export interface TodoItem {
   createdAt: string;
   sentAt?: string;
   sentRunId?: string;
+}
+
+/**
+ * 一批生成任务的执行状态。`running` 只在本进程内有意义：重启后读侧把它
+ * 归回 `pending`，否则界面上会永远挂着一个「正在跑」的幽灵批次。
+ */
+export type BatchStatus = "pending" | "running" | "done" | "failed" | "skipped";
+
+export interface BatchItem {
+  id: string;
+  /** 1 起的序号，面板按它显示「第 3/8 批」；读回时按数组位置重排。 */
+  index: number;
+  title: string;
+  /** 启动这一批时发进会话的完整指令。 */
+  content: string;
+  /** 这一批覆盖的页面，只用于展示与核对，不参与驱动。 */
+  pages?: string[];
+  status: BatchStatus;
+  startedAt?: string;
+  finishedAt?: string;
+  /**
+   * 这一批对应哪一次运行。结算按它匹配，所以用户在批次之间手动发消息
+   * 不会被当成「这一批跑完了」。
+   */
+  runId?: string;
+  /** 失败原因或收尾说明，例如「步数上限已用完，这一批没做完」。 */
+  note?: string;
+}
+
+/** 新建计划时传的形状：序号、id、状态都由主进程补。 */
+export interface BatchPlanInput {
+  autoAdvance?: boolean;
+  /**
+   * 建好计划后，等建计划的那一轮正常结束就自动开第一批。工具在运行途中建计划
+   * 时必须用它：那一刻会话正忙，立刻启动会被拒绝。
+   */
+  startOnSettle?: boolean;
+  /**
+   * 显式允许全量替换已有计划。默认 false：盘上已有已完成或在跑的批次时，
+   * 重写会连进度一起作废，所以必须由调用方明确说「我知道在重排」。
+   */
+  replace?: boolean;
+  items: { title?: string; content: string; pages?: string[] }[];
+}
+
+/**
+ * 会话上的一条分批计划：按顺序跑 items，一批一次独立运行。
+ *
+ * 它取代了「跑完一批后让用户点继续」：一批正常结束，主进程直接把下一批发进
+ * 同一个会话（新的 run），所以十几批不需要十几轮人工接续。批次之间靠文件
+ * （契约 json、变更记录）传递事实，不靠对话上下文。
+ */
+export interface BatchPlan {
+  id: string;
+  createdAt: string;
+  /** 一批正常结束后自动发下一批；关掉后每批都要人点「开始下一批」。 */
+  autoAdvance: boolean;
+  /**
+   * 待起飞标记：这一轮正常结束时由主进程开第一批，随后清掉。落盘是为了
+   * 重启后仍知道「计划建好但还没开跑」，界面上也能手点开始。
+   */
+  startOnSettle?: boolean;
+  items: BatchItem[];
 }
 
 /** 「全部待办」按会话分组：一个会话一组，空会话不返回。 */
@@ -822,7 +913,9 @@ export interface SkillListItem {
   description: string;
   /** frontmatter 里的 when_to_use：什么情况下该用这条技能。 */
   whenToUse?: string;
-  /** 工作区相对路径，例如 `.pilot/skills/release/SKILL.md`。 */
+  /** 来自当前工作区（`.pilot/skills`）还是全局技能目录（userData/skills）。 */
+  scope?: "workspace" | "global";
+  /** 工作区相对路径，例如 `.pilot/skills/release/SKILL.md`；全局技能是绝对路径。 */
   path: string;
   /** 正文长度（模型侧注入上限 24 000 字符），面板用它区分长短技能。 */
   bodyChars: number;
@@ -881,12 +974,73 @@ export interface SkillMarketView {
   skills: SkillMarketItem[];
 }
 
-/** 一次安装/更新的结果，路径是工作区相对路径。 */
+/** 一次安装/更新的结果；`path` 是 SKILL.md 的绝对路径（装在用户级技能目录里）。 */
 export interface SkillInstallResult {
   name: string;
   version: string;
   path: string;
   updated: boolean;
+}
+
+/**
+ * 一次导入里成功写盘的一条技能。
+ *
+ * `name` 是规范化后的目录名（也是 Pilot 侧读到的名字），`declaredName` 是
+ * 原文件里写的名字——两者不同说明导入时做了兼容改写，界面要告诉用户。
+ */
+export interface SkillImportItem {
+  name: string;
+  declaredName?: string;
+  /** 写入后 SKILL.md 的绝对路径。 */
+  path: string;
+  scope: "workspace" | "global";
+  /** true = 覆盖了同名旧技能。 */
+  replaced: boolean;
+  /** 兼容处理做过什么：补 name、改目录名、忽略字段、正文超长…… */
+  notes: string[];
+}
+
+/** 没能导入的一份来源；`source` 是文件/目录/压缩包内的路径。 */
+export interface SkillImportSkip {
+  source: string;
+  reason: string;
+}
+
+/**
+ * 导入结果。
+ *
+ * `conflicts` 里的名字是「已存在、这次没覆盖」的技能：界面问一句后带
+ * `overwrite: true` 和 `sources` 原样重试即可，不需要用户再选一次文件。
+ */
+export interface SkillImportResult {
+  imported: SkillImportItem[];
+  skipped: SkillImportSkip[];
+  conflicts: string[];
+  /** 这次实际读的源路径，覆盖重试时原样传回。 */
+  sources: string[];
+  scope: "workspace" | "global";
+}
+
+/** 导出结果；`path` 是写出的 zip 绝对路径。 */
+export interface SkillExportResult {
+  path: string;
+  count: number;
+  bytes: number;
+  /** 真正进了压缩包的技能名。 */
+  skills: string[];
+  /** 被跳过的文件（超过 5 MB 或读不了）。 */
+  skipped: string[];
+}
+
+/** 技能面板里「新建 / 编辑」保存时传的入参。 */
+export interface SkillSaveInput {
+  name: string;
+  description: string;
+  whenToUse?: string;
+  body: string;
+  scope?: "workspace" | "global";
+  /** create：同名已存在就报错；edit：覆盖当前这一条。 */
+  mode?: "create" | "edit";
 }
 
 /** A message-content match returned by workspace-wide full-text search. */
@@ -942,6 +1096,32 @@ export interface ProjectInstructionFile {
   name: string;
   bytes: number;
   truncated: boolean;
+}
+
+/** Which side of a unified diff a review comment was left on. */
+export type ChangeCommentSide = "add" | "del" | "ctx";
+
+/**
+ * One line-level review comment on a session's change diff.
+ *
+ * The anchor is deliberately not a line number: the diff is recomputed every
+ * time the panel opens, so a reverted file (or a later edit of the same file)
+ * shifts every line below it. What stays stable is the path plus the text of
+ * the line the comment was written on, and — when the same text occurs more
+ * than once in one diff — which occurrence was meant.
+ */
+export interface ChangeComment {
+  id: string;
+  /** Workspace-relative path with forward slashes, same as `SessionChange.path`. */
+  path: string;
+  /** The commented line without its diff prefix. */
+  line: string;
+  side: ChangeCommentSide;
+  /** Zero-based index of this (side, line) pair inside the diff. */
+  occurrence: number;
+  /** Max 2 000 chars; the store drops anything longer. */
+  text: string;
+  createdAt: string;
 }
 
 /** One file changed by the agent in a session, compared to its baseline. */
@@ -1023,8 +1203,9 @@ export interface Plan {
 /**
  * once = 单次；cron = 五段式 cron 表达式（新的统一形态）；interval/daily 是
  * cron 之前的老形态，旧任务继续按原语义跑，不强制迁移。
+ * watch = 不按时间，而是工作区里某个路径发生变化时触发一次。
  */
-export type ScheduleKind = "once" | "interval" | "daily" | "cron";
+export type ScheduleKind = "once" | "interval" | "daily" | "cron" | "watch";
 
 /**
  * 一次定时触发的记录，用来在面板里给出「最近几次」的时间线。
@@ -1052,8 +1233,12 @@ export interface ScheduledTask {
   timeOfDay?: string;
   /** Local "YYYY-MM-DD" first day for kind=daily; the task never fires before it. */
   startDate?: string;
-  /** ISO timestamp for the next fire. */
+  /** ISO timestamp for the next fire. kind=watch 时是上一次触发时刻，只用于展示。 */
   nextRunAt: string;
+  /** kind=watch：监听工作区内的相对路径（文件或目录）。 */
+  watchPath?: string;
+  /** kind=watch：变化去抖毫秒数；连击只触发一次。 */
+  watchDebounceMs?: number;
   enabled: boolean;
   createdAt: string;
   lastRunAt?: string;
@@ -1089,6 +1274,10 @@ export interface ScheduledTaskInput {
   timeOfDay?: string;
   /** For kind=daily: local "YYYY-MM-DD" of the first day; omit to start today. */
   startDate?: string;
+  /** For kind=watch: 工作区内的相对路径，变化时触发。 */
+  watchPath?: string;
+  /** For kind=watch: 去抖毫秒数（默认 2000）。 */
+  watchDebounceMs?: number;
 }
 
 /**
@@ -1104,6 +1293,32 @@ export interface QuickCommandInput {
   /** Existing id, when editing; omitted for new entries. */
   id?: string;
   content: string;
+}
+
+/**
+ * 用户收藏的一个文件。
+ *
+ * 存「工作区根 + 相对路径」而不是绝对路径：同一个 `src/index.ts` 在不同工作区
+ * 是两个不同文件，只存相对路径会在切换工作区后指错文件；只存绝对路径则搬家
+ * 后整库失效。收藏是跨会话、跨重启的用户数据，所以必须落盘（store）。
+ */
+export interface FavoriteFile {
+  id: string;
+  /** 收藏时该文件所属工作区的根目录（绝对路径）。 */
+  workspace: string;
+  /** 相对工作区根的路径，展示与预览都用它。 */
+  path: string;
+  /** 收藏那一刻的显示名，通常是 basename；避免列表每次都去算。 */
+  name: string;
+  /** ISO 时间；列表按它倒序，最近收藏的在最上面。 */
+  addedAt: string;
+}
+
+export interface FavoriteFileInput {
+  workspace: string;
+  path: string;
+  /** 省略时由主进程用 path 的 basename 补。 */
+  name?: string;
 }
 
 export interface SessionPage {
@@ -1161,10 +1376,42 @@ export interface RunningProcessSummary {
   exitCode: number | null;
 }
 
+/**
+ * 进程详情：一条长驻进程的状态与输出尾部。
+ *
+ * 与 `RunningProcessSummary` 分开是因为取它的成本不同：摘要随 `process.changed`
+ * 高频广播，而输出每次要按行切一遍字符串，只在详情面板打开时按需拉。
+ */
+export interface RunningProcessOutput {
+  processId: string;
+  /** 输出尾部，已经按 \n 归一，最多 `lineCount` 行。 */
+  output: string;
+  /** 实际返回的行数。 */
+  lineCount: number;
+  /** 输出缓冲里现有的总行数；比 `lineCount` 大就说明只给了尾巴。 */
+  totalLines: number;
+  /** 只返回了尾部，或环缓冲已经丢过更早的内容。 */
+  truncated: boolean;
+  running: boolean;
+  exitCode: number | null;
+  ready: boolean;
+  /** 就绪信号的具体说法（例如「等到超时仍未出现就绪信号」）。 */
+  readyDetail: string | null;
+  /** ISO 时间，同 `RunningProcessSummary.startedAt`。 */
+  startedAt: string;
+  /** 这次读取的时间点，界面用它显示「刚刚更新」。 */
+  capturedAt: string;
+}
+
 export interface SessionSummary {
   id: string;
   title: string;
   workspacePath: string;
+  /**
+   * 任务目录会话所属的主工作区。有值时 `workspacePath` 是那次任务自己的文件夹，
+   * 侧栏分组、按工作区筛选、在哪个工作区新建都要用这个值。
+   */
+  parentWorkspacePath?: string;
   createdAt: string;
   updatedAt: string;
   running: boolean;
@@ -1185,6 +1432,14 @@ export interface SessionSummary {
    * workspace to work out how far it got.
    */
   lastRunSteps?: number;
+  /**
+   * 这个会话最近一轮跑完、但用户还没打开看过（应用内提醒，不是系统通知）。
+   * 桌面端侧栏据此显示「已完成待查看」/「失败待查看」，与手机端同一套语义：
+   * 用户点开该会话就清除。ISO 时间，只用于判断「有没有」和排序。
+   */
+  unreadAt?: string;
+  /** 未读的那一轮是失败结束的（否则是正常完成）。 */
+  unreadFailed?: boolean;
   messageCount: number;
   /**
    * Real user instructions in the session (internal continuation prompts are
@@ -1194,6 +1449,11 @@ export interface SessionSummary {
   instructionCount?: number;
   queueCount: number;
   todoCount: number;
+  /**
+   * 收藏的会话。只影响侧栏星标与「任务资源 → 会话收藏」，不改会话内容。
+   * 旧数据没有这个字段，缺省即未收藏。
+   */
+  favorite?: boolean;
   runInstruction?: string;
   runStartedAt?: string;
   approvalMode: ApprovalMode;
@@ -1216,7 +1476,14 @@ export interface Session extends SessionSummary {
   messages: StoredMessage[];
   queue: QueuedTask[];
   todos: TodoItem[];
+  /** 分批计划；没有计划时为 null。面板靠它显示「第几批/共几批」。 */
+  batches?: BatchPlan | null;
   plan: Plan | null;
+  /**
+   * Line-level review comments left on this session's change diff. Stored in
+   * the session shard (a body key), never in the sidebar index.
+   */
+  changeComments?: ChangeComment[];
   /**
    * Last model-written compaction summary of this session. It is the only
    * compact form of the turns a run folded away, so the next run re-injects it
@@ -1240,6 +1507,11 @@ export interface WorkspaceSummary {
   lastOpenedAt: string;
   sessionCount: number;
   hasMemory: boolean;
+  /**
+   * 「每个任务一个文件夹」产生的任务目录所归属的主工作区。有值时这一条不是用户
+   * 自己添加的工作区：侧栏按父工作区分组、不单独出现在工作区列表里，也不占工作区上限。
+   */
+  parentPath?: string;
 }
 
 export interface SelfSourceResult {
@@ -1272,6 +1544,13 @@ export interface MemoryEntry {
   injected?: number;
   lastUsedAt?: string;
   runId?: string;
+  /**
+   * Which layer the entry came from: `global` follows the person across every
+   * workspace, `project` belongs to one workspace. This is derived on read
+   * (see `mergeMemoryLayers`), never written to disk, so an entry copied
+   * between layers cannot claim the wrong scope.
+   */
+  scope?: "global" | "project";
 }
 
 export interface RunFeedback {
@@ -1295,6 +1574,7 @@ export interface RunUsageSample {
   promptTokens: number;
   cacheHitTokens: number;
   cacheMissTokens: number;
+  cacheCreationTokens?: number;
   completionTokens: number;
   /** Prompt tokens the request carried (transcript plus tool schemas). */
   contextTokens: number;
@@ -1339,6 +1619,8 @@ export interface RunRecord {
   cacheHitTokens?: number;
   /** Prompt tokens billed at the cache-miss rate; promptTokens is the sum. */
   cacheMissTokens?: number;
+  /** Cache writes are part of promptTokens, but are not cache hits. */
+  cacheCreationTokens?: number;
   /**
    * Usage of every model call, oldest first and capped, so cost can be
    * attributed per step. Absent in records written before this version.
@@ -1394,6 +1676,25 @@ export interface RunRecord {
   delegatedSteps?: number;
   /** Summary characters returned by subagents, i.e. what entered the parent context. */
   delegatedSummaryChars?: number;
+  /** Why this run was resumed; absent for a new user task and in old records. */
+  continuationReason?: ControlReason;
+  /** Automatic continuation number for this session, when this was automatic. */
+  continuationAttempt?: number;
+  /**
+   * Verification facts observed from tool outcomes, never the model's claim.
+   * Counts are cumulative; only the latest outcome after the final edit matters
+   * for delivery. Commands are intentionally omitted because they may carry secrets.
+   */
+  verification?: {
+    attempted: number;
+    passed: number;
+    failed: number;
+    filesChanged: boolean;
+    checkedAfterLastEdit: boolean;
+    lastOutcome?: 'passed' | 'failed';
+    lastTool?: string;
+    lastStep?: number;
+  };
   profileVersion?: number;
   globalProfileVersion?: number;
   feedback?: RunFeedback;
@@ -1405,6 +1706,13 @@ export interface ProfileStrategy {
   temperature?: number;
 }
 
+/** Bounded observations for a draft, never a strategy or an activation decision. */
+export interface EvidenceCandidate {
+  field: 'continuationReason' | 'verification.outcome' | 'verification.afterLastEdit';
+  count: number;
+  values: Array<{ key: string; count: number }>;
+}
+
 export interface ProfileEvidence {
   runs: number;
   failures: number;
@@ -1412,8 +1720,10 @@ export interface ProfileEvidence {
   avgTokens: number;
   positive: number;
   negative: number;
-  /** Completed runs that changed files and then ran a verification command. */
+  /** Legacy heuristic: changed files and a verification command occurred in the run. */
   verified?: number;
+  /** Facts for later comparison; these alone cannot adjust or activate a strategy. */
+  candidates?: EvidenceCandidate[];
 }
 
 /** A reviewer's justification for dropping one rule. */
@@ -1586,6 +1896,13 @@ export interface ProfileComparison {
 }
 
 /**
+ * 密钥的三态。布尔 `hasKey` 分不出「从没配过」和「配过、但本机解不开」，
+ * 后者（换机器、重装、系统凭据被重置）必须让用户看到原因，否则只会觉得
+ * 「我明明填过 Key，怎么又让我填」。
+ */
+export type ApiKeyState = 'none' | 'ok' | 'unreadable';
+
+/**
  * One model endpoint the user has configured. Session, review and evaluation
  * roles all point at these resources instead of carrying their own duplicate
  * endpoint/key fields.
@@ -1600,6 +1917,8 @@ export interface ModelResource {
   enabled: boolean;
   hasKey: boolean;
   keyHint: string;
+  /** 密文在盘上，但这台机器解不开；重新填一次 Key 即可恢复。 */
+  keyUnreadable?: boolean;
 }
 
 /** Write payload for one model resource. */
@@ -2064,6 +2383,8 @@ export interface ContributionEvidence {
 export interface WorkspaceDetail {
   workspace: WorkspaceSummary;
   memory: MemoryEntry[];
+  /** 跨工作区的那一层记忆（userData/memory.json），已标上 scope: 'global'。 */
+  globalMemory?: MemoryEntry[];
   profiles: ProfileVersion[];
   activeProfile: ProfileVersion | null;
   /** Profiles that apply to every workspace, independent of this one. */
@@ -2116,6 +2437,21 @@ export interface SettingsView {
   defaultApprovalMode: ApprovalMode;
   /** Explicit deny > ask > allow rules, enforced by the harness. */
   permissionRules: PermissionRules;
+  /**
+   * 允许智能体写文件/打补丁（能力开关，不是审批偏好）。默认开。
+   * 关掉后全部自动模式与显式放行规则也不能写文件。
+   */
+  allowFileWrites: boolean;
+  /**
+   * 默认工作区：点「新建任务」时不需要先选文件夹的那个目录。空表示还没设定
+   * （首次启动会自动建一个，用户也可以改成任何位置）。
+   */
+  defaultWorkspacePath: string;
+  /**
+   * 每个任务单独一个文件夹（默认关）。开着时每次新建任务都会在主工作区下建一个
+   * 独立目录，任务读写的文件互不可见；关着时所有任务共用主工作区。
+   */
+  taskFolderMode: boolean;
   /** Exact shell command lines the user chose to always allow. */
   trustedCommands: string[];
   /** Optional separate model for the auto-mode permission classifier. */
@@ -2179,6 +2515,12 @@ export interface SettingsView {
   checkpointMaxBytes: number;
   /** Snapshot the workspace before each run_shell call. */
   checkpointShell: boolean;
+  /** 自动快照总开关；关掉后运行时不再创建任何回退点，手动创建仍可用。 */
+  checkpointEnabled: boolean;
+  /** 自动快照的生成粒度。 */
+  checkpointGranularity: CheckpointGranularity;
+  /** `interval` 粒度下的最小间隔（分钟）。 */
+  checkpointIntervalMinutes: number;
   /**
    * Paths a snapshot skips, beyond the built-in ignore list. Generated output
    * (build caches, scratch directories) is expensive to hash and worthless to
@@ -2192,6 +2534,8 @@ export interface SettingsView {
   notifyDesktop: boolean;
   /** 开机自启：登录系统后自动拉起 Pilot（只对安装版生效）。 */
   openAtLogin: boolean;
+  /** 会话结束时回收它启动的长驻进程（默认开；关掉则进程活到 Pilot 退出）。 */
+  reapSessionProcesses: boolean;
   /** Run workspace `.pilot/hooks.json` commands. Off by default. */
   hooksEnabled: boolean;
   /** Connect stdio MCP servers from `.pilot/mcp.json`. Off by default. */
@@ -2200,6 +2544,8 @@ export interface SettingsView {
   relayUrl: string;
   /** User-level PILOT.md loaded for every workspace. */
   globalInstructionsPath: string;
+  /** 界面模式：日常只露出常用设置，专业保持全量。 */
+  uiMode: UiMode;
   /** Painted theme; settings store `dark` or `light` and nothing else. */
   theme: ThemeMode;
   /** Text size; `standard` keeps the original type scale. */
@@ -2209,6 +2555,8 @@ export interface SettingsView {
   /** The OS language as Electron reports it, for the "follow system" hint. */
   systemLocale: string;
   hasKey: boolean;
+  /** `hasKey` 为 false 时区分「没配过」与「配过但本机解不开」。 */
+  keyState?: ApiKeyState;
   keyHint: string;
   /** Every configured endpoint. All model roles select from this list. */
   modelResources: ModelResource[];
@@ -2281,6 +2629,10 @@ export interface SettingsUpdate {
   shellInterpreter?: ShellInterpreter;
   defaultApprovalMode?: ApprovalMode;
   permissionRules?: PermissionRules;
+  allowFileWrites?: boolean;
+  /** 默认工作区位置；传空字符串表示交回自动创建。 */
+  defaultWorkspacePath?: string;
+  taskFolderMode?: boolean;
   trustedCommands?: string[];
   classifierModel?: string;
   /** Empty string keeps review sessions on the default model. */
@@ -2306,11 +2658,15 @@ export interface SettingsUpdate {
   checkpointRetention?: number;
   checkpointMaxBytes?: number;
   checkpointShell?: boolean;
+  checkpointEnabled?: boolean;
+  checkpointGranularity?: CheckpointGranularity;
+  checkpointIntervalMinutes?: number;
   /** Patterns a snapshot skips; an empty array restores the built-in list only. */
   checkpointIgnore?: string[];
   checkpointScope?: CheckpointScope;
   notifyDesktop?: boolean;
   openAtLogin?: boolean;
+  reapSessionProcesses?: boolean;
   hooksEnabled?: boolean;
   mcpEnabled?: boolean;
   reflectEnabled?: boolean;
@@ -2341,6 +2697,7 @@ export interface SettingsUpdate {
   reflectEmailFrom?: string;
   /** Empty string disables the cloud path and keeps LAN-only pairing. */
   relayUrl?: string;
+  uiMode?: UiMode;
   theme?: ThemeMode;
   fontSize?: FontSizePreference;
   /** UI language preference; `auto` follows the OS. */
@@ -2367,6 +2724,12 @@ export interface BootstrapData {
   activeSession: string | null;
   version: string;
   platform: string;
+  /**
+   * 这份安装是产品版还是开发版。两套装在同一台机器上时，界面里的品牌标
+   * （`PilotLogo` 右下角圆点）靠它区分：产品版白点、开发版绿点，与窗口
+   * 图标、安装包图标保持一致。
+   */
+  channel: BuildChannel;
   /**
    * 自进化是否开放：开发版 true，产品版 false。渲染层据此隐藏进化入口与
    * 进化类通知；与手机端读到的 `capabilities.evolution` 是同一个值。
@@ -2434,6 +2797,8 @@ export interface ModelUsageRow {
   completionTokens: number;
   cacheHitTokens: number;
   cacheMissTokens: number;
+  /** Anthropic cache writes; a subset of promptTokens billed as uncached input. */
+  cacheCreationTokens: number;
   /** Provisional: standard (peak) list price, USD. Null when unpriced. */
   estimatedCostUsd: number | null;
 }
@@ -2445,6 +2810,7 @@ export interface ModelUsageSummary {
   completionTokens: number;
   cacheHitTokens: number;
   cacheMissTokens: number;
+  cacheCreationTokens: number;
   estimatedCostUsd: number | null;
   /** Models without a price entry are excluded from the cost estimate. */
   unpricedModels: string[];
@@ -2540,9 +2906,103 @@ export interface RemoteHostView {
   relayHost: string;
   addedAt: string;
   state: "idle" | "connecting" | "online" | "error";
+  /**
+   * 被控端是哪一种 Pilot。
+   *
+   * `desktop` 是本机当场点过批准的那台客户端；`cli` 是 `pilot serve` 常驻、
+   * 靠 `pilot remote enroll` 登记过来的节点——它没有界面，所有确认都回到这里。
+   */
+  kind: "desktop" | "cli";
   /** 上一次连接失败的原因。 */
   error?: string;
   connectedAt?: string;
+}
+
+/**
+ * 远程电脑上的一条会话。
+ *
+ * 字段与本机的 `SessionSummary` 是同一份，只多一个 `workspaceName`：远程组的
+ * 组头是「设备」，光凭 `workspacePath` 看不出那是哪台机器上的哪个项目，而侧栏
+ * 的本地分组靠的正是名字。这个字段对端一直有（`sessions.list` 会带），只是
+ * 以前在渲染层被丢掉了，看起来就像远程会话「没有工作区」。
+ */
+export interface RemoteSessionSummary extends SessionSummary {
+  workspaceName: string;
+}
+
+/** 远程电脑上的一个工作区。字段取子集：远程侧栏只需要路径、名字与条数。 */
+export interface RemoteWorkspaceSummary {
+  path: string;
+  name: string;
+  sessionCount?: number;
+  lastOpenedAt?: string;
+}
+
+/**
+ * 一台远程电脑的侧栏快照。
+ *
+ * `sessions.list` 本来就同时回会话和工作区，但通道签名是 `Promise<unknown>`，
+ * 渲染层只能自己猜形状（猜漏了 `workspaceName`）。主进程这里做一次显式收窄，
+ * 界面按类型取值，不再出现「远程会话没有工作区」这种字段级缺口。
+ */
+export interface RemoteHostSnapshot {
+  sessions: RemoteSessionSummary[];
+  workspaces: RemoteWorkspaceSummary[];
+  /** 对端允许的工作区根目录，建会话时用来提示能在哪里建。 */
+  roots: string[];
+}
+
+/** 远程工作区列表（不带会话）：组头里「在这台机器上新建任务」用得到。 */
+export interface RemoteWorkspaceSnapshot {
+  workspaces: RemoteWorkspaceSummary[];
+  roots: string[];
+}
+
+/** 在远程电脑上建好的一条会话。 */
+export interface RemoteCreatedSession {
+  sessionId: string;
+  workspacePath: string;
+  workspaceName: string;
+}
+
+/**
+ * 一张「远程节点登记码」：控制端生成，被控端（通常是 CLI）拿它登记自己。
+ *
+ * 码本身就是控制端的一个一次性配对载荷，区别只在于被控端连上来之后调用的是
+ * `remote.enroll` 而不是开始传指令，所以不需要另一套凭据格式。
+ */
+export interface RemoteEnrollInvite {
+  /** `pilot://pair#p=...`，被控端用它执行 `pilot remote enroll <码>`。 */
+  url: string;
+  qrDataUrl: string;
+  expiresAt: string;
+  mode: "cloud" | "lan";
+}
+
+/** 一台被控端要求登记到这台电脑；必须由本机用户批准才会落库。 */
+export interface RemoteEnrollAsk {
+  requestId: string;
+  /** 被控端自报的身份，只用于显示。 */
+  deviceId: string;
+  deviceName: string;
+  kind: "desktop" | "cli";
+  /** 登记发起方（被控端）的地址或中继来源，供用户判断是不是自己那台。 */
+  via: string;
+  requestedAt: string;
+  expiresAt: string;
+}
+
+/**
+ * 本机把自己交给另一台 Pilot 之后的结论。
+ *
+ * 不带本机那条接入码：它是一张能直接连进来的凭据，只该握在主进程手里。
+ */
+export interface RemoteEnrollSelfResult {
+  approved: boolean;
+  /** 对方拒绝（或超时）时给出的原因。 */
+  reason?: string;
+  /** 控制端的设备名，来自登记码。 */
+  controller: string;
 }
 
 export interface CompanionPairing {
@@ -2655,6 +3115,24 @@ export interface DocumentWindowState {
   platform: string;
 }
 
+/** 独立预览窗口顶部的标签页：一个文件一项。 */
+export interface DocumentTabInfo {
+  /** 文件所属工作区的绝对路径（打开预览时会被 jail 校验）。 */
+  workspace: string;
+  /** 工作区内的相对路径；重新读取这个文件时用它。 */
+  path: string;
+  /** 标签上显示的文件名。 */
+  name: string;
+  /** 所在目录（相对工作区）；同名文件靠它区分，可为空串。 */
+  folder: string;
+}
+
+export interface DocumentTabsView {
+  tabs: DocumentTabInfo[];
+  /** 当前标签下标；`tabs` 为空时为 0。 */
+  active: number;
+}
+
 export interface ApprovalRequest {
   callId: string;
   runId: string;
@@ -2754,6 +3232,12 @@ export type RunEvent =
     }
   | { type: "queue.changed"; sessionId: string; queue: QueuedTask[] }
   | { type: "todos.changed"; sessionId: string; todos: TodoItem[] }
+  | {
+      type: "batches.changed";
+      sessionId: string;
+      /** 计划被清空时为 null，面板据此收起。 */
+      batches: BatchPlan | null;
+    }
   | { type: "scheduled.changed"; sessionId: string }
   | { type: "session.changed"; sessionId: string; plan?: Plan | null }
   /**
@@ -2806,6 +3290,18 @@ export type RunEvent =
   | { type: "companion.changed"; status: CompanionStatus }
   /** A phone scanned the QR code; the desktop must approve or reject it. */
   | { type: "companion.pair_request"; request: CompanionPairRequest }
+  /**
+   * 一台没有界面的被控节点（`pilot remote enroll`）请求登记到这台电脑。
+   * 必须由本机用户批准，批准后控制端自动反连它并落库。
+   */
+  | { type: "remote.enroll_request"; request: RemoteEnrollAsk }
+  /** 登记请求已被回答、超时或被撤回。 */
+  | {
+      type: "remote.enroll_resolved";
+      requestId: string;
+      approved: boolean;
+      reason?: string;
+    }
   /** The pairing request was answered, timed out or withdrawn. */
   | {
       type: "companion.pair_resolved";
@@ -2861,7 +3357,34 @@ export type PluginSignaturePolicy = "off" | "warn" | "required";
 export type PluginSignatureState =
   "unsigned" | "trusted" | "untrusted" | "tampered" | "malformed";
 
-export type PluginTemplateId = "http" | "session" | "webhook";
+/**
+ * 插件模板：`app` 与 `app-*` 只用于应用，其余三个只用于插件。
+ *
+ * `app` 是最小的记录本；`app-*` 是标准场景套件（名录 / 待办 / 库存 / 巡检打卡 /
+ * 预约 / 借还 / 随访 / 收支 / 排班 / 报修 / 到期提醒 / 欠款对账 / 访客登记 / 抄表读数 /
+ * 排队叫号 / 考勤打卡），每一套都是能直接用的完整应用。
+ */
+export type PluginTemplateId =
+  | "http"
+  | "session"
+  | "webhook"
+  | "app"
+  | "app-directory"
+  | "app-checklist"
+  | "app-stock"
+  | "app-checkin"
+  | "app-booking"
+  | "app-lend"
+  | "app-followup"
+  | "app-expense"
+  | "app-shift"
+  | "app-ticket"
+  | "app-expiry"
+  | "app-debt"
+  | "app-visitor"
+  | "app-meter"
+  | "app-queue"
+  | "app-attendance";
 
 export type PluginMarketCategory = "business" | "data" | "identity" | "ops";
 
@@ -2914,11 +3437,39 @@ export interface PluginTriggerView {
 }
 
 /** One plugin as it exists in the workspace, valid or not. */
+/** 应用的两种形态，定义在 `app.json` 的 `type` 上（缺省 `mini`）。 */
+export type AppSpecType = 'mini' | 'web';
+
 export interface PluginRecordView {
   id: string;
   name: string;
   version: number;
   description: string;
+  /**
+   * `plugin` = 扩展客户端能力（`.pilot/plugins`）；`app` = 应用（`.pilot/apps`），
+   * 一套独立业务，页面定义在它的 `app.json` 里。
+   */
+  kind: 'plugin' | 'app';
+  /** 应用的面页摘要（仅 kind=app）；插件为 null。 */
+  app: {
+    title: string;
+    description: string;
+    /**
+     * `mini` = 小程序（声明式页面，手机端与内置浏览器都按 app.json 渲染）；
+     * `web` = 网页应用（自带 HTML，在浏览器或内置浏览器里打开）。
+     */
+    type: AppSpecType;
+    /**
+     * 绑定的链接地址（http/https）：手机端应用入口直接打开它。
+     * 空串 = 没绑定，`web` 应用仍按本地 `web/` 目录提供。
+     */
+    url: string;
+    /** logo：短文字（`🩺`）或图片文件名；空串表示没设，界面画名字首字。 */
+    icon: string;
+    /** icon 是图片文件时的 data URL，文字 logo 为空串。 */
+    iconData: string;
+    actions: { id: string; label: string }[];
+  } | null;
   /** Absolute directory the plugin was loaded from. */
   dir: string;
   entry: string;
@@ -2964,6 +3515,12 @@ export interface PluginBuiltinItem {
   name: string;
   summary: string;
   version: number;
+  /** `plugin` = 随包发布的插件，`app` = 随包发布的应用。 */
+  kind: 'plugin' | 'app';
+  /** 应用 app.json 里的 logo（emoji 或图片文件名）；插件为空串。 */
+  icon: string;
+  /** 图片 logo 读成 data URL 的结果；没有图片时为空串。 */
+  iconData: string;
   permissions: string[];
   /** Tool names the agent gains after installing. */
   tools: string[];
@@ -2991,34 +3548,73 @@ export interface PluginTemplateView {
   id: PluginTemplateId;
   name: string;
   summary: string;
+  /** `plugin` 的模板在插件页选，`app` 的只在应用页用。 */
+  kind: 'plugin' | 'app';
   permissions: string[];
   providesSession: boolean;
   routeCount: number;
+  /**
+   * 应用模板自带的 logo 与一句话说明（取自 appSpec）。
+   *
+   * 放在视图里是为了让「选一套模板」一步到位：用户选完名录/待办，
+   * logo 和说明就已经填好，不用自己再想一个 emoji。
+   */
+  icon: string;
+  description: string;
 }
 
 export interface PluginOverview {
   workspace: string;
   /** Absolute `<workspace>/.pilot/plugins`. */
   pluginsDir: string;
+  /** Absolute `~/.pilot/apps`：应用跟人走、不跟工作区走。 */
+  appsDir: string;
   plugins: PluginRecordView[];
+  /** 应用：与插件分开列出、分开授权。 */
+  apps: PluginRecordView[];
   /** Directories whose `plugin.json` failed validation. */
   invalid: { id: string; error: string }[];
   market: PluginMarketItem[];
   /** Plugins that ship with the app and install with one click. */
   builtin: PluginBuiltinItem[];
+  /** Mini apps that ship with the app. */
+  builtinApps: PluginBuiltinItem[];
   trustedKeys: PluginTrustedKeyView[];
   policy: PluginSignaturePolicy;
   templates: PluginTemplateView[];
+  /**
+   * 应用页「新建应用」里可选的模板（kind=app）。
+   *
+   * 单独一个字段而不是塞进 `templates`：插件页的下拉只该列插件模板，
+   * 两页各自过滤会让「插件页出现记录本」这类错重现。
+   */
+  appTemplates: PluginTemplateView[];
   maxPlugins: number;
 }
 
 export interface PluginCreateInput {
+  /**
+   * `plugin` 写到一个用户自己选的目录；`app` 应用写到
+   * `~/.pilot/apps/<id>`（全局，与当前工作区无关），因此 targetDir 可以留空。
+   */
+  kind?: 'plugin' | 'app';
+  /**
+   * Workspace the renderer is showing. 插件用它定位 `.pilot/plugins`；
+   * 应用只看 `~/.pilot/apps`，所以这个字段对应用页只是兼容参数。
+   */
+  workspacePath?: string;
   /** Directory the user picked; must be empty or not exist yet. */
   targetDir: string;
   id: string;
   name: string;
   description: string;
   template: PluginTemplateId;
+  /**
+   * 应用形态，仅 `kind: 'app'` 有效：
+   * `mini` 小程序（声明式页面，手机端与内置浏览器都按 app.json 渲染）；
+   * `web` 网页应用（自带 HTML，在浏览器或内置浏览器里打开）。缺省 `mini`。
+   */
+  appType?: AppSpecType;
   /** Sign with a fresh key pair stored in `<targetDir>/.keys`. */
   sign: boolean;
 }
@@ -3054,6 +3650,28 @@ export interface PluginInstallResult {
   dir: string;
   signature: PluginSignatureView;
   trustedKey: PluginTrustedKeyView | null;
+}
+
+/** 资源包里要带走的一条：插件或应用，按 id 指认。 */
+export interface ResourceRef {
+  kind: "plugin" | "app";
+  id: string;
+}
+
+/** 插件 / 应用导出的结果：`items` 是 `plugin/<id>` 这样的条目路径。 */
+export interface ResourceExportResult {
+  path: string;
+  count: number;
+  bytes: number;
+  items: string[];
+  /** 被跳过的文件或条目（体积/数量超限、目录不存在）。 */
+  skipped: string[];
+}
+
+/** 导入结果：装进去的条目，以及失败条目与原因。 */
+export interface ResourceImportResult {
+  imported: { kind: "plugin" | "app"; id: string; dir: string }[];
+  failed: { source: string; error: string }[];
 }
 
 /** One chat turn in the plugin assistant; system copy never leaves the main process. */
@@ -3266,6 +3884,11 @@ export interface PilotBridge {
   companionStatus(): Promise<CompanionStatus>;
   setCompanionEnabled(enabled: boolean): Promise<CompanionStatus>;
   setCompanionRelay(url: string): Promise<CompanionStatus>;
+  /**
+   * 某个中继的公开容量（还能开多少条通道）。不传地址即官方中继。
+   * 查不到（超时 / 未升级 / 非 JSON）返回 null，不是 0。
+   */
+  relayCapacity(url?: string): Promise<RelayCapacity | null>;
   createCompanionPairing(): Promise<CompanionPairing>;
   /** Answer a pending phone request; false when it already timed out. */
   companionPairDecision(
@@ -3289,12 +3912,32 @@ export interface PilotBridge {
    */
   remoteHosts(): Promise<RemoteHostView[]>;
   pairRemoteHost(linkText: string, name?: string): Promise<RemoteHostView>;
+  /**
+   * 给一台没有界面的被控端（`pilot serve`）出一张登记码。
+   *
+   * 被控端执行 `pilot remote enroll <码>` 之后，这台电脑会收到一条
+   * `remote.enroll_request`，由 `decideRemoteEnroll` 批准；批准的那一刻就完成
+   * 配对并落库，不需要人再手工粘贴一次接入码。
+   */
+  createRemoteEnrollInvite(): Promise<RemoteEnrollInvite>;
+  pendingRemoteEnroll(): Promise<RemoteEnrollAsk | null>;
+  decideRemoteEnroll(requestId: string, approved: boolean): Promise<RemoteHostView | null>;
+  /**
+   * 反向的一步：本机主动要求被另一台 Pilot 控制。
+   *
+   * 与 `pilot remote enroll <登记码>` 是同一条协议、同一个实现——命令行节点
+   * 只是没有窗口，不代表只有它能发起被控。控制端批准后会用本机这次登记的
+   * 接入码反连回来，本机不再需要有人点第二次确认。
+   */
+  enrollSelfToController(invite: string, name?: string): Promise<RemoteEnrollSelfResult>;
+  /** 取消本机那条还在等对方批准的登记。 */
+  cancelRemoteEnrollSelf(): Promise<boolean>;
   connectRemoteHost(id: string): Promise<RemoteHostView>;
   disconnectRemoteHost(id: string): Promise<RemoteHostView>;
   removeRemoteHost(id: string): Promise<RemoteHostView[]>;
-  /** 远程会话列表（与手机端用同一个 `sessions.list`）。 */
-  remoteSessions(id: string): Promise<unknown>;
-  remoteWorkspaces(id: string): Promise<unknown>;
+  /** 远程会话 + 工作区快照（与手机端用同一个 `sessions.list`，这里已收窄形状）。 */
+  remoteSessions(id: string): Promise<RemoteHostSnapshot>;
+  remoteWorkspaces(id: string): Promise<RemoteWorkspaceSnapshot>;
   openRemoteSession(
     id: string,
     sessionId: string,
@@ -3306,9 +3949,16 @@ export interface PilotBridge {
     options?: { images?: unknown; references?: unknown },
   ): Promise<unknown>;
   stopRemoteSession(id: string, sessionId: string): Promise<unknown>;
-  createRemoteSession(id: string, workspacePath: string): Promise<unknown>;
+  /** 删除远程会话：转发给被控端的 `sessions.delete`，成功与否由对端决定。 */
+  deleteRemoteSession(id: string, sessionId: string): Promise<unknown>;
+  createRemoteSession(id: string, workspacePath: string): Promise<RemoteCreatedSession>;
 
   pickFolder(title?: string): Promise<string | null>;
+  /**
+   * 改默认工作区位置：把旧目录内容复制到新目录，文件数校验一致后才切换设置。
+   * 返回真正生效的新路径；有任务在跑或目标非空时会抛错，设置保持原样。
+   */
+  migrateDefaultWorkspace(target: string): Promise<string>;
   /**
    * 把一个工作区导出成 `.zip` 包（会话、设置、文件、可选密钥）。
    *
@@ -3326,6 +3976,8 @@ export interface PilotBridge {
   importWorkspacePack(targetPath?: string): Promise<WorkspacePackImportResult>;
   openWorkspace(
     path: string,
+    /** 工作区显示名。应用目录（`~/.pilot/apps/<id>`）传应用名，侧栏就不会只剩一个 id。 */
+    displayName?: string,
   ): Promise<{ workspace: WorkspaceSummary; sessions: SessionSummary[] }>;
   removeWorkspace(path: string): Promise<void>;
   /** 给单个任务指定会话模型；空串清除，回到全局设置。 */
@@ -3389,6 +4041,11 @@ export interface PilotBridge {
    * 只带摘要与字数，正文按需用 readSkill 取，免得一次传回几十份 24 KB 文档。
    */
   skillsList(workspacePath: string): Promise<SkillListItem[]>;
+  /**
+   * 在系统文件管理器里打开全局技能目录（userData/skills）：放进去的技能每个
+   * 工作区都能用，与工作区同名时工作区胜。目录不存在会先创建。
+   */
+  openGlobalSkillsDir(): Promise<string>;
   /** 一份技能的完整正文；名称不存在时返回 null。 */
   readSkill(workspacePath: string, name: string): Promise<SkillDetail | null>;
   /**
@@ -3396,12 +4053,39 @@ export interface PilotBridge {
    * 只读，不会改工作区；安装要再调 installSkill。
    */
   skillsMarket(workspacePath: string): Promise<SkillMarketView>;
-  /** 从技能库安装/更新一条技能到 `.pilot/skills/<name>/SKILL.md`。 */
+  /** 从技能库安装/更新一条技能到用户级技能目录（`~/.pilot/skills/<name>/SKILL.md`），一次安装所有工作区可用。 */
   installSkill(
     workspacePath: string,
     name: string,
     overwrite?: boolean,
   ): Promise<SkillInstallResult>;
+  /**
+   * 导入外部技能：`.md` / `.mdc` / `.txt` / `.zip` 或整个技能目录都可以。
+   *
+   * 不传 `paths` 时弹系统文件框让用户选；传了就按给定路径直接导（覆盖重试、
+   * 命令行与测试都走这条）。导入时会先做兼容处理再重写成标准 SKILL.md，所以
+   * 名字被规范化、缺 description 的情况都会在 `imported[].notes` 里说明。
+   * 返回 null 表示用户取消了文件选择。
+   */
+  importSkills(
+    workspacePath: string,
+    options?: { paths?: string[]; overwrite?: boolean; scope?: "workspace" | "global" },
+  ): Promise<SkillImportResult | null>;
+  /**
+   * 把技能导出成一个 zip（每条一个目录，`<name>/SKILL.md` 加附属文件）。
+   * 不传 `names` 表示导出当前可见的全部技能；返回 null 表示用户取消了保存。
+   */
+  exportSkills(
+    workspacePath: string,
+    names?: string[],
+  ): Promise<SkillExportResult | null>;
+  /**
+   * 在面板里直接新建或编辑一条技能，不用开对话。
+   *
+   * 与模型侧的 `create_skill` 走同一套校验与落盘：`mode=create` 遇到同名技能会
+   * 报错而不是默默覆盖，`mode=edit` 才是替换当前这一条。
+   */
+  saveSkill(workspacePath: string, input: SkillSaveInput): Promise<SkillListItem>;
   /**
    * 全部节点与功能的模型提示词：当前文本、触发条件、源码位置与变更历史。
    * 调用本身会顺手记录一次快照，因此打开设置页就等于「这一刻的版本已留档」。
@@ -3410,6 +4094,20 @@ export interface PilotBridge {
   createSession(workspacePath: string): Promise<Session>;
   /** Record which session the window has open, so a restart restores the same one. */
   activateSession(sessionId: string): Promise<void>;
+  /**
+   * 一轮跑完但用户没在看这个会话：留一条应用内提醒（侧栏徽标 + 顶部提示条），
+   * 不弹框、不发系统通知。`failed` 决定徽标文案是「失败待查看」。
+   * 返回该会话所属工作区：后台跑完的会话可能不在当前打开的工作区里，
+   * 调用方需要按它刷新对应列表，否则徽标刷在别的工作区上。
+   */
+  markSessionUnread(sessionId: string, failed: boolean): Promise<string | undefined>;
+  /** 用户打开该会话：提醒消失。 */
+  clearSessionUnread(sessionId: string): Promise<void>;
+  /**
+   * 上报「跑完待查看」总数（本机 + 远程会话）。主进程用它画窗口标题前缀与托盘
+   * 提示，并在窗口不在前台时闪一下任务栏——同样不弹框。
+   */
+  setUnreadCount(count: number): Promise<void>;
   /** Create a read-only review session over explicit roots and session scope. */
   createReviewSession(input: ReviewSessionInput): Promise<Session>;
   /** Turn a recorded review report into a normal coding/fix session. */
@@ -3474,7 +4172,7 @@ export interface PilotBridge {
   deleteSession(sessionId: string): Promise<void>;
   updateSession(
     sessionId: string,
-    input: { title?: string; approvalMode?: ApprovalMode },
+    input: { title?: string; approvalMode?: ApprovalMode; favorite?: boolean },
   ): Promise<SessionSummary>;
 
   sendMessage(
@@ -3539,6 +4237,20 @@ export interface PilotBridge {
     sessionId: string,
     path: string,
   ): Promise<RevertChangeResult>;
+  /** 本会话已留的行级评论，最近的在前。 */
+  listChangeComments(sessionId: string): Promise<ChangeComment[]>;
+  /** 在 diff 的某一行上留评论；锚点是路径 + 行原文 + 同文本序号，不是行号。 */
+  addChangeComment(
+    sessionId: string,
+    input: {
+      path: string;
+      line: string;
+      side: ChangeCommentSide;
+      occurrence: number;
+      text: string;
+    },
+  ): Promise<ChangeComment>;
+  removeChangeComment(sessionId: string, commentId: string): Promise<void>;
 
   forkSession(sessionId: string): Promise<Session>;
   getSessionArtifacts(sessionId: string): Promise<SessionArtifact[]>;
@@ -3553,6 +4265,14 @@ export interface PilotBridge {
    * 返回关闭后仍在运行的列表。
    */
   stopProcess(processId: string, sessionId?: string): Promise<RunningProcessSummary[]>;
+  /**
+   * 进程详情的输出尾部。只读，不改变进程状态；跨会话也能读，与进程条
+   * 本身是 Pilot 级清单保持一致。
+   */
+  processOutput(
+    processId: string,
+    tailLines?: number,
+  ): Promise<RunningProcessOutput>;
 
   sandboxStatus(): Promise<SandboxStatus>;
   /** Host environment facts; `workspacePath` only selects which volume is measured. */
@@ -3603,6 +4323,16 @@ export interface PilotBridge {
   /** `null` means the built-in quick prompts have never been customized. */
   quickCommands(): Promise<QuickCommand[] | null>;
   saveQuickCommands(items: QuickCommandInput[]): Promise<QuickCommand[]>;
+  /**
+   * 收藏的会话，跨工作区，最近更新在前。任务资源里的「会话收藏」与侧栏星标共用它。
+   * 收藏状态本身存在会话记录上（`SessionSummary.favorite`），这里只是汇总视图。
+   */
+  favoriteSessions(): Promise<SessionSummary[]>;
+  /** 收藏的文件，按收藏时间倒序；还没收藏过时空数组。 */
+  favoriteFiles(): Promise<FavoriteFile[]>;
+  /** 新增一条收藏：同一工作区同一路径重复收藏只刷新时间，不产生第二条。 */
+  addFavoriteFile(input: FavoriteFileInput): Promise<FavoriteFile[]>;
+  removeFavoriteFile(id: string): Promise<FavoriteFile[]>;
 
   listScheduledTasks(sessionId: string): Promise<ScheduledTask[]>;
   /** 所有会话的定时任务，用于左下角「定时」总览。 */
@@ -3630,6 +4360,27 @@ export interface PilotBridge {
   ): Promise<TodoItem>;
 
   listTodos(sessionId: string): Promise<TodoItem[]>;
+
+  /**
+   * 分批计划：读、写、推进。写与推进都由主进程负责启动下一批，界面只发指令，
+   * 所以关掉窗口再打开，进度仍在磁盘上。
+   */
+  listBatches(sessionId: string): Promise<BatchPlan | null>;
+  /** 用一份新计划替换旧计划（旧进度作废）；不自动开始。 */
+  saveBatches(
+    sessionId: string,
+    input: BatchPlanInput,
+  ): Promise<BatchPlan | null>;
+  /** 开始跑第一个 pending 批次，返回实际启动的那一批。 */
+  startNextBatch(sessionId: string): Promise<BatchItem | null>;
+  /** 重试指定批次：failed/skipped 回到 pending 并立即启动。 */
+  retryBatch(sessionId: string, batchId: string): Promise<BatchItem | null>;
+  skipBatch(sessionId: string, batchId: string): Promise<BatchPlan | null>;
+  /** 停止自动推进；正在跑的那一轮不会被打断。 */
+  stopBatches(sessionId: string): Promise<BatchPlan | null>;
+  /** 重新打开/关闭自动推进：关掉只是不自动起下一批，正在跑的那一轮不打断。 */
+  setBatchAutoAdvance(sessionId: string, autoAdvance: boolean): Promise<BatchPlan | null>;
+  clearBatches(sessionId: string): Promise<void>;
   /** 工作区里所有会话的待办，用于左侧「全部待办」面板。 */
   allTodos(): Promise<TodoGroup[]>;
   addTodo(
@@ -3659,8 +4410,12 @@ export interface PilotBridge {
   sendAllTodos(sessionId: string): Promise<{ sent: number; failed: number }>;
 
   getWorkspaceDetail(path: string): Promise<WorkspaceDetail>;
-  addMemory(path: string, content: string): Promise<MemoryEntry>;
-  deleteMemory(path: string, memoryId: string): Promise<void>;
+  /**
+   * 写一条记忆。`scope: 'global'` 写进跟着人走的那一层（userData/memory.json），
+   * 省略或 `project` 写进当前工作区。
+   */
+  addMemory(path: string, content: string, scope?: "global" | "project"): Promise<MemoryEntry>;
+  deleteMemory(path: string, memoryId: string, scope?: "global" | "project"): Promise<void>;
   /** 跨工作区的用户画像：长期偏好与使用习惯（userData/user-profile.json）。 */
   getUserProfile(): Promise<UserProfile>;
   setUserProfileEnabled(enabled: boolean): Promise<UserProfile>;
@@ -3758,8 +4513,13 @@ export interface PilotBridge {
       input: PluginInstallInput,
     ): Promise<PluginInstallResult>;
     installMarket(workspace: string, id: string): Promise<PluginInstallResult>;
-    /** Install a plugin that ships with the app (`builtin-plugins/<id>`). */
-    installBuiltin(workspace: string, id: string): Promise<PluginInstallResult>;
+    /** Install a plugin or mini app that ships with the app. */
+    installBuiltin(
+      workspace: string,
+      id: string,
+      /** `app` 从应用包（`builtin-apps`）装，其余当插件。 */
+      kind?: 'plugin' | 'app',
+    ): Promise<PluginInstallResult>;
     /** Ask the configured model for a plugin draft; nothing is written. */
     draft(workspace: string, input: PluginDraftInput): Promise<PluginDraftView>;
     /** Re-validate a draft and write it into `<workspace>/.pilot/plugins/<id>`. */
@@ -3780,6 +4540,18 @@ export interface PilotBridge {
       config: Record<string, unknown>,
     ): Promise<PluginOverview>;
     sign(workspace: string, id: string): Promise<PluginSignatureView>;
+    /**
+     * 设置应用的 logo（app.json 的 `icon`）：emoji / 短词，或应用目录里的图片
+     * 文件名；空串恢复默认（名字首字 + 稳定配色）。
+     */
+    setAppIcon(workspace: string, id: string, icon: string): Promise<PluginOverview>;
+    /** 选一张图片当 logo：复制进应用目录并写 app.json；取消时返回 null。 */
+    pickAppIcon(workspace: string, id: string): Promise<PluginOverview | null>;
+    /**
+     * 给应用绑定一个 http(s) 链接（空串 = 解除）：手机端应用入口与桌面端
+     * 「打开」都直达该地址，不再渲染本地页面。
+     */
+    setAppUrl(workspace: string, id: string, url: string): Promise<PluginOverview>;
     trust(
       workspace: string,
       publicKey: string,
@@ -3794,6 +4566,32 @@ export interface PilotBridge {
     pickDir(title?: string): Promise<string | null>;
     /** Show a plugin directory in the OS file manager. */
     reveal(dir: string): Promise<void>;
+    /**
+     * 打开一个应用：默认开内置浏览器窗口，`external` 为真时交给系统浏览器。
+     * 两种类型都能用：mini 由宿主页按 app.json 渲染，web 直接读它的 HTML。
+     */
+    preview(
+      workspace: string,
+      id: string,
+      options?: { title?: string; external?: boolean },
+    ): Promise<{ url: string; external: boolean }>;
+    /** 关掉某个应用的内置浏览器窗口。 */
+    previewClose(id: string): Promise<boolean>;
+    /**
+     * 把勾选的一条或几条插件 / 应用导出成一个 zip（含 `pack.json` 清单），
+     * 可以直接交给另一台机器的「导入」。返回 null 表示用户取消了保存。
+     */
+    exportPack(
+      workspace: string,
+      items: ResourceRef[],
+      kind?: "plugin" | "app",
+    ): Promise<ResourceExportResult | null>;
+    /**
+     * 导入一个 zip 资源包，或直接选一个含 `plugin.json` 的目录；逐条回报结果，
+     * 失败的条目带原因（通常是同名 id 已存在，此时可以带 `force` 再来一次）。
+     * 返回 null 表示用户取消了文件选择。
+     */
+    importPack(workspace: string, force?: boolean): Promise<ResourceImportResult | null>;
   };
 
   /** Personal fork: the user's own editable version of Pilot. */
@@ -3870,6 +4668,15 @@ export interface PilotBridge {
    */
   openFile(path: string, file: string): Promise<void>;
   /**
+   * Open a workspace file in the system browser instead of its default handler.
+   *
+   * 本地 HTML 在应用内是放在受 sandbox 与 CSP 限制的 frame 里画的：脚本可以跑，
+   * 但外部接口、模块 worker、需要真实 origin 的库都不工作。要看「这页在真浏览器
+   * 里到底长什么样」，只能交给外部浏览器；用默认程序打开会落到用户关联的编辑器
+   * 上，所以这里明确走 http(s) 那一路。
+   */
+  openFileInBrowser(path: string, file: string): Promise<void>;
+  /**
    * Draw a Word / Excel / PowerPoint file the way the office application on
    * this machine draws it: the main process converts it to PDF and returns the
    * bytes, and the renderer shows those pages with the PDF pager. This is the
@@ -3883,10 +4690,18 @@ export interface PilotBridge {
   /**
    * Open one workspace file in a standalone window, so reading a long report
    * never competes with the transcript (or pauses a running task).
+   *
+   * 第二次调用不会开第二个窗口：文件被追加成该窗口的标签页。
    */
   openDocument(workspace: string, file: string): Promise<void>;
   /** Palette a standalone document window paints itself with. */
   documentState(): Promise<DocumentWindowState>;
+  /** 预览窗口当前的标签页列表；从主窗口调用时返回 null。 */
+  documentTabs(): Promise<DocumentTabsView | null>;
+  activateDocumentTab(index: number): Promise<DocumentTabsView | null>;
+  closeDocumentTab(index: number): Promise<DocumentTabsView | null>;
+  /** 标签被主进程改动（切换、关闭、新文件追加）时推送一份新列表。 */
+  onDocumentTabs(listener: (view: DocumentTabsView) => void): () => void;
   closeDocument(): Promise<void>;
   /**
    * Open a link: web pages render in an in-app preview window, media files
@@ -3899,6 +4714,10 @@ export interface PilotBridge {
     check(): Promise<UpdateState>;
     download(): Promise<UpdateState>;
     install(): Promise<void>;
+    /** 排定「空闲重启」：任务全部结束后由主进程自动安装，返回排定后的状态。 */
+    installWhenIdle(): Promise<UpdateState>;
+    /** 取消已排定的空闲重启，更新仍留在待安装状态。 */
+    cancelInstallWhenIdle(): Promise<UpdateState>;
     onState(listener: (state: UpdateState) => void): () => void;
   };
 

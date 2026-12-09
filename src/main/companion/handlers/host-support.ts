@@ -95,11 +95,22 @@ export function scheduleInput(
     params['kind'] === 'once' ||
     params['kind'] === 'interval' ||
     params['kind'] === 'daily' ||
-    params['kind'] === 'cron'
+    params['kind'] === 'cron' ||
+    params['kind'] === 'watch'
   ) {
     input.kind = params['kind']
+  } else if (typeof params['watchPath'] === 'string' && params['watchPath'].trim()) {
+    // 手机只传了监听路径：意图足够明确，不能因为没带 kind 就拒掉。
+    input.kind = 'watch'
   } else if (requireContent) {
     throw new Error('请选择执行方式')
+  }
+  // watch 的路径合法性与「必须在工作区内」由 store / 调度器统一校验，这里只透传。
+  if (typeof params['watchPath'] === 'string') {
+    input.watchPath = params['watchPath'].trim().slice(0, 400)
+  }
+  if (typeof params['watchDebounceMs'] === 'number' && Number.isFinite(params['watchDebounceMs'])) {
+    input.watchDebounceMs = params['watchDebounceMs']
   }
   // 表达式本身的合法性由 store 统一校验（与桌面界面同一份规则），这里只透传。
   if (typeof params['cron'] === 'string') input.cron = params['cron'].trim().slice(0, 120)

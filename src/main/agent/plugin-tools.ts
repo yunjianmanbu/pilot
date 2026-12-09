@@ -9,12 +9,12 @@
 // 通知出口。插件进程本身由 plugins/shared 里的共享宿主持有，所以 run 之间
 // 的定时触发器不会随桥释放，用户在插件页改了配置或开关也仍在下一轮生效。
 import { type PluginHost, type PluginToolDescriptor } from '../plugins/runtime'
-import { attachPluginHooks, sharedPluginHost } from '../plugins/shared'
+import { appHostOptions, attachPluginHooks, pluginHostOptions, sharedAppHost, sharedPluginHost } from '../plugins/shared'
 import type { AgentToolDefinition, ToolResult } from '../../shared/types'
 
 /** 插件工具名与内置/MCP 工具之间不会撞名：宿主统一加 `plugin__<id>__` 前缀。 */
 export interface PluginToolBridgeOptions {
-  /** Workspace root holding `.pilot/plugins`. */
+  /** 只在拿不到用户主目录时兜底：插件本身装在 `~/.pilot/plugins`。 */
   workspacePath: string
   /** 插件通过 `host.notify` 发出的消息（写进会话提示条）。 */
   notify?: (message: string) => void
@@ -23,44 +23,67 @@ export interface PluginToolBridgeOptions {
 }
 
 export class PluginToolBridge {
-  private readonly byName = new Map<string, PluginToolDescriptor>()
+  /** 工具全名 → 工具描述与它所属的宿主：应用与插件现在跑在两个宿主里。 */
+  private readonly byName = new Map<string, { descriptor: PluginToolDescriptor; host: PluginHost }>()
+  /** 应用宿主（`~/.pilot/apps`，与工作区无关）；拿不到用户主目录时为 null。 */
+  private readonly appHost: PluginHost | null
 
   private constructor(
+    /** 插件宿主（`~/.pilot/plugins`）。 */
     private readonly host: PluginHost,
-    descriptors: PluginToolDescriptor[],
+    appHost: PluginHost | null,
+    entries: { descriptor: PluginToolDescriptor; host: PluginHost }[],
     private readonly detach: () => void,
   ) {
-    for (const descriptor of descriptors) this.byName.set(descriptor.fullName, descriptor)
+    this.appHost = appHost
+    for (const entry of entries) this.byName.set(entry.descriptor.fullName, entry)
   }
 
   /**
-   * Read the workspace's plugins. A broken plugin directory must not stop a
+   * Read the global plugins. A broken plugin directory must not stop a
    * run: `toolDescriptors()` reports invalid manifests separately and only
    * enabled ones contribute tools.
    */
   static async create(options: PluginToolBridgeOptions): Promise<PluginToolBridge> {
-    const hostOptions = { root: options.workspacePath }
+    const hostOptions = pluginHostOptions(options.workspacePath)
     const host = sharedPluginHost(hostOptions)
-    const detach = attachPluginHooks(hostOptions, {
+    const hooks = {
       ...(options.notify ? { notify: options.notify } : {}),
       ...(options.onPluginEvent ? { onPluginEvent: options.onPluginEvent } : {}),
-    })
-    let descriptors: PluginToolDescriptor[] = []
-    try {
-      // 共享宿主是常驻的，新装的插件不会自己冒出来：每轮先读一次盘。
-      await host.reload()
-      descriptors = await host.toolDescriptors()
-    } catch {
-      // 读不到插件目录时按「没有插件」处理，工具列表照旧。
-      descriptors = []
     }
-    return new PluginToolBridge(host, descriptors, detach)
+    const detachers = [attachPluginHooks(hostOptions, hooks)]
+    // 应用跟人走、不跟工作区走：它们的工具来自全局应用宿主。
+    const appHost = sharedAppHost()
+    if (appHost) detachers.push(attachPluginHooks(appHostOptions(), hooks))
+    const load = async (target: PluginHost | null): Promise<PluginToolDescriptor[]> => {
+      if (!target) return []
+      try {
+        // 共享宿主是常驻的，新装的插件不会自己冒出来：每轮先读一次盘。
+        await target.reload()
+        return await target.toolDescriptors()
+      } catch {
+        // 读不到插件目录时按「没有插件」处理，工具列表照旧。
+        return []
+      }
+    }
+    const [pluginTools, appTools] = await Promise.all([load(host), load(appHost)])
+    // 插件优先：与应用目录里的同名 id 冲突时，工作区插件那一份生效。
+    const taken = new Set(pluginTools.map((descriptor) => descriptor.fullName))
+    const entries = [
+      ...pluginTools.map((descriptor) => ({ descriptor, host })),
+      ...appTools
+        .filter((descriptor) => !taken.has(descriptor.fullName))
+        .map((descriptor) => ({ descriptor, host: appHost as PluginHost })),
+    ]
+    return new PluginToolBridge(host, appHost, entries, () => {
+      for (const detach of detachers) detach()
+    })
   }
 
   /** Definitions handed to the model; each carries its own manifest risk. */
   tools(): AgentToolDefinition[] {
     const out: AgentToolDefinition[] = []
-    for (const descriptor of this.byName.values()) {
+    for (const { descriptor } of this.byName.values()) {
       const manifestRisk = descriptor.risk
       out.push({
         name: descriptor.fullName,
@@ -83,11 +106,12 @@ export class PluginToolBridge {
    * which is returned as a failed tool result rather than thrown into the run.
    */
   async call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
-    const descriptor = this.byName.get(name)
-    if (!descriptor) return { ok: false, output: '', error: `Unknown plugin tool: ${name}` }
+    const entry = this.byName.get(name)
+    if (!entry) return { ok: false, output: '', error: `Unknown plugin tool: ${name}` }
+    const descriptor = entry.descriptor
     const startedAt = Date.now()
     try {
-      const result = await this.host.toolCall(descriptor.pluginId, descriptor.name, args ?? {})
+      const result = await entry.host.toolCall(descriptor.pluginId, descriptor.name, args ?? {})
       const durationMs = Date.now() - startedAt
       const body = result.body === null || result.body === undefined ? '' : result.body
       const output =
@@ -122,6 +146,8 @@ export class PluginToolBridge {
    */
   async emit(event: 'run.completed' | 'session.created', data: unknown): Promise<void> {
     await this.host.emit(event, data).catch(() => undefined)
+    // 应用也要收到同一个事件，否则应用里的自动化流程在应用搬到全局后就断了。
+    if (this.appHost) await this.appHost.emit(event, data).catch(() => undefined)
   }
 
   /** Detach this run's notice sink; the shared host and its timers stay up. */

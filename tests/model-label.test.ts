@@ -34,10 +34,10 @@ describe('model tags', () => {
   })
 
   it('never shows the built-in placeholder model as a connected model', () => {
-    // 预置资源就带着 deepseek-chat：它不是用户选过的模型，不能当名字展示。
-    expect(modelResourceName({ label: '', model: 'deepseek-chat' })).toBe('')
-    expect(modelResourceName({ label: '默认模型', model: 'deepseek-chat' })).toBe('默认模型')
-    expect(modelResourceName({ label: '  ', model: 'deepseek-chat' })).toBe('')
+    // 预置资源就带着 deepseek-flash：它不是用户选过的模型，不能当名字展示。
+    expect(modelResourceName({ label: '', model: 'deepseek-flash' })).toBe('')
+    expect(modelResourceName({ label: '默认模型', model: 'deepseek-flash' })).toBe('默认模型')
+    expect(modelResourceName({ label: '  ', model: 'deepseek-flash' })).toBe('')
     expect(modelResourceName({ label: '', model: ' qwen-max ' })).toBe('qwen-max')
     expect(modelResourceName(null)).toBe('')
     expect(modelResourceName(undefined)).toBe('')

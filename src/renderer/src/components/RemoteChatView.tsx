@@ -1,17 +1,19 @@
 /**
  * 一条远程会话的执行界面：A 端（这台电脑）只负责显示与输入，模型、工具、
- * 文件读写全部发生在 B 端。所以这里刻意不接本机的 ChatView：那边的待办、
- * 计划、审批、进程条都属于「本机这台机器」，在远程会话里显示会给出错误的归属。
+ * 文件读写全部发生在 B 端。所以这里不直接接本机的 `ChatView`：那边的待办、
+ * 计划、审批、进程条都属于「本机这台机器」，整块搬过来会给出错误的归属。
  *
- * 协议层没有为「另一台 Pilot 接入」新增方法：取历史用 `sessions.get` /
- * `sessions.history`，发消息用 `chat.send`，停下用 `chat.stop`，与手机端同一份表。
- * 因此这里的刷新策略也和手机端一致——会话在跑时按固定间隔重新取一次历史。
+ * 但**样式**必须同源：消息行（`message` / `user-bubble` / `assistant-message`）
+ * 和执行过程都直接用本机那套组件（`ProcessBox`、`ToolCard`），而不是这里另写
+ * 一份简化版。之前远程的执行过程是一个自制的 `<details>` + 纯文本工具名，
+ * 同一次运行在本机和远程看起来像两个产品。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import type { RemoteHostView, Session } from '../../../shared/types'
 import { buildTranscript, type UIMessage } from '../ui'
-import { Markdown } from './Markdown'
-import { GlobeIcon, SendIcon, StopIcon } from '../icons'
+import { AssistantMessageRow, UserMessageRow } from './chat/message-rows'
+import { ProcessBox } from './ProcessBox'
+import { SendIcon, StopIcon } from '../icons'
 import { t } from '../i18n'
 
 /** 远程会话在跑时的刷新间隔：比本机的流式事件粗，但一次请求只取一页历史。 */
@@ -35,10 +37,6 @@ function pickRemoteSession(raw: unknown): Session | null {
 interface RemoteChatViewProps {
   host: RemoteHostView
   sessionId: string
-  /** 侧栏点进来时的标题，远程历史还没到就先显示它，避免标题闪一下。 */
-  title: string
-  onBack: () => void
-  onDisconnect: () => void
   onError: (message: string) => void
 }
 
@@ -46,19 +44,9 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function stateText(host: RemoteHostView): string {
-  if (host.state === 'online') return t('已连接')
-  if (host.state === 'connecting') return t('连接中…')
-  if (host.state === 'error') return host.error || t('连接失败')
-  return t('未连接')
-}
-
 export function RemoteChatView({
   host,
   sessionId,
-  title,
-  onBack,
-  onDisconnect,
   onError,
 }: RemoteChatViewProps): ReactElement {
   const [session, setSession] = useState<Session | null>(null)
@@ -132,37 +120,20 @@ export function RemoteChatView({
     }
   }
 
-  const heading = session?.title || title || t('远程会话')
   const running = Boolean(session?.running)
   const ready = host.state === 'online'
 
   return (
-    <div className="remote-chat">
-      {/* 机器身份条：远程会话里每一步都在另一台电脑上执行，这条带子全程可见，
-          免得用户把对方的输出当成本机结果。 */}
-      <header className="remote-identity">
-        <button type="button" className="remote-identity-back" onClick={onBack}>
-          ← {t('本机会话')}
-        </button>
-        <span className={`remote-identity-dot is-${host.state}`} aria-hidden="true" />
-        <span className="remote-identity-name" title={host.deviceName}>
-          {host.deviceName}
-        </span>
-        <span className="remote-identity-relay" title={host.relayHost}>
-          <GlobeIcon width={11} height={11} /> {host.relayHost}
-        </span>
-        <span className={`remote-identity-state is-${host.state}`}>{stateText(host)}</span>
-        <span className="remote-identity-spacer" />
-        <span className="remote-identity-title" title={heading}>
-          {heading}
-        </span>
-        <button type="button" className="link-btn" onClick={onDisconnect}>
-          {t('断开')}
-        </button>
-      </header>
+    <div className="chat-view remote-chat">
+      {/* 这里不再有第二条「身份条」：设备名、连接状态、工作区、会话标题和断开按钮
+          都进了本机那条 .topbar（App.tsx）。同一条会话在本机与远程的顶部必须是
+          同一个 55px 高的带子，而不是一条 55px 加一条 30px。 */}
 
+      {/* 滚动容器与栏宽都用本机会话那一套（`.messages-scroll` + `.messages-inner`）：
+          远程会话的左右边缘、行间距必须和本机会话落在同一条线上，否则同一条记录
+          在两台电脑上是两种排版。远程只保留身份条与发送区这两个差异。 */}
       <div
-        className="remote-messages"
+        className="messages-scroll remote-messages"
         ref={scrollRef}
         onScroll={(event) => {
           const node = event.currentTarget
@@ -170,6 +141,7 @@ export function RemoteChatView({
             node.scrollHeight - node.scrollTop - node.clientHeight < 48
         }}
       >
+        <div className="messages-inner remote-messages-inner">
         {!ready ? (
           <div className="remote-hint">
             {t('还没有连上 {v1}，连上之后才能读取对方的会话。', { v1: host.deviceName })}
@@ -184,98 +156,122 @@ export function RemoteChatView({
         ) : rows.length === 0 ? (
           <div className="remote-hint">{t('这条会话还没有内容，在下面输入第一句。')}</div>
         ) : (
-          rows.map((row) => <RemoteRow key={row.id} row={row} />)
+          rows.map((row) => (
+            <RemoteRow key={row.id} row={row} running={Boolean(session?.running)} />
+          ))
         )}
+        </div>
       </div>
 
-      <div className="remote-composer">
-        <textarea
-          className="remote-composer-input"
-          rows={1}
-          value={draft}
-          placeholder={
-            ready
-              ? t('在 {v1} 上继续这条任务…', { v1: host.deviceName })
-              : t('连接断开后不能发送消息')
-          }
-          disabled={!ready || sending}
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault()
-              void send()
-            }
-          }}
-        />
-        {running ? (
-          <button
-            type="button"
-            className="button ghost remote-send"
-            onClick={() => void stop()}
-            title={t('停止远程执行')}
-          >
-            <StopIcon width={13} height={13} /> {t('停止')}
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="button primary remote-send"
-            onClick={() => void send()}
-            disabled={!ready || sending || !draft.trim()}
-          >
-            {sending ? <i className="spinner small" /> : <SendIcon width={13} height={13} />}
-            {t('发送')}
-          </button>
-        )}
+      {/* 发送区就是本机那个输入框：外层 `.composer`（圆角 12 / panel 底 / shadow-soft）、
+          内层 `.composer-main` + `.composer-input`、底部 `.composer-footer` 左提示右按钮。
+          此前远程自己写了一个裸 textarea（1px 实线边、10px 圆角、13px 字号、旁边一颗
+          方形按钮），同一条会话在本机与远程的底部是两种控件——「会话区看着不一样」
+          最刺眼的一处就在这里。远程不支持图片/文件/参照，所以左下只留一句说明。 */}
+      <div className="composer-dock remote-dock">
+        <div className="composer-wrap">
+          <div className={`composer remote-composer${running ? ' is-running' : ''}`}>
+            <div className="composer-main">
+              <textarea
+                className="composer-input"
+                rows={1}
+                value={draft}
+                placeholder={
+                  ready
+                    ? t('在 {v1} 上继续这条任务…', { v1: host.deviceName })
+                    : t('连接断开后不能发送消息')
+                }
+                disabled={!ready || sending}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault()
+                    void send()
+                  }
+                }}
+              />
+            </div>
+            <div className="composer-footer">
+              <div className="composer-left">
+                <span
+                  className="remote-note"
+                  title={t('任务在 {v1}（{v2}）上执行，本机只显示结果。', {
+                    v1: host.deviceName,
+                    v2: host.relayHost,
+                  })}
+                >
+                  {t('在 {v1} 上执行，本机只显示结果。', { v1: host.deviceName })}
+                </span>
+              </div>
+              <div className="composer-right">
+                {running ? (
+                  <button
+                    type="button"
+                    className="composer-stop"
+                    onClick={() => void stop()}
+                    title={t('停止远程执行')}
+                    aria-label={t('停止远程执行')}
+                  >
+                    <StopIcon width={14} height={14} />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="composer-send"
+                    onClick={() => void send()}
+                    disabled={!ready || sending || !draft.trim()}
+                    title={t('发送')}
+                    aria-label={t('发送')}
+                  >
+                    {sending ? <i className="spinner" /> : <SendIcon width={16} height={16} />}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
-      <p className="remote-footnote">
-        {t('任务在 {v1}（{v2}）上执行，本机只显示结果。', {
-          v1: host.deviceName,
-          v2: host.relayHost,
-        })}
-      </p>
     </div>
   )
 }
 
-/** 三种行：用户输入、Pilot 回答、以及折叠起来的执行过程。 */
-function RemoteRow({ row }: { row: UIMessage }): ReactElement {
+/**
+ * 三种行：用户输入、Pilot 回答、以及执行过程。
+ *
+ * 三种都用本机那几个组件，不是自己写一份：`UserMessageRow` / `AssistantMessageRow`
+ * 决定了气泡、P 头像、时间、复制按钮与文件变更条的 DOM，`ProcessBox` 决定了
+ * 折叠头与工具卡片。自己重写只能凑出「像」，并且会随着本机改版慢慢跑偏。
+ *
+ * 远程独有的差异用一个开关表达：用户行 `readOnly`（对方的记录不能在这里改），
+ * 另外不给 `run`、`files` 和反馈回调——它们背后都指向本机的落盘点，在远程
+ * 会话里点了只会记到错误的机器上。
+ */
+function RemoteRow({ row, running }: { row: UIMessage; running: boolean }): ReactElement {
   if (row.kind === 'user') {
     return (
-      <div className="message user-message">
-        <div className="user-bubble">
-          {row.content.trim() ? <div className="user-text">{row.content}</div> : null}
-        </div>
-      </div>
+      <UserMessageRow
+        message={row}
+        busy={running}
+        canDelete={false}
+        readOnly
+        onEdit={() => Promise.reject(new Error(t('远程会话的历史消息不能在本机修改')))}
+        onDelete={() => Promise.resolve()}
+      />
     )
   }
   if (row.kind === 'assistant') {
     return (
-      <div className="message assistant-message">
-        <div className="message-head">
-          <span className="message-author">Pilot</span>
-        </div>
-        <Markdown content={row.content} />
-      </div>
+      <AssistantMessageRow
+        message={row}
+        files={[]}
+        onOpenFile={() => undefined}
+        onOpenAll={() => undefined}
+        onFeedback={() => undefined}
+        onReflect={() => Promise.resolve(0)}
+        onRegenerate={() => undefined}
+        evolutionEnabled={false}
+      />
     )
   }
-  const steps = row.tools.length
-  return (
-    <details className="remote-process">
-      <summary>
-        {t('执行过程 · {v1} 步', { v1: String(steps) })}
-        {row.error ? <span className="remote-process-error">{row.error}</span> : null}
-      </summary>
-      <ul>
-        {row.tools.map((tool) => (
-          <li key={tool.id} className={`is-${tool.status}`}>
-            <span className="remote-tool-name">{tool.name}</span>
-            {tool.result?.error ? (
-              <span className="remote-tool-error">{tool.result.error}</span>
-            ) : null}
-          </li>
-        ))}
-      </ul>
-    </details>
-  )
+  return <ProcessBox process={row} />
 }

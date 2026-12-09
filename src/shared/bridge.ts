@@ -9,10 +9,12 @@
  */
 import type {
   ApprovalMode,
+  BatchPlanInput,
   CheckpointRestoreMode,
   CheckpointScope,
   ContributionEvidence,
   DocExportRequest,
+  DocumentTabsView,
   MessageDelivery,
   MessageOptions,
   MessageSearchFilter,
@@ -22,9 +24,11 @@ import type {
   PluginInstallInput,
   PluginSignaturePolicy,
   ReviewSessionInput,
+  ResourceRef,
   RunEvent,
   SettingsUpdate,
   SelfSourceSettings,
+  SkillSaveInput,
   ThemeMode,
   TodoPriority,
   UpdateState,
@@ -195,6 +199,8 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     setCompanionEnabled: (enabled: boolean) =>
       invoke('pilot:companion-enabled', enabled),
     setCompanionRelay: (url: string) => invoke('pilot:companion-relay', url),
+    /** 中继的公开容量快照；查不到时返回 null（界面显示「容量未知」）。 */
+    relayCapacity: (url?: string) => invoke('pilot:relay-capacity', url ?? ''),
     createCompanionPairing: () => invoke('pilot:companion-pairing'),
     companionPairDecision: (requestId: string, approved: boolean, role?: 'host' | 'client') =>
       invoke('pilot:companion-pair-decision', requestId, approved, role),
@@ -224,15 +230,34 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     ) => invoke('pilot:remote-send', id, sessionId, content, options),
     stopRemoteSession: (id: string, sessionId: string) =>
       invoke('pilot:remote-stop', id, sessionId),
+    deleteRemoteSession: (id: string, sessionId: string) =>
+      invoke('pilot:remote-delete-session', id, sessionId),
     createRemoteSession: (id: string, workspacePath: string) =>
       invoke('pilot:remote-create-session', id, workspacePath),
+    /** 被控节点登记：控制端出登记码、看待批请求、批准或拒绝。 */
+    createRemoteEnrollInvite: () => invoke('pilot:remote-enroll-invite'),
+    pendingRemoteEnroll: () => invoke('pilot:remote-enroll-pending'),
+    decideRemoteEnroll: (requestId: string, approved: boolean) =>
+      invoke('pilot:remote-enroll-decide', requestId, approved),
+    /** 本机要求被另一台 Pilot 控制（与 `pilot remote enroll` 同一实现）。 */
+    enrollSelfToController: (invite: string, name?: string) =>
+      invoke('pilot:remote-enroll-self', invite, name),
+    cancelRemoteEnrollSelf: () => invoke('pilot:remote-enroll-self-cancel'),
 
     pickFolder: (title?: string) => invoke('pilot:pick-folder', title),
     exportWorkspacePack: (workspacePath: string, scope?: Partial<WorkspacePackScope>) =>
       invoke('pilot:pack-export', workspacePath, scope),
     importWorkspacePack: (targetPath?: string) => invoke('pilot:pack-import', targetPath),
-    openWorkspace: (path: string) => invoke('pilot:workspace-open', path),
+    openWorkspace: (path: string, displayName?: string) =>
+      invoke('pilot:workspace-open', path, displayName),
+    migrateDefaultWorkspace: (target: string) =>
+      invoke('pilot:migrate-default-workspace', target),
     activateSession: (sessionId: string) => invoke('pilot:session-activate', sessionId),
+    markSessionUnread: (sessionId: string, failed: boolean) =>
+      invoke('pilot:session-unread-mark', sessionId, failed),
+    clearSessionUnread: (sessionId: string) => invoke('pilot:session-unread-clear', sessionId),
+    /** 上报「跑完待查看」总数：主进程据此画标题前缀、托盘提示并在后台闪任务栏。 */
+    setUnreadCount: (count: number) => invoke('pilot:unread-count', count),
     removeWorkspace: (path: string) => invoke('pilot:workspace-remove', path),
     setSessionModel: (sessionId: string, modelId: string) =>
       invoke('pilot:session-model', sessionId, modelId),
@@ -282,11 +307,21 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     toolsCatalogForWorkspace: (workspacePath: string) =>
       invoke('pilot:tools-catalog-workspace', workspacePath),
     skillsList: (workspacePath: string) => invoke('pilot:skills-list', workspacePath),
+    openGlobalSkillsDir: () => invoke('pilot:skills-open-global-dir'),
     readSkill: (workspacePath: string, name: string) =>
       invoke('pilot:skills-read', workspacePath, name),
     skillsMarket: (workspacePath: string) => invoke('pilot:skills-market', workspacePath),
     installSkill: (workspacePath: string, name: string, overwrite?: boolean) =>
       invoke('pilot:skills-install', workspacePath, name, overwrite),
+    importSkills: (
+      workspacePath: string,
+      options?: { paths?: string[]; overwrite?: boolean; scope?: 'workspace' | 'global' },
+    ) => invoke('pilot:skills-import', workspacePath, options),
+    exportSkills: (workspacePath: string, names?: string[]) =>
+      invoke('pilot:skills-export', workspacePath, names),
+    /** 面板里直接新建 / 编辑一条技能；mode=create 不会默默覆盖同名技能。 */
+    saveSkill: (workspacePath: string, input: SkillSaveInput) =>
+      invoke('pilot:skills-save', workspacePath, input),
     promptsCatalog: () => invoke('pilot:prompts-catalog'),
     getSessionTranscript: (sessionId: string) =>
       invoke('pilot:session-transcript', sessionId),
@@ -310,8 +345,11 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     evolveAction: (name: string, params: Record<string, unknown>) =>
       invoke('pilot:evolve-action', name, params),
     deleteSession: (sessionId: string) => invoke('pilot:session-delete', sessionId),
-    updateSession: (sessionId: string, input: { title?: string; approvalMode?: ApprovalMode }) =>
-      invoke('pilot:session-update', sessionId, input),
+    updateSession: (
+      sessionId: string,
+      input: { title?: string; approvalMode?: ApprovalMode; favorite?: boolean },
+    ) => invoke('pilot:session-update', sessionId, input),
+    favoriteSessions: () => invoke('pilot:favorite-sessions'),
 
     sendMessage: (
       sessionId: string,
@@ -355,10 +393,26 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     listProcesses: (sessionId?: string) => invoke('pilot:processes-list', sessionId),
     stopProcess: (processId: string, sessionId?: string) =>
       invoke('pilot:processes-stop', processId, sessionId),
+    processOutput: (processId: string, tailLines?: number) =>
+      invoke('pilot:processes-output', processId, tailLines),
     reviewSessionChanges: (sessionId: string) =>
       invoke('pilot:changes-list', sessionId),
     revertSessionFile: (sessionId: string, path: string) =>
       invoke('pilot:change-revert', sessionId, path),
+    listChangeComments: (sessionId: string) =>
+      invoke('pilot:change-comments-list', sessionId),
+    addChangeComment: (
+      sessionId: string,
+      input: {
+        path: string
+        line: string
+        side: 'add' | 'del' | 'ctx'
+        occurrence: number
+        text: string
+      },
+    ) => invoke('pilot:change-comment-add', sessionId, input),
+    removeChangeComment: (sessionId: string, commentId: string) =>
+      invoke('pilot:change-comment-remove', sessionId, commentId),
 
     sandboxStatus: () => invoke('pilot:sandbox-status'),
     systemInfo: (workspacePath?: string) => invoke('pilot:system-info', workspacePath),
@@ -396,6 +450,10 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     quickCommands: () => invoke('pilot:quick-commands-list'),
     saveQuickCommands: (items) => invoke('pilot:quick-commands-save', items),
 
+    favoriteFiles: () => invoke('pilot:favorite-files'),
+    addFavoriteFile: (input) => invoke('pilot:favorite-add', input),
+    removeFavoriteFile: (id: string) => invoke('pilot:favorite-remove', id),
+
     listScheduledTasks: (sessionId: string) =>
       invoke('pilot:scheduled-list', sessionId),
     allScheduledTasks: () => invoke('pilot:scheduled-all'),
@@ -426,10 +484,24 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
       invoke('pilot:todo-send', sessionId, todoId),
     sendAllTodos: (sessionId: string) => invoke('pilot:todos-send-all', sessionId),
 
+    listBatches: (sessionId: string) => invoke('pilot:batches-list', sessionId),
+    saveBatches: (sessionId: string, input: BatchPlanInput) =>
+      invoke('pilot:batches-save', sessionId, input),
+    startNextBatch: (sessionId: string) => invoke('pilot:batches-start', sessionId),
+    retryBatch: (sessionId: string, batchId: string) =>
+      invoke('pilot:batch-retry', sessionId, batchId),
+    skipBatch: (sessionId: string, batchId: string) =>
+      invoke('pilot:batch-skip', sessionId, batchId),
+    stopBatches: (sessionId: string) => invoke('pilot:batches-stop', sessionId),
+    setBatchAutoAdvance: (sessionId: string, autoAdvance: boolean) =>
+      invoke('pilot:batches-auto', sessionId, autoAdvance),
+    clearBatches: (sessionId: string) => invoke('pilot:batches-clear', sessionId),
+
     getWorkspaceDetail: (path: string) => invoke('pilot:workspace-detail', path),
-    addMemory: (path: string, content: string) => invoke('pilot:memory-add', path, content),
-    deleteMemory: (path: string, memoryId: string) =>
-      invoke('pilot:memory-delete', path, memoryId),
+    addMemory: (path: string, content: string, scope?: 'global' | 'project') =>
+      invoke('pilot:memory-add', path, content, scope),
+    deleteMemory: (path: string, memoryId: string, scope?: 'global' | 'project') =>
+      invoke('pilot:memory-delete', path, memoryId, scope),
     getUserProfile: () => invoke('pilot:user-profile'),
     setUserProfileEnabled: (enabled: boolean) =>
       invoke('pilot:user-profile-enabled', enabled),
@@ -490,8 +562,8 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
         invoke('pilot:plugin-install', workspace, input),
       installMarket: (workspace: string, id: string) =>
         invoke('pilot:plugin-install-market', workspace, id),
-      installBuiltin: (workspace: string, id: string) =>
-        invoke('pilot:plugin-install-builtin', workspace, id),
+      installBuiltin: (workspace: string, id: string, kind?: 'plugin' | 'app') =>
+        invoke('pilot:plugin-install-builtin', workspace, id, kind),
       draft: (workspace: string, input) => invoke('pilot:plugin-draft', workspace, input),
       draftInstall: (workspace: string, input) =>
         invoke('pilot:plugin-draft-install', workspace, input),
@@ -501,6 +573,12 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
       setConfig: (workspace: string, id: string, config: Record<string, unknown>) =>
         invoke('pilot:plugin-config', workspace, id, config),
       sign: (workspace: string, id: string) => invoke('pilot:plugin-sign', workspace, id),
+      setAppIcon: (workspace: string, id: string, icon: string) =>
+        invoke('pilot:app-icon-set', workspace, id, icon),
+      pickAppIcon: (workspace: string, id: string) =>
+        invoke('pilot:app-icon-pick', workspace, id),
+      setAppUrl: (workspace: string, id: string, url: string) =>
+        invoke('pilot:app-url-set', workspace, id, url),
       trust: (workspace: string, publicKey: string, label?: string) =>
         invoke('pilot:plugin-trust', workspace, publicKey, label),
       untrust: (workspace: string, keyId: string) =>
@@ -509,6 +587,18 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
         invoke('pilot:plugin-policy', workspace, policy),
       pickDir: (title?: string) => invoke('pilot:plugin-pick-dir', title),
       reveal: (dir: string) => invoke('pilot:plugin-reveal', dir),
+      preview: (
+        workspace: string,
+        id: string,
+        options?: { title?: string; external?: boolean },
+      ) => invoke('pilot:app-preview', workspace, id, options),
+      previewClose: (id: string) => invoke('pilot:app-preview-close', id),
+      /** 把勾选的插件 / 应用导出成一个 zip；对话框被取消时返回 null。 */
+      exportPack: (workspace: string, items: ResourceRef[], kind?: 'plugin' | 'app') =>
+        invoke('pilot:resource-export', workspace, items, kind),
+      /** 导入一个 zip 资源包（或直接选目录）；返回逐条结果。 */
+      importPack: (workspace: string, force?: boolean) =>
+        invoke('pilot:resource-import', workspace, force),
     },
 
     listFiles: (path: string, directory: string) =>
@@ -517,10 +607,19 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     exportDocument: (input: DocExportRequest) => invoke('pilot:doc-export', input),
     revealFile: (path: string, file: string) => invoke('pilot:file-reveal', path, file),
     openFile: (path: string, file: string) => invoke('pilot:file-open', path, file),
+    openFileInBrowser: (path: string, file: string) =>
+      invoke('pilot:file-open-browser', path, file),
     renderFile: (path: string, file: string) => invoke('pilot:file-render', path, file),
     openDocument: (workspace: string, file: string) =>
       invoke('pilot:doc-open', workspace, file),
     documentState: () => invoke('pilot:doc-state'),
+    /** 预览窗口顶部的标签页：当前列表 + 切换 + 关闭（关最后一个等于关窗口）。 */
+    documentTabs: () => invoke('pilot:doc-tabs'),
+    activateDocumentTab: (index: number) => invoke('pilot:doc-tab-activate', index),
+    closeDocumentTab: (index: number) => invoke('pilot:doc-tab-close', index),
+    onDocumentTabs: (listener: (view: DocumentTabsView) => void) => {
+      return rpc.on('pilot:doc-tabs', (payload) => listener(payload as DocumentTabsView))
+    },
     closeDocument: () => invoke('pilot:doc-close'),
     openLink: (url: string, external?: boolean) => invoke('pilot:open-link', url, external),
 
@@ -546,6 +645,8 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
       check: () => invoke('pilot:update-check'),
       download: () => invoke('pilot:update-download'),
       install: () => invoke('pilot:update-install'),
+      installWhenIdle: () => invoke('pilot:update-install-when-idle'),
+      cancelInstallWhenIdle: () => invoke('pilot:update-cancel-install'),
       onState: (listener: (state: UpdateState) => void) => {
         return rpc.on('pilot:update-state', (payload) => listener(payload as UpdateState))
       },

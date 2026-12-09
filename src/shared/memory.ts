@@ -71,6 +71,39 @@ export function memoryCategoryOf(entry: {
   return entry.category ?? inferMemoryCategory(entry.content, entry.source)
 }
 
+/** 记忆的两层：`global` 跟着人走，`project` 跟着工作区走。 */
+export type MemoryLayer = 'global' | 'project'
+
+/** 内容比较用的键：压平空白 + 小写，让「同一条事实」只占一个位置。 */
+export function memoryContentKey(content: string): string {
+  return content.replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+/**
+ * 把两层记忆合并成一次注入用的列表。
+ *
+ * 顺序即优先级：项目层在前（更具体、更能约束「这个仓库不要那么干」），
+ * 全局层在后；同一句内容只保留一份，**项目层胜出**——用户在工作区里覆盖
+ * 全局偏好是刻意的行为，不能被全局版本顶掉。
+ * 合并时打上 `scope`，提示词与界面都靠它标注来源。落库的条目本身不改。
+ */
+export function mergeMemoryLayers(
+  project: readonly MemoryEntry[],
+  global: readonly MemoryEntry[],
+): MemoryEntry[] {
+  const seen = new Set<string>()
+  const rows: MemoryEntry[] = []
+  const push = (entry: MemoryEntry, scope: MemoryLayer): void => {
+    const key = memoryContentKey(entry.content)
+    if (!key || seen.has(key)) return
+    seen.add(key)
+    rows.push({ ...entry, scope })
+  }
+  for (const entry of project) push(entry, 'project')
+  for (const entry of global) push(entry, 'global')
+  return rows
+}
+
 /** One entry of 「会话记忆」together with how it relates to this session. */
 export interface SessionMemoryRow {
   entry: MemoryEntry

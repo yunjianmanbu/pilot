@@ -6,6 +6,7 @@ import type {
   ToolCall,
 } from '../../shared/types'
 import { detectUploadVector } from './learning'
+import { APPLY_PATCH, WRITE_FILE } from './tools/spec'
 import { autonomyPathDenial, isPrivateShellTarget } from '../../shared/autonomy'
 
 export type PermissionAction = 'allow' | 'ask' | 'deny' | 'classify'
@@ -13,7 +14,7 @@ export type PermissionAction = 'allow' | 'ask' | 'deny' | 'classify'
 export interface PermissionVerdict {
   action: PermissionAction
   reason: string
-  source: 'rule' | 'mode' | 'protected' | 'sandbox'
+  source: 'rule' | 'mode' | 'protected' | 'sandbox' | 'setting'
   rule?: string
 }
 
@@ -49,6 +50,12 @@ export interface PermissionInput {
    * 它只放开功能边界，不放开隐私边界：凭据类路径仍在这里被拒。
    */
   fullAutonomy?: boolean
+  /**
+   * 用户设置里的「允许改动文件」。为 false 时写文件与打补丁类工具一律拒绝。
+   * 它不是审批偏好（“要不要问”），而是能力开关（“允不允许”），所以全部自动
+   * 模式和显式 allow 规则都不能把它绕过去。省略视为开启，保持旧行为。
+   */
+  allowFileWrites?: boolean
 }
 
 type RuleDecision = 'allow' | 'ask' | 'deny'
@@ -120,9 +127,38 @@ const READ_ONLY_COMMANDS = new Set([
   // real inspection probes for a config file.
   'test',
   '[',
+  // Plain text filters and probes with no write switch of their own. They are
+  // the ones real inspection lines are made of (`grep -c x f | sort | uniq -c`,
+  // `cut -d: -f1`, `md5sum f`, `basename p`). Anything that *can* be pointed at
+  // an output file keeps a branch of its own in `isReadOnlyArgv`: `sort -o`,
+  // `uniq in out`, `diff --to-file`, `date -s`.
+  'cut',
+  'tr',
+  'comm',
+  'cmp',
+  'nl',
+  'rev',
+  'seq',
+  'fold',
+  'expand',
+  'basename',
+  'dirname',
+  'md5sum',
+  'sha256sum',
+  'printf',
+  'od',
+  'hexdump',
 ])
 
 const ACCEPT_EDIT_COMMANDS = new Set(['mkdir', 'touch', 'rm', 'mv', 'cp'])
+
+/**
+ * Read-only commands where the short `-o` names an output *file*. For every
+ * other command on the read-only list `-o` means something else — `find -o` is
+ * a logical OR, `grep -o` prints only the match, `ls -o` drops the group
+ * column — so the check has to be per command instead of line-wide.
+ */
+const OUTPUT_FILE_SHORT_OPTION = new Set(['sort', 'tree'])
 
 function normalizePath(value: string): string {
   return value.replace(/\\/g, '/').replace(/^\.\//, '')
@@ -243,14 +279,103 @@ function isProtectedWrite(
 }
 
 const ALWAYS_PROTECTED_COMMAND =
-  /(?:^|[\s/\\])\.(?:git|claude)(?:[/\\\s]|$)|(?:^|[\s/\\])\.(?:bashrc|zshrc|bash_profile|profile)(?:[\s]|$)|\.config[/\\]fish[/\\]config\.fish/i
+  /(?:^|[\s/\\"'])\.(?:git|claude)(?:[/\\\s"']|$)|(?:^|[\s/\\"'])\.(?:bashrc|zshrc|bash_profile|profile)(?:[\s"']|$)|\.config[/\\]fish[/\\]config\.fish/i
 
 const PROTECTED_COMMAND =
-  /(?:^|[\s/\\])\.(?:git|claude|pilot)(?:[/\\\s]|$)|(?:^|[\s/\\])\.mcp\.json(?:[\s]|$)|(?:^|[\s/\\])\.(?:bashrc|zshrc|bash_profile|profile)(?:[\s]|$)|\.config[/\\]fish[/\\]config\.fish/i
+  /(?:^|[\s/\\"'])\.(?:git|claude|pilot)(?:[/\\\s"']|$)|(?:^|[\s/\\"'])\.mcp\.json(?:[\s"']|$)|(?:^|[\s/\\"'])\.(?:bashrc|zshrc|bash_profile|profile)(?:[\s"']|$)|\.config[/\\]fish[/\\]config\.fish/i
 
 /** Sandbox auto-approval must not cover commands aimed at protected config. */
 function mentionsProtectedPath(command: string, fullAutonomy = false): boolean {
   return (fullAutonomy ? ALWAYS_PROTECTED_COMMAND : PROTECTED_COMMAND).test(command)
+}
+
+/**
+ * 受保护路径的口径是「会不会改写」，不是「文本里有没有出现这个路径」。
+ *
+ * 真实运行里被这条硬拒拦下的大多数命令是纯读取：`ls ~/.pilot/apps`、
+ * `find . -path ./.git -prune`、`grep -vE "\.git/"`、`cat ~/.pilot/skills/x/SKILL.md`，
+ * 甚至 `git commit -m "… .pilot/plugins …"`——路径只出现在提交说明里。按文本包含
+ * 一刀切，唯一的出路就变成让人手动改，模型则反复换写法重试（同一句「不允许改写」
+ * 一天能撞几十次）。
+ *
+ * 现在只看「可能写入的那一段」：分段后跳过只读段，只读段里的路径（grep 的排除模式、
+ * find 的 -path 谓词、ls/cat 的操作数）不参与判定。重定向目标在分段时会单独成为
+ * 一段，首 token 不是只读命令，所以 `echo x > .pilot/y` 仍然命中。命令行不可解析
+ * （命令替换、引号未闭合）时回退到整条文本判定，不放松。
+ */
+export function protectedWriteTarget(command: string, fullAutonomy = false): boolean {
+  if (!mentionsProtectedPath(command, fullAutonomy)) return false
+  const unwrapped = unwrapReadOnlySubstitutions(stripCommitMessageBody(command))
+  if (unwrapped === null) return true
+  const segments = splitCommandSegments(unwrapped.replace(HARMLESS_REDIRECT, ' '))
+  if (!segments) return true
+  const writes = segments.filter((tokens) => !isReadOnlySegment(tokens))
+  // `cd .git && rm -rf hooks` 改的是 .git 里的文件，但受保护路径只出现在被跳过的
+  // 只读 `cd` 段里。只要这一行还有写命令，进入受保护目录就等于把写目标指过去；
+  // `cd .git && git log` 全是只读，仍然放行。
+  const entersProtectedDir = segments.some((tokens) => {
+    const start = commandStart(tokens)
+    const name = start < tokens.length ? executableBase(tokens[start] ?? '') : ''
+    if (name !== 'cd' && name !== 'pushd') return false
+    return tokens.slice(start + 1).some((token) => mentionsProtectedPath(token, fullAutonomy))
+  })
+  if (entersProtectedDir && writes.length > 0) return true
+  return writes.some(
+    (tokens) =>
+      // `prune="-name .git -o …"; find . \\( $prune \\) -print` 是纯读：变量赋值本身
+      // 不写任何文件，它只是把受保护路径的名字存起来给后面的 find 当谓词。
+      commandStart(tokens) < tokens.length &&
+      stripCommitMessage(tokens).some(
+        (token) => mentionsProtectedPath(token, fullAutonomy) && !FIXTURE_CONFIG_PATH.test(token),
+      ),
+  )
+}
+
+/** 工作区里 `tmp/…/.pilot` 这类造测试用的假配置目录不是 Pilot 自身配置。 */
+const FIXTURE_CONFIG_PATH = /(?:^|[\\/])tmp[\\/].*[\\/]\.pilot(?:[\\/]|$)/i
+
+/**
+ * `git commit -F - <<'EOF' … EOF` 的消息体只是文本：git 会把它当提交说明读，它既
+ * 不执行也不指向任何路径。只在消息确实由 git 读取时剥掉，`bash <<EOF … EOF` 里的
+ * 脚本照旧参与判定——那里剥掉等于放行任意命令。
+ */
+function stripCommitMessageBody(command: string): string {
+  if (!/<<-?\s*['"]?[A-Za-z_][A-Za-z0-9_]*['"]?/.test(command)) return command
+  const opener =
+    /(?:^|[\s;&|])git\s+(?:commit|tag)\b[^\n]*?(?:-F\s+-|--file[=\s]+-)[^\n]*<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?[^\n]*\n/iu.exec(
+      command,
+    )
+  if (!opener || !opener[1]) return command
+  const start = opener.index + opener[0].length
+  const endAt = command.indexOf(`\n${opener[1]}`, start)
+  if (endAt < 0) return command
+  return command.slice(0, start) + command.slice(endAt + 1)
+}
+
+/**
+ * git/gh 的 `-m` 与 `--message` 是自由文本：把路径写进提交说明，意思不是「指向它」。
+ * 只有看起来像说明的取值（含空白或中文）才被排除，`git commit -m .git/config` 这种
+ * 把路径当说明传的写法仍然照常判定。
+ */
+function stripCommitMessage(tokens: string[]): string[] {
+  const start = commandStart(tokens)
+  const name = start < tokens.length ? executableBase(tokens[start] ?? '') : ''
+  if (name !== 'git' && name !== 'gh') return tokens
+  const prose = (value: string): boolean => /[\s\u3000-\u9fff\uff00-\uffef]/.test(value)
+  const kept: string[] = []
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index] ?? ''
+    if (index > start && /^(?:-m|--message)$/i.test(token)) {
+      kept.push(token)
+      if (prose(tokens[index + 1] ?? '')) index += 1
+      continue
+    }
+    if (index > start && /^--message=/i.test(token) && prose(token.slice('--message='.length))) {
+      continue
+    }
+    kept.push(token)
+  }
+  return kept
 }
 
 /** Script names that turn editable source into a runnable build. */
@@ -286,7 +411,7 @@ const RELEASE_APP_PATH = /release-selfdev[\\/][^\s"'|;&]*pilot(?:\.exe)?(?=$|[\s
  * null when the line cannot be parsed (unclosed quote or a nested command
  * substitution), so callers can fall back to a conservative text check.
  */
-function splitCommandSegments(command: string): string[][] | null {
+export function splitCommandSegments(command: string): string[][] | null {
   const segments: string[][] = []
   let tokens: string[] = []
   let current = ''
@@ -367,8 +492,31 @@ function commandStart(tokens: string[]): number {
       index += 1
       continue
     }
-    if (['env', 'command', 'exec', 'nohup', 'time', 'nice'].includes(executableBase(token))) {
+    const name = executableBase(token)
+    if (['env', 'command', 'exec', 'nohup', 'time', 'nice'].includes(name)) {
       index += 1
+      continue
+    }
+    // `timeout 170 find …` / `timeout -s KILL 5 cmd`: the duration and its own
+    // options belong to timeout, not to the command it wraps. Without this the
+    // wrapped command looked like an unknown executable and every read such as
+    // `timeout 60 find . -name .git -prune` was treated as a possible rewrite.
+    if (name === 'timeout' && index + 1 < tokens.length) {
+      let cursor = index + 1
+      while (cursor < tokens.length) {
+        const arg = tokens[cursor] ?? ''
+        if (/^(?:-s|--signal|-k|--kill-after)$/.test(arg)) {
+          cursor += 2
+          continue
+        }
+        if (arg.startsWith('-')) {
+          cursor += 1
+          continue
+        }
+        if (/^\d+(?:\.\d+)?[smhd]?$/.test(arg)) cursor += 1
+        break
+      }
+      index = cursor
       continue
     }
     break
@@ -538,14 +686,70 @@ const READ_ONLY_GIT = new Set([
   'branch',
   'remote',
   'describe',
+  'check-ignore',
   'tag',
 ])
 
-function isReadOnlyArgv(tokens: string[]): boolean {
+/**
+ * `ssh host 'ls -d .git; cat package.json'` 本身只建立连接，真正要判的是远端那条命令
+ * 行。日常排查里这种只读 ssh 很多，整条当成「可能改写」会把它硬拒在受保护路径规则上。
+ * 选项只承认白名单：`-o ProxyCommand=…`、`-E logfile` 这类能在**本地**执行或写文件的
+ * 选项一律不算只读；没有远端命令（单纯登入）也不算。
+ */
+const SSH_FLAGS = new Set(['-t', '-T', '-n', '-q', '-v', '-4', '-6', '-C'])
+const SSH_VALUE_OPTIONS = new Set(['-o', '-p', '-i', '-l', '-F'])
+
+function isReadOnlySsh(tokens: string[], depth: number): boolean {
+  if (depth > 2) return false
+  let index = 1
+  let host: string | null = null
+  while (index < tokens.length) {
+    const token = tokens[index] ?? ''
+    if (token === '--') {
+      index += 1
+      host = tokens[index] ?? null
+      index += 1
+      break
+    }
+    if (SSH_VALUE_OPTIONS.has(token)) {
+      const value = tokens[index + 1] ?? ''
+      if (token === '-o' && /^(?:ProxyCommand|LocalCommand|PermitLocalCommand|RemoteCommand)(=|$)/i.test(value)) {
+        return false
+      }
+      index += 2
+      continue
+    }
+    if (SSH_FLAGS.has(token)) {
+      index += 1
+      continue
+    }
+    if (token.startsWith('-')) return false
+    host = token
+    index += 1
+    break
+  }
+  if (!host) return false
+  const remote = tokens.slice(index).join(' ').trim()
+  if (!remote) return false
+  return isReadOnlyShellText(remote, depth + 1)
+}
+
+function isReadOnlyArgv(tokens: string[], depth = 0): boolean {
+  const start = commandStart(tokens)
+  // `timeout 60 find …` / `env FOO=1 git log`: the wrapper and its options run
+  // nothing by themselves, so the command it wraps is what has to be judged.
+  if (start > 0 && start < tokens.length && depth < 4) {
+    return isReadOnlyArgv(tokens.slice(start), depth + 1)
+  }
   const executable = basename(tokens[0] ?? '')
   if (!executable) return false
+  if (executable === 'ssh') return isReadOnlySsh(tokens, depth)
   // Some otherwise read-only commands can write through an output option.
-  if (tokens.some((token) => token === '-o' || /^--output(=|$)/.test(token))) return false
+  // `--output=…` is unambiguous wherever it appears; the short `-o` is not.
+  if (tokens.some((token) => /^--output(=|$)/.test(token))) return false
+  if (OUTPUT_FILE_SHORT_OPTION.has(executable) && tokens.some((token) => token === '-o')) {
+    return false
+  }
   if (executable === 'git') {
     const sub = gitSubcommand(tokens)
     if (!sub || !READ_ONLY_GIT.has(sub)) return false
@@ -581,6 +785,25 @@ function isReadOnlyArgv(tokens: string[]): boolean {
   if (executable === 'node' || executable === 'npm' || executable === 'pnpm') {
     return tokens.slice(1).every((token) => token === '--version' || token === '-v')
   }
+  if (executable === 'sort') {
+    // `-o`/`--output` are already rejected for every command above. What is
+    // left are the two switches that reach outside sort's own stdout: a
+    // temporary directory and a program to compress spills with.
+    return !tokens.some((token) =>
+      /^(?:-T$|--temporary-directory(?:=|$)|--compress-program(?:=|$))/.test(token),
+    )
+  }
+  if (executable === 'uniq') {
+    // `uniq in.txt out.txt` writes its second positional argument.
+    return tokens.slice(1).filter((token) => !token.startsWith('-')).length <= 1
+  }
+  if (executable === 'diff') {
+    return !tokens.some((token) => /^--to-file(=|$)/.test(token))
+  }
+  if (executable === 'date') {
+    // `date -s` / `date --set=...` changes the system clock.
+    return !tokens.some((token) => token === '-s' || /^--set(=|$)/.test(token))
+  }
   if (executable === 'grep' || executable === 'rg') {
     // grep/rg can execute helpers; only allow the plain search forms.
     return !tokens.some((token) => /^(?:-e|--exec|-P|--pre)$|^--pre=/.test(token))
@@ -602,17 +825,46 @@ function isReadOnlyArgv(tokens: string[]): boolean {
 const READ_ONLY_SEGMENT_HEADS = new Set(['cd', 'pushd', 'popd'])
 
 /**
+ * Compound-statement structure. `for`/`case` headers only list words, so they are
+ * read-only by themselves; the remaining keywords are prefixes whose body is a
+ * separate command and must still be judged (`do rm -rf .pilot` writes).
+ */
+const SHELL_HEADER_SEGMENTS = new Set(['for', 'case', 'select'])
+const SHELL_KEYWORD_PREFIXES = new Set([
+  'do',
+  'done',
+  'then',
+  'else',
+  'elif',
+  'fi',
+  'esac',
+  'while',
+  'until',
+  'if',
+  'in',
+  '{',
+  '}',
+  '!',
+])
+
+/**
  * Redirections that cannot create a file: `2>/dev/null`, `>NUL`, `2>&1`.
  * Dropping them keeps `cd X && ls 2>/dev/null` recognisable as a read, while a
  * real `> out.txt` still produces a segment that fails the read-only test.
  */
 const HARMLESS_REDIRECT = /(?:\d*&?(?:>>?)\s*(?:\/dev\/null|NUL|nul)(?=$|[\s;&|]))|(?:\d*>&\d+)/gi
 
-function isReadOnlySegment(tokens: string[]): boolean {
+function isReadOnlySegment(tokens: string[], depth = 0): boolean {
   const start = commandStart(tokens)
-  if (start >= tokens.length) return false
+  // A segment made only of `VAR=value` assignments runs no command at all.
+  if (start >= tokens.length) return true
   const head = tokens.slice(start)
-  if (READ_ONLY_SEGMENT_HEADS.has(executableBase(head[0] ?? ''))) return true
+  const name = executableBase(head[0] ?? '')
+  if (READ_ONLY_SEGMENT_HEADS.has(name) || SHELL_HEADER_SEGMENTS.has(name)) return true
+  if (SHELL_KEYWORD_PREFIXES.has(name) && depth < 4) {
+    // 剥掉关键字后看剩下的命令；`do rm -rf .pilot` 剩下的就是一条写命令。
+    return head.length === 1 || isReadOnlySegment(head.slice(1), depth + 1)
+  }
   return isReadOnlyArgv(head)
 }
 
@@ -624,16 +876,91 @@ function isReadOnlySegment(tokens: string[]): boolean {
  * with no approval prompt. Command substitution, quotes left open and anything
  * unparseable stay non-read-only.
  */
-export function isReadOnlyShellCommand(command: string): boolean {
-  // A substitution runs another command line the caller cannot see, and it hides
-  // inside double quotes where the segment splitter does not look.
-  if (/\$\(|`/.test(command)) return false
+/**
+ * Command substitution runs another command line. Refusing every line that
+ * contains one turned ordinary reads (`printf '%s' "$(git show HEAD:x)"`,
+ * `echo "now=$(date +%H:%M)"`) into hard denials of the protected-path rule,
+ * because the whole line fell back to a text check. Unwrap it only when the
+ * inner line is itself provably read-only; anything unparseable or writable
+ * keeps the whole line non-read-only, exactly as before.
+ */
+function unwrapReadOnlySubstitutions(command: string, depth = 0): string | null {
+  if (!command.includes('$(') && !command.includes('`')) return command
+  if (depth > 3) return null
+  let output = ''
+  let index = 0
+  let inSingle = false
+  while (index < command.length) {
+    const char = command[index] ?? ''
+    // 单引号内 bash 不解析任何替换：`grep -rn "['\"`]" src` 里的反引号只是字面
+    // 字符，把它当成开的命令替换会让整条纯读 grep 变成强拒。
+    if (inSingle) {
+      output += char
+      if (char === "'") inSingle = false
+      index += 1
+      continue
+    }
+    if (char === "'") {
+      inSingle = true
+      output += char
+      index += 1
+      continue
+    }
+    if (char === '`' || (char === '$' && command[index + 1] === '(')) {
+      const backtick = char === '`'
+      let cursor = index + (backtick ? 1 : 2)
+      let open = 0
+      let end = -1
+      while (cursor < command.length) {
+        const inner = command[cursor] ?? ''
+        if (inner === '\\') {
+          cursor += 2
+          continue
+        }
+        if (backtick) {
+          if (inner === '`') {
+            end = cursor
+            break
+          }
+        } else if (inner === '(') {
+          open += 1
+        } else if (inner === ')') {
+          if (open === 0) {
+            end = cursor
+            break
+          }
+          open -= 1
+        }
+        cursor += 1
+      }
+      if (end < 0) return null
+      const inner = unwrapReadOnlySubstitutions(
+        command.slice(index + (backtick ? 1 : 2), end),
+        depth + 1,
+      )
+      if (inner === null || !isReadOnlyShellText(inner)) return null
+      output += ' '
+      index = end + 1
+      continue
+    }
+    output += char
+    index += 1
+  }
+  return output
+}
+
+function isReadOnlyShellText(command: string, depth = 0): boolean {
   const text = command.replace(HARMLESS_REDIRECT, ' ')
   const tokens = shellTokens(text)
-  if (tokens) return isReadOnlyArgv(tokens)
+  if (tokens) return isReadOnlyArgv(tokens, depth)
   const segments = splitCommandSegments(text)
   if (!segments || segments.length === 0) return false
   return segments.every((segment) => isReadOnlySegment(segment))
+}
+
+export function isReadOnlyShellCommand(command: string): boolean {
+  const unwrapped = unwrapReadOnlySubstitutions(command)
+  return unwrapped !== null && isReadOnlyShellText(unwrapped)
 }
 
 function pathInsideWorkspace(token: string, workspacePath: string): boolean {
@@ -911,17 +1238,31 @@ export function evaluatePermission(input: PermissionInput): PermissionVerdict {
     }
   }
 
+  // 用户关掉了「允许改动文件」：这是能力开关，不是审批偏好，所以全部自动模式、
+  // 显式 allow 规则都不能绕过它。只拦内置的写文件与打补丁工具；shell 命令会不会
+  // 写到文件无法可靠判定（`pnpm test` 也会写产物），那部分仍由审批模式管。
+  if (input.allowFileWrites === false && (tool.name === WRITE_FILE || tool.name === APPLY_PATCH)) {
+    return {
+      action: 'deny',
+      source: 'setting',
+      reason:
+        '设置里关闭了「允许改动文件」：写文件和改文件不会执行。需要修改时请重新打开这个开关。',
+    }
+  }
+
   // Explicit deny rules are absolute and cannot be overridden by a mode.
   const denied = firstMatchingRule('deny', input)
   if (denied) return ruleVerdict(denied, 'deny')
 
   // Shell commands can also target protected config paths. Read-only inspection
   // stays available; anything that may mutate them is refused in every mode.
-  if (command && mentionsProtectedPath(command, input.fullAutonomy === true) && !isReadOnlyShellCommand(command)) {
+  if (command && protectedWriteTarget(command, input.fullAutonomy === true)) {
     return {
       action: 'deny',
       source: 'protected',
-      reason: '命令指向受保护的配置文件路径（.git、.claude、.mcp.json、shell 配置等），任何模式都不允许改写。',
+      reason:
+        '命令要改写的目标落在受保护路径（.git、.claude、.mcp.json、shell 启动配置等），任何模式都不允许改写。' +
+        '读取这些位置是允许的，改写要走对应入口：技能用 create_skill、记忆用 remember、动态工具写在 .pilot/tools 下、MCP 与钩子在设置里改。',
     }
   }
 

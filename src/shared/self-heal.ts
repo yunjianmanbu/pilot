@@ -116,8 +116,8 @@ export function classifyHealable(input: {
   if (input.fatal) return { healable: false, reason: '模型侧错误，改代码不会改变结果', kind: 'unknown' }
   if (!error) return { healable: false, reason: '没有可诊断的错误信息', kind: 'unknown' }
   // 兜底：调用方可能忘了传 `fatal`。密钥/余额/模型权限这类错误的原文自己就
-  // 说明了只能改设置，重跑与改码都不会改变结果；不在这里拦下，用户会收到一个
-  // 让他「先看日志改代码」的弹框，照做只会白烧一轮 token。
+  // 说明了只能改设置，重跑与改码都不会改变结果；不在这里拦下，用户会收到一条
+  // 让他「先看日志改代码」的提案，照做只会白烧一轮 token。
   if (fatalProviderText(error)) {
     return {
       healable: false,
@@ -163,12 +163,35 @@ export function extractFiles(error: string, limit = 6): string[] {
 }
 
 /**
+ * 引导性文本不是失败证据。策略拒绝、计划门提醒、未注册的工具名都是 harness
+ * 在教模型「下一步怎么做」，不是运行时出错。把它们并列成「最近的失败调用」，
+ * 会让人（和修复会话）照着去查一条根本没出错的调用：本机 8 条自愈记录全都
+ * 被这种噪音占了第一条证据位。
+ */
+const GUIDANCE_EVIDENCE_PATTERN =
+  /denied by policy|受保护路径|计划门|update_plan|unknown tool|not a recognised tool|unrecognized tool/i
+
+/** 从按时间倒序的 evidence 里挑出真正的失败调用，最多 limit 条。 */
+export function pickFailureEvidence(evidence: string[] = [], limit = 5): string[] {
+  const out: string[] = []
+  for (const item of evidence) {
+    const text = normalizeHealError(item, 300)
+    if (!text) continue
+    if (GUIDANCE_EVIDENCE_PATTERN.test(text)) continue
+    out.push(text)
+    if (out.length >= limit) break
+  }
+  return out
+}
+
+/**
  * 没有模型时也能给出的诊断。它不假装知道根因：只把「哪一类、先做什么、
  * 证据是什么」摆清楚，让人和设备都看得懂。
  */
 export function ruleDiagnose(error: unknown, kind: SelfHealKind, evidence: string[] = []): HealDiagnosis {
   const text = normalizeHealError(error)
-  const first = evidence[0] ? `；最近的失败调用：${normalizeHealError(evidence[0], 160)}` : ''
+  const picked = pickFailureEvidence(evidence, 1)[0]
+  const first = picked ? `；最近的失败调用：${picked.slice(0, 160)}` : ''
   const diagnose = `按${kind}类失败处理：${text.slice(0, 200) || '错误信息为空'}${first}`
   const plan = [
     COMMAND_HINTS[kind],
@@ -228,16 +251,93 @@ export const SELF_HEAL_STATUS_TEXT: Record<SelfHealStatus, string> = {
 /**
  * 把最近的记录压成一段素材文本，供反思/自主优化引用。
  * 只取结论性内容（诊断、状态、结论），不带文件路径噪音。
+ *
+ * 同一指纹（工作区 + 同类错误）归并成一行：本机 8 条记录里同一种错误占满了
+ * 所有位置，限量 6 条等于把素材浪费在重复行上，而且掩盖了「这不是新问题、
+ * 而是同一个问题反复出现」这个关键事实。
  */
 export function healSignalText(records: SelfHealRecord[], limit = 8): string {
-  return records
+  const groups = new Map<string, { record: SelfHealRecord; count: number; statuses: Map<SelfHealStatus, number> }>()
+  for (const record of records) {
+    const fingerprint = healFingerprint(record.workspacePath, record.error || record.diagnose)
+    const group = groups.get(fingerprint)
+    if (group) {
+      group.count += 1
+      group.statuses.set(record.status, (group.statuses.get(record.status) ?? 0) + 1)
+      continue
+    }
+    groups.set(fingerprint, {
+      record,
+      count: 1,
+      statuses: new Map([[record.status, 1]]),
+    })
+  }
+  return [...groups.values()]
     .slice(0, limit)
-    .map(
-      (record) =>
-        `- [${SELF_HEAL_STATUS_TEXT[record.status]}] ${record.kind}：${record.diagnose}` +
-        (record.outcome ? `（结论：${record.outcome}）` : ''),
-    )
+    .map(({ record, count, statuses }) => {
+      const statusText = [...statuses.entries()]
+        .map(([status, n]) => (count > 1 ? `${SELF_HEAL_STATUS_TEXT[status]}×${n}` : SELF_HEAL_STATUS_TEXT[status]))
+        .join(' / ')
+      const repeats = count > 1 ? `（同一失败 ${count} 次）` : ''
+      return (
+        `- [${statusText}] ${record.kind}：${record.diagnose}${repeats}` +
+        (record.outcome ? `（结论：${record.outcome}）` : '')
+      )
+    })
     .join('\n')
+}
+
+/**
+ * 自愈闭环的汇总指标。原来面板只能逐条看，「提了 8 条、修好 0 条」这种事实
+ * 得自己数；这里给出可引用的数字，供面板标题与反思素材使用。
+ */
+export interface HealOutcomeStats {
+  total: number
+  pending: number
+  running: number
+  healed: number
+  failed: number
+  declined: number
+  skipped: number
+  /** 已收卷（healed + failed）里修好的占比，四舍五入到百分比；无收卷时为 null。 */
+  successRate: number | null
+  /** 平均尝试次数，保留一位小数。 */
+  averageAttempts: number
+  /** 出现次数最多的失败指纹及其次数，用于回答「是不是同一个问题反复出」。 */
+  repeats: Array<{ error: string; count: number }>
+}
+
+export function healOutcomeStats(records: SelfHealRecord[]): HealOutcomeStats {
+  const stats: HealOutcomeStats = {
+    total: records.length,
+    pending: 0,
+    running: 0,
+    healed: 0,
+    failed: 0,
+    declined: 0,
+    skipped: 0,
+    successRate: null,
+    averageAttempts: 0,
+    repeats: [],
+  }
+  const byFingerprint = new Map<string, { error: string; count: number }>()
+  let attempts = 0
+  for (const record of records) {
+    stats[record.status] += 1
+    attempts += record.attempts
+    const key = healFingerprint(record.workspacePath, record.error || record.diagnose)
+    const group = byFingerprint.get(key)
+    if (group) group.count += 1
+    else byFingerprint.set(key, { error: normalizeHealError(record.error, 160), count: 1 })
+  }
+  const closed = stats.healed + stats.failed
+  stats.successRate = closed === 0 ? null : Math.round((stats.healed / closed) * 100)
+  stats.averageAttempts = records.length === 0 ? 0 : Math.round((attempts / records.length) * 10) / 10
+  stats.repeats = [...byFingerprint.values()]
+    .filter((group) => group.count > 1)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 3)
+  return stats
 }
 
 export function isSelfHealStatus(value: unknown): value is SelfHealStatus {

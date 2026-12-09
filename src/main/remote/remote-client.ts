@@ -70,6 +70,11 @@ class RelayPhoneChannel {
   private readonly trace: string[] = []
   private heartbeat: ReturnType<typeof setInterval> | null = null
   private readonly listeners = new Set<(frame: Frame) => void>()
+  /**
+   * 是否包一层 `relay.frame`。只有中继房间才需要：局域网直连就是被控端
+   * 自己的 `/ws`，那边 `handleFrame` 读的是裸业务帧，包起来会被当成未知类型。
+   */
+  private relayed = true
 
   /** 连上中继并完成 `relay.hello`，返回时房间已经就绪。 */
   static async open(target: RemotePairingTarget): Promise<RelayPhoneChannel> {
@@ -79,6 +84,10 @@ class RelayPhoneChannel {
   }
 
   private connect(target: RemotePairingTarget): Promise<void> {
+    // 没有房间号＝局域网直连：`pairing.ts:100-108` 只有走中继时才写 `x`/`h`，
+    // 那种接入码里的 `r` 就是被控端自己的 `/ws`。这条路上不存在中继那一层，
+    // 所以不握手 `relay.hello`、不等 `relay.ready`、也不包 `relay.frame`。
+    this.relayed = Boolean(target.room && target.roomKey)
     return new Promise<void>((resolve, reject) => {
       const socket = new WebSocket(target.relayUrl)
       this.socket = socket
@@ -110,6 +119,11 @@ class RelayPhoneChannel {
       this.earlyFail = settle
       socket.once('error', (error) => settle(new Error(`连接中继失败：${error.message}`)))
       socket.once('open', () => {
+        if (!this.relayed) {
+          settle()
+          this.start()
+          return
+        }
         socket.send(
           JSON.stringify({
             type: 'relay.hello',
@@ -180,15 +194,23 @@ class RelayPhoneChannel {
     }
   }
 
-  /** 业务帧统一走 `relay.frame` 包裹（中继只认这一层）。 */
+  /** 业务帧：中继要 `relay.frame` 包裹，局域网直连就是裸帧。 */
   sendBusiness(data: Frame): void {
     const socket = this.socket
     if (!socket || socket.readyState !== WebSocket.OPEN) throw new Error('中继连接不可用')
-    socket.send(JSON.stringify({ type: 'relay.frame', data }))
+    socket.send(JSON.stringify(this.relayed ? { type: 'relay.frame', data } : data))
   }
 
   onFrame(listener: (frame: Frame) => void): void {
     this.listeners.add(listener)
+  }
+
+  /**
+   * 最近几帧的类型。只给失败诊断用：区分「对端没回」与「回了但解不开」
+   * ——后者以前是静默丢弃，界面上只看到一句「等待电脑回应超时」。
+   */
+  recentTypes(): string[] {
+    return [...this.trace]
   }
 
   waitFor(
@@ -350,6 +372,9 @@ export class RemotePilotLink {
   private outSeq = 1
   private inSeq = 0
   private counter = 0
+  /** 收到了几条加密业务帧、其中多少条解不开；只用于失败诊断。 */
+  private messageFrames = 0
+  private decryptFailed = 0
   private readonly pending = new Map<
     string,
     { resolve: (value: unknown) => void; reject: (error: Error) => void }
@@ -421,8 +446,33 @@ export class RemotePilotLink {
     }
   }
 
+  /**
+   * 请求超时的诊断文案。
+   *
+   * 三种情形在界面上曾是完全同一句「等待电脑回应超时」：对端根本没处理、
+   * 中继没把帧送过去、帧到了但两侧帧格式对不上（静默丢弃）。
+   * 把观察到的计数写进错误里，下一次复现就能直接看出是哪一种。
+   */
+  private timeoutText(method: string, waitedMs: number): string {
+    const seconds = Math.max(1, Math.round(waitedMs / 1000))
+    const parts = [`${method} 等了 ${seconds} 秒没有回应`]
+    parts.push(`期间收到业务帧 ${this.messageFrames} 条`)
+    if (this.decryptFailed > 0) {
+      parts.push(
+        `其中 ${this.decryptFailed} 条解不开：请确认控制端与被控端是同一版本（先升级被控端）`,
+      )
+    }
+    const recent = this.channel?.recentTypes() ?? []
+    if (recent.length > 0) parts.push(`中继最近帧：${recent.join(' / ')}`)
+    return parts.join('；')
+  }
+
   private errorText(frame: Frame, fallback: string): string {
     const error = frame['error']
+    // 被控端的回复帧把原因放在**字符串** `error` 里（`handshake.ts` 的
+    // `String(error.message)`），连接阶段的拒绝帧则可能给对象。两种都要认，
+    // 否则真实原因会被下面那句兜底文案盖掉，远端只能看到「电脑执行失败」。
+    if (typeof error === 'string' && error) return error
     if (error && typeof error === 'object') {
       const message = (error as Record<string, unknown>)['message']
       if (typeof message === 'string' && message) return message
@@ -434,11 +484,16 @@ export class RemotePilotLink {
 
   private handleFrame(frame: Frame): void {
     if (frame['type'] !== 'message') return
+    this.messageFrames += 1
     const pcToPhone = Buffer.from(this.credentials.pcToPhone, 'base64url')
     let opened: { seq: number; value: unknown }
     try {
       opened = decryptPayload(pcToPhone, frame['payload'])
     } catch {
+      // 解密失败在过去是静默 return：两侧版本不一致时，握手（明文）能过，
+      // 之后每一条业务帧都解不开，界面只会看到「等待电脑回应超时」。
+      // 计数留给 request 的超时提示，让失败原因一次说清。
+      this.decryptFailed += 1
       return
     }
     // 序号必须严格递增：回放旧帧不该被执行第二次。
@@ -457,12 +512,7 @@ export class RemotePilotLink {
       entry.resolve(record['data'])
       return
     }
-    const error = record['error']
-    const message =
-      error && typeof error === 'object'
-        ? String((error as Record<string, unknown>)['message'] ?? '电脑执行失败')
-        : '电脑执行失败'
-    entry.reject(new Error(message))
+    entry.reject(new Error(this.errorText(record, '电脑执行失败')))
   }
 
   /** 发一条加密请求；`method` 与手机端用的是同一份方法名表。 */
@@ -484,9 +534,14 @@ export class RemotePilotLink {
     )
     const answer = new Promise<unknown>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout>
+      const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS
       timer = setTimeout(() => {
-        if (this.pending.delete(id)) reject(new Error('等待电脑回应超时'))
-      }, options.timeoutMs ?? REQUEST_TIMEOUT_MS)
+        if (this.pending.delete(id)) {
+          // 超时以前只说「等待电脑回应超时」（旧文案），用户无从分辨是被控端没回、
+          // 还是回了但两侧加密帧对不上。这里把已经观察到的证据一次说清。
+          reject(new Error(this.timeoutText(method, timeoutMs)))
+        }
+      }, timeoutMs)
       timer.unref?.()
       this.pending.set(id, {
         resolve: (value) => {

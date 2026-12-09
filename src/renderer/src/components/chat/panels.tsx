@@ -429,7 +429,7 @@ export function TodoPanel({
 }
 
 /**
- * The four `config` sentences, written as literal `t()` keys so the English
+ * The five `config` sentences, written as literal `t()` keys so the English
  * dictionary actually applies to them. A table lookup (`t(TABLE[action])`)
  * cannot be translated: `t()` only sees literal keys, so English users were
  * shown the Chinese sentence. `tests/run-failure.test.ts` keeps this table
@@ -439,6 +439,7 @@ const ACTION_TEXT: Record<FailureAction, () => string> = {
   key: () => t('在设置里换一个有效的 API Key，然后继续。'),
   balance: () => t('账户余额不足，充值后再继续；重试不会改变结果。'),
   model: () => t('账号无权使用这个模型，在设置里换模型或申请权限后再继续。'),
+  quota: () => t('模型额度已用尽，等额度重置或换模型后再继续；现在重试不会改变结果。'),
   config: () => t('检查模型名称、API Key 与账户余额，改好后再继续。'),
 }
 
@@ -481,15 +482,23 @@ export function ContinueBar({
               : t("从上次中断的地方继续，Pilot 会先检查工作区现状，避免重复已完成步骤。")
   const title = session.paused
     ? t("任务已暂停")
-    : kind === 'config'
-      ? t("模型或账号配置需要处理")
-      : kind === 'budget'
-        ? t("达到步数上限")
-        : kind === 'network'
-          ? t("网络或服务端中断")
-          : t("上次任务没有正常结束")
+    : kind === 'config' && configAction === 'quota'
+      ? t("模型额度已用尽")
+      : kind === 'config' && configAction === 'balance'
+        ? t("账户余额不足")
+        : kind === 'config'
+          ? t("模型或账号配置需要处理")
+        : kind === 'budget'
+          ? t("达到步数上限")
+          : kind === 'network'
+            ? t("网络或服务端中断")
+            : t("上次任务没有正常结束")
   const action =
-    kind === 'config' ? t("已修复，继续") : kind === 'network' ? t("重试") : t("继续")
+    kind === 'config' && configAction !== 'quota'
+      ? t("已修复，继续")
+      : kind === 'network'
+        ? t("重试")
+        : t("继续")
   // A wrong key, an empty balance or a denied model cannot be replayed into
   // success, so the button that only repeats the request is not the main one.
   // Settings is where the fix lives; continuing stays available for a user who

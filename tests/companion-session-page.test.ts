@@ -170,4 +170,36 @@ describe('sessions.get paging for the phone', () => {
     // conversation 参数就换成别的切法。
     expect(data.session.messages.some((message) => message.id === 'c2')).toBe(true)
   })
+
+  it('keeps the execution steps of the latest run on the first conversation page', () => {
+    // 最后一轮还在跑：有工具调用和结果、还没有回答。手机首屏必须能显示它们。
+    const messages = [
+      ...turn(1),
+      ...turn(2),
+      ...turn(3),
+      user('u4'),
+      call('c4', 'run-4'),
+      result('t4', 'run-4'),
+    ]
+    const data = getSession(hostOf(sessionOf(messages)), {
+      sessionId: 'session-1',
+      limit: 4,
+      conversation: true,
+    })
+
+    const ids = data.session.messages.map((message) => message.id)
+    // 一页正文（末尾 4 条）后面接上最新一轮的原始步骤。
+    expect(ids).toContain('u4')
+    expect(ids.slice(-2)).toEqual(['c4', 't4'])
+    expect(data.session.messages.some((message) => message.role === 'tool')).toBe(true)
+  })
+
+  it('does not open a raw first page in the middle of a run', () => {
+    const messages = Array.from({ length: 12 }, (_, index) => turn(index + 1)).flat()
+    const data = getSession(hostOf(sessionOf(messages)), { sessionId: 'session-1', limit: 9 })
+
+    // 9 条原始消息的窗口会从第 10 轮的「回答」开始，那半截执行过程在手机上打不开；
+    // 尾部页向前对齐到这一轮的起点。
+    expect(data.session.messages[0]!.id).toBe('u10')
+  })
 })

@@ -41,6 +41,8 @@ export function UpdatePanel({
   onCheckUpdate,
   onDownloadUpdate,
   onInstallUpdate,
+  onInstallUpdateWhenIdle,
+  onCancelIdleInstall,
 }: {
   update: UpdateState
   running: number
@@ -48,6 +50,8 @@ export function UpdatePanel({
   onCheckUpdate: () => void
   onDownloadUpdate: () => void
   onInstallUpdate: () => void
+  onInstallUpdateWhenIdle: () => void
+  onCancelIdleInstall: () => void
 }) {
   const panelRef = useRef<HTMLDivElement>(null)
 
@@ -67,7 +71,14 @@ export function UpdatePanel({
     }
   }, [onClose])
 
-  const canInstallNow = update.canInstall && running === 0
+  /**
+   * 忙碌数优先用主进程上报的全局值：侧边栏那个 `running` 只数当前工作区可见
+   * 会话，其他工作区和超级 Pilot 在跑时它会误报为空闲。
+   */
+  const busy = update.activeRuns ?? running
+  const canInstallNow = update.canInstall && busy === 0
+  /** 已排定的空闲重启：按钮换成「取消排队」，否则用户以为还得自己再点一次。 */
+  const idled = update.status === 'ready' && update.installWhenIdle === true
 
   const install = () => {
     if (!canInstallNow) return
@@ -163,13 +174,26 @@ export function UpdatePanel({
             title={
               !update.canInstall
                 ? t("开发模式下不会执行安装")
-                : running > 0
+                : busy > 0
                   ? t("任务执行中，完成后才能重启安装")
                   : t("启动安装程序并退出 Pilot")
             }
           >
             <UpdateIcon width={15} height={15} />
             {t("重启并安装")}</button>
+        ) : null}
+        {update.status === 'ready' && busy > 0 && update.canInstall && !idled ? (
+          <button
+            type="button"
+            className="button"
+            onClick={onInstallUpdateWhenIdle}
+            title={t("不打断正在执行的任务，全部结束后自动安装并重启")}
+          >
+            {t("空闲时重启")}</button>
+        ) : null}
+        {idled ? (
+          <button type="button" className="button ghost" onClick={onCancelIdleInstall}>
+            {t("取消空闲重启")}</button>
         ) : null}
         {update.status === 'checking' ||
         update.status === 'downloading' ||
@@ -196,9 +220,16 @@ export function UpdatePanel({
         ) : null}
       </div>
 
-      {update.status === 'ready' && running > 0 ? (
+      {idled ? (
         <p className="update-hint">
-          {t("当前有")}{running} {t("个任务执行中。安装会退出 Pilot，请等任务完成或停止后再重启安装。")}</p>
+          {busy > 0
+            ? t("已排定空闲重启：{v1} 个任务全部结束后自动安装并重启。", { v1: String(busy) })
+            : t("正在安装更新并重启…")}
+        </p>
+      ) : null}
+      {update.status === 'ready' && busy > 0 && !idled ? (
+        <p className="update-hint">
+          {t("当前有 {v1} 个任务执行中。安装会退出 Pilot，可以等它们完成，或点「空闲时重启」让它自己装。", { v1: String(busy) })}</p>
       ) : null}
       {update.status === 'ready' && !update.canInstall ? (
         <p className="update-hint">{t("开发模式下只验证下载与校验流程，不执行安装。")}</p>

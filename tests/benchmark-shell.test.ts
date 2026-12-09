@@ -62,7 +62,7 @@ describe('benchmark shell access', () => {
     const { request } = await runOnce({ shellMode: false })
     expect(request.tools.map((tool) => tool.name)).not.toContain('run_shell')
     expect(systemOf(request)).not.toContain('run_shell is enabled')
-    expect(systemOf(request)).toContain('commands run without a shell')
+    expect(systemOf(request)).toContain('runs one program without a shell')
   })
 
   it('names the interpreter it will use, like production does', async () => {

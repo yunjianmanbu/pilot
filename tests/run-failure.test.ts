@@ -55,6 +55,19 @@ describe('classifyRunFailure', () => {
     expect(classifyRunFailure('failed', 'Qwen request failed (429): rate limit')).toBe('unknown')
   })
 
+  it('treats a dropped provider stream as network, not unknown', () => {
+    // The single error value this machine recorded 8 times in 25 hours. It is a
+    // transport drop: continuing is safe, and `unknown` hid that.
+    expect(classifyRunFailure('failed', 'DeepSeek stream failed: terminated')).toBe('network')
+    expect(classifyRunFailure('failed', 'stream failed')).toBe('network')
+    // A fatal wording that quotes a dropped stream still asks for settings.
+    expect(classifyRunFailure('failed', 'DeepSeek rejected the API key (401). stream failed')).toBe(
+      'config',
+    )
+    // `terminated` alone must not swallow an unrelated tool error.
+    expect(classifyRunFailure('failed', 'apply_patch: Could not find oldText')).toBe('unknown')
+  })
+
   it('matches the exact 401 wording this machine wrote 27 times', () => {
     // Real record from this workspace: every one of 27 runs ended on this line
     // and each one was replayed by auto-continue, which cannot fix a key.
@@ -94,8 +107,8 @@ describe('failureAction', () => {
 
   it('has one sentence per action and they are all distinct', () => {
     const texts = Object.values(FAILURE_ACTION_TEXT)
-    expect(texts).toHaveLength(4)
-    expect(new Set(texts).size).toBe(4)
+    expect(texts).toHaveLength(5)
+    expect(new Set(texts).size).toBe(5)
     for (const text of texts) expect(text.length).toBeGreaterThan(10)
   })
 })

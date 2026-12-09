@@ -10,6 +10,7 @@ import {
 } from '../shared/modelLimits'
 import { isLocaleSetting } from '../shared/i18n'
 import { normalizeCheckpointIgnore, normalizeCheckpointScope } from '../shared/checkpoint-ignore'
+import { clampIntervalMinutes, normalizeCheckpointGranularity } from './checkpoint-policy'
 import { normalizeRelayUrl } from '../shared/relay'
 import { normalizeServerPort } from '../shared/server-mode'
 import { normalizeConfiguredSteps } from '../shared/step-budget'
@@ -38,6 +39,7 @@ import {
   validFontSize,
   validShellInterpreter,
   validTheme,
+  validUiMode,
 } from './store-schema'
 
 /**
@@ -215,6 +217,23 @@ export function applySettingsUpdate(
     if (input.permissionRules !== undefined) {
       settings.permissionRules = sanitizePermissionRules(input.permissionRules)
     }
+    if (input.allowFileWrites !== undefined) {
+      settings.allowFileWrites = input.allowFileWrites !== false
+    }
+    if (input.defaultWorkspacePath !== undefined) {
+      // 只存路径字符串；目录存不存在由主进程另行校验（路径可能在另一台机器上）。
+      const next = (input.defaultWorkspacePath ?? '').trim().slice(0, 500)
+      settings.defaultWorkspacePath = next
+      // 传具体路径 = 用户自己选的位置，以后不被启动流程换掉；传空串 = 交回自动准备
+      // （Pilot 自己的目录），并把「用户指定」标记一起放开。
+      settings.defaultWorkspacePinned = next.length > 0
+      // 无论是自己选还是交回自动，都算用户重新表了态：之前「别再造工作区」的
+      // 标记到此失效，否则设置页会出现「设了默认值却永远不准备」的情况。
+      settings.autoWorkspaceDeclined = false
+    }
+    if (input.taskFolderMode !== undefined) {
+      settings.taskFolderMode = input.taskFolderMode === true
+    }
     if (input.trustedCommands !== undefined) {
       settings.trustedCommands = sanitizeCommandList(input.trustedCommands)
     }
@@ -324,6 +343,19 @@ export function applySettingsUpdate(
     if (input.checkpointShell !== undefined) {
       settings.checkpointShell = input.checkpointShell !== false
     }
+    if (input.checkpointEnabled !== undefined) {
+      settings.checkpointEnabled = input.checkpointEnabled !== false
+    }
+    if (input.checkpointGranularity !== undefined) {
+      settings.checkpointGranularity = normalizeCheckpointGranularity(
+        input.checkpointGranularity,
+      )
+    }
+    if (input.checkpointIntervalMinutes !== undefined) {
+      settings.checkpointIntervalMinutes = clampIntervalMinutes(
+        Number(input.checkpointIntervalMinutes),
+      )
+    }
     if (input.checkpointIgnore !== undefined) {
       settings.checkpointIgnore = normalizeCheckpointIgnore(input.checkpointIgnore)
     }
@@ -335,6 +367,9 @@ export function applySettingsUpdate(
     }
     if (input.openAtLogin !== undefined) {
       settings.openAtLogin = input.openAtLogin === true
+    }
+    if (input.reapSessionProcesses !== undefined) {
+      settings.reapSessionProcesses = input.reapSessionProcesses === true
     }
     if (input.hooksEnabled !== undefined) {
       settings.hooksEnabled = input.hooksEnabled === true
@@ -353,6 +388,9 @@ export function applySettingsUpdate(
     }
     if (input.theme !== undefined) {
       settings.theme = validTheme(input.theme) ?? settings.theme
+    }
+    if (input.uiMode !== undefined) {
+      settings.uiMode = validUiMode(input.uiMode) ?? settings.uiMode
     }
     if (input.fontSize !== undefined) {
       settings.fontSize = validFontSize(input.fontSize) ?? settings.fontSize

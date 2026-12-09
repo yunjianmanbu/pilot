@@ -1,6 +1,14 @@
 /**
- * 技能库：把「随包分发的官方技能」与「远程索引里的技能」装进工作区的
- * `.pilot/skills/<名称>/SKILL.md`。
+ * 技能库：把「随包分发的官方技能」与「远程索引里的技能」装进**用户级**技能目录
+ * `<用户主目录>/skills/<名称>/SKILL.md`（`~/.pilot/skills`，见 `pilot-home.ts`）。
+ *
+ * 曾经装进每个工作区的 `.pilot/skills`：打开第二个项目就多复制六份，改一份不影响
+ * 另一份，卸载项目还会把官方技能一起带走。技能是「人拥有的东西」，不是项目资产，
+ * 所以只有一份。工作区的 `.pilot/skills` 仍然读，但只用来放这个项目自己的技能。
+ *
+ * 所有对外函数收的都是**技能目录本身**（不是工作区根），调用方用
+ * `workspaceSkillsRoot()` / `userSkillsRoot()` 统一算出来，避免一个参数又是根又是
+ * 相对路径的歧义。
  *
  * 可信是这里唯一的硬约束，做法只有三条：
  *
@@ -14,7 +22,7 @@
  * 技能仍然是文档，不是可执行代码：安装只写 SKILL.md，不运行、不授权。
  */
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type {
   SkillInstallResult,
@@ -181,8 +189,13 @@ interface InstalledRecord {
 
 const EMPTY_RECORD: InstalledRecord = { schema: 1, skills: {} }
 
-function installedPath(root: string): string {
-  return join(root, '.pilot', 'skills', INSTALLED_SKILLS_FILE)
+function installedPath(skillsRoot: string): string {
+  return join(skillsRoot, INSTALLED_SKILLS_FILE)
+}
+
+/** 某个工作区自己的技能目录：只放这个项目专属的技能。 */
+export function workspaceSkillsRoot(workspacePath: string): string {
+  return join(workspacePath, '.pilot', 'skills')
 }
 
 /** 读记账文件；坏文件按空处理，安装时会重建它。 */
@@ -490,16 +503,16 @@ async function findEntry(
 }
 
 export interface InstallOptions extends MarketOptions {
-  /** 覆盖工作区里同名的、不是技能库装的技能。默认拒绝。 */
+  /** 覆盖技能目录里同名的、不是技能库装的技能。默认拒绝。 */
   overwrite?: boolean
 }
 
 /**
- * 安装/更新一条技能。只写 `.pilot/skills/<name>/SKILL.md` 与记账文件。
+ * 安装/更新一条技能。只写 `<skillsRoot>/<name>/SKILL.md` 与记账文件。
  * 已存在但不是记账里装的同名技能默认拒绝，避免把用户自己写的流程盖掉。
  */
 export async function installSkill(
-  root: string,
+  skillsRoot: string,
   name: string,
   options: InstallOptions = {},
 ): Promise<SkillInstallResult> {
@@ -509,13 +522,13 @@ export async function installSkill(
   if (!found) throw new Error(`技能库里没有 ${wanted}（可能来源不可用）`)
   const body = validateBody(found.entry, await readEntryBody(found.context, found.entry, options))
 
-  const file = join(root, '.pilot', 'skills', wanted, 'SKILL.md')
-  const record = await readInstalledSkills(root)
+  const file = join(skillsRoot, wanted, 'SKILL.md')
+  const record = await readInstalledSkills(skillsRoot)
   const existing = await exists(file)
   const known = record.skills[wanted]
   if (existing && !known && options.overwrite !== true) {
     throw new Error(
-      `工作区里已经有同名技能 ${wanted}，它不是技能库安装的。确认覆盖时传 overwrite=true。`,
+      `技能目录里已经有同名技能 ${wanted}，它不是技能库安装的。确认覆盖时传 overwrite=true。`,
     )
   }
   await mkdir(dirname(file), { recursive: true })
@@ -526,25 +539,25 @@ export async function installSkill(
     sha256: found.entry.sha256,
     installedAt: new Date().toISOString(),
   }
-  await writeInstalledSkills(root, record)
-  return { name: wanted, version: found.entry.version, path: `.pilot/skills/${wanted}/SKILL.md`, updated: existing }
+  await writeInstalledSkills(skillsRoot, record)
+  return { name: wanted, version: found.entry.version, path: file, updated: existing }
 }
 
 /**
- * 内置技能是「默认拥有」的：工作区还没有同名技能时装进去，已经装过且版本
+ * 内置技能是「默认拥有」的：技能目录里还没有同名技能时装进去，已经装过且版本
  * 更新的升级，用户自己写过的同名技能一律不动。
  *
- * 进程内按工作区缓存一次结果，正常运行时每轮跑一次的成本就是几条 stat。
- * 测试传 `cache: false` 强制重算。
+ * 目标是**用户级**技能目录，所以整台机器上只装一次；进程内按技能目录缓存，
+ * 正常运行时每轮跑一次的成本就是几条 stat。测试传 `cache: false` 强制重算。
  */
 const ensureCache = new Map<string, Promise<string[]>>()
 
 export async function ensureBuiltinSkills(
-  root: string,
+  skillsRoot: string,
   options: MarketOptions & { cache?: boolean } = {},
 ): Promise<string[]> {
   const cacheable = options.cache !== false && !options.roots && !options.fetchImpl
-  const key = resolve(root)
+  const key = resolve(skillsRoot)
   if (cacheable) {
     const cached = ensureCache.get(key)
     if (cached) return cached
@@ -553,13 +566,13 @@ export async function ensureBuiltinSkills(
     const builtinRoot = await findBuiltinSkillsRoot(options.roots)
     if (!builtinRoot) return []
     const index = await readBuiltinIndex(builtinRoot)
-    const record = await readInstalledSkills(root)
+    const record = await readInstalledSkills(skillsRoot)
     const changed: string[] = []
     for (const entry of index.skills) {
-      const file = join(root, '.pilot', 'skills', entry.name, 'SKILL.md')
+      const file = join(skillsRoot, entry.name, 'SKILL.md')
       const existing = await exists(file)
       if (!existing) {
-        await installSkill(root, entry.name, { ...options, roots: [builtinRoot] })
+        await installSkill(skillsRoot, entry.name, { ...options, roots: [builtinRoot] })
         changed.push(entry.name)
         continue
       }
@@ -567,7 +580,7 @@ export async function ensureBuiltinSkills(
       // 不是技能库装的就当作用户自己的技能：不覆盖、不升级。
       if (!known) continue
       if (compareSkillVersions(entry.version, known.version) > 0 && known.sha256 !== entry.sha256) {
-        await installSkill(root, entry.name, { ...options, roots: [builtinRoot] })
+        await installSkill(skillsRoot, entry.name, { ...options, roots: [builtinRoot] })
         changed.push(entry.name)
       }
     }
@@ -581,17 +594,73 @@ export async function ensureBuiltinSkills(
   return task
 }
 
-/** 仅供测试：清掉「这个工作区已经装过内置技能」的进程内缓存。 */
+/** 仅供测试：清掉「这个目录已经装过内置技能」的进程内缓存。 */
 export function resetEnsureCache(): void {
   ensureCache.clear()
 }
 
+/**
+ * 清掉工作区里「技能库曾经装过、现在改由用户级目录统一管理」的旧副本。
+ *
+ * 判断很保守，三个条件同时成立才删：
+ * 1. 用户级目录里已有同名 SKILL.md（删了不会丢技能）；
+ * 2. 工作区里的文件字节与记账里的 sha256 一致（用户没改过它）；
+ * 3. 该名字在工作区的 `.installed.json` 里（是技能库装的，不是手写的）。
+ *
+ * 用户改过的、或不是技能库装的同名技能一律保留——那属于这个项目自己的东西，
+ * 并且同名时优先于全局那份（SkillsService 的既有规则）。
+ */
+export async function pruneLegacyWorkspaceSkills(
+  skillsRoot: string,
+  workspacePath: string,
+): Promise<string[]> {
+  if (!skillsRoot || !workspacePath) return []
+  const legacyRoot = workspaceSkillsRoot(workspacePath)
+  if (resolve(legacyRoot) === resolve(skillsRoot)) return []
+
+  const record = await readInstalledSkills(legacyRoot)
+  const names = Object.keys(record.skills)
+  if (names.length === 0) return []
+
+  const removed: string[] = []
+  for (const name of names) {
+    // 全局还没有同名技能就不动：宁可留着旧副本，也不能让人凭空少一个技能。
+    if (!(await exists(join(skillsRoot, name, 'SKILL.md')))) continue
+    let raw: string
+    try {
+      raw = await readFile(join(legacyRoot, name, 'SKILL.md'), 'utf8')
+    } catch {
+      continue
+    }
+    if (sha256Hex(normalizeSkillText(raw)) !== record.skills[name]?.sha256) continue
+    try {
+      await rm(join(legacyRoot, name), { recursive: true, force: true })
+      removed.push(name)
+    } catch {
+      // 文件被占用（编辑器开着）就留着，下次启动再试。
+    }
+  }
+  if (removed.length === 0) return []
+
+  const rest = { ...record.skills }
+  for (const name of removed) delete rest[name]
+  if (Object.keys(rest).length === 0) {
+    await rm(installedPath(legacyRoot), { force: true }).catch(() => undefined)
+  } else {
+    await writeInstalledSkills(legacyRoot, { schema: 1, skills: rest }).catch(() => undefined)
+  }
+  // 目录空了就删掉，别留一个空的 `.pilot/skills` 让人以为技能还在这儿。
+  await rmdir(legacyRoot).catch(() => undefined)
+  await rmdir(join(workspacePath, '.pilot')).catch(() => undefined)
+  return removed
+}
+
 export async function listSkillMarket(
-  root: string,
+  skillsRoot: string,
   options: MarketOptions = {},
 ): Promise<SkillMarketView> {
   const contexts = await loadSources(options)
-  const record = await readInstalledSkills(root)
+  const record = await readInstalledSkills(skillsRoot)
   const skills: SkillMarketItem[] = []
   const claimed = new Set<string>()
   for (const context of contexts) {
@@ -599,7 +668,7 @@ export async function listSkillMarket(
       // 同名技能以内置包为准：远程索引不能顶替官方技能的身份。
       if (claimed.has(entry.name)) continue
       claimed.add(entry.name)
-      const installedFile = join(root, '.pilot', 'skills', entry.name, 'SKILL.md')
+      const installedFile = join(skillsRoot, entry.name, 'SKILL.md')
       const installed = await exists(installedFile)
       const known = record.skills[entry.name]
       let error: string | undefined

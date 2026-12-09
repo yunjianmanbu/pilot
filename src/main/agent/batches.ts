@@ -1,0 +1,345 @@
+/**
+ * 分批任务的驱动器：一批跑完自动起下一批，不依赖用户点「继续」。
+ *
+ * 为什么要有它：59 页的原型按批次生成是 8-20 轮，如果每轮都要人点继续，
+ * 「分批」就退化成「人工接力」，中途关窗、换会话、隔天回来都会断。这里的
+ * 每个批次是一次独立运行（新的 run），跑完由本进程把下一批发进同一个会话，
+ * 进度落在会话分片里，重启后仍在。
+ *
+ * 判据都在 shared/batches.ts 的纯函数里（结算、找下一批、算进度），
+ * 本文件只负责副作用：写盘、发消息、广播。
+ */
+import type { BatchItem, BatchPlan, BatchPlanInput, RunStatus } from '../../shared/types'
+import {
+  batchContextPreamble,
+  batchOverwriteRejection,
+  batchPlanSettled,
+  nextPendingBatch,
+  resumeTarget,
+  settleBatch,
+  START_NOW_FALSE_NOTE,
+  type BatchOutcome,
+} from '../../shared/batches'
+import type { Store } from '../store'
+
+/** 真正把指令变成一次运行的能力，由 AgentRunner 提供。 */
+export interface BatchRunHost {
+  isRunning(sessionId: string): boolean
+  sendMessage(
+    sessionId: string,
+    content: string,
+    delivery: 'queue' | 'insert',
+  ): Promise<{ queued: boolean }>
+  /** 续跑同一批：一轮把步数用完时，任务没做完而不是做坏了。 */
+  continueRun(sessionId: string): Promise<{ queued: boolean }>
+}
+
+/**
+ * 每一批最多自动续跑几次。
+ *
+ * 步数上限是「这一轮预算用完」，不是这一批做坏了：设置在 200 步时，一批两页
+ * 必然踩到上限，如果一踩就判失败，十几批的计划会停在第一批，又回到人手接力。
+ * 但也不能无限续——那等于绕开步数上限。三次约等于四倍预算，够了还做不完，
+ * 说明这一批本身切得太大，交给用户重切。
+ */
+export const BATCH_BUDGET_RESUMES = 3
+
+/** 宽严一致的映射：只有正常完成才算推进，其余都停下等人决定。 */
+export function batchOutcomeOf(status: RunStatus): BatchOutcome {
+  if (status === 'completed') return 'completed'
+  if (status === 'max_steps') return 'max_steps'
+  if (status === 'failed') return 'failed'
+  if (status === 'paused') return 'paused'
+  if (status === 'cancelled') return 'cancelled'
+  return 'interrupted'
+}
+
+class BatchController {
+  /**
+   * 「刚发出去、还没等到 run.started」的批次。绑定的意义在结算：
+   * 只有 runId 对得上的批次才会被这次运行改状态，用户手动聊一轮不会被
+   * 当成「第 3 批做完了」。
+   */
+  private readonly armed = new Map<string, string>()
+  /** 每一批已经自动续跑过几次，key 是 `会话:批次`。完成或跳过时清掉。 */
+  private readonly budgetResumes = new Map<string, number>()
+
+  constructor(
+    private readonly store: Store,
+    private readonly host: BatchRunHost,
+    private readonly emit: (sessionId: string) => void,
+  ) {}
+
+  /** run 开始时调用：把刚发起的批次和这次运行绑在一起。 */
+  async bind(sessionId: string, runId: string): Promise<void> {
+    const batchId = this.armed.get(sessionId)
+    if (!batchId) return
+    this.armed.delete(sessionId)
+    await this.store.updateBatch(sessionId, batchId, { runId, status: 'running' }).catch(() => undefined)
+  }
+
+  /** 这次运行是不是计划里某一批（结算、推进、续跑都由本控制器负责）。 */
+  owns(sessionId: string, runId: string): boolean {
+    if (!runId) return false
+    const plan = this.store.batches(sessionId)
+    return plan?.items.some((item) => item.runId === runId) ?? false
+  }
+
+  list(sessionId: string): BatchPlan | null {
+    return this.store.batches(sessionId)
+  }
+
+  async save(sessionId: string, input: BatchPlanInput): Promise<BatchPlan | null> {
+    const before = this.store.batches(sessionId)
+    // 全量替换会作废已完成与在跑的批次。判据在 batchOverwriteRejection 里，
+    // 抛出而不是静默覆盖：模型会把拒绝理由当成工具结果看到，当场改口，
+    // 而旧行为是回一句「Saved a batch plan with 3 batch(es)」把 26 批抹平。
+    const rejection = batchOverwriteRejection(before, input.items, { replace: input.replace === true })
+    if (rejection) throw new Error(rejection)
+    // 交付里的这一批：要么已经 arm 但还没 bind（run 刚发起），要么已经 bind
+    // 带上 runId 在跑。两者都要在重写后保住，否则「正在跑」这件事会从盘上消失。
+    const armedId = this.armed.get(sessionId)
+    const live = armedId
+      ? before?.items.find((item) => item.id === armedId)
+      : before?.items.find((item) => item.status === 'running' && Boolean(item.runId))
+    this.armed.delete(sessionId)
+    const plan = await this.store.setBatches(sessionId, input)
+    // setBatches 给每条都发新 id（全部 pending、无 runId）。运行途中调
+    // plan_batches 重写计划时，那一批的 runId 就无处可依：面板会把在跑的批次
+    // 显示成 pending，settle 里 settleBatch 也找不到归属——步数用完时连「同批
+    // 续跑」都进不去，整份计划停在原地（jiangnanjinzu 会话 95dc14ab 的多批
+    // 计划就这样一次都没推进）。把在跑的那一批搬到新计划的对应条目上：标题
+    // 相同优先，否则按原序号，让「这一轮属于哪一批」跨重写不丢。
+    if (!plan || !live) return plan
+    const target =
+      plan.items.find((item) => item.title === live.title) ??
+      plan.items[(live.index ?? 1) - 1] ??
+      plan.items[0]
+    if (!target) return plan
+    if (live.runId) {
+      await this.store.updateBatch(sessionId, target.id, {
+        runId: live.runId,
+        status: 'running',
+        ...(live.startedAt ? { startedAt: live.startedAt } : {}),
+      })
+      if (!before?.items.some((item) => item.status === 'running' && item.runId === live.runId)) {
+        // 只 arm 过、还没 bind：新条目的 id 才是 bind 要找的那个。
+        this.armed.set(sessionId, target.id)
+      }
+    } else {
+      this.armed.set(sessionId, target.id)
+    }
+    this.emit(sessionId)
+    return this.store.batches(sessionId)
+  }
+
+  /**
+   * 启动第一个 pending 批次。
+   *
+   * 会话正忙时拒绝启动而不是排队：批次状态一旦写成 running 就代表「有一个
+   * 运行在替它干活」，排进队列的批次没有 runId 可绑，留在 running 只会让
+   * 面板显示一个永远不动的幽灵批次。
+   */
+  async startNext(sessionId: string): Promise<BatchItem | null> {
+    const plan = this.store.batches(sessionId)
+    const item = nextPendingBatch(plan)
+    if (!plan || !item) return null
+    if (this.host.isRunning(sessionId)) {
+      await this.store.updateBatch(sessionId, item.id, {
+        note: '这一轮还在跑，结束后再开始这一批',
+      })
+      this.emit(sessionId)
+      return null
+    }
+    // 待起飞标记只在真的启动之后才清：会话还在跑时先清掉它，这一轮结束时
+    // settle 读到的 startOnSettle 已经是 false，第一批就再也不会起飞。
+    if (plan.startOnSettle) {
+      await this.store.patchBatchPlan(sessionId, { startOnSettle: false })
+    }
+    // 先写盘再发消息：发出去就崩的情况下，重启后看到的是 pending 而不是
+    // 「跑了两小时的假 running」。
+    await this.store.updateBatch(sessionId, item.id, { status: 'running' })
+    this.armed.set(sessionId, item.id)
+    this.emit(sessionId)
+    try {
+      // 带上「第 N/共 M 批」的定位说明：批次是独立 run，不带这句它就不知道
+      // 自己在一份多批计划里，会按「这个任务要拆批」再建一份计划把它覆盖掉。
+      const result = await this.host.sendMessage(
+        sessionId,
+        batchContextPreamble(plan, item) + item.content,
+        'queue',
+      )
+      if (result.queued) {
+        this.armed.delete(sessionId)
+        await this.store.updateBatch(sessionId, item.id, {
+          status: 'pending',
+          note: '消息进了队列但这一批没有立即开跑，等当前一轮结束后再点「开始下一批」',
+        })
+        this.emit(sessionId)
+        return null
+      }
+      return this.store.batches(sessionId)?.items.find((entry) => entry.id === item.id) ?? item
+    } catch (error) {
+      this.armed.delete(sessionId)
+      await this.store.updateBatch(sessionId, item.id, {
+        status: 'failed',
+        finishedAt: new Date().toISOString(),
+        note: `没能启动：${error instanceof Error ? error.message : String(error)}`,
+      })
+      this.emit(sessionId)
+      return null
+    }
+  }
+
+  /**
+   * 运行结束时结算并决定是否推进。
+   *
+   * 只有「正常完成 + 计划开了自动推进 + 会话没被暂停」才起下一批；
+   * 失败与步数上限一律停在这里，因为下一批很可能重复同一类错误。
+   */
+  async settle(sessionId: string, runId: string, status: RunStatus): Promise<void> {
+    this.armed.delete(sessionId)
+    const plan = this.store.batches(sessionId)
+    if (!plan) return
+    const outcome = batchOutcomeOf(status)
+    // 步数用完先续跑同一批（有上限），续不上才按失败结算。判据与理由见
+    // BATCH_BUDGET_RESUMES：不这么做，200 步的设置会让第一批就停住。
+    if (outcome === 'max_steps') {
+      const owner = plan.items.find((item) => item.runId === runId && item.status === 'running')
+      if (owner) {
+        const key = `${sessionId}:${owner.id}`
+        const used = this.budgetResumes.get(key) ?? 0
+        if (used < BATCH_BUDGET_RESUMES) {
+          this.budgetResumes.set(key, used + 1)
+          await this.store.updateBatch(sessionId, owner.id, {
+            note: `这一轮步数用完了，已自动续跑同一批（第 ${used + 1}/${BATCH_BUDGET_RESUMES} 次）`,
+          })
+          // 续跑也是一次新运行：重新 arm，让 bind 把新 runId 记到这一批上。
+          this.armed.set(sessionId, owner.id)
+          this.emit(sessionId)
+          try {
+            await this.host.continueRun(sessionId)
+            return
+          } catch {
+            // 续跑没能起来（例如续跑入口已被关掉）：退回按失败结算。
+            this.armed.delete(sessionId)
+          }
+        }
+      }
+    }
+    const result = settleBatch(plan, runId, outcome, new Date().toISOString())
+    if (result.changed) {
+      await this.store.replaceBatches(sessionId, result.plan)
+      if (result.settled && result.settled.status !== 'running') {
+        this.budgetResumes.delete(`${sessionId}:${result.settled.id}`)
+      }
+      this.emit(sessionId)
+      // 失败与步数上限停在这一批：下一批很可能重复同一类错误。
+      if (result.settled?.status !== 'done') return
+    } else if (!(plan.startOnSettle === true && outcome === 'completed')) {
+      // 这一轮不属于任何批次。只有「计划刚建好、本轮正常结束」才顺带起飞，
+      // 否则用户随手聊一轮也会把整份计划推起来。
+      //
+      // 但「刚建好却永远不会起飞」不能静默：plan_batches 传 startNow=false 时
+      // 计划就停在这个状态（内存实测 3 批全 pending、无 runId、note 为空），
+      // 面板上看不出是等人点还是坏了。这里只补一条说明，不改批次状态。
+      const fresh = plan.items.every((item) => item.status === 'pending' && !item.runId)
+      const first = plan.items[0]
+      if (fresh && first && plan.autoAdvance !== false && !first.note) {
+        await this.store.updateBatch(sessionId, first.id, { note: START_NOW_FALSE_NOTE })
+        this.emit(sessionId)
+      }
+      return
+    }
+    const current = this.store.batches(sessionId)
+    if (!current) return
+    if (current.startOnSettle) {
+      await this.store.patchBatchPlan(sessionId, { startOnSettle: false })
+      this.emit(sessionId)
+    }
+    if (!current.autoAdvance || batchPlanSettled(current)) return
+    if (this.store.session(sessionId)?.paused) return
+    await this.startNext(sessionId)
+  }
+
+  /**
+   * 重启后接上跑到一半的计划（宿主启动时调用一次）。
+   *
+   * 没有这一步，进程一退，running 归回 pending，计划就停在「等待点开始」上：
+   * 十几批的计划要人守十几轮，分批等于退回人工接力。判据在 resumeTarget 里，
+   * 这里只补一句「这批是自动接上的」让人看得出进度没有丢。
+   */
+  async resume(sessionId: string): Promise<BatchItem | null> {
+    const plan = this.store.batches(sessionId)
+    const item = resumeTarget(plan, {
+      paused: this.store.session(sessionId)?.paused === true,
+      running: this.host.isRunning(sessionId),
+    })
+    if (!item || !plan) return null
+    // 一批都没跑过就退出的计划，说明待起飞标记在「会话还忙」时被吃掉了；
+    // 文案要说清楚是「标记丢了被接上」，不然面板上看起来像上次跑到一半。
+    const neverStarted = plan.items.every((entry) => !entry.runId && entry.status === 'pending')
+    await this.store.updateBatch(sessionId, item.id, {
+      note: neverStarted
+        ? '这份计划一批都没跑过（待起飞标记在会话忙时被清掉了），已自动接上第一批'
+        : '上次退出时这一批还没跑完，已自动接上',
+    })
+    this.emit(sessionId)
+    return this.startNext(sessionId)
+  }
+
+  /** 重试某一批：回到 pending，立刻启动（前面的 pending 仍是先跑）。 */
+  async retry(sessionId: string, batchId: string): Promise<BatchItem | null> {
+    const plan = this.store.batches(sessionId)
+    const item = plan?.items.find((entry) => entry.id === batchId)
+    if (!plan || !item) return null
+    const next: BatchPlan = {
+      ...plan,
+      items: plan.items.map((entry) =>
+        entry.id === batchId
+          ? { ...entry, status: 'pending', note: undefined, finishedAt: undefined }
+          : entry,
+      ),
+    }
+    await this.store.replaceBatches(sessionId, next)
+    this.emit(sessionId)
+    return this.startNext(sessionId)
+  }
+
+  async skip(sessionId: string, batchId: string): Promise<BatchPlan | null> {
+    const plan = this.store.batches(sessionId)
+    if (!plan || !plan.items.some((entry) => entry.id === batchId)) return plan ?? null
+    const next: BatchPlan = {
+      ...plan,
+      items: plan.items.map((entry) =>
+        entry.id === batchId
+          ? { ...entry, status: 'skipped', note: '已跳过', finishedAt: new Date().toISOString() }
+          : entry,
+      ),
+    }
+    const saved = await this.store.replaceBatches(sessionId, next)
+    this.emit(sessionId)
+    return saved
+  }
+
+  /** 停止自动推进；正在跑的那一轮不打断，跑完就停在这里。 */
+  async stop(sessionId: string): Promise<BatchPlan | null> {
+    const plan = await this.store.patchBatchPlan(sessionId, { autoAdvance: false })
+    this.emit(sessionId)
+    return plan
+  }
+
+  async setAutoAdvance(sessionId: string, autoAdvance: boolean): Promise<BatchPlan | null> {
+    const plan = await this.store.patchBatchPlan(sessionId, { autoAdvance })
+    this.emit(sessionId)
+    return plan
+  }
+
+  async clear(sessionId: string): Promise<void> {
+    this.armed.delete(sessionId)
+    await this.store.clearBatches(sessionId)
+    this.emit(sessionId)
+  }
+}
+
+export { BatchController }

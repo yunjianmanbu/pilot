@@ -1,0 +1,68 @@
+{
+  "id": "pilot-gateway",
+  "title": "网关额度",
+  "icon": "🛰️",
+  "description": "看 Pilot 网关的剩余积分、本月用量与各设备消耗，也能直接试一句",
+  "version": 1,
+  "home": { "route": "home", "method": "POST", "body": {} },
+  "refreshSeconds": 60,
+  "actions": [
+    {
+      "id": "connect",
+      "label": "连接网关",
+      "route": "connect",
+      "method": "POST",
+      "fields": [
+        {
+          "key": "baseUrl",
+          "label": "网关地址",
+          "type": "text",
+          "hint": "留空用 https://gateway.medpilot.cc"
+        },
+        {
+          "key": "token",
+          "label": "设备令牌",
+          "type": "text",
+          "required": true,
+          "hint": "pk_ 开头，与填在客户端 baseUrl/Key 里的那个是同一个"
+        },
+        {
+          "key": "device",
+          "label": "设备名",
+          "type": "text",
+          "hint": "可选。填了才能在按设备账单里认出这一台"
+        }
+      ]
+    },
+    {
+      "id": "usage",
+      "label": "按月用量",
+      "route": "usage",
+      "method": "POST",
+      "fields": [
+        {
+          "key": "month",
+          "label": "月份",
+          "type": "text",
+          "hint": "2026-12 这种写法，留空就是本月"
+        }
+      ]
+    },
+    {
+      "id": "ask",
+      "label": "试一句",
+      "route": "ask",
+      "method": "POST",
+      "confirm": "会用 pilot-fast 真发一次请求，消耗少量积分",
+      "fields": [
+        {
+          "key": "text",
+          "label": "问题",
+          "type": "textarea",
+          "required": true,
+          "hint": "只回前 400 字，用来确认线路与令牌都通"
+        }
+      ]
+    }
+  ]
+}

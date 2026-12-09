@@ -111,6 +111,34 @@ describe('media urls', () => {
     expect(resolveMediaRef(folder, '#anchor')).toBeNull()
     expect(resolveMediaRef(folder, 'img/a.png?raw=1#x')).toBe(mediaUrlFor('docs/img/a.png'))
   })
+
+  // 一个文件可能在别的工作区里（收藏、独立窗口）：URL 自带自己的根，主进程再判
+  // 这个根是否被放行。解析回的东西必须保留根，否则 serveMediaRequest 会按当前
+  // 工作区去找，图片与 HTML 的相对资源全部 404。
+  it('carries the workspace a scoped url belongs to', () => {
+    const root = 'C:\\work\\项目 一'
+    const url = mediaUrlFor('docs/a.md', root)
+    expect(parseMediaUrl(url)).toEqual({ base: '', tail: 'docs/a.md', workspace: root })
+    expect(mediaPathFromUrl(url)).toBe('docs/a.md')
+    const folder = mediaDirUrlFor('site', root)
+    expect(parseMediaUrl(folder)).toEqual({ base: 'site', tail: '', workspace: root })
+    const image = resolveMediaRef('docs', 'img/a.png', root)
+    expect(parseMediaUrl(image)).toEqual({
+      base: '',
+      tail: 'docs/img/a.png',
+      workspace: root,
+    })
+  })
+
+  it('still resolves relative images for a file from another workspace', () => {
+    const root = 'C:\\work\\other'
+    const html = renderToStaticMarkup(
+      <Markdown content={'![shot](img/a.png)'} baseDir="docs" workspace={root} />,
+    )
+    expect(html).toContain(
+      mediaUrlFor('docs/img/a.png', root).replaceAll('&', '&amp;'),
+    )
+  })
 })
 
 describe('preview zoom', () => {
@@ -193,6 +221,50 @@ describe('FilePreviewBody', () => {
     expect(html).toContain('<h1>标题</h1>')
     expect(html).toContain('<strong>加粗</strong>')
     expect(html).not.toContain('preview-code')
+  })
+
+  it('offers "open in browser" for html only, and only with a workspace root', () => {
+    const page = preview({
+      path: 'site/index.html',
+      kind: 'html',
+      url: mediaFileUrlFor('site/index.html'),
+      baseUrl: mediaDirUrlFor('site'),
+    })
+    // 本地 HTML 在沙箱 frame 里跑不起来的东西（外部接口、模块 worker）只能交给
+    // 真浏览器；按钮必须在 html 且能算出根的时候出现。
+    const withRoot = renderToStaticMarkup(
+      <FilePreviewBody preview={page} workspacePath={'E:\\proj'} />,
+    )
+    expect(withRoot).toContain('浏览器打开')
+    expect(withRoot).toContain('preview-window-button')
+
+    // 算不出根就不给按钮：点了也只会报「outside the open workspace」。
+    const noRoot = renderToStaticMarkup(<FilePreviewBody preview={page} />)
+    expect(noRoot).not.toContain('浏览器打开')
+
+    // 非 HTML 文件用系统默认程序打开就够了，不给第二个按钮。
+    const text = renderToStaticMarkup(
+      <FilePreviewBody preview={preview({ content: 'x' })} workspacePath={'E:\\proj'} />,
+    )
+    expect(text).not.toContain('浏览器打开')
+  })
+
+  it('keeps the standalone window button next to the browser button', () => {
+    const page = preview({
+      path: 'site/index.html',
+      kind: 'html',
+      url: mediaFileUrlFor('site/index.html'),
+      baseUrl: mediaDirUrlFor('site'),
+    })
+    const html = renderToStaticMarkup(
+      <FilePreviewBody
+        preview={page}
+        workspacePath={'E:\\proj'}
+        onOpenWindow={() => undefined}
+      />,
+    )
+    expect(html).toContain('浏览器打开')
+    expect(html).toContain('在独立窗口打开')
   })
 
   it('resolves a relative image of a markdown file', () => {

@@ -3,11 +3,13 @@ import { appState } from './app-state'
 import type { RunEvent, ThemeMode, UpdateState } from '../shared/types'
 import { titleForChannel } from '../shared/build-channel'
 import { appIconPath } from './app-icon'
+import { closeAllAppWindows } from './app-window'
 import { processBuildChannel, processProductName } from './build-info'
 import { localizeUpdateState } from './localize'
 import { instructionTitle } from './notify/instruction-title'
 import { sendToRenderers } from './renderer-sink'
 import { openSuperWindow } from './super-window'
+import { setWindowBaseTitle, stopUnreadFlash } from './unread-badge'
 import { trayClickAction } from './window-action'
 import { windowPalette } from './window-platform'
 import {
@@ -68,16 +70,15 @@ export function notifyEvent(event: RunEvent): void {
     notification.show()
     return
   }
-  if (
-    event.type !== 'tool.approval_required' &&
-    event.type !== 'run.failed' &&
-    event.type !== 'run.completed'
-  ) {
+  if (event.type !== 'tool.approval_required' && event.type !== 'run.failed') {
     return
   }
   if (!appState.store.settings().notifyDesktop) return
   if (!Notification.isSupported()) return
-  if (BrowserWindow.getFocusedWindow()) return
+  // 只在「用户真的在看这个会话」时不发：窗口聚焦且活动会话就是它。
+  // 原来是只要有窗口聚焦就整条不发——于是后台跑完的会话在界面上也没任何提示，
+  // 用户完全没感知。应用内提醒由侧栏徽标负责，系统通知只管“人不在这”。
+  if (viewingSession(event.sessionId)) return
   const english = appState.store.uiLocale() === 'en'
   let sessionId = ''
   let title = 'Pilot'
@@ -94,19 +95,29 @@ export function notifyEvent(event: RunEvent): void {
     body = english
       ? `Run failed · ${event.message.slice(0, 160)}`
       : `运行失败 · ${event.message.slice(0, 160)}`
-  } else if (event.type === 'run.completed' && event.status === 'completed') {
-    sessionId = event.sessionId
-    title = taskTitle(sessionId, event.runId, english)
-    const seconds = Math.max(1, Math.round(event.durationMs / 1000))
-    body = english
-      ? `Task complete · finished in ${seconds}s`
-      : `任务完成 · 用时 ${seconds} 秒`
   } else {
+    // 正常跑完（run.completed）不发系统通知：桌面端的完成提醒只活在界面里
+    // （侧栏行徽标 + 顶部「N 个任务已完成」，与手机端 unread-summary 同一套
+    // 语义），不用弹窗/气泡打断。剩下两种是「需要你动手」，才值得弹。
     return
   }
   const notification = new Notification({ title, body })
   notification.on('click', () => focusWindow(sessionId))
   notification.show()
+}
+
+/**
+ * 用户此刻是不是正盯着这个会话。
+ *
+ * 两个条件缺一不可：窗口得是聚焦的（最小化或在后台时，活动会话字段还是旧值），
+ * 而且活动会话得就是这个——在看 A 会话时 B 失败了，B 仍然应该弹一条。
+ * 只用于「需要动手」的那两类（失败 / 等待审批）；正常跑完不发系统通知，
+ * 由界面里的徽标负责。
+ */
+function viewingSession(sessionId: string): boolean {
+  const focused = BrowserWindow.getFocusedWindow()
+  if (!focused) return false
+  return appState.store.activeSession() === sessionId
 }
 
 export function broadcastUpdate(state: UpdateState): void {
@@ -161,16 +172,21 @@ export function createWindow(): void {
     },
   })
 
-  // 页面自带的 <title>Pilot</title> 会覆盖上面设的窗口标题，而标题是同机两套
-  // 版本在任务栏、Alt+Tab 里唯一能分辨的地方：dev 版把它换成「Pilot Dev」。
-  // 产品化版不注册这个监听，行为一字未改。
+  // 页面自带的 <title> 会覆盖上面设的窗口标题，而标题是同机两套版本在任务栏、
+  // Alt+Tab 里唯一能分辨的地方：dev 版把它换成「Pilot Dev」。
+  //
+  // 两个通道都接管这一条：标题还要承载「跑完未查看」的 `(N)` 前缀，交给
+  // `unread-badge` 统一画。产品版接过来以后文本与以前完全一致（仍是页面标题）。
   const channel = processBuildChannel()
-  if (channel === 'dev') {
-    appState.mainWindow.webContents.on('page-title-updated', (event, pageTitle) => {
-      event.preventDefault()
-      appState.mainWindow?.setTitle(titleForChannel(pageTitle, channel))
-    })
-  }
+  const titleBase = (pageTitle: string): string =>
+    channel === 'dev' ? titleForChannel(pageTitle, channel) : pageTitle
+  appState.mainWindow.webContents.on('page-title-updated', (event, pageTitle) => {
+    event.preventDefault()
+    setWindowBaseTitle(titleBase(pageTitle))
+  })
+
+  // 窗口回到前台：任务栏闪烁到此为止（标题前缀与托盘提示继续留着）。
+  appState.mainWindow.on('focus', () => stopUnreadFlash())
 
   // ready-to-show 与 did-finish-load 都会调到这里，以 isVisible 为准做幂等和有限重试。
   let showAttempts = 0
@@ -205,6 +221,11 @@ export function createWindow(): void {
   // 关闭按钮收起窗口而不是退出：任务继续跑，托盘图标留着恢复。真退出走
   // 托盘菜单（或更新器的重启），它们会先置 `quitting`。托盘没建成时退回
   // 「关闭即退出」，否则窗口会藏起来而无处恢复。
+  //
+  // macOS 同理：关窗是 hide，应用仍常驻 Dock，恢复入口是点 Dock 图标后由
+  // `activate`（index.ts）调 `revealMainWindow` 显示回来。那边的判断不能再退回
+  // 「`getAllWindows()` 为空才建窗」——隐藏的窗口仍在列表里，那样的判断会让
+  // Dock 点击彻底没有反应。
   appState.mainWindow.on('close', (event) => {
     if (appState.quitting || !appState.tray) return
     event.preventDefault()
@@ -241,6 +262,9 @@ export function createWindow(): void {
 
   appState.mainWindow.on('closed', () => {
     appState.mainWindow = null
+    // 主窗口关了，应用预览窗口不能留着：`window-all-closed` 只会在一个窗口都不剩
+    // 时触发，留一个预览窗口就等于让 Pilot 变成关不掉的后台进程。
+    closeAllAppWindows()
     refreshTrayMenu()
   })
 }
@@ -251,9 +275,15 @@ function notifyTrayHint(): void {
   appState.trayHintShown = true
   const english = appState.store.uiLocale() === 'en'
   const title = english ? 'Pilot is still running' : 'Pilot 仍在后台运行'
-  const body = english
-    ? 'The window is hidden in the tray. Click the tray icon to reopen it, or quit from the tray menu.'
-    : '窗口已隐藏到托盘。点击托盘图标重新打开，或从托盘菜单退出。'
+  // 恢复入口按平台说：macOS 的窗口藏在 Dock 后面，指到托盘等于指错地方。
+  const body =
+    process.platform === 'darwin'
+      ? english
+        ? 'The window is hidden. Click the Pilot icon in the Dock to reopen it, or quit from the menu bar.'
+        : '窗口已隐藏。点击 Dock 里的 Pilot 图标重新打开，或从菜单栏退出。'
+      : english
+        ? 'The window is hidden in the tray. Click the tray icon to reopen it, or quit from the tray menu.'
+        : '窗口已隐藏到托盘。点击托盘图标重新打开，或从托盘菜单退出。'
   if (process.platform === 'win32') {
     try {
       appState.tray.displayBalloon({ title, content: body })

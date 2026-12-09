@@ -32,6 +32,7 @@ import {
   normalizeCheckpointIgnore,
 } from '../shared/checkpoint-ignore'
 import { appState } from './app-state'
+import { writeSnapshotFile } from './snapshot-write'
 import { resolveForWrite, SKIP_DIRS } from './workspace'
 import type { Store } from './store'
 
@@ -113,7 +114,20 @@ const WATCH_HEALTHY_MS = 5 * 60_000
 const IGNORE_PATTERN_LIMIT = 200
 const DIR_CONCURRENCY = 16
 const STAT_CONCURRENCY = 32
-const HASH_CONCURRENCY = 4
+/**
+ * How many files a full walk stats per round before it re-checks the fill
+ * budget. Large enough to keep the stat queue saturated, small enough that the
+ * first snapshot stops within a few megabytes of the byte cap.
+ */
+const STAT_BATCH = 512
+/**
+ * Hashing a cold snapshot is dominated by per-file latency (open, copy, read,
+ * rename), not by bandwidth: 2495 files / 27 MB took 20 s at 4-way, i.e. ~8 ms
+ * per file. `mapLimit` walks the manifest with this many files in flight, so
+ * raising it shortens the cold path without changing a single byte of the
+ * result — the same files, the same hashes, just more of them at once.
+ */
+const HASH_CONCURRENCY = 16
 const BLOB_CHECK_CONCURRENCY = 32
 // Binary/media files would consume the 250 MB budget without giving the model
 // anything to read on rollback. Skipping them keeps the snapshot focused on
@@ -230,6 +244,19 @@ interface WorkspaceState {
   watchRetryAt: number
   watchWindowStart: number
   watchAttachedAt: number
+  /**
+   * Why the watcher is not trusted, for `PILOT_CHECKPOINT_TRACE` only: the
+   * difference between "no watcher here" and "the event queue overflowed once"
+   * is the difference between a permanent 17 s walk per snapshot and a one-off.
+   */
+  watchFailReason: string
+  /**
+   * The watcher dropped events (queue overflow), so the dirty list understates
+   * what changed. The next snapshot must walk the whole tree once; the watcher
+   * itself stays attached, because throwing it away turns a single overflow
+   * into a full walk before every command for the rest of the session.
+   */
+  dirtyOverflow: boolean
   /** The last full walk hit the size budget or failed to read a file. */
   lastIncomplete: boolean
   /**
@@ -245,6 +272,18 @@ export interface CheckpointServiceOptions {
   watch?: boolean
   /** Workspaces with fewer files are small enough that a walk is cheap. */
   fastPathMinFiles?: number
+  /**
+   * Turn snapshots off entirely for this engine.
+   *
+   * A product that is not aimed at source code (Dream is an everyday assistant:
+   * documents, spreadsheets, notes) has no use for a pre-run workspace snapshot,
+   * and on a folder full of media it is the most expensive thing the app does.
+   * Fully off means off: no walk, no blob, no watcher — and the leftover store is
+   * swept once so an install that used to snapshot gets its disk back.
+   *
+   * Absent means on, so every existing host keeps its current behaviour.
+   */
+  enabled?: boolean
 }
 
 /** Run `worker` over `items` with at most `limit` in flight. */
@@ -350,6 +389,15 @@ function omittedDirectoryHints(
 function clampPreviewBudget(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) return PREVIEW_BUDGET_MS
   return Math.min(Math.max(Math.round(value), 500), 60_000)
+}
+
+/**
+ * 阶段耗时诊断开关。快照卡在“第一个工具之前”时，唯一能回答问题的是
+ * 「这次快照到底把时间花在 walk、blob 校验、hash 还是写盘上」。默认关闭，
+ * 打开只多几行 stderr，不改变任何分支。
+ */
+function checkpointTraceEnabled(): boolean {
+  return process.env['PILOT_CHECKPOINT_TRACE'] === '1'
 }
 
 function isIgnoredPath(rel: string, ignore?: readonly string[]): boolean {
@@ -546,6 +594,7 @@ export class CheckpointService {
       state.watcher = null
     }
     this.workspaces.clear()
+    this.knownBlobs.clear()
   }
 
   /**
@@ -684,6 +733,14 @@ export class CheckpointService {
     const target = join(trashDir, rel)
     await mkdir(dirname(target), { recursive: true })
     await copyFile(source, target)
+  }
+
+  /**
+   * 用一个快照 blob 盖回工作区文件。回退会写用户的原始文件，不能假定它们可写。
+   * 只读属性与占用报错的处理见 `snapshot-write.ts`。
+   */
+  private async overwriteFromSnapshot(source: string, target: string, rel: string): Promise<void> {
+    await writeSnapshotFile(source, target, rel)
   }
 
   private async measureTree(dir: string): Promise<number> {
@@ -886,6 +943,8 @@ export class CheckpointService {
         watchRetryAt: 0,
         watchWindowStart: 0,
         watchAttachedAt: 0,
+        watchFailReason: '',
+        dirtyOverflow: false,
         lastIncomplete: false,
         autoIgnore: [],
       }
@@ -990,8 +1049,9 @@ export class CheckpointService {
     // Every failure path has to release the handle and forget the dirty set:
     // once the watcher reported an error or dropped events, the collected paths
     // are incomplete, and a leaked handle keeps firing into a dead state.
-    const fail = (): void => {
+    const fail = (reason: string): void => {
       const now = Date.now()
+      state.watchFailReason = reason
       // A watcher that ran long enough to be trusted starts a fresh incident;
       // a flap keeps the retry budget it already burned.
       if (state.watchAttachedAt > 0 && now - state.watchAttachedAt >= WATCH_HEALTHY_MS) {
@@ -1013,17 +1073,28 @@ export class CheckpointService {
       watcher = watch(workspacePath, { recursive: true }, (_event, filename) => {
         if (!filename) {
           // A null filename means the platform could not attribute the change.
-          fail()
+          fail('no-filename')
           return
         }
         const rel = normalizeRel(String(filename))
         if (isIgnoredPath(rel, state.ignore)) return
         state.dirty.add(rel)
-        if (state.dirty.size > WATCH_DIRTY_LIMIT) fail()
+        // Overflow is not a reason to lose the watcher: the paths it reported are
+        // real, only incomplete. `create()` walks the whole tree once when this
+        // flag is set and then trusts the dirty set again. "Incomplete" becomes a
+        // full scan for one snapshot instead of a full scan before every command.
+        if (state.dirty.size > WATCH_DIRTY_LIMIT) {
+          state.dirtyOverflow = true
+          state.dirty.clear()
+          state.watchFailReason = `overflow>${WATCH_DIRTY_LIMIT}`
+        }
       })
-      watcher.on('error', fail)
+      watcher.on('error', (error: NodeJS.ErrnoException) =>
+        fail(`error:${error.code ?? 'unknown'}`),
+      )
       state.watcher = watcher
       state.watchHealthy = true
+      state.watchFailReason = ''
       state.watchAttachedAt = Date.now()
       // `watchRetryAt` deliberately stays where the attempt gate put it: if this
       // watcher dies immediately, the next attempt still has to wait.
@@ -1031,7 +1102,7 @@ export class CheckpointService {
       // Recursive watching is unavailable on some platforms/filesystems. A
       // full walk remains correct, just slower; the retry budget stops us from
       // re-attempting it on every snapshot.
-      fail()
+      fail('attach-failed')
     }
   }
 
@@ -1055,11 +1126,31 @@ export class CheckpointService {
     workspacePath: string,
     ignore: readonly string[] = [],
     deadline = 0,
-  ): Promise<{ files: Map<string, { size: number; mtimeMs: number }>; truncated: boolean }> {
+    /**
+     * When > 0 the walk stops measuring files once this many bytes of
+     * snapshottable content are worth capturing. Everything past that point is
+     * `capHit` for the snapshot anyway, so its size cannot change the result;
+     * not statting it is what keeps a full scan cheap. `0` measures everything
+     * (the preview needs the true footprint).
+     */
+    statBudgetBytes = 0,
+    /** Which paths can claim bytes; `code` scope ignores everything else. */
+    scope: CheckpointScope = 'all',
+  ): Promise<{
+    files: Map<string, { size: number; mtimeMs: number }>
+    /** Every regular file the walk saw, measured or not. */
+    rels: string[]
+    /** Files the walk saw but did not measure because the budget was full. */
+    unstatted: number
+    /** Media/binaries the walk left out: a snapshot never stores them. */
+    binarySkipped: number
+    truncated: boolean
+  }> {
     const directories: string[] = ['']
     const files: Array<{ rel: string; absolute: string }> = []
     const checkpointRootKey = comparePath(resolve(this.root))
     let truncated = false
+    let binarySkipped = 0
     while (directories.length > 0) {
       // A preview passes a deadline; a snapshot leaves it at 0 and always walks
       // the whole tree, because an incomplete snapshot would be wrong rather
@@ -1093,33 +1184,126 @@ export class CheckpointService {
           }
           if (!entry.isFile() || entry.name === '.DS_Store') continue
           if (isIgnoredPath(rel, ignore)) continue
-          // Media/binaries stay in the walk so `create()` can report them as
-          // intentionally skipped; they are never hashed or stored.
+          // A snapshot never stores media or binaries (`hasSkippedExtension`),
+          // so a budgeted walk does not pay a `stat` per file just to report the
+          // size of something it will not keep. The unbudgeted walk (preview)
+          // still measures them because the omitted-directory hints report them.
+          if (statBudgetBytes > 0 && hasSkippedExtension(rel)) {
+            binarySkipped += 1
+            continue
+          }
           files.push({ rel, absolute: join(workspacePath, rel) })
         }
       }
     }
 
-    const stats = await mapLimit(files, STAT_CONCURRENCY, async (file) => {
-      const info = await stat(file.absolute).catch(() => null)
-      if (!info || !info.isFile()) return null
-      return { rel: file.rel, size: info.size, mtimeMs: info.mtimeMs }
-    })
     const result = new Map<string, { size: number; mtimeMs: number }>()
-    for (const info of stats) {
-      if (info) result.set(info.rel, { size: info.size, mtimeMs: info.mtimeMs })
+    const rels = files.map((file) => file.rel)
+    if (statBudgetBytes <= 0) {
+      const stats = await mapLimit(files, STAT_CONCURRENCY, async (file) => {
+        const info = await stat(file.absolute).catch(() => null)
+        if (!info || !info.isFile()) return null
+        return { rel: file.rel, size: info.size, mtimeMs: info.mtimeMs }
+      })
+      for (const info of stats) {
+        if (info) result.set(info.rel, { size: info.size, mtimeMs: info.mtimeMs })
+      }
+      return { files: result, rels, unstatted: 0, binarySkipped, truncated }
     }
-    return { files: result, truncated }
+
+    // Measure in snapshot order: whatever wins the byte budget is decided by
+    // rank and path, so the first files to be measured are exactly the ones a
+    // snapshot would keep. Media and binary paths never claim bytes, so they
+    // are not measured at all once the budget is tight.
+    const ordered = [...files].sort(
+      (left, right) =>
+        snapshotRank(left.rel) - snapshotRank(right.rel) || left.rel.localeCompare(right.rel),
+    )
+    let filled = 0
+    let measured = 0
+    for (let index = 0; index < ordered.length; index += STAT_BATCH) {
+      const batch = ordered.slice(index, index + STAT_BATCH)
+      const stats = await mapLimit(batch, STAT_CONCURRENCY, async (file) => {
+        const info = await stat(file.absolute).catch(() => null)
+        if (!info || !info.isFile()) return null
+        return { rel: file.rel, size: info.size, mtimeMs: info.mtimeMs }
+      })
+      for (const info of stats) {
+        if (!info) continue
+        result.set(info.rel, { size: info.size, mtimeMs: info.mtimeMs })
+        measured += 1
+        if (hasSkippedExtension(info.rel) || info.size > MAX_FILE_BYTES) continue
+        if (scope !== 'all' && !isCodeScopePath(info.rel)) continue
+        // Accumulate unconditionally: `filled` answers "how much capturable
+        // content have I already measured", and a file that does not fit the
+        // remaining budget still tells us the cap is close. Testing
+        // `filled + size <= budget` here would stall just below the cap and walk
+        // the whole tree anyway.
+        filled += info.size
+      }
+      if (filled >= statBudgetBytes) break
+    }
+    return {
+      files: result,
+      rels,
+      unstatted: Math.max(0, rels.length - measured),
+      binarySkipped,
+      truncated,
+    }
   }
 
-  /** Which of these hashes still have a blob on disk. */
+  /**
+   * Blobs this process has confirmed on disk. Reuse is only valid while the
+   * content-addressed file is still there, and answering that question used to
+   * cost one `readdir` of the shard before *every* snapshot (~330 ms on a
+   * 8k-file workspace) — the single largest fixed cost on the warm path. The set
+   * is filled from the same listings and by `storeBlob`, and kept honest by
+   * `sweepBlobs`, which re-reads every shard and is the only code that deletes
+   * blobs. A sweep running in another process is not observed; `verifyEntry`
+   * still fails loudly when a restore meets a missing blob, so the worst case is
+   * a reported missing file, never silent corruption.
+   */
+  private readonly knownBlobs = new Set<string>()
+
+  /**
+   * Which of these hashes still have a blob on disk.
+   *
+   * Blobs live in `blobs/<sha[0:2]>/<sha>`, so one `readdir` per shard answers
+   * the question for every hash in that shard, and only shards holding an
+   * uncached hash need to be read at all. None of the directories involved grow
+   * with the workspace (there are at most 256), so this stays cheap however many
+   * files a snapshot holds.
+   *
+   * A shard that cannot be read (missing, transient error) counts as "absent",
+   * which makes the caller re-hash the file: slower, never wrong.
+   */
   private async existingBlobs(hashes: Iterable<string>): Promise<Set<string>> {
-    const unique = [...new Set(hashes)]
-    const present = await mapLimit(unique, BLOB_CHECK_CONCURRENCY, async (sha256) => {
-      const info = await stat(this.blobPath(sha256)).catch(() => null)
-      return info?.isFile() ? sha256 : null
+    const present = new Set<string>()
+    const shards = new Map<string, string[]>()
+    for (const sha256 of new Set(hashes)) {
+      if (!isSha256(sha256)) continue
+      if (this.knownBlobs.has(sha256)) {
+        present.add(sha256)
+        continue
+      }
+      const prefix = sha256.slice(0, 2)
+      const bucket = shards.get(prefix)
+      if (bucket) bucket.push(sha256)
+      else shards.set(prefix, [sha256])
+    }
+    if (shards.size === 0) return present
+    await mapLimit([...shards], BLOB_CHECK_CONCURRENCY, async ([prefix, wanted]) => {
+      const names = await readdir(join(this.blobsRoot, prefix)).catch(() => null)
+      if (!names) return null
+      const available = new Set(names)
+      for (const sha256 of wanted) {
+        if (!available.has(sha256)) continue
+        this.knownBlobs.add(sha256)
+        present.add(sha256)
+      }
+      return null
     })
-    return new Set(present.filter((value): value is string => Boolean(value)))
+    return present
   }
 
   /**
@@ -1342,7 +1526,7 @@ export class CheckpointService {
         // Keep the content being replaced: a per-file revert has no safety
         // snapshot, so this trash copy is the only way back.
         if (info?.isFile()) await this.trashCopy(await openTrash(), item.rel, item.target)
-        await copyFile(item.source, item.target)
+        await this.overwriteFromSnapshot(item.source, item.target, item.rel)
         restored += 1
       }
 
@@ -1402,21 +1586,24 @@ export class CheckpointService {
 
   /** Copy a workspace file into the blob store, reusing identical content. */
   private async storeBlob(source: string): Promise<{ sha256: string; size: number }> {
-    const sha256 = await hashFile(source)
-    const target = this.blobPath(sha256)
-    const existing = await stat(target).catch(() => null)
-    if (existing?.isFile()) return { sha256, size: existing.size }
+    // Copy first, then hash the copy. Hashing the source and again the copy read
+    // the file twice; one read of the copy proves the same thing (the bytes we
+    // keep are the bytes we hashed) and is the bulk of a cold snapshot's I/O.
     const temp = join(this.blobsRoot, BLOB_TEMP_DIR, randomUUID())
     await mkdir(dirname(temp), { recursive: true })
     try {
       await copyFile(source, temp, constants.COPYFILE_FICLONE)
       const copied = await stat(temp)
-      // The source can change between hashing and copying. Storing content
-      // under a hash it no longer matches would poison the dedup store.
-      if ((await hashFile(temp)) !== sha256) {
-        throw new Error('Checkpoint file changed while copying')
+      const sha256 = await hashFile(temp)
+      const target = this.blobPath(sha256)
+      const existing = await stat(target).catch(() => null)
+      if (existing?.isFile()) {
+        await rm(temp, { force: true }).catch(() => undefined)
+        this.knownBlobs.add(sha256)
+        return { sha256, size: existing.size }
       }
       await moveFile(temp, target)
+      this.knownBlobs.add(sha256)
       await this.noteBlobCreated(sha256, copied.size)
       return { sha256, size: copied.size }
     } catch (error) {
@@ -1523,6 +1710,15 @@ export class CheckpointService {
   }): Promise<Checkpoint> {
     const maxBytes = clampGlobalBytes(input.maxBytes)
     let reusedSnapshot: Checkpoint | null = null
+    const traceStart = checkpointTraceEnabled() ? Date.now() : 0
+    let traceMark = traceStart
+    const trace: Record<string, number | string> = {}
+    const mark = (phase: string): void => {
+      if (!traceStart) return
+      const now = Date.now()
+      trace[phase] = now - traceMark
+      traceMark = now
+    }
     const meta = await this.exclusive(async () => {
       const state = this.stateFor(input.workspacePath)
       const indexDirty = { value: false }
@@ -1604,29 +1800,66 @@ export class CheckpointService {
       const fastEligible =
         state.loaded &&
         state.watchHealthy &&
+        !state.dirtyOverflow &&
         (state.snapshottable >= this.fastPathMinFiles || state.lastScanMs >= FULL_SCAN_COST_MS) &&
         state.snapshotsSinceFullScan < FULL_SCAN_EVERY &&
         Date.now() - state.lastFullScanAt < FULL_SCAN_MAX_AGE_MS
       const fullScan = !fastEligible
+      if (traceStart) {
+        trace['fullScan'] = fullScan ? 1 : 0
+        // Which condition decided the path: the answer that tells a slow run
+        // apart from a healthy one without reading the index by hand.
+        trace['why'] =
+          (state.loaded ? '' : 'notloaded ') +
+          (state.watchHealthy ? '' : `unwatched(${state.watchFailReason || 'unknown'}) `) +
+          (state.dirtyOverflow ? 'overflow ' : '') +
+          (state.snapshottable >= this.fastPathMinFiles || state.lastScanMs >= FULL_SCAN_COST_MS
+            ? ''
+            : 'small ') +
+          (state.snapshotsSinceFullScan < FULL_SCAN_EVERY ? '' : 'every20 ') +
+          (Date.now() - state.lastFullScanAt < FULL_SCAN_MAX_AGE_MS ? '' : 'stale ') +
+          `dirty=${state.dirty.size} scannable=${state.snapshottable} lastScan=${state.lastScanMs}`
+      }
 
       // `stats` holds the files inspected this round. On a full scan it is the
       // whole workspace; on the fast path it is only the paths the watcher
       // reported since the last snapshot.
       const stats = new Map<string, { size: number; mtimeMs: number }>()
+      const scope = input.scope ?? 'all'
+      // Media/binaries the walk left out, plus what the ranked pass below skips.
+      let skipped = 0
+      // Files the walk saw but could not afford to measure: they exist, they are
+      // simply outside the byte cap, so they must not make the snapshot look
+      // complete.
+      let unmeasured = 0
       if (fullScan) {
         const walkStartedAt = Date.now()
-        const walked = await this.collectWorkspaceFiles(input.workspacePath, ignore)
+        const walked = await this.collectWorkspaceFiles(
+          input.workspacePath,
+          ignore,
+          0,
+          MAX_TOTAL_BYTES,
+          scope,
+        )
         state.lastScanMs = Date.now() - walkStartedAt
         for (const [rel, info] of walked.files) stats.set(rel, info)
+        // Existence comes from the walk, not from what got measured: a file that
+        // lost the byte budget still exists and must stay out of the delete pass.
+        const alive = new Set(walked.rels)
         for (const rel of [...state.index.keys()]) {
-          if (!stats.has(rel)) {
+          if (!alive.has(rel)) {
             state.index.delete(rel)
             indexDirty.value = true
           }
         }
-        state.snapshottable = stats.size
+        state.snapshottable = walked.rels.length + walked.binarySkipped
+        unmeasured = walked.unstatted
+        skipped += walked.binarySkipped
         state.snapshotsSinceFullScan = 0
         state.lastFullScanAt = Date.now()
+        // The walk just covered everything the dropped events could have listed.
+        state.dirtyOverflow = false
+        mark('walk')
       } else {
         state.snapshotsSinceFullScan += 1
         const dirty = [...state.dirty]
@@ -1656,7 +1889,6 @@ export class CheckpointService {
 
       const candidates = new Set<string>(state.index.keys())
       for (const rel of stats.keys()) candidates.add(rel)
-      const scope = input.scope ?? 'all'
       // The snapshot has one byte budget and fills it in walk order, so the
       // order decides what a rollback gets back. Source and config first: a
       // 200 MB build tree reached first would otherwise push every source file
@@ -1679,11 +1911,11 @@ export class CheckpointService {
       const present = await this.existingBlobs(
         [...state.index.values()].map((entry) => entry.sha256),
       )
+      mark('blob-check')
 
       const manifest: ManifestEntry[] = []
       const toHash: Array<{ rel: string; size: number; mtimeMs: number }> = []
       let reservedBytes = 0
-      let skipped = 0
       let capHit = false
       let errors = 0
       let hashed = 0
@@ -1763,9 +1995,11 @@ export class CheckpointService {
         indexDirty.value = true
       }
 
+      mark('hash')
       manifest.sort((left, right) => left.path.localeCompare(right.path))
       const bytes = manifest.reduce((total, entry) => total + entry.size, 0)
-      const complete = !capHit && errors === 0 && !(fullScan ? false : state.lastIncomplete)
+      const complete =
+        !capHit && errors === 0 && unmeasured === 0 && !(fullScan ? false : state.lastIncomplete)
       if (fullScan) state.lastIncomplete = !complete
       // A shell-triggered snapshot fires before every command; a model that
       // re-runs the same command (or a bare retry of it) would otherwise write
@@ -1852,9 +2086,17 @@ export class CheckpointService {
       if (indexDirty.value) {
         await this.saveIndex(input.workspacePath, state).catch(() => undefined)
       }
+      mark('write')
       this.recentShellSnapshot.set(input.sessionId, meta)
       return meta
     }, comparePath(resolve(input.workspacePath)))
+
+    if (traceStart) {
+      trace['total'] = Date.now() - traceStart
+      console.error(
+        `[checkpoint-trace] ${JSON.stringify({ trigger: input.trigger, label: input.label, files: meta.files, bytes: meta.bytes, hashed: meta.hashed, reused: meta.reused, complete: meta.complete, ...trace })}`,
+      )
+    }
 
     // Persist the incremental byte count even when the maintenance gate below
     // decides no scan is needed (the common case). Otherwise a crash would lose
@@ -1974,7 +2216,7 @@ export class CheckpointService {
             const current = await lstat(item.target).catch(() => null)
             if (current?.isFile()) await this.trashCopy(await openTrash(), item.rel, item.target)
           }
-          await copyFile(item.source, item.target)
+          await this.overwriteFromSnapshot(item.source, item.target, item.rel)
           known.add(comparePath(item.rel))
           restoredFiles += 1
         }
@@ -2291,12 +2533,16 @@ export class CheckpointService {
       for (const name of names) {
         if (hashes.has(name)) {
           kept += 1
+          // This pass sees every remaining blob, so it both refreshes and prunes
+          // the in-process cache that `existingBlobs` trusts.
+          this.knownBlobs.add(name)
           const info = await stat(join(dir, name)).catch(() => null)
           if (info?.isFile()) bytes += info.size
           await yieldIfNeeded()
           continue
         }
         await rm(join(dir, name), { force: true }).catch(() => undefined)
+        this.knownBlobs.delete(name)
         await yieldIfNeeded()
       }
       if (kept === 0 && names.length > 0) {
@@ -2380,5 +2626,89 @@ export class CheckpointService {
       if (before - blobBytes < MIN_EVICT_PROGRESS_BYTES) break
     }
     return { over: usage > maxBytes, blobBytes, legacyBytes: scan.legacyBytes }
+  }
+}
+
+/**
+ * A checkpoint service that does nothing.
+ *
+ * Products that are not aimed at source code (Dream is an everyday assistant:
+ * documents, spreadsheets, notes, ledgers) have no use for a pre-run workspace
+ * snapshot. Removing the feature from every call site would fork the kernel into
+ * two versions, so the interface stays and the implementation becomes inert: the
+ * agent still calls `create`, nothing is walked or written.
+ *
+ * The constructor sweeps whatever store an earlier build left behind, because
+ * "off" should give the disk back instead of keeping a snapshot tree that no
+ * panel can reach any more.
+ */
+export class DisabledCheckpointService extends CheckpointService {
+  private readonly storeRoot: string
+
+  constructor(baseDir: string, store: Store) {
+    super(baseDir, store, { watch: false })
+    this.storeRoot = join(baseDir, 'checkpoints')
+  }
+
+  override dispose(): void {}
+
+  /** Nothing is ever snapshotted, so no directory can be new to a snapshot. */
+  override noteEphemeralDir(): string | null {
+    return null
+  }
+
+  override async list(): Promise<Checkpoint[]> {
+    return []
+  }
+
+  override async oldest(): Promise<Checkpoint | null> {
+    return null
+  }
+
+  override async readBaselineFile(): Promise<{ found: boolean; content: string | null }> {
+    return { found: false, content: null }
+  }
+
+  override async revertPaths(): Promise<{ restored: number; removed: number }> {
+    return { restored: 0, removed: 0 }
+  }
+
+  override async preview(): Promise<CheckpointPreview> {
+    return {
+      scope: 'all',
+      files: 0,
+      bytes: 0,
+      codeFiles: 0,
+      codeBytes: 0,
+      omittedDirs: [],
+      truncated: false,
+    }
+  }
+
+  override async create(): Promise<Checkpoint> {
+    return {
+      id: 'disabled',
+      sessionId: '',
+      workspacePath: '',
+      label: '',
+      createdAt: new Date().toISOString(),
+      messageCount: 0,
+      files: 0,
+      bytes: 0,
+      trigger: 'manual',
+      complete: false,
+      skipped: 0,
+    }
+  }
+
+  override async restore(): Promise<CheckpointRestoreResult> {
+    throw new Error('Checkpoints are disabled in this product')
+  }
+
+  override async removeSession(): Promise<void> {}
+
+  /** Sweep the leftover store instead of maintaining it forever. */
+  override async maintain(): Promise<void> {
+    await rm(this.storeRoot, { recursive: true, force: true }).catch(() => undefined)
   }
 }

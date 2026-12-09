@@ -97,10 +97,25 @@ describe('skills panel entry', () => {
     })
     await bridge.skillsList('E:/work')
     await bridge.readSkill('E:/work', 'release')
+    // 导入导出也必须走真正注册过的通道：通道名写错时界面只会静悄悄什么都不发生。
+    await bridge.importSkills('E:/work', { overwrite: true, paths: ['E:/tmp/a.md'] })
+    // 「导入到全局」与插件、应用一致：同一个通道带上 scope，主进程装到用户目录。
+    await bridge.importSkills('E:/work', { overwrite: false, scope: 'global' })
+    await bridge.exportSkills('E:/work')
     expect(calls).toEqual([
       { channel: 'pilot:skills-list', args: ['E:/work'] },
       { channel: 'pilot:skills-read', args: ['E:/work', 'release'] },
-    ])  })
+      {
+        channel: 'pilot:skills-import',
+        args: ['E:/work', { overwrite: true, paths: ['E:/tmp/a.md'] }],
+      },
+      {
+        channel: 'pilot:skills-import',
+        args: ['E:/work', { overwrite: false, scope: 'global' }],
+      },
+      { channel: 'pilot:skills-export', args: ['E:/work', undefined] },
+    ])
+  })
 
   it('reads a real SKILL.md through the same service the IPC uses', async () => {
     const root = await mkdtemp(join(tmpdir(), 'pilot-skills-panel-'))

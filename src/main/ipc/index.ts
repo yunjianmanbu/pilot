@@ -7,6 +7,7 @@
  * reimplementation of every feature.
  */
 import { createIpcContext, type IpcContext } from '../ipc-context'
+import { evolutionEnabled } from '../evolution-gate'
 import { registerBrowserAccountIpc } from './browser'
 import { registerCompanionIpc } from './companion'
 import { registerRemoteIpc } from './remote'
@@ -30,10 +31,15 @@ export function registerAllIpc(ctx: IpcContext = createIpcContext()): IpcContext
   registerRemoteIpc(ctx)
   registerBrowserAccountIpc(ctx)
   registerPackIpc(ctx)
+  // 源码与自进化相关的通道（源码来源、个人分支、进化档案、自升级循环、自愈）
+  // 只在开发版登记。产品版没有源码树，登记它们只会多出一批永远用不上、
+  // 又能在早期被调用去扫源码的入口。
+  if (evolutionEnabled()) {
+    registerEvolveIpc(ctx)
+    registerSelfHealIpc(ctx)
+  }
   registerPersonalIpc(ctx)
   registerUserProfileIpc(ctx)
-  registerEvolveIpc(ctx)
   registerExportIpc(ctx)
-  registerSelfHealIpc(ctx)
   return ctx
 }

@@ -23,6 +23,7 @@ import { createEvolutionControls } from '../core/evolution'
 import { createEvolveControls, findEvolveRoot } from '../core/evolve'
 import { evolveRepoPath, prepareEvolveRepo } from '../main/evolve-repo'
 import { appState } from '../main/app-state'
+import { ensurePilotHome } from '../main/pilot-home'
 import { bridgeEmit } from '../main/companion/handlers/bridge'
 import { broadcast } from '../main/diagnostics'
 import { CompanionServer } from '../main/companion/server'
@@ -31,13 +32,14 @@ import { registerAllIpc } from '../main/ipc'
 import { ModuleCheckService } from '../main/module-check'
 import { codeFactsFromModuleCheck } from '../main/reflect/evidence'
 import { Store } from '../main/store'
+import { enrollNodeToController } from '../main/remote/remote-enroll-client'
 import type { UpdaterService } from '../main/updater'
 import { consoleSender, invokeIpc, setWebContentsSink } from './electron-shim'
 import { SERVER_CAPABILITIES } from '../shared/capabilities'
 import { helpText, parseArgs, type ServeOptions } from './args'
 import { CONSOLE_HELP, parseConsoleCommand } from './console'
 import { applyModelEnv } from './env'
-import { applyDataDir } from './paths'
+import { applyDataDir, defaultUserHomeDir } from './paths'
 import { runOnce } from './run'
 import { DEFAULT_SERVER_MANIFEST_URL, ServerUpdater, TRUSTED_SERVER_HOSTS } from './update'
 import type { CompanionPairRequest, CompanionStatus, RunEvent } from '../shared/types'
@@ -135,6 +137,12 @@ async function serve(options: ServeOptions): Promise<void> {
 
   const store = new Store()
   await store.load()
+  // 跟着「人」走的那一层：全局技能、全局记忆、画像、全局指令都在这里。
+  // 无桌面会话的机器同样按 OS 用户取 home，多用户互不干扰。
+  const userHome = defaultUserHomeDir()
+  store.useUserHome(userHome)
+  appState.userHome = userHome
+  await ensurePilotHome({ userDataDir: dataDir, homeDir: userHome }).catch(() => [] as string[])
   // A headless deployment has no desktop settings page, so the model endpoint
   // and key must be settable from the environment. Values are only written when
   // the variable is actually present, so a data directory keeps what it has.
@@ -173,8 +181,8 @@ async function serve(options: ServeOptions): Promise<void> {
   // One assembly path for both hosts: `src/core/engine.ts`. What is left here
   // is host-specific — the fixed port, the terminal pairing prompt, the file
   // updater and the capability set a headless process can honour.
-  const engine = createEngine({ store, dataDir, publish })
-  const { billing, checkpoints, runner, scheduler, reflect } = engine
+  const engine = createEngine({ store, dataDir, publish, userHomeDir: userHome })
+  const { billing, checkpoints, runner, scheduler, reflect, batches, resumeBatches } = engine
   // 桌面端在 `src/main/index.ts` 里把同一组字段写进 appState；`registerAllIpc()`
   // 的三百多个通道全部经由 `createIpcContext()` 的 getter 读它，所以服务器模式
   // 必须在这里对齐，否则浏览器里调到的是一份空依赖。
@@ -184,6 +192,8 @@ async function serve(options: ServeOptions): Promise<void> {
   appState.runner = runner
   appState.scheduler = scheduler
   appState.reflect = reflect
+  // 分批计划在服务器模式也得就绪：手机端 / 浏览器里看进度、点重试走的是同一批频道。
+  appState.batches = batches
   appState.feedback = new FeedbackBox(dataDir)
   /**
    * 一条「让 Pilot 自己动手」的普通会话：自检修复与自升级候选共用。
@@ -422,6 +432,8 @@ async function serve(options: ServeOptions): Promise<void> {
   await companion.start()
 
   scheduler.start()
+  // 分批计划跑到一半就退出的场景（升级重启、机器重启），在这里把下一批接上。
+  void resumeBatches().catch(() => undefined)
   reflect.start()
   moduleCheck.start()
 
@@ -436,7 +448,9 @@ async function serve(options: ServeOptions): Promise<void> {
     log('  尚未配置模型 API Key：用环境变量 PILOT_API_KEY 启动，或在终端输入 apikey <key> 设置。')
   }
 
-  await printPairing(companion, panelUrl())
+  // 登记模式下不出面板配对链接：`buildPairingOffer` 只持有一条 offer（`clearOffer`），
+  // 先出面板码会把被控端自己那张接入码顶掉。
+  if (!options.enrollInvite) await printPairing(companion, panelUrl())
 
   const shutdown = async (signal: string): Promise<void> => {
     log(`收到 ${signal}，正在停止…`)
@@ -451,10 +465,38 @@ async function serve(options: ServeOptions): Promise<void> {
     guest.checkpoints.dispose()
     await runner.shutdown().catch(() => undefined)
     await guest.runner.shutdown().catch(() => undefined)
-    process.exit(0)
+    // 登记失败这类路径靠 exitCode 退出，这里不能一律报 0。
+    process.exit(process.exitCode ?? 0)
   }
   process.on('SIGINT', () => void shutdown('SIGINT'))
   process.on('SIGTERM', () => void shutdown('SIGTERM'))
+
+  // 登记在启动之后异步跑：等服务与执行器都就绪，控制端一批准就能直接下发指令。
+  // 失败就退出：一台没登记上的 CLI 节点继续监听端口只会让人以为它可控。
+  if (options.enrollInvite && companion) {
+    const host = companion
+    const invite = options.enrollInvite
+    void enrollNodeToController(host, { invite, onNote: (text) => log(`  ${text}`) })
+      .then((result) => {
+        if (result.approved) {
+          log('')
+          log(`登记成功：「${result.controller}」已接管这台节点，现在可以接受它的指令。`)
+          log('结束请在终端按 Ctrl+C，或输入 quit。')
+          return
+        }
+        log('')
+        log(`登记没有完成：${result.reason ?? '控制端拒绝了这次登记'}`)
+        process.exitCode = 1
+        void shutdown('登记被拒绝')
+      })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error)
+        log('')
+        log(`登记失败：${message}`)
+        process.exitCode = 1
+        void shutdown('登记失败')
+      })
+  }
 
   // The console also answers piped input (`printf 'apikey sk-…\n' | pilot serve`),
   // which is how containers and service managers configure a key without a TTY.

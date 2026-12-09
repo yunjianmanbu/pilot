@@ -21,6 +21,14 @@ export const PAIRING_TTL_MS = 5 * 60_000
  * 不再等待电脑端点击确认；有效期因此缩短，并且只能使用一次。
  */
 export const TRANSFER_PAIRING_TTL_MS = 2 * 60_000
+/**
+ * CLI 被控端给自己出的那张接入码能活多久。
+ *
+ * 它比换机码长得多，因为中间要穿过两个人：被控端提交登记后，控制端的人
+ * 才去点批准，而控制端的等待上限就是 `ENROLL_ASK_TTL_MS`（10 分钟）。
+ * 这里多给两分钟余量，保证「刚批准就发现码已过期」不会发生。
+ */
+export const ENROLL_NODE_LINK_TTL_MS = 12 * 60_000
 export const PAIRING_MAX_ATTEMPTS = 6
 /** How long a scanned QR code waits for the desktop user to click 允许. */
 export const PAIR_APPROVAL_TTL_MS = 60_000

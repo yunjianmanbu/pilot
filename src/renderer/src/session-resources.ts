@@ -15,6 +15,7 @@ export type ResourceTab =
   | 'memory'
   | 'artifacts'
   | 'accounts'
+  | 'favorites'
 
 export const RESOURCE_TABS: ResourceTab[] = [
   'files',
@@ -24,7 +25,39 @@ export const RESOURCE_TABS: ResourceTab[] = [
   'memory',
   'artifacts',
   'accounts',
+  // 收藏是唯一跨会话的一类：其余七类都只描述「当前会话」，所以它排在最后，
+  // 切会话时这一格的数字也不会跟着变。
+  'favorites',
 ]
+
+/**
+ * 收藏会话在列表里那一行要显示的项目名：只取路径末段。
+ *
+ * 收藏是跨工作区的，右侧必须带项目名，用户才知道这条会话属于哪个文件夹，
+ * 不用去看完整路径。Windows 与 POSIX 两种分隔符都要拆。
+ */
+export function workspaceLabel(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] ?? path
+}
+
+/**
+ * 搜索框对收藏列表的过滤：标题与项目名都算命中。
+ *
+ * 收藏是跨工作区的，用户经常只记得「那个体检项目的会话」，所以项目名一定要
+ * 参与匹配；`needle` 由调用方统一转小写，这里不再重复处理。
+ */
+export function filterFavoriteSessions<T extends { title: string; workspacePath: string }>(
+  list: T[],
+  needle: string,
+): T[] {
+  if (!needle) return list
+  return list.filter(
+    (entry) =>
+      entry.title.toLowerCase().includes(needle) ||
+      workspaceLabel(entry.workspacePath).toLowerCase().includes(needle),
+  )
+}
 
 /**
  * 本会话绑定的浏览器账号，按平台分组。

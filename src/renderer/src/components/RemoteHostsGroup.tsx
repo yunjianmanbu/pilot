@@ -6,20 +6,26 @@
  * 类名，所以两边的间距、hover、当前项高亮保持一致；差异只用一处 `remote`
  * 徽标和组头上的连接状态点表达——「这台机器的活儿在哪执行」是靠着色和
  * 文案说的，不是靠另开一个界面。
+ *
+ * 与本地那一段的对齐在这里是硬要求：块头直接套 `local-section-head` /
+ * `local-section-toggle`，组头里只留一个按钮（本地是「＋」，这里是插头）——
+ * 多摆一个按钮就会把设备名提前截断一截，两段列表合起来看就像两种控件。
+ * 低频且破坏性的「移除这台电脑」因此移到组头右键菜单里。
  */
-import { useEffect, useMemo, useState, type ReactElement } from 'react'
-import type { RemoteHostView, SessionSummary } from '../../../shared/types'
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import type { RemoteHostView, RemoteSessionSummary } from '../../../shared/types'
 import { ChevronDownIcon, PlugIcon, TrashIcon } from '../icons'
-import { formatElapsedSince, formatRelative } from '../ui'
 import { t } from '../i18n'
 import { Highlighted } from '../search-highlight'
+import { SessionRow } from './SessionRow'
 
 const COLLAPSED_KEY = 'pilot.remote-groups.v1'
+const SECTION_COLLAPSED_KEY = 'pilot.remote-section-collapsed.v1'
 
 interface RemoteHostsGroupProps {
   hosts: RemoteHostView[]
   /** 每台机器上的会话；未连接或还没拉到时为空。 */
-  sessions: Record<string, SessionSummary[]>
+  sessions: Record<string, RemoteSessionSummary[]>
   active: { hostId: string; sessionId: string } | null
   /** 正在连接/断开的那台机器，组头按钮据此禁用并转圈。 */
   busyId: string | null
@@ -31,7 +37,9 @@ interface RemoteHostsGroupProps {
   onConnect: (hostId: string) => void
   onDisconnect: (hostId: string) => void
   onRemove: (host: RemoteHostView) => void
-  onSelectSession: (hostId: string, session: SessionSummary) => void
+  onSelectSession: (hostId: string, session: RemoteSessionSummary) => void
+  /** 删除对方电脑上的一条会话。与本地会话行的删除按钮同一个控件、同一条链路。 */
+  onDeleteSession: (hostId: string, session: RemoteSessionSummary) => void
 }
 
 function readCollapsed(): Set<string> {
@@ -42,6 +50,14 @@ function readCollapsed(): Set<string> {
     return new Set(Array.isArray(parsed) ? parsed.filter((item) => typeof item === 'string') : [])
   } catch {
     return new Set()
+  }
+}
+
+function readSectionCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SECTION_COLLAPSED_KEY) === '1'
+  } catch {
+    return false
   }
 }
 
@@ -64,8 +80,13 @@ export function RemoteHostsGroup({
   onDisconnect,
   onRemove,
   onSelectSession,
+  onDeleteSession,
 }: RemoteHostsGroupProps): ReactElement | null {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => readCollapsed())
+  const [sectionCollapsed, setSectionCollapsed] = useState<boolean>(() => readSectionCollapsed())
+  /** 组头右键菜单：设备级动作（连接/断开、移除）都在这里，组头本身只留一个按钮。 */
+  const [menu, setMenu] = useState<{ x: number; y: number; host: RemoteHostView } | null>(null)
+  const menuRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     try {
@@ -74,6 +95,24 @@ export function RemoteHostsGroup({
       // 存储不可用时只留内存里的折叠状态，不影响使用。
     }
   }, [collapsed])
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SECTION_COLLAPSED_KEY, sectionCollapsed ? '1' : '0')
+    } catch {
+      // 同上。
+    }
+  }, [sectionCollapsed])
+
+  useEffect(() => {
+    if (!menu) return
+    const close = (event: PointerEvent): void => {
+      if (menuRef.current?.contains(event.target as Node)) return
+      setMenu(null)
+    }
+    window.addEventListener('pointerdown', close)
+    return () => window.removeEventListener('pointerdown', close)
+  }, [menu])
 
   const total = useMemo(
     () => Object.values(sessions).reduce((sum, list) => sum + list.length, 0),
@@ -97,140 +136,182 @@ export function RemoteHostsGroup({
     })
   }
 
+  const folded = !forceExpand && sectionCollapsed
+  const sectionLabel = folded ? t('展开远程执行机会话') : t('收起远程执行机会话')
+
   return (
     <div className="remote-section">
-      <div className="remote-section-head">
-        <span>{t('远程执行机')}</span>
-        {/* 这个数字挨着「远程执行机」四个字，读起来就是台数，所以放机器数；
-            会话条数放在 title 里，不抢位。 */}
-        <span
-          className="remote-section-count"
-          title={t('{count} 台远程执行机，{sessions} 条远程会话', {
-            count: hosts.length,
-            sessions: total,
-          })}
-        >
-          {online}/{hosts.length}
-        </span>
+      {/* 这一段与上面「本地」那段必须是同一个控件：整行是一个可点的收起开关，
+          左箭头、名称、右侧计数，加号固定 24×24 站在最右（本地组头同款位置）。 */}
+      <div className={`local-section-head remote-section-head${folded ? ' collapsed' : ''}`}>
         <button
           type="button"
-          className="remote-section-add"
+          className="local-section-toggle"
+          aria-expanded={folded ? 'false' : 'true'}
+          aria-label={sectionLabel}
+          title={sectionLabel}
+          disabled={forceExpand}
+          onClick={() => setSectionCollapsed((value) => !value)}
+        >
+          <ChevronDownIcon width={12} height={12} className="session-group-chevron" />
+          <span className="local-section-name">{t('远程执行机')}</span>
+          <span
+            className="local-section-count"
+            title={t('{count} 台远程执行机，{sessions} 条远程会话', {
+              count: hosts.length,
+              sessions: total,
+            })}
+          >
+            {t('{online}/{count} 台在线 · {sessions} 会话', {
+              online,
+              count: hosts.length,
+              sessions: total,
+            })}
+          </span>
+        </button>
+        <button
+          type="button"
+          className="session-group-add remote-section-add"
           title={t('接入远程电脑')}
+          aria-label={t('接入远程电脑')}
           onClick={onPair}
         >
           ＋
         </button>
       </div>
 
-      {hosts.map((host) => {
-        const isCollapsed = !forceExpand && collapsed.has(host.id)
-        const list = sessions[host.id] ?? []
-        const busy = busyId === host.id
-        const online = host.state === 'online'
-        return (
-          <div
-            key={host.id}
-            className={`session-group remote-group${isCollapsed ? ' collapsed' : ''}${
-              active?.hostId === host.id ? ' is-current' : ''
-            }`}
-          >
-            <div className="session-group-header">
-              <button
-                type="button"
-                className="session-group-head"
-                disabled={forceExpand}
-                aria-expanded={!isCollapsed}
-                title={`${host.deviceName}\n${host.relayHost}\n${stateLabel(host)}`}
-                onClick={() => toggle(host.id)}
+      {folded
+        ? null
+        : hosts.map((host) => {
+            const isCollapsed = !forceExpand && collapsed.has(host.id)
+            const list = sessions[host.id] ?? []
+            const busy = busyId === host.id
+            const online = host.state === 'online'
+            return (
+              <div
+                key={host.id}
+                className={`session-group remote-group${isCollapsed ? ' collapsed' : ''}${
+                  active?.hostId === host.id ? ' is-current' : ''
+                }`}
               >
-                <ChevronDownIcon width={12} height={12} className="session-group-chevron" />
-                <i className={`remote-dot is-${host.state}`} aria-hidden="true" />
-                <span className="session-group-name">
-                  <Highlighted text={host.deviceName} query={query} />
-                </span>
-                <span className="remote-group-state">{stateLabel(host)}</span>
-                {online ? <span className="session-group-count">{list.length}</span> : null}
-              </button>
-              <button
-                type="button"
-                className="session-group-add remote-group-toggle"
-                title={online ? t('断开 {v1}', { v1: host.deviceName }) : t('连接 {v1}', { v1: host.deviceName })}
-                aria-label={online ? t('断开') : t('连接')}
-                disabled={busy}
-                onClick={() => (online ? onDisconnect(host.id) : onConnect(host.id))}
-              >
-                {busy ? <i className="spinner small" /> : <PlugIcon width={12} height={12} />}
-              </button>
-              <button
-                type="button"
-                className="session-group-add remote-group-remove"
-                title={t('移除这台远程电脑')}
-                aria-label={t('移除这台远程电脑')}
-                onClick={() => onRemove(host)}
-              >
-                <TrashIcon width={12} height={12} />
-              </button>
-            </div>
-
-            <div className="session-group-items">
-              {host.state === 'error' && host.error ? (
-                <div className="remote-group-error">{host.error}</div>
-              ) : null}
-              {!online ? (
-                <div className="remote-group-placeholder">
-                  {host.state === 'connecting'
-                    ? t('正在连接…')
-                    : t('未连接。点组头的插头按钮连上后才会显示对方的会话。')}
-                </div>
-              ) : list.length === 0 ? (
-                <div className="remote-group-placeholder">{t('这台电脑上还没有会话。')}</div>
-              ) : (
-                list.map((session) => (
-                  <div
-                    key={session.id}
-                    className={`session-item${
-                      active?.hostId === host.id && active.sessionId === session.id
-                        ? ' is-active'
-                        : ''
-                    }`}
+                <div
+                  className="session-group-header"
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    setMenu({ x: event.clientX, y: event.clientY, host })
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="session-group-head"
+                    disabled={forceExpand}
+                    aria-expanded={!isCollapsed}
+                    title={`${host.deviceName}\n${host.relayHost}\n${stateLabel(host)}`}
+                    onClick={() => toggle(host.id)}
                   >
-                    <button
-                      type="button"
-                      className="session-main"
-                      title={`${session.title}\n${session.workspacePath}`}
-                      onClick={() => onSelectSession(host.id, session)}
-                    >
-                      <span className="session-title">
-                        <span className="session-title-text">
-                          {/* 远程会话不参与侧栏过滤，但标题里命中搜索词时要看得出来。 */}
-                          {session.title ? (
-                            <Highlighted text={session.title} query={query ?? ''} />
-                          ) : (
-                            t('未命名会话')
-                          )}
-                        </span>
-                        <span className="session-badge remote" title={t('在这台远程电脑上执行')}>
-                          {t('远程')}
-                        </span>
-                        {session.running ? <i className="run-dot" title={t('正在执行')} /> : null}
-                      </span>
-                      <span className="session-meta">
-                        <span className="session-time">
-                          {session.running && session.runStartedAt
-                            ? t('已运行 {v1}', {
-                                v1: formatElapsedSince(session.runStartedAt),
-                              })
-                            : formatRelative(session.updatedAt)}
-                        </span>
-                      </span>
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
+                    <ChevronDownIcon width={12} height={12} className="session-group-chevron" />
+                    <span className="session-group-name">
+                      <Highlighted text={host.deviceName} query={query} />
+                    </span>
+                    {/* 连接状态点排在名字右侧，位置与本机工作组里那颗「当前工作区」
+                        点一致。放在名字前面会把设备名整体右移 13px（7px 点 + 6px
+                        间距），与上面本地工作区名对不齐——两段列表合起来看，第一
+                        眼看到的就是这个缩进差。 */}
+                    <i className={`remote-dot is-${host.state}`} aria-hidden="true" />
+                    {/* 已连上时不再写「已连接」：本机工作区分组在这里只有一个计数，
+                        一个字多出来就把设备名挤窄一截。没连上才必须说清楚——那时
+                        组里没有会话，读者得知道是「对方没内容」还是「还没连上」。 */}
+                    {online ? null : (
+                      <span className="remote-group-state">{stateLabel(host)}</span>
+                    )}
+                    {online ? <span className="session-group-count">{list.length}</span> : null}
+                  </button>
+                  <button
+                    type="button"
+                    className="session-group-add remote-group-toggle"
+                    title={
+                      online
+                        ? t('断开 {v1}', { v1: host.deviceName })
+                        : t('连接 {v1}', { v1: host.deviceName })
+                    }
+                    aria-label={online ? t('断开') : t('连接')}
+                    disabled={busy}
+                    onClick={() => (online ? onDisconnect(host.id) : onConnect(host.id))}
+                  >
+                    {busy ? <i className="spinner small" /> : <PlugIcon width={12} height={12} />}
+                  </button>
+                </div>
+
+                <div className="session-group-items">
+                  {host.state === 'error' && host.error ? (
+                    <div className="remote-group-error">{host.error}</div>
+                  ) : null}
+                  {!online ? (
+                    <div className="remote-group-placeholder">
+                      {host.state === 'connecting'
+                        ? t('正在连接…')
+                        : t('未连接。点组头的插头按钮连上后才会显示对方的会话。')}
+                    </div>
+                  ) : list.length === 0 ? (
+                    <div className="remote-group-placeholder">{t('这台电脑上还没有会话。')}</div>
+                  ) : (
+                    list.map((session) => (
+                      <SessionRow
+                        key={session.id}
+                        session={session}
+                        active={active?.hostId === host.id && active.sessionId === session.id}
+                        query={query}
+                        remote
+                        workspaceName={session.workspaceName}
+                        onSelect={() => onSelectSession(host.id, session)}
+                        onDelete={() => onDeleteSession(host.id, session)}
+                      />
+                    ))
+                  )}
+                </div>
+              </div>
+            )
+          })}
+
+      {menu ? (
+        <div
+          ref={menuRef}
+          className="sidebar-context-menu"
+          role="menu"
+          style={{ left: menu.x, top: menu.y }}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <div className="sidebar-context-path" title={menu.host.relayHost}>
+            {menu.host.deviceName}
           </div>
-        )
-      })}
+          <button
+            type="button"
+            role="menuitem"
+            className="sidebar-context-item"
+            onClick={() => {
+              const isOnline = menu.host.state === 'online'
+              if (isOnline) onDisconnect(menu.host.id)
+              else onConnect(menu.host.id)
+              setMenu(null)
+            }}
+          >
+            <PlugIcon width={13} height={13} />
+            {menu.host.state === 'online' ? t('断开') : t('连接')}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="sidebar-context-item"
+            onClick={() => {
+              onRemove(menu.host)
+              setMenu(null)
+            }}
+          >
+            <TrashIcon width={13} height={13} />
+            {t('移除这台远程电脑')}
+          </button>
+        </div>
+      ) : null}
     </div>
   )
 }

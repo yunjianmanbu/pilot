@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { prepareSelfSource, selfSourceRoot } from '../src/main/self-source'
 
 const temporary: string[] = []
@@ -79,6 +80,45 @@ describe('prepareSelfSource', () => {
     expect(second.path).toBe(first.path)
   })
 
+  it('falls back to the synced userData copy when a product build ships no source', async () => {
+    const root = await workspace('pilot-self-product-')
+    const source = join(root, 'resources', 'source')
+    const userData = join(root, 'userData')
+    // Product builds carry only this placeholder under resources/source.
+    await mkdir(source, { recursive: true })
+    await writeFile(join(source, 'README.md'), '这个安装包不带 Pilot 源码\n')
+    await fakeSource(join(userData, 'self-src'), 'synced')
+
+    const result = await prepareSelfSource({
+      packaged: true,
+      appPath: join(root, 'app.asar'),
+      resourcesPath: join(root, 'resources'),
+      userDataPath: userData,
+    })
+    expect(result).toEqual({ path: join(userData, 'self-src'), copied: false, packaged: true })
+  })
+
+  it('seeds the editable copy from the synced baseline when the bundle has none', async () => {
+    const root = await workspace('pilot-self-seed-')
+    const source = join(root, 'resources', 'source')
+    const userData = join(root, 'userData')
+    await mkdir(source, { recursive: true })
+    await writeFile(join(source, 'README.md'), '这个安装包不带 Pilot 源码\n')
+    const baseline = join(userData, 'self-source-bases', 'abc', 'pilot')
+    await fakeSource(baseline, 'official')
+
+    const result = await prepareSelfSource({
+      packaged: true,
+      appPath: join(root, 'app.asar'),
+      resourcesPath: join(root, 'resources'),
+      userDataPath: userData,
+      seedFrom: baseline,
+    })
+    expect(result).toEqual({ path: join(userData, 'self-src'), copied: true, packaged: true })
+    // 真的落了盘：拷贝出来的副本能直接当工作区用。
+    expect(readFileSync(join(userData, 'self-src', 'src', 'main.ts'), 'utf8')).toBe('official')
+  })
+
   it('explains when the installer does not contain source', async () => {
     const root = await workspace('pilot-self-missing-')
     await expect(
@@ -88,6 +128,6 @@ describe('prepareSelfSource', () => {
         resourcesPath: join(root, 'resources'),
         userDataPath: join(root, 'userData'),
       }),
-    ).rejects.toThrow('当前安装包没有内置源码')
+    ).rejects.toThrow('不内置源码')
   })
 })

@@ -23,6 +23,13 @@ export async function handleWorkspaceRequest(
     case 'workspaces.list':
       return {
         workspaces: host.options.store.workspaces(),
+        // 手机端点「新建任务」不必先选目录：这个字段就是落点，和电脑端
+        // 侧栏新建任务同一口径（默认工作区失效时才退回当前工作区）。
+        // 没有可用工作区时是空串，手机端据此回退到项目选择器。
+        defaultWorkspacePath:
+          host.options.store.defaultWorkspacePath() ??
+          host.options.store.activeWorkspace() ??
+          '',
         // 手机端只能在这些电脑端授权的目录里新建工作区。
         roots: host.options.store.phoneRoots(),
       }
@@ -157,6 +164,27 @@ export async function handleWorkspaceRequest(
         await abortWorkspaceUpload(upload.tempPath).catch(() => undefined)
       }
       return { ok: true }
+    }
+    case 'files.favorites': {
+      // 收藏存的是「工作区根 + 相对路径」，跨会话也跨工作区。手机端没有「打开
+      // 工作区」的能力（workspaces.open 是本机专属），所以只回传点得开的条目：
+      // 工作区必须已在电脑端打开，否则点进去只会撞上 files.read 的「工作区未打开」。
+      // 被筛掉多少条单独回报，界面才有办法解释「收藏少了几个」。
+      const workspaces = host.options.store.workspaces()
+      const openPaths = new Set(workspaces.map((workspace) => workspace.path))
+      const names = new Map(workspaces.map((workspace) => [workspace.path, workspace.name]))
+      const all = host.options.store.favoriteFiles()
+      const favorites = all
+        .filter((entry) => openPaths.has(entry.workspace))
+        .map((entry) => ({
+          id: entry.id,
+          workspace: entry.workspace,
+          workspaceName: names.get(entry.workspace) || '',
+          path: entry.path,
+          name: entry.name,
+          addedAt: entry.addedAt,
+        }))
+      return { favorites, hidden: all.length - favorites.length }
     }
     case 'files.session': {
       const sessionId = requireString(params['sessionId'], '会话', 80)

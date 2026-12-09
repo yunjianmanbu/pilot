@@ -30,6 +30,9 @@
 export default {
   test: {
     include: ['tests/**/*.test.{ts,tsx}'],
+    // 应用跟人走（`~/.pilot/apps`）：每个测试文件从干净的 `~/.pilot` 开始，
+    // 既不读用户真实的 16 个应用，也不会往里写。
+    setupFiles: ['tests/setup-pilot-home.ts'],
     maxWorkers: 8,
     testTimeout: 15_000,
   },

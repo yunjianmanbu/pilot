@@ -20,7 +20,8 @@ export interface OpenSourceVersionVerdict {
 }
 
 export declare const DEFAULT_MIN_MINOR_GAP: number
-export declare const DEV_MINOR_LEAD: number
+export declare const DEV_VERSION_FILE_NAME: string
+export declare const DEV_BOOTSTRAP_MINOR_LEAD: number
 export declare const MIN_MINOR_GAP_BY_REPO: Record<string, number>
 export declare const OPEN_SOURCE_VERSION_FILE: Record<string, { file: string; key: string }>
 export declare const EXEMPT_OPEN_VERSIONS: Record<string, string[]>
@@ -31,7 +32,9 @@ export declare function minorSeq(version: SemverParts): number
 export declare function minMinorGapFor(repo: string): number
 export declare function isExemptOpenVersion(repo: string, version: string): boolean
 export declare function deriveOpenSourceVersion(productVersion: string, minMinorGap?: number): string
-export declare function deriveDevVersion(productVersion: string, lead?: number): string
+export declare function bootstrapDevVersion(productVersion: string, lead?: number): string
+export declare function productVersionFromDev(devVersion: string): string | null
+export declare function nextDevVersion(current: string, step?: 'patch' | 'minor' | 'major'): string
 export declare function checkOpenSourceVersion(input: {
   productVersion: string
   openSourceVersion: string

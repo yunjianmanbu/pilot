@@ -18,6 +18,7 @@ import {
   parsePluginManifest,
   type PluginManifest,
 } from './manifest'
+import { pluginScopeRoot } from './studio'
 
 /**
  * Vertical solution packs.
@@ -25,9 +26,10 @@ import {
  * A solution pack is the unit a vendor hands to a business customer: one
  * `solution.json`, the plugin directories it ships, the trust anchors that
  * sign them, and the permission grants they need. Installing it is the only
- * step that touches the customer workspace, and it records a lock file so a
- * later source-level patch shows up as drift instead of silently changing a
- * signed deployment.
+ * step that touches the customer machine: plugins land in the plugin scope
+ * (`~/.pilot/plugins`, shared by every workspace) and a lock file records what
+ * went in, so a later source-level patch shows up as drift instead of silently
+ * changing a signed deployment.
  */
 export const SOLUTION_FILE = 'solution.json'
 export const SOLUTION_LOCK_FILE = 'solution.lock.json'
@@ -316,6 +318,17 @@ async function packTrust(pack: SolutionPack): Promise<TrustedKey[]> {
 }
 
 /**
+ * 方案包也装进用户主目录那一份：`~/.pilot/plugins`。
+ *
+ * 插件市场、插件助手、`pilot solution install` 装的是同一堆插件，只是入口
+ * 不同。以前方案包装进 `<工作区>/.pilot/plugins`，于是同一套方案在两个项目里
+ * 是两份副本，签名的信任库也跟着分成两份。传进来的路径只当找不到主目录时的兜底。
+ */
+function pluginScope(workspace: string): string {
+  return pluginScopeRoot(workspace)
+}
+
+/**
  * Dry run: what would installing this pack do, and what stops it. Nothing is
  * written, so a customer can inspect a vendor pack before trusting it.
  */
@@ -324,9 +337,10 @@ export async function planSolution(
   packDir: string,
   options: { policy?: SignaturePolicy } = {},
 ): Promise<SolutionPlan> {
+  const scope = pluginScope(workspace)
   const pack = await loadSolutionPack(packDir)
-  const policy = options.policy ?? (await readSignaturePolicy(workspace))
-  const workspaceTrust = await readTrustStore(workspace)
+  const policy = options.policy ?? (await readSignaturePolicy(scope))
+  const workspaceTrust = await readTrustStore(scope)
   const bundled = await packTrust(pack)
   const trust = {
     keys: [...bundled, ...workspaceTrust.keys.filter((key) => !bundled.some((b) => b.keyId === key.keyId))],
@@ -409,7 +423,7 @@ async function copyTree(src: string, dest: string, counter: CopyCounter, depth =
 async function readGrantsFile(workspace: string): Promise<Record<string, unknown>> {
   try {
     const parsed = JSON.parse(
-      await readFile(join(workspace, PLUGINS_DIR, 'grants.json'), 'utf8'),
+      await readFile(join(pluginScope(workspace), PLUGINS_DIR, 'grants.json'), 'utf8'),
     ) as unknown
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return parsed as Record<string, unknown>
@@ -428,10 +442,11 @@ export interface InstallSolutionResult {
 }
 
 /**
- * Copy the pack's plugins into the workspace, register its trust anchors and
- * record a lock. Installing over an existing plugin replaces it, which is how
- * a vendor ships an update; `solution verify` then tells the customer whether
- * the files still match what was signed.
+ * Copy the pack's plugins into the plugin scope (`~/.pilot/plugins`, shared by
+ * every workspace), register its trust anchors and record a lock. Installing
+ * over an existing plugin replaces it, which is how a vendor ships an update;
+ * `solution verify` then tells the customer whether the files still match what
+ * was signed.
  */
 export async function installSolution(
   workspace: string,
@@ -449,7 +464,8 @@ export async function installSolution(
     throw new Error('this pack asks for permissions; re-run with --accept-permissions after reviewing them')
   }
 
-  const pluginsRoot = join(workspace, PLUGINS_DIR)
+  const scope = pluginScope(workspace)
+  const pluginsRoot = join(scope, PLUGINS_DIR)
   await mkdir(pluginsRoot, { recursive: true })
   const installed: string[] = []
   for (const item of plan.items) {
@@ -460,7 +476,7 @@ export async function installSolution(
   }
 
   if (plan.pack.trust.length > 0) {
-    const current = await readTrustStore(workspace)
+    const current = await readTrustStore(scope)
     const merged = [...current.keys]
     for (const anchor of await packTrust(plan.pack)) {
       if (!merged.some((key) => key.keyId === anchor.keyId)) {
@@ -474,7 +490,7 @@ export async function installSolution(
     )
   }
 
-  const grants = await readGrantsFile(workspace)
+  const grants = await readGrantsFile(scope)
   for (const plugin of plan.items) {
     const grant = plan.pack.grants[plugin.id]
     grants[plugin.id] = {
@@ -509,19 +525,20 @@ export async function installSolution(
  * tuning, a hotfix) or a partial upgrade happened.
  */
 export async function verifySolutionLock(workspace: string): Promise<SolutionDrift> {
-  const lockPath = join(workspace, PLUGINS_DIR, SOLUTION_LOCK_FILE)
+  const scope = pluginScope(workspace)
+  const lockPath = join(scope, PLUGINS_DIR, SOLUTION_LOCK_FILE)
   let lock: SolutionLock
   try {
     lock = JSON.parse(await readFile(lockPath, 'utf8')) as SolutionLock
   } catch {
     return { found: false, solutionId: '', version: '', items: [], drifted: [] }
   }
-  const policy = await readSignaturePolicy(workspace)
-  const trust = await readTrustStore(workspace)
+  const policy = await readSignaturePolicy(scope)
+  const trust = await readTrustStore(scope)
   const items: SolutionDriftItem[] = []
   const drifted: string[] = []
   for (const entry of Array.isArray(lock.plugins) ? lock.plugins : []) {
-    const dir = join(workspace, PLUGINS_DIR, entry.id)
+    const dir = join(scope, PLUGINS_DIR, entry.id)
     let current = ''
     let signature: PluginSignature | null = null
     let detail = ''

@@ -143,16 +143,18 @@ export function UserProfilePanel({ revision }: { revision: number }) {
   }
 
   return (
-    <div className="page panel-page">
-      <div className="page-head">
+    <div className="user-profile">
+      {/* 这一节只在设置弹窗里出现：标题用 `settings-section-head` 那套（与工作区、运行参数同高），
+          不再用左下角整页的 `page-head`——嵌进弹窗后 27px 的 h1 会比索引里的分组还大，
+          而且 `.page` 自带 30px 内边距会让正文比相邻子页多缩进一层。 */}
+      <div className="settings-section-head">
         <div>
-          <div className="page-eyebrow">
+          <h3>
             <BrainIcon width={13} height={13} />
-            {t("跟着人走的长期上下文")}
-          </div>
-          <h1>{t("用户画像")}</h1>
+            {t("用户画像")}
+          </h3>
           <p>
-            {t("这里记的是「你习惯怎么被回应」：换工作区、换会话都保留，并按优先级挑一部分放进每次运行的系统提示。这个仓库里的事请写进项目记忆。")}
+            {t("记的是「你习惯怎么被回应」：换工作区、换会话都保留，并按优先级挑一部分放进每次运行的系统提示。这个仓库里的事请写进项目记忆。")}
           </p>
         </div>
         <div className="stat-strip">

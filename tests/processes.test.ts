@@ -54,6 +54,47 @@ describe('ProcessManager', () => {
     expect(stopped.output).toContain('Stopped proc-1')
   }, 15_000)
 
+  it('returns the output tail for the details panel, without touching the process', async () => {
+    const root = await makeRoot()
+    const processes = manager()
+    const chatty = [
+      "for (let i = 0; i < 40; i += 1) console.log('line ' + i)",
+      "console.log('ready at http://127.0.0.1:65535')",
+      'setInterval(() => {}, 1000)',
+    ].join('; ')
+    await processes.start(root, {
+      command: 'node',
+      args: ['-e', chatty],
+      label: 'chatty',
+      readyPattern: 'ready at',
+      waitMs: 4_000,
+    })
+
+    const detail = processes.outputOf('proc-1', 3)
+    // 行数有个 20 行的下限：只要 3 行会把报错之前的上下文剥掉，所以界面要
+    // 3 行也只能拿到最后 20 行。
+    expect(detail.processId).toBe('proc-1')
+    expect(detail.running).toBe(true)
+    expect(detail.lineCount).toBe(20)
+    expect(detail.totalLines).toBeGreaterThan(detail.lineCount)
+    expect(detail.truncated).toBe(true)
+    expect(detail.output.split('\n')).toHaveLength(detail.lineCount)
+    // 取的是尾巴不是开头：最后一批日志里必须包含就绪行。
+    expect(detail.output).toContain('ready at')
+    expect(detail.output).not.toContain('line 0\n')
+    expect(detail.ready).toBe(true)
+    expect(typeof detail.startedAt).toBe('string')
+
+    // 要得比下限多时，tailLines 说了算。
+    const wider = processes.outputOf('proc-1', 25)
+    expect(wider.lineCount).toBe(25)
+
+    // 读详情是只读的：进程仍在跑，关闭它仍然是同一个动作。
+    expect(processes.summaries()).toHaveLength(1)
+    expect(() => processes.outputOf('proc-404')).toThrow()
+    await processes.stop({ id: 'proc-1' })
+  }, 15_000)
+
   it('reports a one-shot command that exits immediately instead of pretending it is a server', async () => {
     const root = await makeRoot()
     const processes = manager()
@@ -93,12 +134,13 @@ describe('ProcessManager', () => {
     expect(processes.list().output).toContain('No long-lived processes')
   }, 60_000)
 
-  it('rejects a working directory outside the workspace', async () => {
+  // 长驻进程与一次性命令同一执行范围：位置不限，只拒不存在的目录。
+  it('rejects a working directory that does not exist', async () => {
     const root = await makeRoot()
     const processes = manager()
     await expect(
-      processes.start(root, { command: 'node', args: ['-e', 'setInterval(()=>{},1000)'], cwd: '..' }),
-    ).rejects.toThrow()
+      processes.start(root, { command: 'node', args: ['-e', 'setInterval(()=>{},1000)'], cwd: 'no-such-dir' }),
+    ).rejects.toThrow(/does not exist/)
   })
 
   it('rejects a non-localhost readiness URL', async () => {
@@ -180,6 +222,46 @@ describe('ProcessManager', () => {
 
     await processes.stopAll()
   }, 15_000)
+
+  /**
+   * 会话结束回收：会话被删时它启动的长驻进程要一起结束，否则会话没了、端口还
+   * 被占着，进程条按会话过滤后再也关不掉它。回收只限该会话，别的会话不受伤，
+   * 而且回收过的管理器还能继续起新进程（不进入退出态）。
+   */
+  it('reaps only the finished session\'s processes and stays usable afterwards', async () => {
+    const root = await makeRoot()
+    const processes = manager()
+    const first = await processes.start(
+      root,
+      { command: 'node', args: ['-e', stayAlive], label: 'server-a', readyPattern: 'ready at', waitMs: 4_000 },
+      {},
+      { sessionId: 'session-a', runId: 'run-1' },
+    )
+    const second = await processes.start(
+      root,
+      { command: 'node', args: ['-e', stayAlive], label: 'server-b', readyPattern: 'ready at', waitMs: 4_000 },
+      {},
+      { sessionId: 'session-b', runId: 'run-2' },
+    )
+    expect(first.ok).toBe(true)
+    expect(second.ok).toBe(true)
+
+    expect(await processes.stopSession('session-a')).toBe(1)
+    expect(processes.summaries('session-a')).toEqual([])
+    // 另一个会话的进程不能被连带杀掉：否则删一个会话会停掉别人的开发服务器。
+    expect(processes.summaries('session-b')).toHaveLength(1)
+    // 没有可回收的进程时返回 0，调用方据此不刷界面。
+    expect(await processes.stopSession('session-a')).toBe(0)
+
+    // 回收不是退出：同一个管理器还能继续起进程。
+    const third = await processes.start(
+      root,
+      { command: 'node', args: ['-e', stayAlive], readyPattern: 'ready at', waitMs: 4_000 },
+      {},
+      { sessionId: 'session-a', runId: 'run-3' },
+    )
+    expect(third.ok).toBe(true)
+  }, 25_000)
 
   /**
    * 退出兜底：`process.on('exit')` 里不能等 Promise，只能同步终止根进程。这条

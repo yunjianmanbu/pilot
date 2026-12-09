@@ -134,7 +134,8 @@ describe('自升级源码自举', () => {
     expect(git(root, 'rev-parse', 'HEAD')).toBe(tip)
     // 证据：工作树里真的是新代码，不是只改了记录文件。
     expect(await readFile(join(root, 'pilot', 'pilot', 'src', 'main.ts'), 'utf8')).toContain('v = 2')
-  })
+    // 克隆 + fetch + 重建一棵工作树；全量并发下默认 15s 会超时。
+  }, 120_000)
 
   it('自举树里有未提交改动时只报告，不覆盖', async () => {
     const repo = await officialRepo()
@@ -155,7 +156,7 @@ describe('自升级源码自举', () => {
     expect(state.note).toContain('未提交改动')
     expect(git(root, 'rev-parse', 'HEAD')).toBe(before)
     expect(await readFile(join(root, 'pilot', 'pilot', 'src', 'main.ts'), 'utf8')).toContain('local')
-  })
+  }, 120_000)
 
   it('检查窗口内不联网：官方仓库已经不可达也照样返回可用', async () => {
     const repo = await officialRepo()

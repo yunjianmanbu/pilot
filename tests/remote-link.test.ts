@@ -202,11 +202,27 @@ describe('parseRemotePairingText', () => {
     }
   })
 
-  it('缺少房间信息时在联网之前就说清楚', () => {
-    const broken = Buffer.from(JSON.stringify({ ...payload, x: '', h: '' }), 'utf8').toString(
-      'base64url',
-    )
+  it('中继模式下缺房间信息时在联网之前就说清楚', () => {
+    // `l` 存在＝对方配了中继（`pairing.ts:109-114` 三者同分支写），此时缺
+    // `x`/`h` 一定会连不上房间，必须在解析阶段就报错。
+    const broken = Buffer.from(
+      JSON.stringify({ ...payload, l: 'ws://192.168.1.9:47820/ws', x: '', h: '' }),
+      'utf8',
+    ).toString('base64url')
     expect(() => parseRemotePairingText(broken)).toThrow('中继房间')
+  })
+
+  it('纯局域网接入码（没有 l、没有房间）可以直接解析', () => {
+    // 两台桌面端在同一局域网、都没配中继时是这个形状：`r` 就是被控端自己
+    // 的 `/ws`，也是「客户端当被控端」的主路径。
+    const lanOnly = Buffer.from(
+      JSON.stringify({ ...payload, r: 'ws://192.168.1.9:47820/ws', x: undefined, h: undefined, a: undefined }),
+      'utf8',
+    ).toString('base64url')
+    const target = parseRemotePairingText(lanOnly)
+    expect(target.relayUrl).toBe('ws://192.168.1.9:47820/ws')
+    expect(target.room).toBe('')
+    expect(target.roomKey).toBe('')
   })
 
   it('电脑公钥长度不对时拒绝', () => {

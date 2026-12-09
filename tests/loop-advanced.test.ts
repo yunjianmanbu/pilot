@@ -223,6 +223,50 @@ describe('agent loop parallel reads', () => {
     expect(toolMessage?.durationMs).toBeGreaterThanOrEqual(10)
   })
 
+  it('publishes each tool result as soon as that call finishes', async () => {
+    // 执行过程框按 callId 更新，所以事件的先后只影响“谁先变绿”。
+    // 原来的实现把结果攒到整批跑完再发，一次四并发的读会让快的几条一直显示“运行中”。
+    const model = scripted([
+      response('', [
+        call('slow', 'read_file', { path: 'a.ts' }),
+        call('fast', 'read_file', { path: 'b.ts' }),
+        call('mid', 'read_file', { path: 'c.ts' }),
+      ]),
+      response('done'),
+    ])
+    const delays: Record<string, number> = { slow: 150, fast: 1, mid: 50 }
+    const published: string[] = []
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'read three files' }],
+      tools,
+      maxSteps: 5,
+      maxParallelReadTools: 4,
+      policy: () => 'auto',
+      emit: (event) => {
+        if (event.type === 'tool.result') published.push(event.call.id)
+      },
+      executeTool: async ({ call: current }) => {
+        await new Promise((resolve) => setTimeout(resolve, delays[current.id]))
+        return { ok: true, output: `content:${current.id}` }
+      },
+    })
+
+    expect(result.status).toBe('completed')
+    // 完成即发：顺序是完成先后，不是调用顺序。
+    expect(published).toEqual(['fast', 'mid', 'slow'])
+    // 每条只发一次，消息本身仍按调用顺序落进上下文。
+    expect(published).toHaveLength(3)
+    const toolMessages = result.produced.filter(
+      (message): message is AgentMessage & { role: 'tool' } => message.role === 'tool',
+    )
+    expect(toolMessages.map((message) => message.content)).toEqual([
+      'content:slow',
+      'content:fast',
+      'content:mid',
+    ])
+  })
+
   it('keeps mutations in order instead of parallelizing across them', async () => {
     const model = scripted([
       response('', [

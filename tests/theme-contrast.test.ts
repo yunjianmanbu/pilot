@@ -219,3 +219,46 @@ describe('desktop background tiers', () => {
     })
   }
 })
+
+/**
+ * Accent contrast guard.
+ *
+ * `--accent` 有两个互相矛盾的用途：它既当强调文字色（`color: var(--accent)`，
+ * 标签、链接、选中态图标），又当实心按钮的底色（配 `--accent-ink` 或纯白字）。
+ * 任何一边掉到 4.5:1 以下，字就直接读不清。早期强调色是中性灰 `#d0d2da`，
+ * 两端都轻松达标却没任何色彩；换成品牌青绿后对比度才真正开始吃紧 ——
+ * 浅色档落在 `--page`（#e3e5ea）上时一度只有 3.96:1。这条断言就是那次回归的钉子。
+ */
+describe('accent contrast', () => {
+  for (const mode of ['dark', 'light'] as const) {
+    it(`${mode}: --accent stays readable as text on every surface`, () => {
+      const vars = palette(mode)
+      const failures: string[] = []
+      for (const surface of SURFACES) {
+        const foreground = vars['--accent'] as string
+        const background = vars[surface] as string
+        const value = contrast(foreground, background)
+        if (value < 4.5) {
+          failures.push(`--accent ${foreground} on ${surface} ${background} = ${value.toFixed(2)}:1`)
+        }
+      }
+      expect(failures, `\n${failures.join('\n')}\n`).toEqual([])
+    })
+
+    it(`${mode}: solid accent fills keep their label readable`, () => {
+      const vars = palette(mode)
+      // 主按钮（.button.primary）是 accent 底 + accent-ink 字；侧栏主 CTA 是
+      // 渐变底（from → to）+ sidebar-primary-ink 字，两端都要够，否则渐变
+      // 的一端就成了看不见的字。
+      const ink = vars['--accent-ink'] as string
+      const fill = vars['--accent'] as string
+      expect(contrast(ink, fill), `${mode} 的实心强调色按钮文字读不清`).toBeGreaterThanOrEqual(4.5)
+      for (const stop of ['--sidebar-primary-from', '--sidebar-primary-to']) {
+        expect(
+          contrast(vars['--sidebar-primary-ink'] as string, vars[stop] as string),
+          `${mode} 的 ${stop} 上主 CTA 文字读不清`,
+        ).toBeGreaterThanOrEqual(4.5)
+      }
+    })
+  }
+})

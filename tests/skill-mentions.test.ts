@@ -39,6 +39,13 @@ const SKILLS = [
   skill('markdown-docs', '写、校验与转换 Markdown', '要写 README 时'),
 ]
 
+/** 中文目录名的技能是真实现存的场景（手写技能常用中文名）。 */
+const CN_SKILLS = [
+  ...SKILLS,
+  skill('禅道功能自动化', '操作禅道的功能用例', '要在禅道里跑功能用例时'),
+  skill('禅道', '禅道的通用说明', '只问禅道概念时'),
+]
+
 describe('findMentionTrigger', () => {
   it('finds the @ the caret is inside', () => {
     expect(findMentionTrigger('@exc', 4)).toEqual({ start: 0, query: 'exc' })
@@ -146,6 +153,49 @@ describe('mentionedSkills', () => {
 
   it('ignores an @ glued to a preceding word', () => {
     expect(mentionedSkills('foo@excel-workbooks', SKILLS)).toEqual([])
+  })
+})
+
+describe('中文技能名', () => {
+  it('在一个中文名技能里选候选', () => {
+    expect(findMentionTrigger('帮我在@禅道', 6)).toEqual({ start: 3, query: '禅道' })
+    const names = matchSkills(CN_SKILLS, '禅道').map((entry) => entry.name)
+    expect(names).toContain('禅道功能自动化')
+    expect(names).toContain('禅道')
+  })
+
+  it('名字后面直接接正文也能命中', () => {
+    // 中文用户不会在技能名后额外打空格；只做 includes 会让候选当场清空。
+    // 同族的短名字（`禅道`）也会列出，但更具体的长名字排第一。
+    expect(matchSkills(CN_SKILLS, '禅道功能自动化跑一下')[0]?.name).toBe('禅道功能自动化')
+  })
+
+  it('认得出草稿里手打的中文提及（不带空格也行）', () => {
+    expect(
+      mentionedSkills('@禅道功能自动化跑一下登录用例', CN_SKILLS).map((entry) => entry.name),
+    ).toEqual(['禅道功能自动化'])
+  })
+
+  it('长名字优先，不被同名短名字抢走', () => {
+    expect(mentionedSkills('@禅道功能自动化', CN_SKILLS).map((entry) => entry.name)).toEqual([
+      '禅道功能自动化',
+    ])
+    expect(mentionedSkills('@禅道 是什么', CN_SKILLS).map((entry) => entry.name)).toEqual(['禅道'])
+  })
+
+  it('插入后能再被认出来，删除时也整条删掉', () => {
+    const trigger = findMentionTrigger('用@禅道', 4)!
+    const applied = applyMention('用@禅道', trigger, '禅道功能自动化')
+    expect(applied.text).toBe('用@禅道功能自动化 ')
+    expect(mentionedSkills(applied.text, CN_SKILLS).map((entry) => entry.name)).toEqual([
+      '禅道功能自动化',
+    ])
+    expect(removeMention(applied.text, '禅道功能自动化')).toBe('用')
+  })
+
+  it('地址与连写仍然不算提及', () => {
+    expect(findMentionTrigger('mail me at foo@bar.com', 22)).toBeNull()
+    expect(mentionedSkills('foo@禅道功能自动化', CN_SKILLS)).toEqual([])
   })
 })
 

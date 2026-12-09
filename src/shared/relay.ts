@@ -78,6 +78,71 @@ export function maskRelayUrl(value: unknown): string {
   return splitRelayUrl(value).url
 }
 
+/**
+ * 官方公共中继：内置在可选列表里，用户不必先自建一台服务器就能跨网络配对。
+ *
+ * 它和其他自建中继跑的是同一份 `pilot-connector/server.mjs`，同样只按房间转发
+ * 端到端加密的密文帧，不保存会话、拿不到 API Key；区别只是运维由项目方承担。
+ * 地址写死在这里（而不是让用户手填一个域名），是因为「官方」必须有一个唯一的
+ * 可信来源：设置里存的仍是普通 `wss://` 字符串，随时可以换回自建或局域网。
+ */
+export const OFFICIAL_RELAY_URL = 'wss://pilot.medpilot.cc/connector'
+
+/** 中继公开的容量快照地址，只回答「还能开多少条通道」。 */
+export function relayCapacityUrl(relayUrl: unknown): string | null {
+  const { url } = splitRelayUrl(relayUrl)
+  if (!url) return null
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return null
+  }
+  // `ws://` → `http://`、`wss://` → `https://`：容量是普通 HTTP 请求，不是 WS 帧。
+  parsed.protocol = parsed.protocol === 'wss:' ? 'https:' : 'http:'
+  // 中继的 WS 路径（`/connector`、`/c/<id>`）与容量端点无关，nginx 把
+  // `/capacity` 挂在站点根上，所以这里只保留 origin。
+  parsed.pathname = '/capacity'
+  parsed.search = ''
+  parsed.hash = ''
+  return parsed.toString()
+}
+
+/** 某个已保存的中继地址是不是官方中继（忽略准入码）。 */
+export function isOfficialRelay(relayUrl: unknown): boolean {
+  return splitRelayUrl(relayUrl).url === OFFICIAL_RELAY_URL
+}
+
+/** 中继 `/capacity` 的一次快照。`free` 是「还能再开多少条通道」。 */
+export interface RelayCapacity {
+  free: number
+  total: number
+  used: number
+  /** 探测时刻（ISO），界面用它显示「x 秒前」。 */
+  checkedAt: string
+}
+
+/**
+ * 校验中继返回的容量快照。
+ *
+ * 自建中继可能还没升级、或者服务器把 `/capacity` 交给了站点首页（返回 HTML），
+ * 这些都应被当成「查不到」而不是「0 位空闲」——后者会让用户以为中继满了。
+ * 三个数字必须自洽（`used + free = total`，`total > 0`）才接受。
+ */
+export function parseRelayCapacity(value: unknown, checkedAt = new Date().toISOString()): RelayCapacity | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = value as Record<string, unknown>
+  if (raw.ok === false) return null
+  const total = Number(raw.maxRooms)
+  const used = Number(raw.rooms)
+  const free = Number(raw.free)
+  if (!Number.isFinite(total) || !Number.isFinite(used) || !Number.isFinite(free)) return null
+  if (total <= 0 || total > 1_000_000) return null
+  if (used < 0 || free < 0) return null
+  if (used + free !== total) return null
+  return { free, total, used, checkedAt }
+}
+
 /** Download locations for the self-hosted connector packages. */
 export const RELAY_DOWNLOADS = {
   version: '0.2.3',

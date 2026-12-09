@@ -21,7 +21,6 @@ const ALL_VIEWS: MainView[] = [
   'memory',
   'tools',
   'models',
-  'preferences',
   'plugins',
   'knowledge',
   'links',
@@ -41,7 +40,6 @@ describe('hidesSessionTopbar', () => {
       'memory',
       'tools',
       'models',
-      'preferences',
       'plugins',
       'knowledge',
       'links',
@@ -60,10 +58,10 @@ describe('App 顶栏接法', () => {
 
   it('顶栏挂在 chromeHidden 条件分支里，隐藏时整段不出 DOM', () => {
     expect(source).toContain('const fullBleed = hidesSessionTopbar(view)')
-    // 远程会话视图自带机器身份条，本机顶栏同样整条让位（不渲染，而不是用 CSS 藏）。
-    expect(source).toMatch(
-      /const chromeHidden = fullBleed \|\| remoteViewOpen;?/,
-    )
+    // 远程会话视图不再让位：它沿用本机那条 `.topbar`，只把内容换成「哪台机器 +
+    // 哪条会话」，否则同一条会话在本机与远程之间正文会整块下移一截。
+    expect(source).toMatch(/const chromeHidden = fullBleed;?/)
+    expect(source).not.toMatch(/chromeHidden = fullBleed \|\| remoteViewOpen/)
     // 条件为真给 null，否则才渲染 <header className="topbar">
     expect(source).toMatch(/\{chromeHidden \? null : \(\s*<header className="topbar">/)
   })

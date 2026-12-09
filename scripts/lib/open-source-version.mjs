@@ -15,16 +15,14 @@
 export const DEFAULT_MIN_MINOR_GAP = 2
 
 /**
- * 开发版（Pilot Dev）领先产品版几个 minor。
+ * 开发版（Pilot Dev）自己的版本计数器文件名，与 `pilot/pilot/package.json` 同级。
  *
- * 三条线统一用 minor 度量落差（用户口径：开源那句「两个大版本」= 中间那位；
- * 开发版这句「两个迭代版本」同样按 minor 计），于是版本号本身就能读出层级：
- * 产品 1.5.4 → 开发版 1.7.4-dev.<时间戳>、开源版 1.3.4。三档各差 2，一眼可核对。
- *
- * 为什么不用 patch 计落差：patch 会被下一个产品版追上（产品 1.5.6 就与开发版
- * 1.5.6-dev 同号），版本号不再单调，开发版的本机增量更新会卡在「已是最新」。
+ * 开发版不再由产品版派生（旧口径是「产品 minor + 2」），而是**独立自增**：
+ * 每次出包取 `lastDev` 再末位 +1，出包成功后把新号写回。要发产品版时直接取
+ * `lastDev` 去掉 `-dev.<时间戳>` 后缀即可（见 `productVersionFromDev`），于是
+ * 「产品版 = 刚测过的那一版」是恒等式，不需要人工对齐两条线的号。
  */
-export const DEV_MINOR_LEAD = 2
+export const DEV_VERSION_FILE_NAME = 'dev-version.json'
 
 /**
  * 各仓库的落差。只有桌面端是「产品版 / 开源版」双线：官网与 Release 安装包是产品版，
@@ -111,13 +109,49 @@ export function deriveOpenSourceVersion(productVersion, minMinorGap = DEFAULT_MI
 }
 
 /**
- * 由产品版推出开发版主干版本：minor 加 lead，patch 跟随产品版（与开源线同构）。
- * 得到的是**主干**，真实开发版还要缀上 `-dev.<出包时间戳>`，见 package-dev.mjs。
+ * 开发版号去掉 `-dev.<时间戳>` 后缀就是产品版号：`1.10.9-dev.202612031602` → `1.10.9`。
+ *
+ * 这是「要发产品版了」那一步的唯一入口：产品版号不另存一份，直接取自测过的那个
+ * 开发版，避免两条线的号在人工抄写时错开一格。不是版本号时返回 null。
  */
-export function deriveDevVersion(productVersion, lead = DEV_MINOR_LEAD) {
+export function productVersionFromDev(devVersion) {
+  const core = String(devVersion ?? '')
+    .trim()
+    .replace(/-dev(\.[0-9]+)?$/i, '')
+  const parsed = parseVersion(core)
+  return parsed ? formatVersion(parsed) : null
+}
+
+/**
+ * 计数器首次缺失时的起点：沿用旧的「产品版 minor + lead」口径。
+ *
+ * 只在 `dev-version.json` 不存在（换机器、清理过工作区）时用一次，日常出包不参与。
+ * 为什么不从产品版号原样起步：本机往往已经装过更高号的开发版（例如 1.10.9），
+ * 从 1.8.9 起步会直接降级，客户端的「检查更新」判定为更旧而不装。用旧公式算出的
+ * 值不小于历史号，从这里往末位自增就不会倒退。
+ */
+export const DEV_BOOTSTRAP_MINOR_LEAD = 2
+
+/** 见 DEV_BOOTSTRAP_MINOR_LEAD：仅用于初始化开发版计数器。 */
+export function bootstrapDevVersion(productVersion, lead = DEV_BOOTSTRAP_MINOR_LEAD) {
   const product = parseVersion(productVersion)
   if (!product) throw new Error(`产品版本号不是 x.y.z：${productVersion}`)
   return formatVersion({ major: product.major, minor: product.minor + lead, patch: product.patch })
+}
+
+/**
+ * 下一个开发版主干：默认末位 +1（`1.10.9` → `1.10.10`）。
+ *
+ * 为什么要 +1 而不是原样复用：开发版带 `-dev.<时间戳>` 才单调，主干若不动，
+ * 同一天的两次出包会落在同一个产品号上，「产品版取最新开发版」就分不清是哪一个。
+ * 需要按代际跳号时传 `step`（`'minor'` / `'major'`）。
+ */
+export function nextDevVersion(current, step = 'patch') {
+  const parsed = parseVersion(current)
+  if (!parsed) throw new Error(`开发版号不是 x.y.z：${current}`)
+  if (step === 'minor') return formatVersion({ major: parsed.major, minor: parsed.minor + 1, patch: 0 })
+  if (step === 'major') return formatVersion({ major: parsed.major + 1, minor: 0, patch: 0 })
+  return formatVersion({ major: parsed.major, minor: parsed.minor, patch: parsed.patch + 1 })
 }
 
 /**

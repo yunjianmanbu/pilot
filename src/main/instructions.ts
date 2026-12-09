@@ -116,7 +116,7 @@ const GLOBAL_INSTRUCTION_TEMPLATE_EN = `# Pilot global instructions
 
 <!--
 This file is injected into every workspace. Put cross-project behavior here, such as:
-- Answer in the language the user writes in; lead with the conclusion.
+- Answer in the app language pinned in Settings; when no language is pinned, follow the language the user writes in. Lead with the conclusion.
 - After changing code, run the narrowest useful verification.
 - When a tool fails, read the error before switching approach; do not repeat the same failing call.
 Put project-specific commands, paths and conventions in each workspace's PILOT.md or AGENTS.md.

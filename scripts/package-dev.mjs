@@ -10,7 +10,7 @@
  *   项           产品化版（pnpm package:*）      开发版（本脚本）
  *   productName  Pilot                          Pilot Dev
  *   appId        com.pilot.agent                com.pilot.agent.dev
- *   version      1.5.2                          1.5.2-dev
+ *   version      1.5.2                          1.10.10-dev.202612031602（独立计数器）
  *   exe          Pilot.exe                      DevPilot.exe
  *   Windows 安装 %LOCALAPPDATA%\Programs\Pilot  …\Programs\DevPilot
  *   userData     Pilot                          Pilot Dev
@@ -24,7 +24,11 @@
  * 打完包会把安装包**投放**到本机的开发版更新目录（`%APPDATA%\Pilot Dev\dev-updates`，
  * 见 `src/main/update/local-source.ts`），并写出一份 `latest.json`。开发版应用和连着它
  * 的手机都可以直接「检查更新 → 安装」，全程不请求任何服务器。因为版本号带出包时间戳
- * （`1.5.2-dev.202611301230`），同一天打两次也能分出先后。
+ * （`1.10.10-dev.202612031602`），同一天打两次也能分出先后。
+ *
+ * 版本号自己一账，与产品版解耦：计数器是 `pilot/pilot/dev-version.json` 的 `lastDev`，
+ * 每次出包取它末位 +1，出包成功后才写回（打包失败不占号）。要发产品版了，直接拿
+ * `lastDev` 去掉 `-dev.<时间戳>` 后缀——详见 `./promote-dev-version.mjs`。
  *
  * 用法（在 pilot/pilot 下，或从仓库根用 --cwd 无关的绝对调用）：
  *   node scripts/package-dev.mjs              当前平台，出安装包并投放
@@ -56,7 +60,13 @@ import {
   channelSeparationProblems,
   staleInstallDirs,
 } from './lib/build-channels.mjs'
-import { deriveDevVersion, parseVersion } from './lib/open-source-version.mjs'
+import {
+  bootstrapDevVersion,
+  nextDevVersion,
+  parseVersion,
+  productVersionFromDev,
+} from './lib/open-source-version.mjs'
+import { devCounterPath, readDevCounter, writeDevCounter } from './lib/dev-version-counter.mjs'
 
 const clientDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(readFileSync(join(clientDir, 'package.json'), 'utf8'))
@@ -87,16 +97,25 @@ function devVersionOf(version) {
 }
 
 /**
- * 开发版的主干版本：产品版 minor + 2（README 里的三条版本线，常量在
- * scripts/lib/open-source-version.mjs）。产品 1.5.4 → 开发版 1.7.4-dev。
+ * 开发版自己的版本计数器（`dev-version.json`，与 package.json 同级）。
  *
- * 为什么领先而不是同号：同号时开发版与产品版在同一台机器上只差一个 `-dev`
- * 后缀，升级比较、用户报障时说的版本号、日志里的版本都得逐字核对后缀才能分清
- * 是哪条线；拉开两个 minor 后看中间那位就知道层级。
+ * 旧号是「产品版 minor + 2」派生出来的，产品版一涨 minor，开发版就跳一大格
+ * （产品 1.6.9 → 开发 1.8.9 → 产品 1.8.9 → 开发 1.10.9），看上去像越级。
+ * 现在改成**独立自增**：每次出包取 `lastDev` 末位 +1，出包成功后才写回；
+ * 要发产品版时直接取这个号去掉 `-dev.<时间戳>`（`promote-dev-version.mjs`）。
  */
-function devBaseVersion(version) {
-  const core = devVersionOf(version).replace(/-dev(\.[0-9]+)?$/i, '')
-  return deriveDevVersion(core)
+const DEV_COUNTER_PATH = devCounterPath(clientDir)
+
+/**
+ * 读/写都走 `scripts/lib/dev-version-counter.mjs`：校验脚本与测试判的是同一件事，
+ * 三处各写一份解析逻辑迟早漂成「出包写 lastDev、校验读 version」。
+ */
+const readCounter = () => readDevCounter(DEV_COUNTER_PATH)
+
+/** 出包成功后才写回：打包失败不该占掉一个号，否则版本号会凭空前进一格。 */
+function commitDevCounter(core) {
+  writeDevCounter(DEV_COUNTER_PATH, core)
+  console.log(`\n✓ 开发版计数器已推进到 ${core}（下一次出包 ${nextDevVersion(core)}）`)
 }
 
 /**
@@ -105,10 +124,9 @@ function devBaseVersion(version) {
  * 为什么必须带时间戳：开发版原来固定是同一个号，同号的包装上去之后
  * `isNewerVersion('x', 'x')` 恒为 false，本地增量更新会永远停在「已是最新」——
  * 等于这条通道还是不能用。带上出包分钟就自然单调递增（semver 预发布段长且
- * 数字更大即更新），不需要手工改 package.json。
+ * 数字更大即更新），主干本身由 `dev-version.json` 的计数器推进，不用手改 package.json。
  */
-function stampDevVersion(version) {
-  const core = devBaseVersion(version)
+function stampDevVersion(core) {
   const now = new Date()
   const pad = (value) => String(value).padStart(2, '0')
   const stamp =
@@ -124,11 +142,16 @@ function stampDevVersion(version) {
  * 开发版（或它留下的子进程），`resources/app.asar` 就被 Windows 按住，删除抛
  * EBUSY，整次打包失败。遇到锁不要求用户先去任务管理器里找进程，改用一个空目录
  * 继续：产物是同一份，只是目录名带序号，打包结束会打印实际目录。
+ *
+ * 已经存在但删不掉的目录直接跳过：`rmSync` 对它们每次都要重试一轮再抛错，而序号
+ * 会随出包次数一直涨（本机曾累积到 release-dev-20，20 个上限正好用尽，脚本报
+ * 「都无法写入」而其实只是没往下试）。上限放到 100，正常出包根本走不到那么远。
  */
 function usableOutputDir() {
   const base = resolve(clientDir, DEV_OUTPUT)
-  for (let index = 1; index <= 20; index += 1) {
+  for (let index = 1; index <= 100; index += 1) {
     const dir = index === 1 ? base : `${base}-${index}`
+    if (!existsSync(dir)) return dir
     try {
       rmSync(dir, { recursive: true, force: true, maxRetries: 2 })
       if (index > 1) {
@@ -139,7 +162,7 @@ function usableOutputDir() {
       // 被正在运行的进程按住：换下一个目录名。
     }
   }
-  console.error(`\n✗ ${DEV_OUTPUT} 及其后 20 个序号目录都无法写入；请先退出正在运行的 Pilot Dev。`)
+  console.error(`\n✗ ${DEV_OUTPUT} 及其后 99 个序号目录都无法写入；请先退出正在运行的 Pilot Dev。`)
   process.exit(1)
 }
 
@@ -192,7 +215,7 @@ function printUsage() {
   --skip-build  跳过 typecheck 与 electron-vite 构建，直接复用 out/
   --no-publish  出包但不投放本机更新目录（不想让已装的开发版立刻看到新构建时用）
   --notes=…     写进 latest.json 的更新说明，开发版面板与手机端都会显示
-  --version=…   覆盖版本号（默认自动加 -dev.年月日时分）`)
+  --version=…   覆盖版本号（默认取 dev-version.json 的 lastDev 末位 +1，再缀 -dev.年月日时分）`)
 }
 
 function run(label, command, args) {
@@ -372,22 +395,26 @@ if (separationProblems.length > 0) {
   process.exit(2)
 }
 
-const version = versionFlag ? devVersionOf(versionFlag) : stampDevVersion(pkg.version)
-// `--version=` 给的是已经算好的主干，不再加 lead；但若它低于「产品 minor + 2」，
-// 说明发出去的开发版号会落到产品线上，版本号就再也不能一眼读出层级了。不阻断
-// （有人就是要把开发版钉在某个具体号上复现问题），但必须看到提醒。
-const devBaseline = devBaseVersion(pkg.version)
-const givenParts = versionFlag ? parseVersion(versionFlag) : null
-const baselineParts = parseVersion(devBaseline)
-if (
-  givenParts &&
-  baselineParts &&
-  (givenParts.major < baselineParts.major ||
-    (givenParts.major === baselineParts.major && givenParts.minor < baselineParts.minor))
-) {
+/** 比较两个主干号的大小；任一个不是 x.y.z 时返回 0（当作相等，不报警）。 */
+function compareCores(a, b) {
+  const left = parseVersion(a)
+  const right = parseVersion(b)
+  if (!left || !right) return 0
+  return left.major - right.major || left.minor - right.minor || left.patch - right.patch
+}
+
+const lastDev = readCounter()
+// 第一次跑（计数器还没生成）时从旧公式算出一个不低的起点，之后一律独立自增。
+const bootstrap = lastDev || bootstrapDevVersion(pkg.version)
+const version = versionFlag ? devVersionOf(versionFlag) : stampDevVersion(nextDevVersion(bootstrap))
+// `--version=` 给的是已经算好的主干，不再自增，此时只提醒一件事：低于上一版时
+// 本机已装的开发版更新，客户端会判定为「已是最新」而拒不安装。不阻断（有人就是要
+// 钉在某个号上复现问题），但必须看到提醒。
+const givenCore = versionFlag ? productVersionFromDev(versionFlag) : ''
+if (givenCore && lastDev && compareCores(givenCore, lastDev) < 0) {
   console.warn(
-    `⚠ --version=${versionFlag} 低于规则要求的主干 ${devBaseline}（产品 ${pkg.version} + 2 个 minor）；` +
-      ` 想要默认值就不要传 --version。`,
+    `⚠ --version=${versionFlag} 低于上一版开发版 ${lastDev}，装上去会被判定为更旧而不再提示更新；` +
+      ` 想要默认值（${nextDevVersion(bootstrap)}）就不要传 --version。`,
   )
 }
 const outputDir = usableOutputDir()
@@ -455,6 +482,8 @@ if (flags.has('--dir')) {
 }
 
 console.log(`\n✓ 开发版 ${version} 已产出到 pilot/${outputDisplay}/`)
+// 号只在真正有安装包可装时推进：--dir 只产目录、不投放，不占号。
+if (!flags.has('--dir')) commitDevCounter(productVersionFromDev(version) || version)
 console.log(`  安装包名与产品化版不同（带 Pilot-Dev 前缀），不会混进 pilot/release。`)
 console.log(`  版本号带出包时间戳，所以同一天连打两次也能被判定为更新。`)
 console.log(`  out/ 现在是 dev 通道的产物：下一次打产品包请照常跑 pnpm package:win / package:mac / package:linux，`)

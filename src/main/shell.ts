@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { ShellInterpreter } from '../shared/types'
 
 export interface ShellLaunch {
@@ -194,10 +194,26 @@ export function parseLoginEnvironment(raw: string): NodeJS.ProcessEnv {
   return parsed
 }
 
+interface LoginEnvironmentEntry {
+  promise: Promise<NodeJS.ProcessEnv | null>
+  /** Set when the capture failed; a failure is retried after LOGIN_ENV_RETRY_MS. */
+  failedAt?: number
+}
+
+/**
+ * How long a failed capture is served from cache. A failure is usually a 5s
+ * timeout taken while the machine was busy starting up, and caching it forever
+ * leaves every later command without the profile PATH (no /usr/bin, so tail,
+ * head, grep and sed all vanish until the app restarts).
+ */
+const LOGIN_ENV_RETRY_MS = 60_000
+
 // Keyed by bash path so a test override or a different install is not served a
-// stale environment. A null result is cached too: retrying a broken profile on
-// every command would pay the startup cost without ever succeeding.
-const loginEnvironmentCache = new Map<string, Promise<NodeJS.ProcessEnv | null>>()
+// stale environment. A null result is cached too, but only for a short while:
+// retrying a broken profile on every command would pay the startup cost without
+// ever succeeding, while never retrying turns one slow startup into a broken
+// session.
+const loginEnvironmentCache = new Map<string, LoginEnvironmentEntry>()
 
 /**
  * Capture the environment produced by Git Bash's login startup files once. The
@@ -207,7 +223,11 @@ const loginEnvironmentCache = new Map<string, Promise<NodeJS.ProcessEnv | null>>
  */
 export function gitBashLoginEnvironment(bashPath: string): Promise<NodeJS.ProcessEnv | null> {
   const cached = loginEnvironmentCache.get(bashPath)
-  if (cached) return cached
+  if (cached) {
+    const expired = cached.failedAt !== undefined && Date.now() - cached.failedAt >= LOGIN_ENV_RETRY_MS
+    if (!expired) return cached.promise
+    loginEnvironmentCache.delete(bashPath)
+  }
   const pending = new Promise<NodeJS.ProcessEnv | null>((resolve) => {
     let settled = false
     let output = ''
@@ -250,8 +270,88 @@ export function gitBashLoginEnvironment(bashPath: string): Promise<NodeJS.Proces
       finish(parsed && Object.keys(parsed).length > 0 ? parsed : null)
     })
   })
-  loginEnvironmentCache.set(bashPath, pending)
+  const entry: LoginEnvironmentEntry = { promise: pending }
+  loginEnvironmentCache.set(bashPath, entry)
+  void pending.then((value) => {
+    // Record the failure time on the entry that is still cached, so a later
+    // caller can tell "failed a moment ago" from "failed long ago".
+    if (!value && loginEnvironmentCache.get(bashPath) === entry) entry.failedAt = Date.now()
+  })
   return pending
+}
+
+/**
+ * Directories Git Bash keeps its own tools in, derived from `bash.exe` alone.
+ * `usr/bin` holds tail, head, grep, sed, ls and the rest of coreutils; bash
+ * understands the Windows form and converts it to POSIX in its own PATH.
+ *
+ * When `bash.exe` is not under a Git installation — a System32 shim, a copied
+ * binary, a test double — the walk finds nothing, so the standard Git install
+ * locations are tried as well. That shim is exactly the case that leaves a
+ * session without coreutils, because MSYS never initializes its own PATH.
+ */
+export function gitBashToolDirs(
+  bashPath: string,
+  exists: (path: string) => boolean = pathExists,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const dirs: string[] = []
+  const seen = new Set<string>()
+  const collect = (root: string): void => {
+    for (const relative of ['usr/bin', 'mingw64/bin']) {
+      const candidate = join(root, relative)
+      const key = candidate.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      if (exists(candidate)) dirs.push(candidate)
+    }
+  }
+
+  let dir = dirname(bashPath)
+  for (let depth = 0; depth < 4; depth++) {
+    collect(dir)
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  if (dirs.length > 0) return dirs
+
+  for (const root of gitInstallRoots(env)) collect(root)
+  return dirs
+}
+
+/** Standard Git for Windows install roots, most specific first. */
+function gitInstallRoots(env: NodeJS.ProcessEnv): string[] {
+  const bases = [env['ProgramW6432'], env['ProgramFiles'], env['ProgramFiles(x86)'], 'C:\\Program Files']
+  const localAppData = env['LOCALAPPDATA']
+  const roots: string[] = []
+  for (const base of bases) {
+    if (base) roots.push(join(base, 'Git'))
+  }
+  if (localAppData) roots.push(join(localAppData, 'Programs', 'Git'))
+  return roots
+}
+
+/**
+ * Guarantee the Git Bash tool directories are on PATH even when the login
+ * profile could not be captured. Without this a single failed capture makes
+ * `tail | head | grep` fail with "command not found" for the whole process,
+ * which reads like a broken machine rather than a broken profile.
+ * Returns true when PATH was changed.
+ */
+export function ensureGitBashToolPath(
+  env: NodeJS.ProcessEnv,
+  bashPath: string,
+  exists: (path: string) => boolean = pathExists,
+): boolean {
+  const key = Object.keys(env).find((name) => name.toUpperCase() === 'PATH') ?? 'PATH'
+  const current = env[key] ?? ''
+  // A POSIX or Windows /usr/bin already on PATH means coreutils are reachable.
+  if (/[\\/]usr[\\/]bin(?:[;:]|$)/i.test(current)) return false
+  const dirs = gitBashToolDirs(bashPath, exists, env)
+  if (dirs.length === 0) return false
+  env[key] = current ? `${dirs.join(';')};${current}` : dirs.join(';')
+  return true
 }
 
 /**

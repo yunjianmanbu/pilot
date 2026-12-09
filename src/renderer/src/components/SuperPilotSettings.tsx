@@ -44,6 +44,9 @@ export function SuperPilotSettings(): React.JSX.Element {
 
   const status = reply && !('error' in reply) ? reply : null
   const unavailable = reply && 'error' in reply ? String(reply.error) : ''
+  // 产品版没有源码可指：应急窗口的工作区是它自己的数据面目录。文案跟着走，
+  // 不能让人以为安装包里还有一份可改的 Pilot 源码。
+  const selfSource = Boolean(status?.selfSource)
   const stateText = status
     ? status.state === 'running'
       ? t('运行中')
@@ -60,7 +63,9 @@ export function SuperPilotSettings(): React.JSX.Element {
         <div>
           <h3>{t('超级 Pilot（应急通道）')}</h3>
           <p>
-            {t('Pilot 自己出问题时用它修自己。它有自己的存储、回退点与运行器，不排队也不参与回退点维护，所以主引擎卡住时仍能发指令。它拥有自身源码与配置的完整读写权限，但不改会话与设置。')}</p>
+            {selfSource
+              ? t('Pilot 自己出问题时用它修自己。它有自己的存储、回退点与运行器，不排队也不参与回退点维护，所以主引擎卡住时仍能发指令。它拥有自身源码与配置的完整读写权限，但不改会话与设置。')
+              : t('Pilot 自己出问题时用它修自己。它有自己的存储、回退点与运行器，不排队也不参与回退点维护，所以主引擎卡住时仍能发指令。它能读写自己的应急目录与配置，但不改会话与设置。')}</p>
         </div>
         <div className="runtime-log-actions">
           <button type="button" className="button ghost small" onClick={() => void refresh()}>
@@ -90,7 +95,9 @@ export function SuperPilotSettings(): React.JSX.Element {
           <strong>{status?.autonomy.active ? t('已生效') : t('未生效')}</strong>
           <span className="diag-muted">
             {status?.autonomy.active
-              ? t('读写、联网、改自身源码都不逐次确认')
+              ? (selfSource
+                  ? t('读写、联网、改自身源码都不逐次确认')
+                  : t('读写、联网、改配置都不逐次确认'))
               : (status?.autonomy.blockers.join('、') || t('原因未知'))}
           </span>
         </div>
@@ -106,7 +113,7 @@ export function SuperPilotSettings(): React.JSX.Element {
           <div className="diag-row-detail mono">{status?.dataDir || '—'}</div>
         </div>
         <div className="diag-row">
-          <div className="diag-row-main">{t('工作区（自身源码）')}</div>
+          <div className="diag-row-main">{selfSource ? t('工作区（自身源码）') : t('工作区（应急目录）')}</div>
           <div className="diag-row-detail mono">{status?.workspace || '—'}</div>
         </div>
         <div className="diag-row">

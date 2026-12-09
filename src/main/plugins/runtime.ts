@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
-  loadPluginManifests,
+  loadWorkspaceEntries,
   PLUGIN_API_VERSION,
   PLUGIN_MANIFEST_FILE,
   PLUGINS_DIR,
@@ -12,6 +12,7 @@ import {
   type PluginSetting,
   type PluginTool,
   type PluginTrigger,
+  type WorkspacePluginKind,
 } from './manifest'
 import {
   addTrustedKey,
@@ -93,6 +94,8 @@ export interface PluginStatus {
   name: string
   version: number
   description: string
+  /** `app` = 应用（装在 `.pilot/apps`），`plugin` = 客户端扩展。 */
+  kind: WorkspacePluginKind
   enabled: boolean
   granted: string[]
   permissions: string[]
@@ -123,11 +126,40 @@ export class PluginError extends Error {
   }
 }
 
+/** 一次视觉识别请求：一句话要求 + 一到两张 data URL 图片。 */
+export interface PluginVisionRequest {
+  /** 要模型做什么，例如「把这张检验报告单读成结构化 JSON」。 */
+  prompt: string
+  /** `data:image/...;base64,` 开头的整串，调用方自己保证长度。 */
+  images: string[]
+  /** 可选的系统提示；不给就用调用方 prompt 直说。 */
+  system?: string
+  /** 输出上限，默认 1_500；识别报告单不需要更长。 */
+  maxOutputTokens?: number
+}
+
+export interface PluginVisionResult {
+  /** 模型原样返回的文本；解析成 JSON 是调用方的事。 */
+  text: string
+  /** 实际使用的模型名，便于插件在界面上写出「由哪个模型识别」。 */
+  model: string
+}
+
+/** 宿主侧注入的识别实现。拿不到模型时返回 reject，由 capability 转成 403。 */
+export type PluginVisionHandler = (request: PluginVisionRequest) => Promise<PluginVisionResult>
+
 export interface PluginHostOptions {
   /** Workspace root holding `.pilot/plugins`. */
   root: string
   /** Per-plugin writable state directory. Defaults to `<root>/.pilot/plugins/.state`. */
   stateRoot?: string
+  /**
+   * 应用目录（绝对路径）。应用跟人走、不跟工作区走，所以它不在 root 下；
+   * 空串或未给表示这个宿主不装载应用（工作区宿主只跑插件，应用由全局宿主负责）。
+   */
+  appsRoot?: string
+  /** 插件目录的相对路径，默认 `.pilot/plugins`；空串表示不装载插件。 */
+  pluginsBase?: string
   /** Overrides the manifest `limits.timeoutMs`. */
   timeoutMs?: number
   /** Extra environment for plugin processes. */
@@ -143,6 +175,11 @@ export interface PluginHostOptions {
   notify?: (message: string) => void
   /** Receives `plugin.notify` events a plugin pushes out of its own accord. */
   onPluginEvent?: (pluginId: string, event: string, payload: unknown) => void
+  /**
+   * `host.ai.vision`：用宿主已配置的模型识别图片。应用不是模型持有者，
+   * 由主进程把这个函数注进来，runtime 只管校验和转发。
+   */
+  vision?: PluginVisionHandler
 }
 
 interface PendingCall {
@@ -215,6 +252,9 @@ function normalizeResult(raw: unknown): PluginCallResult {
  */
 export class PluginHost {
   private manifests = new Map<string, PluginManifest>()
+  /** id 对应的实际安装目录：插件在 `.pilot/plugins`，应用在 `.pilot/apps`。 */
+  private dirs = new Map<string, string>()
+  private kinds = new Map<string, WorkspacePluginKind>()
   private invalid: { id: string; error: string }[] = []
   private runtimes = new Map<string, PluginRuntime>()
   private grants: PluginGrants = {}
@@ -237,21 +277,31 @@ export class PluginHost {
     return this.options.stateRoot ?? join(this.root(), PLUGINS_DIR, '.state')
   }
 
-  /** Re-read plugin directories and grants. Call after installing a plugin. */
+  /** Re-read plugin and app directories and grants. Call after installing one. */
   async reload(): Promise<void> {
-    const discovered = await loadPluginManifests(this.root())
+    const discovered = await loadWorkspaceEntries(this.root(), {
+      ...(this.options.appsRoot !== undefined ? { appsRoot: this.options.appsRoot } : {}),
+      ...(this.options.pluginsBase !== undefined ? { pluginsBase: this.options.pluginsBase } : {}),
+    })
     this.manifests.clear()
+    this.dirs.clear()
+    this.kinds.clear()
     this.invalid = []
     for (const entry of discovered) {
-      if (entry.manifest) this.manifests.set(entry.id, entry.manifest)
-      else this.invalid.push({ id: entry.id, error: entry.error ?? 'invalid manifest' })
+      if (entry.manifest) {
+        this.manifests.set(entry.id, entry.manifest)
+        this.dirs.set(entry.id, entry.dir)
+        this.kinds.set(entry.id, entry.kind)
+      } else {
+        this.invalid.push({ id: entry.id, error: entry.error ?? 'invalid manifest' })
+      }
     }
     this.grants = await this.readGrants()
     this.policy = this.options.signaturePolicy ?? (await readSignaturePolicy(this.root()))
     this.signatures.clear()
     const trust = await readTrustStore(this.root())
     for (const manifest of this.manifests.values()) {
-      const dir = join(this.root(), PLUGINS_DIR, manifest.id)
+      const dir = this.dirOf(manifest.id)
       this.signatures.set(
         manifest.id,
         await assessPluginSignature(dir, manifest, trust, this.policy),
@@ -395,6 +445,7 @@ export class PluginHost {
         name: manifest.name,
         version: manifest.version,
         description: manifest.description,
+        kind: this.kinds.get(manifest.id) ?? 'plugin',
         enabled: grant.enabled,
         granted: grant.permissions,
         permissions: manifest.permissions,
@@ -426,6 +477,10 @@ export class PluginHost {
     }
     return {
       ...base,
+      // electron.exe 默认按 GUI 应用启动，不读 stdin，插件协议的握手（行式
+      // JSON）就永远等不到回应。实测：不带这一项，子进程 8 秒内读不到一行
+      // stdin；带上之后立刻回包。用真正的 node 时这个变量会被忽略。
+      ELECTRON_RUN_AS_NODE: '1',
       ...this.options.env,
       PILOT_PLUGIN_ID: manifest.id,
       PILOT_PLUGIN_API: String(PLUGIN_API_VERSION),
@@ -461,7 +516,7 @@ export class PluginHost {
         403,
       )
     }
-    const dir = join(this.root(), PLUGINS_DIR, manifest.id)
+    const dir = this.dirOf(manifest.id)
     const stateDir = join(this.stateRoot(), manifest.id)
     await mkdir(stateDir, { recursive: true })
     const entry = join(dir, manifest.entry)
@@ -528,6 +583,7 @@ export class PluginHost {
       name: manifest.name,
       version: manifest.version,
       description: manifest.description,
+      kind: this.kinds.get(manifest.id) ?? 'plugin',
       enabled: grant.enabled,
       granted: grant.permissions,
       permissions: manifest.permissions,
@@ -538,6 +594,11 @@ export class PluginHost {
       calls: runtime?.totalCalls ?? 0,
       signature: this.signatures.get(manifest.id) ?? null,
     }
+  }
+
+  /** 该 id 的安装目录；未知 id 按插件目录拼接（保持旧行为）。 */
+  private dirOf(id: string): string {
+    return this.dirs.get(id) ?? join(this.root(), PLUGINS_DIR, id)
   }
 
   async deactivate(id: string): Promise<void> {
@@ -907,6 +968,41 @@ export class PluginHost {
       reply({ result: { ok: true } })
       return
     }
+    if (capability === 'host.ai.vision') {
+      // 识别会消耗用户自己的模型额度，所以必须显式授权，不能像 host.store
+      // 那样当作应用私有能力直接放行。
+      if (!allowed('host:ai')) return deny('host.ai.vision needs the host:ai permission')
+      const vision = this.options.vision
+      if (!vision) return deny('host.ai.vision is unavailable: this host has no model injected')
+      const prompt = typeof payload.prompt === 'string' ? payload.prompt.trim().slice(0, 8_000) : ''
+      if (!prompt) return deny('host.ai.vision needs a prompt')
+      const raw = Array.isArray(payload.images) ? payload.images : []
+      const images: string[] = []
+      let chars = 0
+      for (const entry of raw.slice(0, 2)) {
+        if (typeof entry !== 'string') return deny('host.ai.vision images must be data URLs')
+        const url = entry.trim()
+        if (!/^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(url)) {
+          return deny('host.ai.vision accepts only png/jpeg/webp data URLs')
+        }
+        chars += url.length
+        images.push(url)
+      }
+      if (images.length === 0) return deny('host.ai.vision needs at least one image')
+      // 与 attachments.ts 同一个总量口径：一张满额图约 120 KB，两张是上限。
+      if (chars > 240_000) return deny('host.ai.vision images are too large; crop and retry')
+      const system = typeof payload.system === 'string' ? payload.system.slice(0, 2_000) : undefined
+      const maxOutputTokens =
+        typeof payload.maxOutputTokens === 'number' && Number.isFinite(payload.maxOutputTokens)
+          ? Math.min(4_000, Math.max(64, Math.round(payload.maxOutputTokens)))
+          : 1_500
+      void vision({ prompt, images, ...(system ? { system } : {}), maxOutputTokens })
+        .then((result) => reply({ result }))
+        .catch((error: unknown) =>
+          reply({ error: { code: 502, message: error instanceof Error ? error.message : String(error) } }),
+        )
+      return
+    }
     if (capability === 'host.emit') {
       const event = typeof payload.event === 'string' ? payload.event.slice(0, 64) : ''
       if (!event) return deny('host.emit needs an event name')
@@ -915,7 +1011,7 @@ export class PluginHost {
       return
     }
     deny(
-      `unsupported capability "${capability}"; this build supports host.store.get, host.store.set, host.store.delete, host.store.keys, host.notify and host.emit`,
+      `unsupported capability "${capability}"; this build supports host.store.get, host.store.set, host.store.delete, host.store.keys, host.notify, host.emit and host.ai.vision`,
     )
   }
 
@@ -1014,7 +1110,7 @@ export class PluginHost {
   /** True when the manifest file on disk is the one this host validated. */
   async manifestPath(id: string): Promise<string | null> {
     const manifest = await this.manifest(id)
-    return join(this.root(), PLUGINS_DIR, manifest.id, PLUGIN_MANIFEST_FILE)
+    return join(this.dirOf(manifest.id), PLUGIN_MANIFEST_FILE)
   }
 }
 

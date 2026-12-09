@@ -13,18 +13,19 @@ export type MainView =
   | 'todos'
   | 'scheduled'
   | 'memory'
-  /** 用户画像：跨工作区、跟着人走的长期偏好，存在 userData 里。 */
-  | 'user-profile'
   | 'tools'
   /** 技能：工作区 `.pilot/skills` 里可复用的多步流程，模型侧通过 use_skill 加载。 */
   | 'skills'
   | 'models'
-  | 'preferences'
   | 'plugins'
+  /** 应用：独立业务，装在工作区 `.pilot/apps`，页面由手机端渲染。 */
+  | 'apps'
   /** 左下角三个全局资源页：会话（消息检索）、链接、办公文档。 */
   | 'knowledge'
   | 'links'
   | 'documents'
+  /** 收藏：用户自己标星的文件，跨工作区、跨会话、跨重启都在。 */
+  | 'favorites'
   /** 浏览器多账号登录态：每个账号一份独立 profile 加一个固定调试端口。 */
   | 'accounts'
 

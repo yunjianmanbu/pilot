@@ -1,0 +1,110 @@
+{
+  "id": "pilot-gateway",
+  "name": "网关额度",
+  "version": 1,
+  "api": 1,
+  "runtime": "node",
+  "entry": "index.mjs",
+  "description": "Pilot 模型网关（gateway.medpilot.cc）的自助查询应用：剩余积分、本月用量、各设备消耗与可用档位一屏看完，令牌只存在本机。数据全部由网关的 /v1/usage、/v1/models、/healthz 实时给出，插件不缓存余额，也不替用户改账。",
+  "permissions": ["gateway:read", "gateway:write"],
+  "provides": null,
+  "roles": [
+    { "id": "owner", "permissions": ["gateway:read", "gateway:write"] },
+    { "id": "reader", "permissions": ["gateway:read"] }
+  ],
+  "routes": [
+    {
+      "method": "POST",
+      "path": "home",
+      "auth": "required",
+      "permission": "gateway:read",
+      "description": "应用首页：余额、本月消耗、各设备用量与可用档位"
+    },
+    {
+      "method": "POST",
+      "path": "usage",
+      "auth": "required",
+      "permission": "gateway:read",
+      "description": "指定月份的用量与按设备拆分"
+    },
+    {
+      "method": "POST",
+      "path": "connect",
+      "auth": "required",
+      "permission": "gateway:write",
+      "description": "保存网关地址与设备令牌（只写本机 stateDir）"
+    },
+    {
+      "method": "POST",
+      "path": "ask",
+      "auth": "required",
+      "permission": "gateway:write",
+      "description": "用 pilot-fast 真发一次对话，验证令牌与线路"
+    }
+  ],
+  "tools": [
+    {
+      "name": "gateway-balance",
+      "description": "查 Pilot 网关的剩余积分与本月消耗",
+      "route": "home",
+      "method": "POST",
+      "permission": "gateway:read",
+      "risk": "read",
+      "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "gateway-usage",
+      "description": "按月份与设备查 Pilot 网关的用量明细",
+      "route": "usage",
+      "method": "POST",
+      "permission": "gateway:read",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "month": { "type": "string", "description": "YYYY-MM，留空=本月" }
+        }
+      }
+    },
+    {
+      "name": "gateway-ask",
+      "description": "通过 Pilot 网关发一句对话（pilot-fast，消耗少量积分）",
+      "route": "ask",
+      "method": "POST",
+      "permission": "gateway:write",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string", "description": "要问的内容" }
+        },
+        "required": ["text"]
+      }
+    }
+  ],
+  "settings": [
+    {
+      "key": "baseUrl",
+      "label": "网关地址",
+      "type": "url",
+      "placeholder": "https://gateway.medpilot.cc",
+      "description": "留空用官方网关。自建网关填自己的地址，http:// 也可以（仅本机回环时建议）。"
+    },
+    {
+      "key": "token",
+      "label": "设备令牌",
+      "type": "password",
+      "placeholder": "pk_...",
+      "description": "在网关账号页按设备生成。这里填一次，应用里就不用再填；它只存在本机。"
+    },
+    {
+      "key": "device",
+      "label": "设备名",
+      "type": "text",
+      "placeholder": "例如 手机 / 家里的电脑",
+      "description": "随请求发给网关的 X-Pilot-Device，用来在账单里区分设备。"
+    }
+  ],
+  "triggers": [],
+  "limits": { "timeoutMs": 30000, "rateLimitPerMinute": 60, "maxBodyBytes": 131072 }
+}

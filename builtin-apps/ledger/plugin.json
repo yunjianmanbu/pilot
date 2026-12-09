@@ -1,0 +1,181 @@
+{
+  "id": "ledger",
+  "name": "储值台账",
+  "version": 1,
+  "api": 1,
+  "runtime": "node",
+  "entry": "index.mjs",
+  "description": "记账类应用的参考实现：储值卡与次卡的充值、消费扣减、服务项目与服务流水都在一份追加式账本里。余额不单独存字段，每次由流水累加得出，所以不会出现「余额和明细对不上」；每笔写入带幂等键，网络超时重发不会重复扣款。手机端用「应用」页直接操作，agent 也能通过工具记账。",
+  "permissions": ["ledger:read", "ledger:write", "host:notify"],
+  "provides": null,
+  "roles": [
+    { "id": "owner", "permissions": ["ledger:read", "ledger:write"] },
+    { "id": "reader", "permissions": ["ledger:read"] }
+  ],
+  "routes": [
+    {
+      "method": "POST",
+      "path": "home",
+      "auth": "required",
+      "permission": "ledger:read",
+      "description": "应用首页：余额汇总、最近流水、可选卡与项目"
+    },
+    {
+      "method": "POST",
+      "path": "bootstrap",
+      "auth": "required",
+      "permission": "ledger:read",
+      "description": "一次拿回卡、项目与汇总，减少首屏请求次数"
+    },
+    {
+      "method": "POST",
+      "path": "cards",
+      "auth": "required",
+      "permission": "ledger:read",
+      "description": "列出卡及各自的实时余额"
+    },
+    {
+      "method": "POST",
+      "path": "card",
+      "auth": "required",
+      "permission": "ledger:write",
+      "description": "开卡或修改卡资料"
+    },
+    {
+      "method": "POST",
+      "path": "recharge",
+      "auth": "required",
+      "permission": "ledger:write",
+      "description": "储值充值或次卡加次，幂等"
+    },
+    {
+      "method": "POST",
+      "path": "consume",
+      "auth": "required",
+      "permission": "ledger:write",
+      "description": "消费扣减，余额不足拒绝，幂等"
+    },
+    {
+      "method": "POST",
+      "path": "adjust",
+      "auth": "required",
+      "permission": "ledger:write",
+      "description": "人工调账，必须写原因"
+    },
+    {
+      "method": "POST",
+      "path": "ledger",
+      "auth": "required",
+      "permission": "ledger:read",
+      "description": "流水查询，可按卡、按类型筛选"
+    },
+    {
+      "method": "POST",
+      "path": "projects",
+      "auth": "required",
+      "permission": "ledger:read",
+      "description": "列出服务项目"
+    },
+    {
+      "method": "POST",
+      "path": "project",
+      "auth": "required",
+      "permission": "ledger:write",
+      "description": "新增或修改服务项目"
+    },
+    {
+      "method": "POST",
+      "path": "report",
+      "auth": "required",
+      "permission": "ledger:read",
+      "description": "按类型与按卡汇总，直接喂图表"
+    }
+  ],
+  "tools": [
+    {
+      "name": "balance",
+      "description": "查储值台账：不传 cardId 就返回全部卡与余额汇总，传 cardId 只返回那一张卡和最近流水。回答「王女士的卡还剩多少」用这个。",
+      "route": "bootstrap",
+      "method": "POST",
+      "permission": "ledger:read",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cardId": { "type": "string", "description": "卡号；不传则返回全部卡" }
+        }
+      }
+    },
+    {
+      "name": "consume",
+      "description": "记一次消费并从卡里扣减。金额单位是分（35 元传 3500）。余额或次数不足时拒绝并返回当前余额。requestId 必须传且唯一，重试时用同一个。",
+      "route": "consume",
+      "method": "POST",
+      "permission": "ledger:write",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cardId": { "type": "string", "description": "卡号" },
+          "requestId": { "type": "string", "description": "幂等键，同一笔重试必须复用" },
+          "cents": { "type": "number", "description": "金额，单位分" },
+          "times": { "type": "number", "description": "次卡扣减次数" },
+          "projectId": { "type": "string", "description": "服务项目 id，给了就按项目价格/次数扣" },
+          "note": { "type": "string", "description": "备注" }
+        },
+        "required": ["cardId", "requestId"]
+      }
+    },
+    {
+      "name": "recharge",
+      "description": "给卡充值（储值卡传 cents）或加次（次卡传 times）。单位：金额为分。requestId 幂等。",
+      "route": "recharge",
+      "method": "POST",
+      "permission": "ledger:write",
+      "risk": "write",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cardId": { "type": "string", "description": "卡号" },
+          "requestId": { "type": "string", "description": "幂等键" },
+          "cents": { "type": "number", "description": "充值金额，单位分" },
+          "times": { "type": "number", "description": "加的次数" },
+          "note": { "type": "string", "description": "备注" }
+        },
+        "required": ["cardId", "requestId"]
+      }
+    },
+    {
+      "name": "report",
+      "description": "记账报表：按月的收入与消费、每张卡的余额与消费笔数。回答「这个月做了多少」用这个。",
+      "route": "report",
+      "method": "POST",
+      "permission": "ledger:read",
+      "risk": "read",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "from": { "type": "string", "description": "起始日期 YYYY-MM-DD" },
+          "to": { "type": "string", "description": "结束日期 YYYY-MM-DD" }
+        }
+      }
+    }
+  ],
+  "settings": [
+    {
+      "key": "currencySymbol",
+      "label": "金额符号",
+      "type": "text",
+      "placeholder": "¥",
+      "description": "流水里金额前面的符号，默认 ¥。"
+    },
+    {
+      "key": "notifyOnLowBalance",
+      "label": "余额不足时提醒",
+      "type": "boolean",
+      "description": "消费被拒绝时发一条通知，方便前台当场给客户充值。"
+    }
+  ],
+  "triggers": [],
+  "limits": { "timeoutMs": 20000, "rateLimitPerMinute": 300, "maxBodyBytes": 262144 }
+}

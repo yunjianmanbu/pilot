@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { basename } from 'node:path'
-import type { RunningProcessSummary, ToolResult } from '../../shared/types'
-import { planCommand, type CommandScope } from '../workspace'
+import type { RunningProcessOutput, RunningProcessSummary, ToolResult } from '../../shared/types'
+import { planCommand, spawnFailureHint, type CommandScope } from '../workspace'
 import { killWindowsTree } from '../workspace/process-tree'
 
 /**
@@ -347,7 +347,7 @@ export class ProcessManager {
     child.stderr?.on('data', (chunk: Buffer) => appendOutput(entry, chunk))
     child.on('error', (error) => {
       entry.running = false
-      entry.error = error.message
+      entry.error = `${error.message}${spawnFailureHint((error as NodeJS.ErrnoException).code)}`
       this.changed()
     })
     child.on('close', (code) => {
@@ -377,12 +377,15 @@ export class ProcessManager {
     }
 
     if (!entry.running && entry.exitCode !== 0) {
+      const produced = entry.output.trim().length > 0
       return {
         ok: false,
         output: tail(entry.output, 8_000),
         error: entry.error
           ? `Process failed to start: ${entry.error}`
-          : `Process exited immediately with code ${entry.exitCode}. Use a long-running command for start_process; use run_command for one-shot work.`,
+          : produced
+            ? `Process exited immediately with code ${entry.exitCode}. Read 'output' for why the command itself failed; one-shot work belongs in run_command, keep start_process for long-running services.`
+            : `Process exited immediately with code ${entry.exitCode} and printed nothing. Use a long-running command for start_process; use run_command for one-shot work.`,
         metadata: this.metadata(entry),
       }
     }
@@ -481,6 +484,35 @@ export class ProcessManager {
       }))
   }
 
+  /**
+   * 进程详情面板用的输出尾部。只读，不碰进程状态。
+   *
+   * 不做会话过滤：进程条本身是 Pilot 级清单（见 `summaries`），界面能列出别的
+   * 会话启动的进程，就必须也能点开它看输出，否则那一条只剩「关闭」一个动作。
+   * 归属校验留给模型工具那条路径（`read` / `stop`，它们会传 sessionId）。
+   */
+  outputOf(processId: string, tailLines = 200): RunningProcessOutput {
+    const entry = this.require(processId)
+    const lines = clampInteger(tailLines, 200, 20, 2_000)
+    // 进度条那种输出全是 `\r`，不归一的话整段会挤成一行。
+    const normalized = entry.output.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
+    while (normalized.length > 0 && normalized[normalized.length - 1] === '') normalized.pop()
+    const shown = normalized.slice(-lines)
+    return {
+      processId: entry.id,
+      output: shown.join('\n'),
+      lineCount: shown.length,
+      totalLines: normalized.length,
+      truncated: shown.length < normalized.length || entry.output.length >= MAX_OUTPUT_CHARS,
+      running: entry.running,
+      exitCode: entry.exitCode,
+      ready: entry.ready,
+      readyDetail: entry.readyDetail,
+      startedAt: new Date(entry.startedAt).toISOString(),
+      capturedAt: new Date().toISOString(),
+    }
+  }
+
   /** 用户在界面上点关闭：与模型自己调 stop_process 走同一条终止路径。 */
   stopById(processId: string, sessionId?: string): Promise<ToolResult> {
     return this.stop({ id: processId }, sessionId)
@@ -513,6 +545,25 @@ export class ProcessManager {
       output: `Stopped ${entry.id} (exit code ${entry.exitCode ?? 'unknown'}).\n\n${tail(entry.output, 6_000)}`,
       metadata: this.metadata(entry),
     }
+  }
+
+  /**
+   * 会话结束（会话被删除、所属工作区被移除、超出上限被裁剪）时回收它启动的
+   * 进程。不标记 `disposed`：那是 Pilot 退出才有的终止态，回收之后还能继续起
+   * 新进程。返回实际结束的进程数，供日志与提示使用。
+   */
+  async stopSession(sessionId: string): Promise<number> {
+    const targets = [...this.entries.values()].filter(
+      (entry) => entry.sessionId === sessionId && entry.running,
+    )
+    if (targets.length === 0) return 0
+    await Promise.all(targets.map((entry) => killTree(entry.child)))
+    const deadline = Date.now() + 3_500
+    while (targets.some((entry) => entry.running) && Date.now() < deadline) {
+      await delay(100)
+    }
+    this.changed()
+    return targets.filter((entry) => !entry.running).length
   }
 
   async stopAll(): Promise<void> {

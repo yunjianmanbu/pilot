@@ -7,6 +7,7 @@ import type {
   AgentToolDefinition,
   ApprovalMode,
   ApprovalRequest as SharedApprovalRequest,
+  BatchPlanInput,
   CheckpointTrigger,
   ControlReason,
   MessageOptions,
@@ -17,6 +18,7 @@ import type {
   RunEvent,
   RunRecord,
   RunStatus,
+  RunningProcessOutput,
   RunningProcessSummary,
   Session,
   SettingsView,
@@ -27,7 +29,15 @@ import type {
 } from '../../shared/types'
 import { browserAccountService } from '../browser/service'
 import type { CheckpointService } from '../checkpoints'
+import {
+  decideAutoSnapshot,
+  lastAutoSnapshotAt,
+  reserveAutoSnapshot,
+  type AutoSnapshotPolicy,
+  type AutoSnapshotTrigger,
+} from '../checkpoint-policy'
 import { createPilotAppHost } from './app-bridge'
+import { toolRisk } from './tools/risk'
 import { evolutionEnabled } from '../evolution-gate'
 import {
   loadGlobalInstructions,
@@ -56,10 +66,15 @@ import {
   classifyToolCall,
   createClassifierMemo,
 } from './classifier'
-import { collapseCompletedTurns, estimateTokens, summaryMessageContent, truncateMiddle } from './context'
+import {
+  TOOL_OUTPUT_CHARS,
+  collapseCompletedTurns,
+  estimateTokens,
+  summaryMessageContent,
+  truncateMiddle,
+} from './context'
 import {
   CONTINUE_PROMPT,
-  PLAN_CONTINUE_PROMPT,
   continuationPrompt,
   type ContinuationContext,
 } from './continuation-prompt'
@@ -69,24 +84,30 @@ import { HookService } from './hooks'
 import { extractContinueDirective } from './hook-rules'
 import { effectiveContextTokens, subagentContextTokens } from '../../shared/modelLimits'
 import { carriedSteps, planStepBudget } from '../../shared/step-budget'
+import { SCALE_WORDS } from '../../shared/plan-guard'
+import { PLAN_BATCHES } from './tools/spec'
 import { McpService, saveMcpServer } from './mcp'
 import { runExploreSubagent } from './explore'
-import { runAgentLoop, type ApprovalRequest, type LoopEvent, type ToolPolicyResult } from './loop'
+import { runAgentLoop, type ApprovalRequest, type LoopEvent, type LoopResult, type ToolPolicyResult } from './loop'
 import { SkillsService, writeSkill } from './skills'
 import { ensureBuiltinSkills } from './skills-market'
+import { userSkillsRoot } from '../pilot-home'
 import { runSubagent } from './subagent'
 import { summarizeConversation } from './summarize'
-import { DeepSeekClient, isFatalProviderError } from './model'
+import { DeepSeekClient, ModelError, isFatalProviderError } from './model'
 import { FAILURE_ACTION_TEXT, failureAction } from '../../shared/run-failure'
 import { isEmptyAssistant } from './message-guard'
 import { commandLine } from './permissions'
+import { continuationFacts, shouldAutoContinue } from './auto-continue'
 import { settlePlan, shouldResetPlan } from './plan'
 import { createScheduleTaskBridge } from './schedule-bridge'
 import { moveQueuedTask, sameQueueOrder, type QueueMoveDirection } from './queue-order'
 import { canPromoteQueuedTask, shouldPromoteQueue, insertMustQueue } from './queue-policy'
-import { buildSystemPrompt, wantsSelfUpdate } from './prompt'
+import { buildSystemPrompt, finalLanguageReminder, wantsSelfUpdate } from './prompt'
 import { looksLikeCorrection, selectMemories } from './memory'
 import { userProfileService } from '../user-profile-service'
+import { globalMemoryService } from '../global-memory-service'
+import { mergeMemoryLayers } from '../../shared/memory'
 import type { UserProfileKind, UserProfilePromptView } from '../../shared/user-profile'
 import {
   buildFixPrompt,
@@ -184,6 +205,25 @@ const DELTA_FLUSH_INTERVAL_MS = 60
 
 function now(): string {
   return new Date().toISOString()
+}
+
+/** 失败提示里最多列几个文件名，再多就用「等 N 个」收尾。 */
+const MAX_LISTED_EDITS = 6
+
+/**
+ * 失败提示后补上「这一轮已经把哪些文件写进磁盘」。
+ *
+ * 流中断、进程被终止、到了步数上限都会落在失败分支，而工具在失败前往往已经落盘：
+ * 只回一句错误，用户会以为什么都没发生，既不知道工作区已经变了，也不知道要回退
+ * 到哪个点；模型下一次续写还会在看不到自己前一步改动的前提下重做一遍。列出路径
+ * 就能直接接上，也不用让用户自己去 `git status` 找。
+ */
+export function withLandedEdits(message: string, edited: Set<string>): string {
+  if (edited.size === 0) return message
+  const paths = [...edited]
+  const shown = paths.slice(0, MAX_LISTED_EDITS).join('、')
+  const rest = paths.length > MAX_LISTED_EDITS ? ` 等 ${paths.length} 个` : ''
+  return `${message}\n\n本轮已写入磁盘但未验证的文件：${shown}${rest}（可在「回退点」恢复到本轮开始前）`
 }
 
 /** 队列最多保留的条数；超出时丢掉最旧的一条（与「最近发生的最相关」一致）。 */
@@ -446,6 +486,31 @@ export function isAnalysisRequest(prompt: string): boolean {
 }
 
 /**
+ * 这一轮是否该按只读分析来跑（小步数预算、无计划、不自动续跑）。
+ *
+ * 关键词判定只对**用户真正发出的新指令**有意义。续跑消息是循环自己拼的控制
+ * 文本（resume / auto-continue / stop-hook），里面既有 `CONTINUE_PROMPT` 的
+ * 原话，也可能带着用户手写的暂停指令；那些词描述的是上一轮**做过什么**，不是
+ * 要求这一轮只做只读分析。
+ *
+ * 不排除续跑会造成一串连锁反应：一次开发任务被降级成 analysis，只拿到
+ * `34 + 10×(任务数-1)` 步预算（首轮 30 步），跑到 34 步就 `max_steps`；而
+ * `autoEligible` 对 analysis 刻意关掉了 max_steps 的自动续跑，于是运行停在那里，
+ * 用户看到的是「跑了 35 步就断了，也不会自己接着跑」。
+ */
+export function isAnalysisRun(input: {
+  prompt: string
+  /** 代码评审会话固定走评审路径，不参与分析判定。 */
+  review?: boolean | null
+  /** 控制消息续跑（resume / auto-continue / stop-hook）。 */
+  continuation?: boolean
+}): boolean {
+  if (input.review) return false
+  if (input.continuation) return false
+  return isAnalysisRequest(input.prompt)
+}
+
+/**
  * Decide whether a request is substantial enough to require a visible plan
  * before the first edit. Short one-line fixes stay frictionless; multi-step
  * or multi-clause requests must plan first.
@@ -454,7 +519,7 @@ export function shouldRequirePlan(prompt: string): boolean {
   const trimmed = prompt.trim()
   if (!trimmed) return false
   const multiStep =
-    /(依次|全部|所有|多个|端到端|重构|迁移|发布|打包|实现.+并|新增.+并|修复.+并|排查.+并|依次做|一项一项|逐一|然后|接着|最后|同时|multi-step|end[- ]to[- ]end)/i.test(
+    /(依次|全部|所有|多个|整个|全量|完整|整体|端到端|全站|1:1|一比一|重构|迁移|发布|打包|实现.+并|新增.+并|修复.+并|排查.+并|依次做|一项一项|逐一|然后|接着|最后|同时|multi-step|end[- ]to[- ]end)/i.test(
       trimmed,
     )
   // A single short instruction ("run the tests", "open the app and screenshot
@@ -470,6 +535,18 @@ export function shouldRequirePlan(prompt: string): boolean {
   if (trimmed.length >= 180) return true
   if (trimmed.split(/\n+/).filter((line) => line.trim()).length >= 3) return true
   return multiStep
+}
+
+/**
+ * 用户原话本身是否在说「这是一整摊活」（整个项目 / 1:1 / 全部页面）。
+ *
+ * 与 shouldRequirePlan 分开：那条判据决定要不要先出步骤计划，这条决定要不要先出
+ * 分批计划。一个小时的活也可能要 3 步计划，但不需要分批；反过来，「按原型 1:1
+ * 落地整个项目」结构上没有编号，countRequestedTasks 只能数出 1，却明显一轮做不完。
+ * 词表与计划守卫共用 SCALE_WORDS，免得两侧对「整摊活」的判断不一致。
+ */
+export function isLargeRequest(prompt: string): boolean {
+  return SCALE_WORDS.test(String(prompt ?? ''))
 }
 
 /**
@@ -528,6 +605,11 @@ export class AgentRunner {
   /** 宿主注入的自愈钩子：失败时提提案，修复会话结束时回写结论。 */
   private selfHeal: SelfHealHook | null = null
   /**
+   * 宿主注入的分批驱动器：一批跑完由它起下一批，并把结果写回批次计划。
+   * 注入而非直接 import，是因为它要反向调本类的 sendMessage。
+   */
+  private batches: import('./batches').BatchController | null = null
+  /**
    * 上一轮因步数上限结束时已用掉的步数，按会话记。续跑用它抬高天花板，
    * 否则同一个大任务会被同一个数字反复切开（「又中断了一次」）。
    * 用户主动发新指令、或这一轮正常完成时清除。
@@ -574,6 +656,11 @@ export class AgentRunner {
     private readonly packageRoot = '',
     /** 宿主提供的窗口配色应用函数；未提供时只广播事件，由渲染层自己换肤。 */
     private readonly applyTheme: ((theme: 'dark' | 'light') => void) | null = null,
+    /**
+     * 跟着「人」走的那一层（`~/.pilot`）：全局技能、全局记忆、画像、全局指令。
+     * 空串时退回 userData，宿主没传（客户机用户、独立引擎）就与旧行为一致。
+     */
+    private readonly userHomeDir = '',
   ) {
     this.evolution = new EvolutionService(
       store,
@@ -588,6 +675,32 @@ export class AgentRunner {
       packageRoot: this.packageRoot,
       onEvent: (event) => this.emit(event),
     })
+    // 会话从库里消失就是它在 Pilot 里的终点：它启动的长驻进程一并回收，否则
+    // 会话删了、进程还占着端口，而进程条按会话过滤后再也关不掉它。默认为真，
+    // 「运行参数」里关掉后恢复「进程跟 Pilot 同寿」的旧行为。
+    store.onSessionsDropped((ids) => {
+      // 回收失败只是「进程还留着」，下次开机自启或手动关掉即可；链上 catch
+      // 才不会让一次拒绝变成未处理的 rejection 把主进程带崩。
+      for (const id of ids) void this.reapSessionProcesses(id).catch(() => 0)
+    })
+  }
+
+  /**
+   * 回收某个会话启动的进程。设置关掉时什么也不做（进程活到 Pilot 退出）。
+   * 返回结束的进程数：0 既可能是没进程，也可能是设置关着，调用方不必区分。
+   */
+  async reapSessionProcesses(sessionId: string): Promise<number> {
+    if (this.store.settings().reapSessionProcesses === false) return 0
+    const stopped = await this.processes.stopSession(sessionId).catch(() => 0)
+    if (stopped > 0) {
+      this.emit({ type: 'process.changed', processes: this.processes.summaries() })
+    }
+    return stopped
+  }
+
+  /** 用户级数据的根目录；`~/.pilot` 拿不到时退回 userData，绝不写到盘符根目录。 */
+  private get userRootDir(): string {
+    return this.userHomeDir || this.userDataDir
   }
 
   /**
@@ -596,6 +709,11 @@ export class AgentRunner {
    */
   useSelfHeal(hook: SelfHealHook): void {
     this.selfHeal = hook
+  }
+
+  /** 注入分批驱动器（宿主在创建 Runner 后调一次）。 */
+  useBatches(controller: import('./batches').BatchController | null): void {
+    this.batches = controller
   }
 
   /**
@@ -979,36 +1097,6 @@ export class AgentRunner {
     }
   }
 
-  /**
-   * Continue a completed execution run that left plan items unfinished.
-   * Unlike resumeSession this does not require a paused session: the run
-   * finished normally, it simply stopped before completing the plan.
-   */
-  private async continueFromPlan(sessionId: string, instruction: string): Promise<void> {
-    const session = this.store.session(sessionId)
-    if (!session) throw new Error('Session not found')
-    if (!session.workspacePath) throw new Error('Session has no workspace')
-    // 同 continueWithInstruction：队列里的活不拦住计划续跑。
-    if (this.active.has(sessionId)) return
-    this.ensureReady(sessionId)
-    const prompt = continuationPrompt(
-      instruction,
-      this.continuationContext(sessionId, session.workspacePath),
-    )
-    const ctx = this.newContext(session, session.approvalMode, prompt)
-    this.active.set(sessionId, ctx)
-    try {
-      const stored = storedUser(prompt, ctx.runId, 'plan')
-      await this.store.addMessage(sessionId, stored)
-      this.emit({ type: 'session.changed', sessionId })
-      void this.execute(ctx, prompt, stored)
-    } catch (error) {
-      this.active.delete(sessionId)
-      this.store.setRunning(sessionId, false)
-      throw error
-    }
-  }
-
   /** Edit an earlier user message and regenerate from that point. */
   async editMessage(sessionId: string, messageId: string, content: string): Promise<void> {
     const session = this.store.session(sessionId)
@@ -1180,11 +1268,7 @@ export class AgentRunner {
   private scheduleAutoContinue(
     sessionId: string,
     reason: string,
-    options: {
-      planInstruction?: string
-      instruction?: string
-      controlReason?: ControlReason
-    } = {},
+    options: { instruction?: string; controlReason?: ControlReason } = {},
   ): boolean {
     const settings = this.store.settings()
     if (!settings.autoContinue || !this.store.getApiKey()) return false
@@ -1235,13 +1319,11 @@ export class AgentRunner {
         return
       }
       this.autoContinueClaims.add(sessionId)
-      const continuation = options.planInstruction
-        ? this.continueFromPlan(sessionId, options.planInstruction)
-        : options.instruction
-          ? // A stop-hook directive is a plain instruction for the same session,
-            // so it skips the generic resume prompt.
-            this.continueWithInstruction(sessionId, options.instruction)
-          : this.resumeSession(sessionId, options.controlReason ?? 'failure')
+      const continuation = options.instruction
+        ? // A stop-hook directive is a plain instruction for the same session,
+          // so it skips the generic resume prompt.
+          this.continueWithInstruction(sessionId, options.instruction)
+        : this.resumeSession(sessionId, options.controlReason ?? 'failure')
       void continuation
         .catch((error) => {
           this.emit({
@@ -1468,6 +1550,41 @@ export class AgentRunner {
     }
   }
 
+  /**
+   * 自动快照的唯一入口：先按用户配置的粒度判定这次要不要拍，再交给 `snapshot`。
+   *
+   * 判定与落盘拆开，是因为「该不该拍」和「拍多快」是两个问题：大工程上真正的
+   * 代价在扫描整棵目录树，而那次扫描的次数完全由粒度决定。手动创建与回退前
+   * 安全快照不走这里，它们不能被节流。
+   */
+  private async autoSnapshot(
+    ctx: ActiveRun,
+    label: string,
+    trigger: AutoSnapshotTrigger,
+    messageCount: number,
+  ): Promise<number> {
+    if (!this.checkpoints) return 0
+    const settings = this.store.settings()
+    const policy: AutoSnapshotPolicy = {
+      enabled: settings.checkpointEnabled,
+      granularity: settings.checkpointGranularity,
+      intervalMinutes: settings.checkpointIntervalMinutes,
+      shellCheckpoint: settings.checkpointShell,
+    }
+    const workspaceKey = ctx.workspacePath
+    const now = Date.now()
+    const verdict = decideAutoSnapshot(
+      policy,
+      trigger,
+      lastAutoSnapshotAt(workspaceKey),
+      now,
+    )
+    if (!verdict.take) return 0
+    // 先记账再落盘：运行前快照在后台跑，同一轮紧跟着的 shell 触发必须看到它。
+    reserveAutoSnapshot(workspaceKey, now)
+    return this.snapshot(ctx, label, trigger, messageCount)
+  }
+
   private async snapshot(
     ctx: ActiveRun,
     label: string,
@@ -1531,13 +1648,21 @@ export class AgentRunner {
     const reasoningTurns: string[] = []
     let toolCalls = 0
     let toolErrors = 0
+    let latestVerification: LoopResult['verification']
     let produced: AgentMessage[] = []
+    /**
+     * 本轮真正落盘的写操作目标（工具执行返回 ok 且 risk 为 write 后才记）。
+     * 失败时用它告诉用户工作区已经被改成什么样；loop 里的 `changedPaths` 只看
+     * 参数、不看结果，且拿不到异常路径，所以这里另记一份。
+     */
+    const landedEdits = new Set<string>()
     let steps = 0
     let totalTokens = 0
     let promptTokens = 0
     let completionTokens = 0
     let cacheHitTokens = 0
     let cacheMissTokens = 0
+    let cacheCreationTokens: number | undefined
     let checkpointMs = 0
     /**
      * 运行前快照的句柄。它与首轮模型请求并行跑，但任何工具执行前必须落定：
@@ -1601,7 +1726,7 @@ export class AgentRunner {
         }
       }
       if (ctx.approvalMode !== 'plan' && !review) {
-        baselineSnapshot = this.snapshot(
+        baselineSnapshot = this.autoSnapshot(
           ctx,
           prompt.replace(/\s+/g, ' ').trim().slice(0, 60) || '运行前快照',
           'prompt',
@@ -1798,11 +1923,11 @@ export class AgentRunner {
       // review, so it runs without the active global or workspace profile.
       const profile = review ? null : this.store.activeProfile(workspacePath)
       const globalProfile = review ? null : this.store.activeGlobalProfile()
-      // 用户画像跟着「人」而不是工作区走（userData/user-profile.json）。先学本轮
+      // 用户画像跟着「人」而不是工作区走（`~/.pilot/user-profile.json`）。先学本轮
       // 原话再注入，这样「以后都简短点」这一类指令在当前这一轮就开始生效；
       // 续跑消息是拼出来的控制文本，不从中学习。画像读写失败不得影响运行。
       const userProfiles =
-        review === null && this.userDataDir ? userProfileService(this.userDataDir) : null
+        review === null && this.userRootDir ? userProfileService(this.userRootDir) : null
       if (userProfiles && !userStored?.control) {
         await userProfiles.learnFromPrompt(prompt).catch(() => null)
       }
@@ -1821,6 +1946,8 @@ export class AgentRunner {
         totalTokens: 0,
         toolCalls: 0,
         toolErrors: 0,
+        // Ordinary prompts and legacy control messages carry no provenance reason.
+        ...continuationFacts(userStored, this.autoContinueAttempts.get(sessionId) ?? 0),
         ...(profile ? { profileVersion: profile.version } : {}),
         ...(globalProfile ? { globalProfileVersion: globalProfile.version } : {}),
       }
@@ -1833,6 +1960,8 @@ export class AgentRunner {
         profileVersion: profile?.version ?? null,
         mode: ctx.approvalMode,
       })
+      // 运行已经开始：把「刚发起的批次」和这次运行绑上，结算才能认出是谁。
+      void this.batches?.bind(sessionId, ctx.runId)
 
       let topLevel = ''
       try {
@@ -1842,7 +1971,7 @@ export class AgentRunner {
       }
       let globalInstructions: Awaited<ReturnType<typeof loadGlobalInstructions>> = []
       try {
-        globalInstructions = review ? [] : await loadGlobalInstructions(this.userDataDir)
+        globalInstructions = review ? [] : await loadGlobalInstructions(this.userRootDir)
       } catch {
         // The user-level instruction file is optional.
       }
@@ -1872,14 +2001,18 @@ export class AgentRunner {
           message: `项目指令文件未完整加载，本轮可能缺少这些约定：${parts.join('；')}。可把关键规则收紧到 24 KB 以内或改成普通文件。`,
         })
       }
-      const skills = new SkillsService(workspacePath)
+      // 全局技能跟人走：`~/.pilot/skills` 一份，全工作区共用；同名时工作区里
+      // 的那份优先，让「这个项目不要那么干」仍能就地覆盖。
+      const globalSkills = userSkillsRoot(this.userRootDir)
+      const skills = new SkillsService(workspacePath, globalSkills || undefined)
       let skillList: Awaited<ReturnType<SkillsService['load']>> = []
       try {
         if (!review) {
           // 内置办公技能是默认拥有的：还没装过就装一次（进程内缓存，正常情况只是
           // 几条 stat）。装失败不能影响本轮，所以整段 catch 掉。
           try {
-            await ensureBuiltinSkills(workspacePath)
+            // 官方技能库装进用户级目录，不再往每个工作区复制一份。
+            if (globalSkills) await ensureBuiltinSkills(globalSkills)
           } catch {
             // 内置包缺失或磁盘不可写时，照常带上工作区已有技能继续。
           }
@@ -1891,10 +2024,25 @@ export class AgentRunner {
       const reviewModel = this.reviewModelName()
       // A read-only analysis must not inherit a plan left by earlier work: the
       // system prompt would tell it to keep that stale plan current.
-      const analysisRun = review === null && isAnalysisRequest(prompt)
+      // 续跑不是新指令：任务性质由它正在续的那一轮决定，续跑话术里的「排查」
+      // 「分析」不能把开发任务降级成只读分析（见 isAnalysisRun 的注释）。
+      const analysisRun = isAnalysisRun({
+        prompt,
+        review: review !== null,
+        continuation: userStored?.control === true,
+      })
+      // 两层记忆合并后再排名：项目层更具体，排前面且同内容时覆盖全局层。
+      // 全局层是一人一份的小 JSON（`~/.pilot/memory.json`），读失败就当没有。
+      const globalMemoryEntries =
+        review === null && this.userRootDir
+          ? await globalMemoryService(this.userRootDir)
+              .list()
+              .catch(() => [])
+          : []
+      const mergedMemory = mergeMemoryLayers(this.store.memory(workspacePath), globalMemoryEntries)
       // Ranking happens once here so the same ids can be recorded as injected;
-      // a review run gets no project memory.
-      const injectedMemory = review === null ? selectMemories(this.store.memory(workspacePath)) : []
+      // a review run gets no memory at all.
+      const injectedMemory = review === null ? selectMemories(mergedMemory) : []
       const system =
         review && session.review
           ? buildReviewSystemPrompt({
@@ -1903,6 +2051,7 @@ export class AgentRunner {
               topLevel,
               plan: session.plan,
               locale: this.store.uiLocale(),
+              localePinned: this.store.localePinned(),
             })
           : buildSystemPrompt({
               root: workspacePath,
@@ -1912,9 +2061,10 @@ export class AgentRunner {
               globalProfile,
               userProfile,
               globalInstructions,
-              // Thinking text follows the app/UI language; the answer keeps
-              // following the user's language.
+              // Thinking text follows the app/UI language; the answer follows
+              // the user's language unless Settings pins the app language.
               locale: this.store.uiLocale(),
+              localePinned: this.store.localePinned(),
               plan: analysisRun ? null : session.plan,
               // Only the analysis rules (read-only, ~20 tool calls) are gated:
               // sending them on a change request was telling the model not to
@@ -1973,13 +2123,22 @@ export class AgentRunner {
             ].join('\n')
           : ''
       if (injectedMemory.length > 0) {
-        void this.store
-          .noteMemoryInjected(
-            workspacePath,
-            injectedMemory.map((entry) => entry.id),
-            session.id,
-          )
-          .catch(() => undefined)
+        const fromGlobal = injectedMemory.filter((entry) => entry.scope === 'global')
+        const fromProject = injectedMemory.filter((entry) => entry.scope !== 'global')
+        if (fromProject.length > 0) {
+          void this.store
+            .noteMemoryInjected(
+              workspacePath,
+              fromProject.map((entry) => entry.id),
+              session.id,
+            )
+            .catch(() => undefined)
+        }
+        if (fromGlobal.length > 0 && this.userRootDir) {
+          void globalMemoryService(this.userRootDir)
+            .noteInjected(fromGlobal.map((entry) => entry.id))
+            .catch(() => undefined)
+        }
       }
       // Only the newest turns replay verbatim. Replaying a whole long session
       // kept its first instruction — often the largest user message — in every
@@ -2026,11 +2185,14 @@ export class AgentRunner {
       // 完全自主档的写边界：工作区之外只允许多改自身源码（自定义路径优先，
       // 否则就是打包脚本 / 安装后自带的 self-src）。文件工具与 shell 沙箱共用
       // 这一个值，免得「写文件能改、shell 改不了」这种漂移。
-      const selfSourceRoot = !autonomy.active
-        ? ''
-        : settings.selfSourceMode === 'custom' && settings.selfSourceCustomPath.trim() !== ''
-          ? settings.selfSourceCustomPath.trim()
-          : this.packageRoot
+      // 产品版没有源码树：恒为空，不把 store 里可能残留的 selfSourceCustomPath
+      // （开发版留下的）当成本进程的可写根。
+      const selfSourceRoot =
+        !autonomy.active || !evolutionEnabled()
+          ? ''
+          : settings.selfSourceMode === 'custom' && settings.selfSourceCustomPath.trim() !== ''
+            ? settings.selfSourceCustomPath.trim()
+            : this.packageRoot
       const sandboxWritableRoots = autonomy.active
         ? extraWritableRoots(workspacePath, selfSourceRoot)
         : []
@@ -2168,7 +2330,22 @@ export class AgentRunner {
                 }
               },
             }),
-        remember: async (content, reason) => {          const entry = await this.store.addMemory(
+        remember: async (content, reason, scope) => {
+          if (scope === 'global') {
+            if (!this.userRootDir) throw new Error('Global memory is not available in this run')
+            const saved = await globalMemoryService(this.userRootDir).add(content, 'agent', {
+              runId: ctx.runId,
+              sessionId: ctx.sessionId,
+            })
+            this.emit({ type: 'memory.changed', workspacePath })
+            this.emit({
+              type: 'notice',
+              level: 'info',
+              message: `Saved to global memory (every workspace)${reason ? `: ${reason}` : ''}`,
+            })
+            return { id: saved.id }
+          }
+          const entry = await this.store.addMemory(
             workspacePath,
             content,
             'agent',
@@ -2231,6 +2408,22 @@ export class AgentRunner {
         scheduleTasks: createScheduleTaskBridge(this.store, sessionId, () =>
           this.emit({ type: 'scheduled.changed', sessionId }),
         ),
+        // 分批计划：工具在运行途中建计划，此刻会话一定正忙，所以第一批不在此刻发，
+        // 而是交给 settle（本轮正常结束）发现 startOnSettle 后起飞。
+        ...(this.batches
+          ? {
+              planBatches: async (input: BatchPlanInput) => {
+                const controller = this.batches
+                if (!controller) return { plan: null, started: false }
+                const plan = await controller.save(sessionId, {
+                  ...input,
+                  startOnSettle: input.startOnSettle !== false,
+                })
+                if (!plan) return { plan: null, started: false }
+                return { plan, started: false }
+              },
+            }
+          : {}),
         proposeSelfUpdate: createSelfUpdateBridge({
           store: this.store,
           workspacePath,
@@ -2246,6 +2439,7 @@ export class AgentRunner {
             ...(request.maxSteps !== undefined ? { maxSteps: request.maxSteps } : {}),
             maxContextTokens: subagentContextTokens(settings.maxContextTokens, settings.model),
             locale: this.store.uiLocale(),
+            localePinned: this.store.localePinned(),
             // 完全自主档：只读探索也能读工作区之外（隐私路径仍在权限层被拒）。
             fullAutonomy: autonomy.active,
             signal,
@@ -2270,6 +2464,7 @@ export class AgentRunner {
             ...(request.maxSteps !== undefined ? { maxSteps: request.maxSteps } : {}),
             maxContextTokens: subagentContextTokens(settings.maxContextTokens, settings.model),
             locale: this.store.uiLocale(),
+            localePinned: this.store.localePinned(),
             // Same switch as the parent's run_shell: turning the shell off must
             // not leave a whitelisted executor behind in the nested loop.
             shellEnabled: settings.shellMode,
@@ -2294,7 +2489,13 @@ export class AgentRunner {
             skill.resources.length > 0
               ? `\n\nResource files (read them with read_file if needed): ${skill.resources.join(', ')}`
               : ''
-          return `# Skill: ${skill.name}\n${skill.description}\n\n${skill.body}${resources}`
+          // 全局技能的文件在工作区外，read_file 的相对路径会落到工作区里找不到它，
+          // 所以把绝对目录一并给出。
+          const where =
+            skill.scope === 'global'
+              ? `\nGlobal skill (shared by every workspace): ${skill.rootDir}`
+              : ''
+          return `# Skill: ${skill.name}\n${skill.description}${where}\n\n${skill.body}${resources}`
         },
         createSkill: async (request) => {
           const created = await writeSkill(workspacePath, request)
@@ -2342,6 +2543,8 @@ export class AgentRunner {
             session,
             scope: review,
             model: reviewModel,
+            locale: this.store.uiLocale(),
+            localePinned: this.store.localePinned(),
             record: async (report) => {
               await this.store.setReviewReport(sessionId, report)
               let memoryCount = 0
@@ -2521,11 +2724,43 @@ export class AgentRunner {
         // and review keep one extra result because their conclusions must cite
         // file:line evidence gathered across several reads.
         keepRecentToolResults: review || analysisRun ? 5 : 3,
-        maxToolOutputChars: 16_000,
+        maxToolOutputChars: TOOL_OUTPUT_CHARS,
         temperature,
+        // 固定了界面语言时，这条规则必须紧贴本轮提问：只写在 system prompt 开头
+        // （哪怕末尾再重申一次）都被之前几十条中文历史盖过，实测英文界面下旧会话
+        // 依然整段中文回答。
+        languageReminder: finalLanguageReminder(this.store.uiLocale(), this.store.localePinned()),
         signal: ctx.controller.signal,
         requirePlan: review || analysisRun ? false : shouldRequirePlan(prompt),
         hasPlan: Boolean(session.plan && session.plan.items.length > 0),
+        // 计划守卫的跨轮基线：拿落库的计划当「上一次提交」。只在轮内比较的话，
+        // 每开一轮模型都能静默删一次已完成条目，而真实漂移正是跨五个 run 改出来的。
+        ...(review || analysisRun
+          ? {}
+          : {
+              planState:
+                session.plan && session.plan.items.length > 0
+                  ? {
+                      goal: session.plan.goal ?? '',
+                      items: session.plan.items.map((item) => ({
+                        text: item.text,
+                        status: item.status,
+                      })),
+                    }
+                  : null,
+              // 缩小范围的锚点是用户原话，不是模型上一版写的 goal：换批次是正常
+              // 推进，拿旧 goal 当锚点会把 B02→B03 误判成收窄。
+              planGuardContext: { userScale: isLargeRequest(prompt) },
+            }),
+        // 分批计划从会话体读：它是落盘的事实，不是模型自己写的步骤计划。
+        // 分析/评审是只读的，不设分批门。
+        ...(review || analysisRun
+          ? {}
+          : {
+              batchToolName: PLAN_BATCHES,
+              hasBatchPlan: (this.store.batches(sessionId)?.items.length ?? 0) > 0,
+              largeFromPrompt: isLargeRequest(prompt),
+            }),
         planReminderEvery: analysisRun ? 0 : 20,
         ...(analysisRun ? { wrapUpAt: 24 } : {}),
         // Normal runs used to hit the hard cap with no warning and then auto-
@@ -2538,6 +2773,7 @@ export class AgentRunner {
         maxParallelReadTools: 8,
         screenshotFeedback: settings.screenshotFeedback,
         verificationGate: !review,
+        onVerification: (verification) => { latestVerification = verification },
         verificationHint,
         // Names the project's own entry points when a command is not found.
         workspaceRoot: workspacePath,
@@ -2599,7 +2835,7 @@ export class AgentRunner {
         },
         policy: permissionPolicy,
         requestApproval: (request) => this.requestApproval(ctx, request),
-        executeTool: async ({ call, signal }) => {
+        executeTool: async ({ call, tool, signal }) => {
           if (review) {
             if (!reviewRuntime || !isReviewToolName(call.name)) {
               return {
@@ -2610,20 +2846,19 @@ export class AgentRunner {
             }
             return executeReviewTool(call.name, call.arguments, host, signal, reviewRuntime)
           }
-          // 第一个工具（含只读工具）执行前，运行前快照必须已经落定：这段等待通常
+          // 第一个会改动工作区的工具执行前，运行前快照必须已经落定：这段等待通常
           // 已被首轮模型往返覆盖，只有工作区特别大时才会真正等一会儿。
-          await ensureBaseline()
-          if (
-            call.name === RUN_SHELL &&
-            settings.checkpointShell &&
-            ctx.approvalMode !== 'plan'
-          ) {
+          // 只读工具不等：它不会产生需要回退的改动，而大工作区的首次全量扫描
+          // 要几秒到几十秒，让 read_file 卡在那里等于白等。基线仍在后台跑，
+          // 第一个写操作前一定已就绪。
+          if (toolRisk(tool, call.arguments) !== 'read') await ensureBaseline()
+          if (call.name === RUN_SHELL && ctx.approvalMode !== 'plan') {
             const command =
               typeof call.arguments['command'] === 'string'
                 ? call.arguments['command'].slice(0, 60)
                 : ''
             const checkpointStartedAt = Date.now()
-            await this.snapshot(
+            await this.autoSnapshot(
               ctx,
               `Shell 前：${command.replace(/\s+/g, ' ').trim()}`,
               'shell',
@@ -2653,6 +2888,11 @@ export class AgentRunner {
             return pluginTools.call(call.name, call.arguments ?? {})
           }
           const result = await executePilotTool(call.name, call.arguments, host, signal)
+          if (result.ok && tool.risk === 'write') {
+            const edited =
+              typeof call.arguments['path'] === 'string' ? call.arguments['path'].trim() : ''
+            if (edited) landedEdits.add(edited)
+          }
           // A write that just created a generated directory registers it before
           // the next snapshot, so that tree never joins a snapshot walk.
           const newDir =
@@ -2683,6 +2923,7 @@ export class AgentRunner {
       cacheHitTokens = result.usage.cacheHitTokens ?? 0
       cacheMissTokens =
         result.usage.cacheMissTokens ?? Math.max(0, result.usage.promptTokens - cacheHitTokens)
+      cacheCreationTokens = result.usage.cacheCreationTokens
       usageModel = review ? reviewModel : sessionModelName
       finalContent = result.content
       if (result.status === 'completed') finalStatus = 'completed'
@@ -2727,6 +2968,7 @@ export class AgentRunner {
         ...(usageModel ? { model: usageModel } : {}),
         cacheHitTokens,
         cacheMissTokens,
+        ...(cacheCreationTokens === undefined ? {} : { cacheCreationTokens }),
         ...(result.usageSteps.length > 0 ? { usageSteps: result.usageSteps } : {}),
         ...(delegations > 0 ? { delegations, delegatedSteps, delegatedSummaryChars } : {}),
         modelMs: Math.round(result.timings.modelMs),
@@ -2782,6 +3024,7 @@ export class AgentRunner {
         toolErrors,
         filesChanged: result.filesChanged,
         checked: result.checked,
+        ...(result.verification ? { verification: result.verification } : {}),
         ...(finalError ? { error: finalError } : {}),
       })
       // 使用习惯只做累加：每轮写一次，成本固定，不随历史增长而变慢。失败静默——
@@ -2808,6 +3051,9 @@ export class AgentRunner {
       )
       this.active.delete(sessionId)
       this.closeDeltas(ctx)
+      // 结算这一批并按计划决定是否自动起下一批。位置在 active.delete 之后：
+      // 此时会话已空闲，startNext 里的 isRunning 判定才不会把这一轮当成「忙」。
+      void this.batches?.settle(sessionId, ctx.runId, finalStatus).catch(() => undefined)
       this.emit({ type: 'session.changed', sessionId })
 
       if (finalStatus === 'failed') {
@@ -2816,7 +3062,7 @@ export class AgentRunner {
           sessionId,
           runId: ctx.runId,
           code: 'AGENT_ERROR',
-          message: finalError ?? 'Agent run failed',
+          message: withLandedEdits(finalError ?? 'Agent run failed', landedEdits),
         })
         // 自愈提案：失败已完整落盘、事件也发完了，才开始诊断。它只提一份
         // 待确认的提案，不动代码；用户点确认才开修复会话。
@@ -2927,40 +3173,27 @@ export class AgentRunner {
             'An inserted message arrived after the task stopped and was not consumed. It is in the transcript; send it again to continue.',
         })
       }
-      // A completed run that left plan items unfinished stopped early. In the
-      // two execution modes, keep going once the project is done, bounded by
-      // the same auto-continue limit. Never do this when the model asked the
-      // user a question or requested a confirmation.
-      const remainingPlan =
-        this.store.session(sessionId)?.plan?.items.some((item) => item.status !== 'done') ?? false
-      const asksUser = /(?:\?\s*$)|(?:请(?:你)?确认|需要你(?:确认|提供|选择|授权))/i.test(
-        finalContent.trim(),
-      )
-      const executionMode = ctx.approvalMode === 'auto' || ctx.approvalMode === 'acceptEdits'
-      const planContinues =
-        finalStatus === 'completed' &&
-        remainingPlan &&
-        executionMode &&
-        !asksUser &&
-        // A leftover plan from earlier work must not turn a read-only analysis
-        // into an automatic continuation loop.
-        !analysisRun
-      if (finalStatus === 'completed' && !planContinues) {
+      // 正常完成就是结束：不再因为「计划里还剩几项」自动开下一轮。
+      // 判据与理由见 ./auto-continue。
+      if (finalStatus === 'completed') {
         this.autoContinueAttempts.delete(sessionId)
         this.clearAutoContinue(sessionId)
       }
       const fatalError =
         finalStatus === 'failed' && isFatalProviderError(result.error?.message ?? result.error)
+      // 这一轮属于分批计划里的一批：推进（含步数用完后的同批续跑）由
+      // BatchController 负责，auto-continue 必须让路，否则同一批会被两条路
+      // 各发一次车——面板说「这一批失败」，会话却还在自动跑同一份内容。
+      const batchOwned = this.batches?.owns(sessionId, ctx.runId) ?? false
       const autoEligible =
-        (finalStatus === 'failed' ||
-          (finalStatus === 'max_steps' && !analysisRun) ||
-          planContinues) &&
-        result.status !== 'token_limit' &&
-        // A wrong key, an empty balance or a model the account cannot use fails
-        // identically on every replay; auto-continue would only spend the same
-        // tokens again (and, on 402, keep failing while the user is unaware).
-        !fatalError &&
-        !ctx.controller.signal.aborted
+        !batchOwned &&
+        shouldAutoContinue({
+          finalStatus,
+          analysisRun,
+          fatalError,
+          aborted: ctx.controller.signal.aborted,
+          tokenLimit: result.status === 'token_limit',
+        })
       if (fatalError) {
         this.autoContinueAttempts.delete(sessionId)
         this.clearAutoContinue(sessionId)
@@ -2970,18 +3203,16 @@ export class AgentRunner {
           message: `模型侧错误，重试不会改变结果，已停止自动继续：${(finalError ?? '').slice(0, 200)} ${FAILURE_ACTION_TEXT[failureAction(finalError) ?? 'config']}`,
         })
       }
+      // 错误 key、零余额、模型不可用：重放结果一样，继续只会重花同一笔。
+      // 这些判据在 ./auto-continue 里集中处理，这里只负责发车。
       const autoScheduled =
         autoEligible &&
         this.scheduleAutoContinue(
           sessionId,
-          planContinues
-            ? '计划还有未完成项'
-            : finalStatus === 'max_steps'
-              ? `达到单轮步数上限（设置里的 ${settings.maxSteps} 步）`
-              : '任务执行失败',
-          planContinues
-            ? { planInstruction: PLAN_CONTINUE_PROMPT, controlReason: 'plan' }
-            : { controlReason: finalStatus === 'max_steps' ? 'step-limit' : 'failure' },
+          finalStatus === 'max_steps'
+            ? `达到单轮步数上限（设置里的 ${settings.maxSteps} 步）`
+            : '任务执行失败',
+          { controlReason: finalStatus === 'max_steps' ? 'step-limit' : 'failure' },
         )
       // A stop hook that printed `CONTINUE: ...` gets one more turn, under the
       // same auto-continue cap, and only when nothing else already scheduled a
@@ -3019,6 +3250,27 @@ export class AgentRunner {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       finalError = message
+      // P0-1 观测：流中断时已经收到了多少内容。这些内容现在全部丢弃（不续写、
+      // 不重试），所以先记一行日志把收益量化：`toolCalls > 0` 说明连 tool_call
+      // 都生成到一半，`textChars` 大说明只差收尾。看一段时间的分布再决定要不要
+      // 保留部分结果，而不是先改行为再猜它有没有用。
+      if (error instanceof ModelError && error.partial) {
+        writeAppLog({
+          area: 'run',
+          event: 'model.stream_failed',
+          level: 'warn',
+          detail: {
+            sessionId,
+            runId: ctx.runId,
+            step: steps,
+            textChars: error.partial.textChars,
+            reasoningChars: error.partial.reasoningChars,
+            toolCalls: error.partial.toolCalls,
+            finishReason: error.partial.finishReason ?? 'none',
+            attempts: error.partial.attempts,
+          },
+        })
+      }
       // Keep the work the model and tools already completed visible even when
       // the run aborts between steps (network error, provider 5xx, etc.).
       if (!messagesHandled) {
@@ -3049,6 +3301,9 @@ export class AgentRunner {
             ...(checkpointMs > 0 ? { checkpointMs: Math.round(checkpointMs) } : {}),
             toolCalls,
             toolErrors,
+            // An exception can happen after checks already ran. Keep those facts
+            // without pretending the failed run itself passed verification.
+            ...(latestVerification ? { verification: latestVerification } : {}),
             error: message,
           })
         } catch {
@@ -3064,13 +3319,16 @@ export class AgentRunner {
       }
       this.active.delete(sessionId)
       this.closeDeltas(ctx)
+      // 异常路径也要结算：不写回的话，这一批会永远停在 running，面板上的
+      // 进度条再也不会动。这里按 failed 结算，不自动起下一批。
+      void this.batches?.settle(sessionId, ctx.runId, 'failed').catch(() => undefined)
       this.emit({ type: 'session.changed', sessionId })
       this.emit({
         type: 'run.failed',
         sessionId,
         runId: ctx.runId,
         code: 'AGENT_ERROR',
-        message,
+        message: withLandedEdits(message, landedEdits),
       })
       // Hard failures (provider errors, aborts between steps) still carry
       // evidence worth learning from. The run record now exists, so reflect on
@@ -3686,6 +3944,13 @@ export class AgentRunner {
   /** 聊天区上方的进程条：本会话（或全部）仍未退出的进程。 */
   listProcesses(sessionId?: string): RunningProcessSummary[] {
     return this.processes.summaries(sessionId)
+  }
+
+  /**
+   * 进程详情面板：输出尾部与状态。只读，不改运行集合，所以不广播 `process.changed`。
+   */
+  processOutput(processId: string, tailLines?: number): RunningProcessOutput {
+    return this.processes.outputOf(processId, tailLines)
   }
 
   /**

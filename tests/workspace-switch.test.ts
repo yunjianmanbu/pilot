@@ -6,6 +6,17 @@ function session(id: string, workspacePath: string, updatedAt = '2026-01-01T00:0
   return { id, workspacePath, updatedAt, title: id } as unknown as SessionSummary
 }
 
+/** 任务目录会话：workspacePath 是 TASK-* 子目录，靠 parentWorkspacePath 挂回主工作区。 */
+function taskSession(id: string, taskDir: string, parent: string) {
+  return {
+    id,
+    workspacePath: taskDir,
+    parentWorkspacePath: parent,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    title: id,
+  } as unknown as SessionSummary
+}
+
 const A = 'E:/ws/a'
 const B = 'E:/ws/b'
 
@@ -54,5 +65,27 @@ describe('sameWorkspaceLayout', () => {
     const previous = [session('a1', A), session('b1', B)]
     expect(sameWorkspaceLayout(previous, [session('a1', A)])).toBe(false)
     expect(sameWorkspaceLayout(previous, [session('b1', B), session('a1', A)])).toBe(false)
+  })
+
+  it('任务目录的会话被新清单替换，不会留成重复行', () => {
+    const previous = [
+      session('a1', A),
+      taskSession('t1', `${A}/TASK-1`, A),
+      session('b1', B),
+    ]
+    const merged = mergeWorkspaceSessions(previous, A, [
+      session('a1', A),
+      taskSession('t1', `${A}/TASK-1`, A),
+      taskSession('t2', `${A}/TASK-2`, A),
+    ])
+    expect(merged.map((entry) => entry.id)).toEqual(['a1', 't1', 't2', 'b1'])
+  })
+
+  it('子目录本身是独立工作区时，它的会话不会被父工作区的刷新误删', () => {
+    const parent = 'E:\\ws\\cmcc'
+    const child = 'E:\\ws\\cmcc\\child'
+    const previous = [session('p1', parent), session('c1', child)]
+    const merged = mergeWorkspaceSessions(previous, parent, [session('p2', parent)])
+    expect(merged.map((entry) => entry.id)).toEqual(['p2', 'c1'])
   })
 })

@@ -87,6 +87,11 @@ const en: Record<string, string> = {
   '回退点服务未初始化': 'The checkpoint service is not initialized.',
   '这个文件不是本次会话修改的产物': 'This file was not changed by this session.',
   '这个会话没有可用的基线回退点': 'This session has no usable baseline checkpoint.',
+  '系统找不到这个文件': 'The system cannot find this file',
+  '这台机器没有打开 .html 的程序': 'No program on this machine opens .html files',
+  '这个文件在打开前已经被移走或删除，刷新文件列表后再试':
+    'This file was moved or deleted before it could be opened. Refresh the file list and try again.',
+  '可点「在文件夹中显示」后手动打开': 'Reveal it in the folder and open it by hand',
   '更新下载地址无效。': 'The update download URL is invalid.',
   '更新下载地址不能包含凭据。': 'The update download URL cannot contain credentials.',
   '更新下载地址必须使用 HTTPS。': 'The update download URL must use HTTPS.',

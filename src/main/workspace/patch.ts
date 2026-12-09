@@ -18,6 +18,7 @@ import { ephemeralDirSegment, looksEphemeralDirPath } from '../../shared/checkpo
 import { gitBashLoginEnvironment, resolveShellLaunch } from '../shell'
 import { diskSpace, diskWarning } from '../system-info'
 import { resolveForWrite, toPosix, workspaceRoot } from './shared'
+import { invalidateSearchCache } from './search-collect'
 import { withPathLock } from './lock'
 
 export interface PatchEdit {
@@ -130,6 +131,24 @@ export function patchFailureSnippet(text: string, line: number): string {
   return rendered.join('\n')
 }
 
+/**
+ * 失败时附一段不带行号前缀的原文，让模型能直接整段粘回 oldText。
+ *
+ * `patchFailureSnippet` 带 `> 123| ` 前缀是给人眼定位的；模型照抄时会把前缀一起
+ * 发回，于是再失败一次。这里另给一份纯文本：oldText 原行数 + 前后各一行。
+ */
+export function patchRecoveryBlock(text: string, line: number, oldText: string): string {
+  const lines = text.split(/\r?\n/)
+  const want = Math.min(8, Math.max(1, oldText.replace(/\r\n/g, '\n').split('\n').length) + 2)
+  const start = Math.max(1, line - 1)
+  const end = Math.min(lines.length, start + want - 1)
+  const chosen = lines.slice(start - 1, end)
+  if (chosen.length === 0) return ''
+  let block = chosen.join('\n')
+  if (block.length > 600) block = `${block.slice(0, 600)}\n…`
+  return `\nOr paste this block verbatim as oldText (file lines ${start}-${end}, no line numbers):\n${block}`
+}
+
 export function applyEdit(
   text: string,
   edit: PatchEdit,
@@ -145,17 +164,47 @@ export function applyEdit(
       .map((line) => line.trim())
       .find(Boolean)
     const hits: number[] = []
-    if (firstLine) {
-      const lines = text.split(/\r?\n/)
-      for (let index = 0; index < lines.length; index += 1) {
-        if ((lines[index] ?? '').includes(firstLine)) hits.push(index + 1)
+    const fileLines = text.split(/\r?\n/)
+    if (firstLine && firstLine.length >= 4) {
+      for (let index = 0; index < fileLines.length; index += 1) {
+        if ((fileLines[index] ?? '').includes(firstLine)) hits.push(index + 1)
       }
     }
     if (hits.length === 0) {
+      // 首行都命中不了时，旧文案只有「去读文件」一句：模型下一句只能再猜一次
+      // 或者重复同一份 oldText。这里补上「文件多少行、最像的是哪一行」，让它
+      // 能判断是读错了文件、路径串了，还是内容已经变了。
+      const squashed = (firstLine ?? '').replace(/\s+/g, '').toLowerCase()
+      const near: number[] = []
+      // 短首行（`}`、`)`、`end`）在文件里到处都是，去掉空白后做包含匹配只会把
+      // 模型引到无关行，重试一次仍旧失败。宁可只回「没找到」，也不给假位置。
+      if (squashed.length >= 4) {
+        for (let index = 0; index < fileLines.length; index += 1) {
+          const actual = (fileLines[index] ?? '').replace(/\s+/g, '').toLowerCase()
+          if (!actual) continue
+          if (actual.includes(squashed) || squashed.includes(actual)) near.push(index + 1)
+        }
+      }
+      if (near.length > 0) {
+        const listed = near.slice(0, 3).join(', ')
+        const others = near.length > 3 ? ` (and ${near.length - 3} more)` : ''
+        return {
+          ok: false,
+          error: `Could not find oldText in the file (${fileLines.length} lines). Ignoring whitespace, its first line appears at line(s) ${listed}${others}:\n${patchFailureSnippet(
+            text,
+            near[0]!,
+          )}\nRead these lines and send oldText again with the exact text, indentation included.${patchRecoveryBlock(
+            text,
+            near[0]!,
+            edit.oldText,
+          )}`,
+        }
+      }
       return {
         ok: false,
-        error:
-          'Could not find oldText in the file. Read the file first and use the exact text, including indentation.',
+        error: `Could not find oldText in the file (${fileLines.length} lines; no line matches even ignoring whitespace). Re-read the file before retrying${
+          firstLine ? `; the first line of oldText was "${firstLine.slice(0, 80)}"` : ''
+        }.`,
       }
     }
     const listed = hits.slice(0, 3).join(', ')
@@ -165,7 +214,11 @@ export function applyEdit(
       error: `Could not find the full oldText. Its first line appears at line(s) ${listed}${others}:\n${patchFailureSnippet(
         text,
         hits[0]!,
-      )}\nRe-send oldText using these exact lines (indentation included).`,
+      )}\nRe-send oldText using these exact lines (indentation included).${patchRecoveryBlock(
+        text,
+        hits[0]!,
+        edit.oldText,
+      )}`,
     }
   }
   if (found.length > 1 && !edit.replaceAll) {
@@ -230,6 +283,9 @@ export async function applyPatch(
       }
     }
     await writeFile(target, after, 'utf8')
+    // 与 writeTextFile 一致：写盘后让搜索列表缓存失效，否则刚落盘的改动在
+    // 15 秒 TTL 内搜不到。
+    invalidateSearchCache()
     const base = await workspaceRoot(root)
     const rel = toPosix(relative(base, target))
     return {

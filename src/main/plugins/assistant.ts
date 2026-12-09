@@ -20,6 +20,7 @@ import {
   pluginDirFor,
   pluginOverview,
   pluginsRoot,
+  pluginScopeRoot,
   setPluginEnabled,
   signInstalledPlugin,
 } from './studio'
@@ -447,7 +448,7 @@ function readmeFor(manifest: PluginManifest): string {
 }
 
 /**
- * 把草稿写进当前工作区并（可选地）签名、启用。
+ * 把草稿写进全局插件目录并（可选地）签名、启用。
  *
  * 渲染层传入的 manifestJson / entry 在这里全部重新校验：它们来自页面，等价于
  * 不可信输入。写入顺序是「先检查、再落盘、后授权」，任何一步失败都不会留下
@@ -457,7 +458,7 @@ export async function installDraftPlugin(
   workspace: string,
   input: PluginDraftInstallInput,
 ): Promise<PluginDraftInstallResult> {
-  const root = resolve(workspace)
+  const root = pluginScopeRoot(workspace)
   const id = assertPluginId(String(input.id ?? ''))
   let rawManifest: unknown
   try {
@@ -472,10 +473,10 @@ export async function installDraftPlugin(
 
   const dir = pluginDirFor(root, id)
   if (existsSync(dir)) {
-    throw new Error(`工作区里已经安装了 ${id}；请换个 id，或先在「已安装」里删除旧插件`)
+    throw new Error(`已经安装了 ${id}；请换个 id，或先在「已安装」里删除旧插件`)
   }
   if ((await installedCount(root)) >= MAX_PLUGINS) {
-    throw new Error(`一个工作区最多 ${MAX_PLUGINS} 个插件，请先卸载不用的插件`)
+    throw new Error(`最多 ${MAX_PLUGINS} 个插件，请先卸载不用的插件`)
   }
 
   const policy = await readSignaturePolicy(root)

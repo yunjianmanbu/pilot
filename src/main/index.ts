@@ -1,6 +1,5 @@
 import {
   app,
-  BrowserWindow,
   clipboard,
   dialog,
   ipcMain,
@@ -18,9 +17,12 @@ import { mkdir, stat } from "node:fs/promises";
 import { hostname, release } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { appIconPath } from "./app-icon";
+import { closeAllAppWindows } from "./app-window";
+import { stopAppPreview } from "./app-preview";
 import { applyLoginItemEnabled } from "./login-item";
 import { stopSharedPluginHosts } from "./plugins/shared";
 import { createStartupFallback } from "./startup-fallback";
+import { registerDevExitGuard } from "./dev-instance-guard";
 import {
   appUserModelId,
   foreignShortcuts,
@@ -170,6 +172,7 @@ import {
   workspaceRoot,
 } from "./workspace";
 import { installMediaProtocol, openLink, registerMediaScheme } from "./preview";
+import { previewRootFor } from "./preview-root";
 import {
   isDocumentWindowContents,
   openDocumentWindow,
@@ -198,6 +201,7 @@ import {
   importUploadBatch,
 } from "./media-upload";
 import { appState } from "./app-state";
+import { adoptWorkspaceApps, adoptWorkspacePlugins, ensurePilotHome, pilotHomeDir } from "./pilot-home";
 import {
   processBuildChannel,
   processEvolutionEnabled,
@@ -350,6 +354,20 @@ app.on("second-instance", () => {
 app
   .whenReady()
   .then(async () => {
+    // 临时 dev 实例（做界面验证时拉起）经常没人关，后台会留一串 electron 占着
+    // CDP 端口和 userDataDir。显式给了 PILOT_DEV_EXIT_MINUTES 就让这一份到点自己退；
+    // 没给时行为完全不变，打包版永远忽略。清理存量用 `pilot/scripts/dev-instances.mjs`。
+    registerDevExitGuard({
+      isPackaged: app.isPackaged,
+      env: process.env,
+      quit: () => app.quit(),
+      onScheduled: (minutes) =>
+        log({
+          area: "startup",
+          event: "dev-exit-scheduled",
+          detail: { minutes: String(minutes) },
+        }),
+    });
     if (process.platform === "win32") {
       // Dev must not claim the product AUMID: Electron's shell integration would
       // write `Electron.lnk` under it and the installed app would then show
@@ -359,23 +377,30 @@ app
       app.setAppUserModelId(appUserModelId(app.isPackaged, buildChannel));
       healWindowsShortcuts();
     }
-    // The handler reads the active workspace lazily: the store loads below.
-    installMediaProtocol(() => appState.store?.activeWorkspace() ?? null);
+    // 协议处理器懒读 store（下面才加载），并只放行「当前工作区、用户打开过的
+    // 工作区、收藏所属的工作区」三类根：收藏的预览可能不在当前工作区里。
+    installMediaProtocol((workspace) => previewRootFor(appState.store, workspace));
     if (process.platform !== "darwin") Menu.setApplicationMenu(null);
     // 超级 Pilot 的通道先于主引擎装配：`createEngine` 自己抛错时（主 store 损坏、
     // 回退点目录不可写等），这条应急通道已经能打开窗口、看到原因、动手修。它读
     // 主 store 只为了复制模型通道，读不出来就用自己上次存下的那份。
     appState.superPilot = new SuperPilot({
       userDataDir: app.getPath("userData"),
-      selfSource: async () =>
-        (await prepareSelfSource(selfSourceOptions())).path,
+      // 产品版不带源码：不注入 selfSource，应急窗口的工作区就是它自己的应急目录。
+      // 否则 `prepareSelfSource` 只会抛「这个安装包不内置源码」，白跑一次 git 解析。
+      ...(evolution
+        ? { selfSource: async () => (await prepareSelfSource(selfSourceOptions())).path }
+        : {}),
       sourceStore: () => appState.store,
       log: (entry) => log(entry),
       // 只给应急窗口，不广播：它的事件不该出现在主界面或手机上。
       emit: (event) => sendToSuperWindow("pilot:super-event", event),
-      packageRoot: app.isPackaged
-        ? join(app.getPath("userData"), "self-src")
-        : app.getAppPath(),
+      // 产品版没有源码树可写：`packageRoot` 留空，完全自主档的额外写权限不外扩。
+      packageRoot: evolution
+        ? app.isPackaged
+          ? join(app.getPath("userData"), "self-src")
+          : app.getAppPath()
+        : "",
       // 主引擎上的「放开卡住的东西」只能由宿主提供：本模块刻意不 import 宿主状态。
       hostActions: () => [
         {
@@ -409,13 +434,84 @@ app
     // 注册早于 `registerIpc()`：`createIpcContext().handle` 写的是与主 IPC 表同一份
     // `ipcMain` 处理器，先后顺序无关，但早注册能保证主引擎初始化失败时窗口仍可调。
     registerSuperIpc();
+    // 跟着「人」走的数据统一落到 `~/.pilot`（`PILOT_HOME` 可覆盖）：全局技能、
+    // 全局记忆、画像、全局指令都是「每个 OS 用户一份」，多用户天然隔离。
+    // 升级后第一次启动把旧 userData 里的同名文件**复制**过来（旧的留着兜底）；
+    // 拿不到 home 时留空，所有读取自动退回 userData，绝不写到盘符根目录。
+    appState.userHome = pilotHomeDir({ home: app.getPath("home") });
+    if (appState.userHome) {
+      const adopted = await ensurePilotHome({
+        userDataDir: app.getPath("userData"),
+        homeDir: appState.userHome,
+      }).catch(() => [] as string[]);
+      if (adopted.length > 0) {
+        log({
+          area: "startup",
+          event: "user-home-adopted",
+          detail: { files: adopted.join(",") },
+        });
+      }
+    }
     // 主 store 放在应急通道之后：`load()` 抛错（core.json 损坏、目录不可写）时，
     // 上面的超级 Pilot 已经能打开窗口、看到原因、动手修，而不是整个应用静默退出。
     appState.store = new Store();
     await appState.store.load();
+    // 全局指令是「跟着人走」的文件（`~/.pilot/PILOT.md`），而 store 默认按
+    // 数据目录拼路径。先告知真实位置，避免升级后仍读旧那份。
+    appState.store.useUserHome(appState.userHome);
+    // 普通用户没有「工作区」这个概念：首次启动就替他把「文档 / Pilot」建好并选中，
+    // 点「新建任务」不必先选文件夹。已经有过工作区的用户完全不受影响，
+    // 目录建不出来（文档目录只读等）也不阻断启动。
+    const seeded = await appState.store
+      .ensureDefaultWorkspace(join(app.getPath("documents"), "Pilot"))
+      .catch(() => null);
+    if (seeded) {
+      log({ area: "startup", event: "default-workspace", detail: { path: seeded } });
+    }
+    // 启动就站在默认工作区：上一步只负责把默认值补齐，而用户要的是「开应用就在这里」。
+    // 对齐后即使渲染层还没拿到设置（bootstrap 未完成、界面自己退回「当前工作区」），
+    // 新建任务也会落到同一个目录。失败不阻断启动。
+    const activeOnStart = await appState.store.alignStartupWorkspace().catch(() => null);
+    if (activeOnStart) {
+      log({
+        area: "startup",
+        event: "default-workspace-active",
+        detail: { path: activeOnStart },
+      });
+    }
     // 开机自启按保存的设置对齐系统注册：升级换了可执行文件路径时也要重写一遍。
     if (!applyLoginItemEnabled(appState.store.settings().openAtLogin)) {
       log({ area: "startup", event: "login-item-skipped" });
+    }
+    // 应用以前装在工作区的 `.pilot/apps` 里，现在跟人走（`~/.pilot/apps`）。
+    // 升级后第一次启动把旧位置的应用连同授权复制过来：只复制、不移动，
+    // 目标已存在就跳过，所以重复启动是幂等的，也不会盖掉用户在新位置改过的版本。
+    if (appState.userHome) {
+      const adoptedApps = await adoptWorkspaceApps({
+        workspaceRoots: appState.store.workspaces().map((workspace) => workspace.path),
+        homeDir: appState.userHome,
+      }).catch(() => null);
+      if (adoptedApps && (adoptedApps.apps.length > 0 || adoptedApps.grants.length > 0)) {
+        log({
+          area: "startup",
+          event: "workspace-apps-adopted",
+          detail: { apps: adoptedApps.apps.length, grants: adoptedApps.grants.length },
+        });
+      }
+      // 插件同样从「每个工作区一份」改为全局一份（`~/.pilot/plugins`）：同一个插件
+      // 以前在两个项目里是两份副本，换个工作区就看不到。旧位置只复制不删除，
+      // 目标已存在就跳过，重复启动幂等。
+      const adoptedPlugins = await adoptWorkspacePlugins({
+        workspaceRoots: appState.store.workspaces().map((workspace) => workspace.path),
+        homeDir: appState.userHome,
+      }).catch(() => null);
+      if (adoptedPlugins && (adoptedPlugins.plugins.length > 0 || adoptedPlugins.grants.length > 0)) {
+        log({
+          area: "startup",
+          event: "workspace-plugins-adopted",
+          detail: { plugins: adoptedPlugins.plugins.length, grants: adoptedPlugins.grants.length },
+        });
+      }
     }
     // One assembly path for both hosts: `src/core/engine.ts`. What stays here is
     // Electron-only: the window, the in-app updater, the OS notifier and the
@@ -431,20 +527,29 @@ app
       },
       getWindow: () => appState.mainWindow,
       // 打包脚本只存在于 pilot/pilot，开发时就是 appPath；安装后的自带源码在 userData。
-      packageRoot: app.isPackaged
-        ? join(app.getPath("userData"), "self-src")
-        : app.getAppPath(),
+      // 产品版没有源码树：留空，完全自主档的额外写根不外扩到 self-src。
+      packageRoot: evolution
+        ? app.isPackaged
+          ? join(app.getPath("userData"), "self-src")
+          : app.getAppPath()
+        : "",
       // 会话里改主题时，原生标题栏也要立刻换色；只靠渲染层的
       // settings.changed 会出现「正文白了、标题栏还是黑的」。
       applyTheme,
+      // 全局技能 / 全局记忆 / 画像 / 全局指令的根：`~/.pilot`。
+      userHomeDir: appState.userHome,
     });
     appState.billing = engine.billing;
     appState.checkpoints = engine.checkpoints;
     appState.runner = engine.runner;
     appState.scheduler = engine.scheduler;
     appState.reflect = engine.reflect;
+    appState.batches = engine.batches;
     // 自愈服务与自主优化同一条纪律：它自己不改源码，只开一个普通编码会话去修。
     // startSession 用的就是这个文件里的唯一入口，所以沙箱/审批/队列语义与手写任务一致。
+    // 自愈属于进化体系（提案、面板、通知都只在开发版）：产品版不建这个服务，
+    // 后台也不会积累一批用户看不到也删不掉的提案。
+    if (evolution) {
     appState.selfHeal = new SelfHealService({
       store: appState.store,
       emit: (event) => broadcast(event),
@@ -465,6 +570,7 @@ app
     });
     // 重启后接上上一次没跑完的跟踪：记录不该永远卡在「修复中」。
     void appState.selfHeal.resume().catch(() => undefined);
+    }
     // 邮件通知共用反思那份邮箱配置：收件人、SMTP 登录名与发件人都是同一个地址，
     // 「发给自己」。勾选哪些事件发信是独立的「通知配置」。
     appState.mailNotifier = new MailNotifier({
@@ -491,7 +597,15 @@ app
       // 安装前预演「这次安装器会停掉哪些进程」，只写日志：装错的目录名会让产品版
       // 更新把另一个通道的实例连人带进程一起清掉，事后得靠这条记录定位。
       log: (entry) => log(entry),
+      // 「空闲重启」的空闲判据：还有会话在跑就不装。`store.setRunning` 是唯一
+      // 标记入口，普通会话和超级 Pilot 的 run 都记在这里。
+      busyCount: () => appState.store?.runningCount?.() ?? 0,
     });
+    // 任务开始/结束时重发一次更新状态：手机与桌面的「空闲时重启」按钮靠
+    // `activeRuns` 决定，不重发就会停在点开面板那一刻的忙数上。
+    if (appState.store) {
+      appState.store.onRunningChange = () => appState.updater?.refresh();
+    }
     // 副线队列与主进程健康监测：必须在第一次 `scheduleCheckpointMaintenance()` 之前
     // 装配好，否则维护会退回各自管定时器的旧路径，也看不到「当时谁在占主线程」。
     appState.background = new BackgroundScheduler({
@@ -507,6 +621,9 @@ app
     });
     // 启动早期排队的日志在这里补写：崩溃记录不能因为初始化顺序丢掉。
     for (const entry of appState.earlyLogs.splice(0)) log(entry);
+    // 模块自检要扫/复制一份源码树，它只服务进化页签与手机进化面板：
+    // 产品版不建这个服务（否则启动就会去解析一份不存在的源码）。
+    if (evolution) {
     appState.moduleCheck = new ModuleCheckService({
       userDataDir: app.getPath("userData"),
       // 自检只看内置源码：安装版首次调用会把 resources/source 复制到 userData。
@@ -524,6 +641,7 @@ app
     });
     await appState.moduleCheck.load();
     appState.moduleCheck.start();
+    }
     // 反思与自检共用同一份代码事实（报告 + 拆分决策）：行数不再单独成为拆分建议，
     // 已决策的文件也不会在反思里被重新提一遍。
     appState.reflect?.useCodeFacts(() =>
@@ -535,6 +653,8 @@ app
     // 所以必须由宿主（而不是 reflect 自己去 import electron）提供。
     appState.reflect?.useAppVersion(() => app.getVersion());
     // 自主优化闭环：只读采样 + 护栏内开普通会话，与自检/反思共用同一条改动路径。
+    // 自主优化闭环只服务进化体系：产品版不建实例，也不注入 selfSourceRoot。
+    if (evolution) {
     appState.supervisor = new SupervisorService({
       userDataDir: app.getPath("userData"),
       // 跨工作区汇总最近运行：只看计数，不带提示词与文件内容。
@@ -626,6 +746,7 @@ app
     // 自主优化采样会周期性扫描工作区并产出进化类通知，产品化版不启动它：
     // 除了避免无意义开销，也让「没有进化入口但仍在提示进化」的矛盾不再出现。
     if (evolution) appState.supervisor.start();
+    }
     const bundledCompanion = join(app.getAppPath(), "companion");
     const companionDir = existsSync(bundledCompanion)
       ? bundledCompanion
@@ -808,6 +929,18 @@ app
           );
         },
         install: () => appState.updater.install(),
+        // 有任务时手机不直接装，只排队：手机看不到电脑上还剩多少任务，
+        // 报错只会让它反复试探，所以这两个方法是配对手机的正式能力。
+        installWhenIdle: () =>
+          localizeUpdateState(
+            appState.updater.installWhenIdle(),
+            appState.store.uiLocale(),
+          ),
+        cancelInstallWhenIdle: () =>
+          localizeUpdateState(
+            appState.updater.cancelInstallWhenIdle(),
+            appState.store.uiLocale(),
+          ),
       },
       evolution: evolution
         ? createEvolutionControls({
@@ -917,9 +1050,11 @@ app
       // 客户机用户的事件只能送到客户机用户自己的连接：桌面窗口与本机手机
       // 都不该看到另一个用户的任务内容。
       publish: (event) => appState.companion?.publish(event, "client"),
-      packageRoot: app.isPackaged
-        ? join(app.getPath("userData"), "self-src")
-        : app.getAppPath(),
+      packageRoot: evolution
+        ? app.isPackaged
+          ? join(app.getPath("userData"), "self-src")
+          : app.getAppPath()
+        : "",
     })
       .then((guest) => {
         appState.guestEngine = guest;
@@ -944,6 +1079,9 @@ app
         });
       });
     appState.scheduler.start();
+    // 分批计划跑到一半就退出（关窗、重启）时，把下一批接上：不接的话，
+    // 十几批的计划就停在「等点开始」，分批退回人工接力。
+    void engine.resumeBatches().catch(() => undefined);
     appState.reflect?.start();
     // Capture Git Bash's login environment while the window loads so the first
     // shell command does not pay for /etc/profile and ~/.bashrc.
@@ -961,8 +1099,14 @@ app
     createTray();
     createWindow();
 
+    // Dock 图标（macOS）与系统级唤回：主窗口可能只是被 hide 了（关窗即隐藏，
+    // 见 window-tray 的 close 处理），也可能已经被销毁。用
+    // `BrowserWindow.getAllWindows().length === 0` 判空两处都会出错：隐藏的主
+    // 窗口仍留在那个列表里，计数非零于是什么都不做——用户看到的就是「关掉窗口
+    // 后 Dock 图标还在，但点了打不开」；预览窗、文档窗同样会把它撑成非零。
+    // `revealMainWindow` 是幂等的：窗口还在就显示并置前，销毁了才重建。
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      revealMainWindow();
     });
   })
   .catch(reportStartupFailure);
@@ -1016,6 +1160,10 @@ app.on("before-quit", (event) => {
   appState.remote = null;
   // 插件子进程自己不会随主进程退出（共享宿主一直持有它们）。
   void stopSharedPluginHosts();
+  // 应用的预览窗口与本机服务也是进程外的资源：窗口留着会挡住
+  // `window-all-closed`，服务留着会占端口。
+  closeAllAppWindows();
+  void stopAppPreview();
 });
 
 app.on("will-quit", () => {

@@ -1,14 +1,15 @@
 // 记忆、计划、待办、定时任务与自我改进提案。
 // 工具定义与执行放在一起：改一个工具只动这一个文件。
-import type { AgentToolDefinition, PlanItem, ScheduledTaskInput, ToolResult } from '../../../shared/types'
+import type { AgentToolDefinition, BatchPlanInput, PlanItem, ScheduledTaskInput, ToolResult } from '../../../shared/types'
 import { join } from 'node:path'
-import { REMEMBER, REMEMBER_PREFERENCE, UPDATE_PLAN, ADD_TODO, SCHEDULE_TASK, PROPOSE_SELF_UPDATE } from './spec'
+import { REMEMBER, REMEMBER_PREFERENCE, UPDATE_PLAN, ADD_TODO, PLAN_BATCHES, SCHEDULE_TASK, PROPOSE_SELF_UPDATE } from './spec'
 import {
   USER_PROFILE_FACT_MAX_CHARS,
   USER_PROFILE_KINDS,
   isUserProfileKind,
 } from '../../../shared/user-profile'
 import { PLAN_ITEM_LIMIT } from '../../../shared/plan-limits'
+import { BATCH_LIMIT } from '../../../shared/batches'
 import type { ToolHost } from './spec'
 import {
   explicitKindArg,
@@ -22,12 +23,18 @@ export const planTools: AgentToolDefinition[] = [
 {
     name: REMEMBER,
     description:
-      'Save one durable fact about this project that will be available in future sessions (a located code fact, the command that proves a change, a path that does not work, an invariant that must stay in sync, a platform constraint, an abandoned approach). Only save facts that will still be true next week. Write one sentence under 200 characters: state what is true, not what happened. If the same insight is already in project memory, saving it again counts as a re-derivation and raises its rank. Do not save secrets, credentials or transient task details.',
+      'Save one durable fact that will be available in future sessions (a located code fact, the command that proves a change, a path that does not work, an invariant that must stay in sync, a platform constraint, an abandoned approach). Only save facts that will still be true next week. Write one sentence under 200 characters: state what is true, not what happened. If the same insight is already in memory, saving it again counts as a re-derivation and raises its rank. Use scope=global only for what holds in every workspace (tooling, habits, machine constraints); anything about this repository stays in project scope. Do not save secrets, credentials or transient task details.',
     inputSchema: {
       type: 'object',
       properties: {
         content: { type: 'string', description: 'One concise, durable fact under 200 characters.' },
         reason: { type: 'string', description: 'Why this is worth remembering.' },
+        scope: {
+          type: 'string',
+          enum: ['project', 'global'],
+          description:
+            'project (default) = only this workspace; global = follows the user across every workspace, for facts that are not about this repository.',
+        },
       },
       required: ['content'],
       additionalProperties: false,
@@ -112,7 +119,7 @@ export const planTools: AgentToolDefinition[] = [
   {
     name: SCHEDULE_TASK,
     description:
-      "Create, list, pause/resume, edit or delete this session's scheduled tasks (定时任务). A scheduled task fires later (or repeatedly) and sends its content as a normal user message to this session, so the run inherits this workspace, model and approval policy. Use it whenever the user says in conversation that something should happen at a later time or on a repeat (「20 分钟后…」「每天 9 点…」「每隔两小时…」「每周一…」) instead of telling them to open the schedule dialog. All times are the user's local time.\n\nCHANGING A TIME (改时间): update the existing task instead of deleting and re-adding it — its id, run history and the user's place in the list survive. For a one-off task send `runAt` (local \"YYYY-MM-DD HH:mm\", must be in the future) instead of recomputing delayMinutes. For a recurring task either send a new `cron`, or send only `timeOfDay` to replace the hour/minute of the existing cron while keeping its day/month/weekday fields (that is how 「工作日 9 点改成 10 点」stays on weekdays instead of silently becoming every day). Use `enabled` false to pause, true to resume.\n\nDEFAULT TO kind=cron: write a standard 5-field cron expression (分 时 日 月 周) in `cron`, e.g. \"0 9 * * *\" every day 09:00, \"30 8 * * 1-5\" weekdays 08:30, \"0 */2 * * *\" every 2 hours, \"*/15 * * * *\" every 15 minutes, \"0 20 * * 3\" Wednesday 20:00, \"0 7 1 * *\" the 1st of each month at 07:00. Always tell the user the cron expression you used plus its plain-language meaning. Use kind=daily when the user needs a start date (「从明天开始每天 20:00」: timeOfDay \"20:00\" + startDate), and kind=once with delayMinutes for a single one-off run (「20 分钟后」: delayMinutes 20). Never express a one-off run as cron. Run action=list first to find the short id of a task you want to update or remove.",
+      "Create, list, pause/resume, edit or delete this session's scheduled tasks (定时任务). A scheduled task fires later (or repeatedly) and sends its content as a normal user message to this session, so the run inherits this workspace, model and approval policy. Use it whenever the user says in conversation that something should happen at a later time or on a repeat (「20 分钟后…」「每天 9 点…」「每隔两小时…」「每周一…」) instead of telling them to open the schedule dialog. All times are the user's local time.\n\nCHANGING A TIME (改时间): update the existing task instead of deleting and re-adding it — its id, run history and the user's place in the list survive. For a one-off task send `runAt` (local \"YYYY-MM-DD HH:mm\", must be in the future) instead of recomputing delayMinutes. For a recurring task either send a new `cron`, or send only `timeOfDay` to replace the hour/minute of the existing cron while keeping its day/month/weekday fields (that is how 「工作日 9 点改成 10 点」stays on weekdays instead of silently becoming every day). Use `enabled` false to pause, true to resume.\n\nDEFAULT TO kind=cron: write a standard 5-field cron expression (分 时 日 月 周) in `cron`, e.g. \"0 9 * * *\" every day 09:00, \"30 8 * * 1-5\" weekdays 08:30, \"0 */2 * * *\" every 2 hours, \"*/15 * * * *\" every 15 minutes, \"0 20 * * 3\" Wednesday 20:00, \"0 7 1 * *\" the 1st of each month at 07:00. Always tell the user the cron expression you used plus its plain-language meaning. Use kind=daily when the user needs a start date (「从明天开始每天 20:00」: timeOfDay \"20:00\" + startDate), and kind=once with delayMinutes for a single one-off run (「20 分钟后」: delayMinutes 20). Never express a one-off run as cron. Run action=list first to find the short id of a task you want to update or remove.\n\nFILE WATCH (文件变化触发): kind=watch + `watchPath` (workspace-relative, e.g. \"src\" or \"README.md\") fires the task when that path changes, with `watchDebounceMs` (default 2000) collapsing a burst of saves into one run. Use it for 「这个文件一改就让 Pilot 帮我检查」.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -133,9 +140,9 @@ export const planTools: AgentToolDefinition[] = [
         },
         kind: {
           type: 'string',
-          enum: ['cron', 'daily', 'once', 'interval'],
+          enum: ['cron', 'daily', 'once', 'interval', 'watch'],
           description:
-            'cron (default for anything recurring) = 5-field cron in `cron`; daily = every day at timeOfDay, use it when a startDate is needed; once = a single future run via runAt or delayMinutes; interval = every N minutes anchored at creation time (legacy, prefer cron).',
+            'cron (default for anything recurring) = 5-field cron in `cron`; daily = every day at timeOfDay, use it when a startDate is needed; once = a single future run via runAt or delayMinutes; interval = every N minutes anchored at creation time (legacy, prefer cron); watch = fire when a workspace path changes (needs watchPath, no time at all).',
         },
         runAt: {
           type: 'string',
@@ -168,8 +175,70 @@ export const planTools: AgentToolDefinition[] = [
           type: 'boolean',
           description: 'update: false pauses the task, true resumes it.',
         },
+        watchPath: {
+          type: 'string',
+          description:
+            'kind=watch: workspace-relative file or directory to watch, e.g. "src" or "src/index.ts". Absolute paths and ".." are rejected.',
+        },
+        watchDebounceMs: {
+          type: 'number',
+          description:
+            'kind=watch: quiet period in ms after the last change before firing (300-600000, default 2000).',
+        },
       },
       required: ['action'],
+      additionalProperties: false,
+    },
+    risk: 'control',
+    source: 'control',
+  },
+{
+    name: PLAN_BATCHES,
+    description:
+      "Create a batched plan for this session: an ordered list of batches where each batch runs as its OWN independent run, and when one batch ends normally the next one is sent automatically. Use it when a request is too large for a single run (for example \"implement all 59 prototype pages 1:1\", \"rewrite this 3000-line module\", \"process these 40 files\") instead of asking the user to click 继续 a dozen times. Each batch content must be a complete, self-contained instruction: a later batch sees the earlier ones only through files on disk (contract json, changelog, the code just written), never through conversation context, so repeat the facts it needs. One batch that fails or hits the step cap stops the chain and waits for the user, because the next batch would very likely repeat the same mistake. The plan is stored on the session, shown in a batch panel with progress, and survives a restart.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        items: {
+          type: 'array',
+          description:
+            'Batches in execution order; one item = one independent run. Max 40. Keep each batch to what one run can finish (roughly 2-4 pages of 1:1 page work).',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', description: 'Short label shown in the batch panel.' },
+              content: {
+                type: 'string',
+                description:
+                  'The full instruction sent to a fresh run when this batch starts. It must stand on its own.',
+              },
+              pages: {
+                type: 'array',
+                description: 'Optional pages or files this batch covers, for display and review.',
+                items: { type: 'string' },
+              },
+            },
+            required: ['content'],
+            additionalProperties: false,
+          },
+        },
+        autoAdvance: {
+          type: 'boolean',
+          description:
+            'Default true: start the next batch as soon as one finishes normally. false makes every batch wait for a manual start.',
+        },
+        startNow: {
+          type: 'boolean',
+          description:
+            'Default true: start the first batch as soon as this run ends. false only saves the plan and waits for the user — the chain never starts by itself until the user presses 开始下一批, so pass false only when the user asked to review the plan before it runs.',
+        },
+        replace: {
+          type: 'boolean',
+          description:
+            'Default false. The plan is stored per session, so calling this while a plan already exists REPLACES it and voids its progress. When the existing plan has finished or running batches, the call is refused unless replace=true. Pass true only when the user explicitly asked to re-plan the whole thing; inside a batch run (you are executing one batch of an existing plan) never pass it — just do this batch.',
+        },
+      },
+      required: ['items'],
       additionalProperties: false,
     },
     risk: 'control',
@@ -217,9 +286,14 @@ export async function runPlanTool(
         const content = typeof args['content'] === 'string' ? args['content'].trim() : ''
         if (!content) throw new Error('content must be a non-empty string')
         if (content.length > 500) throw new Error('Memory entry is too long (max 500 characters)')
+        const rawScope = typeof args['scope'] === 'string' ? args['scope'].trim() : ''
+        if (rawScope && rawScope !== 'project' && rawScope !== 'global') {
+          throw new Error('scope must be project or global')
+        }
         const entry = await host.remember(
           content,
           typeof args['reason'] === 'string' ? args['reason'] : undefined,
+          rawScope === 'global' ? 'global' : 'project',
         )
         return { ok: true, output: `Remembered (${entry.id.slice(0, 8)}): ${content}` }
       }
@@ -294,6 +368,55 @@ export async function runPlanTool(
         }
       }
   }
+  if (name === PLAN_BATCHES) {
+    if (!host.planBatches) throw new Error('Batched plans are not available in this session')
+    const rawItems = Array.isArray(args['items']) ? args['items'] : []
+    const items: BatchPlanInput['items'] = []
+    for (const entry of rawItems.slice(0, BATCH_LIMIT)) {
+      if (!entry || typeof entry !== 'object') continue
+      const record = entry as Record<string, unknown>
+      const content = typeof record['content'] === 'string' ? record['content'].trim() : ''
+      if (!content) continue
+      const title = typeof record['title'] === 'string' ? record['title'].trim() : ''
+      const pages = Array.isArray(record['pages'])
+        ? record['pages'].filter((page): page is string => typeof page === 'string').slice(0, 120)
+        : undefined
+      items.push({ ...(title ? { title } : {}), content, ...(pages?.length ? { pages } : {}) })
+    }
+    if (items.length === 0) throw new Error('items must contain at least one batch with a content string')
+    const result = await host.planBatches({
+      items,
+      autoAdvance: args['autoAdvance'] !== false,
+      startOnSettle: args['startNow'] !== false,
+      ...(args['replace'] === true ? { replace: true } : {}),
+    })
+    if (!result.plan) {
+      return { ok: false, output: '', error: 'The plan was rejected: every batch needs a non-empty content.' }
+    }
+    const total = result.plan.items.length
+    const pages = result.plan.items.reduce((sum, item) => sum + (item.pages?.length ?? 0), 0)
+    return {
+      ok: true,
+      output: [
+        `Saved a batch plan with ${total} batch(es)${pages > 0 ? ` covering ${pages} page(s)` : ''}.`,
+        result.started
+          ? 'Batch 1 is running now.'
+          : result.plan.startOnSettle === true
+            ? result.plan.autoAdvance
+              ? 'Batch 1 starts as soon as this run ends.'
+              : 'Automatic advance is off: each batch waits for a manual start.'
+            : 'Saved but NOT started: startNow=false leaves batch 1 waiting for the user to press 开始下一批. If this work should continue on its own, call plan_batches again with startNow=true (the default).',
+        'Each batch is an independent run: state is passed through files on disk, not through this conversation. Finish this turn with a short handover note (what landed, what the next batch must know).',
+        'A batch that fails or hits its step cap stops the chain and waits for the user.',
+        ...(args['replace'] === true
+          ? [
+              'NOTE: replace=true wiped the previous plan and its progress (finished/running batches are gone). Only do this when the user asked for a full re-plan.',
+            ]
+          : []),
+      ].join('\n'),
+      metadata: { batches: total },
+    }
+  }
   if (name === SCHEDULE_TASK) {
   {
         if (!host.scheduleTasks) throw new Error('Scheduled tasks are not available in this session')
@@ -326,6 +449,16 @@ export async function runPlanTool(
             else input.delayMinutes = minutesArg(args['delayMinutes'], 10)
           }
           if (kind === 'interval') input.intervalMinutes = minutesArg(args['intervalMinutes'], 60)
+          if (kind === 'watch') {
+            const watchPath = typeof args['watchPath'] === 'string' ? args['watchPath'].trim() : ''
+            if (!watchPath) throw new Error('watchPath is required for kind=watch')
+            input.watchPath = watchPath
+            if (typeof args['watchDebounceMs'] === 'number') {
+              input.watchDebounceMs = Math.round(
+                Math.min(Math.max(args['watchDebounceMs'], 300), 600_000),
+              )
+            }
+          }
           if (kind === 'daily') {
             const timeOfDay = typeof args['timeOfDay'] === 'string' ? args['timeOfDay'].trim() : ''
             if (!timeOfDay) throw new Error('timeOfDay ("HH:mm") is required for a daily schedule')
@@ -341,7 +474,8 @@ export async function runPlanTool(
             args['delayMinutes'] === undefined &&
             args['runAt'] === undefined &&
             args['timeOfDay'] === undefined &&
-            args['intervalMinutes'] === undefined
+            args['intervalMinutes'] === undefined &&
+            args['watchPath'] === undefined
           return {
             ok: true,
             output: [
@@ -406,6 +540,17 @@ export async function runPlanTool(
         }
         if (typeof args['timeOfDay'] === 'string' && args['timeOfDay'].trim()) {
           patch.timeOfDay = args['timeOfDay'].trim()
+        }
+        if (typeof args['watchPath'] === 'string') {
+          const watchPath = args['watchPath'].trim()
+          // 空串是明确「取消监听路径」，由 store 校验后拒绝或清空，不能静默忽略。
+          patch.watchPath = watchPath
+          if (watchPath && patch.kind === undefined) patch.kind = 'watch'
+        }
+        if (typeof args['watchDebounceMs'] === 'number') {
+          patch.watchDebounceMs = Math.round(
+            Math.min(Math.max(args['watchDebounceMs'], 300), 600_000),
+          )
         }
         if (typeof args['startDate'] === 'string') {
           // 空串是明确「从今天起」，不能当成「没传」而被忽略。

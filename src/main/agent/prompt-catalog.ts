@@ -13,7 +13,7 @@ import { PERMISSION_CLASSIFIER_SYSTEM_PROMPT } from './classifier'
 import { SUMMARIZE_SYSTEM_PROMPT } from './summarize'
 import { EVALUATION_SYSTEM } from './quality'
 import { MEMORY_LABEL_LEGEND } from './memory'
-import { CONTINUE_PROMPT, PLAN_CONTINUE_PROMPT, continuationPrompt } from './continuation-prompt'
+import { CONTINUE_PROMPT, continuationPrompt } from './continuation-prompt'
 import { CONTINUE_OUTPUT_PROMPT, EMPTY_RESPONSE_PROMPT } from './loop'
 import {
   EXPLAINER_SYSTEM,
@@ -120,18 +120,7 @@ const ENTRIES: PromptEntry[] = [
     form: 'template',
     read: () => null,
     inputs: ['上一轮步数与结束状态', '计划剩余项数', '下一项计划内容'],
-    note: `基底文本固定为：${CONTINUE_PROMPT}（末尾按已知进度追加一句）。`,
-  },
-  {
-    id: 'plan-continue-prompt',
-    title: '计划续跑指令',
-    node: '续跑与续接',
-    trigger: '计划还有未完成项、上一轮以计划未收尾结束时',
-    source: 'src/main/agent/continuation-prompt.ts:50 continuationPrompt',
-    form: 'template',
-    read: () => null,
-    inputs: ['上一轮步数与结束状态', '计划剩余项数', '下一项计划内容'],
-    note: `基底文本固定为：${PLAN_CONTINUE_PROMPT}（末尾按已知进度追加一句）。`,
+    note: `基底文本固定为：${CONTINUE_PROMPT}（末尾按已知进度追加一句）。正常完成的一轮不会自动续跑，只有手动继续、中途失败与步数撞顶才走这条。`,
   },
 
   // ── 上下文压缩 ─────────────────────────────────────────

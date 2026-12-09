@@ -1,8 +1,8 @@
 import type { AppLocale } from '../../shared/i18n'
 import type { AgentToolDefinition } from '../../shared/types'
-import { toolOutputCharsFor, truncateMiddle } from './context'
+import { TOOL_OUTPUT_CHARS, toolOutputCharsFor, truncateMiddle } from './context'
 import { runAgentLoop, type ModelClient } from './loop'
-import { reasoningLanguage, thinkingLanguageGuard } from './prompt'
+import { answerLanguageLine, finalLanguageReminder } from './prompt'
 import {
   executePilotTool,
   LIST_DIRECTORY,
@@ -41,6 +41,8 @@ export function buildExplorePrompt(
   scope?: string,
   locale?: AppLocale,
   fullAutonomy = false,
+  /** 用户在设置里固定了界面语言：此时探索结论也跟随该语言。 */
+  localePinned = false,
 ): string {
   return [
     'You are Pilot Explore, a read-only research subagent.',
@@ -55,8 +57,7 @@ export function buildExplorePrompt(
     '- Read the smallest set of files that answers the task. Prefer search_files with a narrow glob and read_file slices over whole-file dumps.',
     '- Return concise findings with exact relative paths and line ranges. Separate verified facts from guesses, and say explicitly when something could not be determined.',
     '- Do not modify anything and do not propose shell commands that would change the workspace.',
-    "- Answer in the user's language.",
-    `- Write every reasoning/thinking block in ${reasoningLanguage(locale)}, the language the app UI and system use, even when the task, the files or the tool output are in another language. ${thinkingLanguageGuard(locale)} Keep paths, identifiers, commands and quoted text exactly as written.`,
+    answerLanguageLine(locale, localePinned),
     '',
     `Task: ${task}`,
   ]
@@ -73,6 +74,8 @@ export interface ExploreOptions {
   maxContextTokens?: number
   /** Effective app/UI language for the explorer's thinking text. */
   locale?: AppLocale
+  /** True when Settings pins the app language; the explorer answers in it too. */
+  localePinned?: boolean
   /** 完全自主档生效时，只读工具接受工作区外的绝对路径（隐私路径仍拒）。 */
   fullAutonomy?: boolean
   signal?: AbortSignal
@@ -108,7 +111,7 @@ export async function runExploreSubagent(options: ExploreOptions): Promise<Explo
   // The explorer reads whole files to cite them, so one result must never be
   // able to fill the window it is reading into. 16k chars of tool output is a
   // sixth of a 200k window and twice the whole budget of an 8k-token one.
-  const maxToolOutputChars = toolOutputCharsFor(options.maxContextTokens, 16_000)
+  const maxToolOutputChars = toolOutputCharsFor(options.maxContextTokens, TOOL_OUTPUT_CHARS)
   const summaryCap = toolOutputCharsFor(options.maxContextTokens, MAX_SUMMARY_CHARS, 0.35)
   const result = await runAgentLoop({
     model: options.client,
@@ -121,6 +124,7 @@ export async function runExploreSubagent(options: ExploreOptions): Promise<Explo
           options.scope,
           options.locale,
           options.fullAutonomy === true,
+          options.localePinned === true,
         ),
       },
       { role: 'user', content: options.task },
@@ -137,6 +141,8 @@ export async function runExploreSubagent(options: ExploreOptions): Promise<Explo
     ...(options.maxContextTokens ? { maxContextTokens: options.maxContextTokens } : {}),
     maxToolOutputChars,
     temperature: 0.1,
+    // 与 subagent 同理：固定了界面语言时，这条规则要贴在任务消息旁边。
+    languageReminder: finalLanguageReminder(options.locale, options.localePinned === true),
     workspaceRoot: options.workspacePath,
     ...(options.signal ? { signal: options.signal } : {}),
     policy: (tool) => {

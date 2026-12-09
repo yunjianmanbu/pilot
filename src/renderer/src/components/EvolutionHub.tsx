@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { t } from '../i18n'
 
 export interface EvolutionTab {
@@ -20,11 +20,36 @@ export interface EvolutionTab {
  * 只渲染当前页签的内容：五个面板同时挂载会各自触发一次扫描/采样，
  * 切回来再拉一遍比在后台常驻更省。
  */
-export function EvolutionHub({ tabs }: { tabs: EvolutionTab[] }) {
-  const [active, setActive] = useState(tabs[0]?.id ?? '')
+export function EvolutionHub({
+  tabs,
+  initialTab,
+}: {
+  tabs: EvolutionTab[]
+  /** 从别处深链进来时先打开哪个页签（目前只有自愈通知会指定）。 */
+  initialTab?: string
+}) {
+  const [active, setActive] = useState(
+    initialTab && tabs.some((tab) => tab.id === initialTab)
+      ? initialTab
+      : (tabs[0]?.id ?? ''),
+  )
   const baseId = useId()
   const listRef = useRef<HTMLDivElement | null>(null)
   const current = tabs.find((tab) => tab.id === active) ?? tabs[0]
+
+  /**
+   * 深链进来时切到指定页签。面板已经打开时只改 initialTab 不会重新挂载，
+   * 所以这里补切一次。必须记住「哪个值已经用过了」：调用方每次渲染都会造一个
+   * 新的 tabs 数组，不记住的话用户手动切走一下就会被拉回深链页签。
+   */
+  const applied = useRef(initialTab)
+  useEffect(() => {
+    if (!initialTab) return
+    if (applied.current === initialTab) return
+    if (!tabs.some((tab) => tab.id === initialTab)) return
+    applied.current = initialTab
+    setActive(initialTab)
+  }, [initialTab, tabs])
 
   /** 左右方向键在页签之间移动，和 WAI-ARIA 的 tablist 约定一致。 */
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {

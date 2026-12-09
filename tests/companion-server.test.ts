@@ -24,6 +24,7 @@ import { CompanionServer } from '../src/main/companion/server'
 import { PAIRING_QR_MARGIN, pairingQrScale } from '../src/main/companion/handlers/pairing'
 import { stopSharedPluginHosts } from '../src/main/plugins/shared'
 import { SERVER_CAPABILITIES, type HostCapabilities } from '../src/shared/capabilities'
+import type { BuildChannel } from '../src/shared/build-channel'
 import type { CompanionPairRequest } from '../src/shared/types'
 import {
   createKeyPair,
@@ -131,6 +132,8 @@ async function createServer(
     featureStubs?: boolean
     /** Host capability declaration; omitted means "desktop", as before. */
     capabilities?: HostCapabilities
+    /** 构建通道：dev 时面板 favicon 与 PWA 图标换成绿点版本。 */
+    buildChannel?: BuildChannel
   } = {},
 ): Promise<{
   server: CompanionServer
@@ -584,6 +587,7 @@ async function createServer(
             completionTokens: 0,
             cacheHitTokens: 0,
             cacheMissTokens: 0,
+            cacheCreationTokens: 0,
             estimatedCostUsd: null,
             unpricedModels: [],
           },
@@ -598,6 +602,7 @@ async function createServer(
     relayUrl: '',
     appUrl: '',
     ...(options.surface ? { surface: options.surface } : {}),
+    ...(options.buildChannel ? { buildChannel: options.buildChannel } : {}),
     ...(options.desktopDir ? { desktopDir: options.desktopDir } : {}),
     ...(options.pairApprovalTtlMs === undefined
       ? {}
@@ -2011,6 +2016,43 @@ describe('CompanionServer panel surface', () => {
     expect(page.body).toContain('theme-color" content="#080c11"')
   })
 
+  /**
+   * 品牌标右下角圆点：产品版白点、开发版绿点。面板的 favicon、apple-touch-icon
+   * 与 PWA manifest 都指向 `./icons/*`，只能在响应时按通道改写——否则同一台机器上
+   * 产品版与开发版的浏览器标签会出现两种自相矛盾的标记。
+   */
+  it('swaps panel icons to the green-dot set only on a dev build', async () => {
+    const dev = await createServer({ buildChannel: 'dev' })
+    const devPage = await fetchPanel(dev.status.port, '/')
+    expect(devPage.body).toContain('./icons/icon-dev.svg')
+    expect(devPage.body).toContain('./icons/icon-dev.png')
+    expect(devPage.body).not.toContain('./icons/icon.svg')
+
+    const devManifest = await fetchPanel(dev.status.port, '/manifest.webmanifest')
+    expect(devManifest.status).toBe(200)
+    expect(devManifest.body).toContain('./icons/icon-dev.svg')
+    expect(devManifest.body).toContain('./icons/maskable-dev.svg')
+
+    // 被引用的图标自己必须真的存在，且圆点正是品牌绿。
+    const devIcon = await fetchPanel(dev.status.port, '/icons/icon-dev.svg')
+    expect(devIcon.status).toBe(200)
+    expect(devIcon.type).toContain('image/svg+xml')
+    expect(devIcon.body).toContain('#4ade80')
+    const devPng = await fetch(`http://127.0.0.1:${dev.status.port}/icons/icon-dev.png`)
+    expect(devPng.status).toBe(200)
+    expect((await devPng.arrayBuffer()).byteLength).toBeGreaterThan(100)
+
+    const prod = await createServer()
+    const prodPage = await fetchPanel(prod.status.port, '/')
+    expect(prodPage.body).toContain('./icons/icon.svg')
+    expect(prodPage.body).not.toContain('icon-dev')
+    const prodManifest = await fetchPanel(prod.status.port, '/manifest.webmanifest')
+    expect(prodManifest.body).not.toContain('icon-dev')
+    const prodIcon = await fetchPanel(prod.status.port, '/icons/icon.svg')
+    expect(prodIcon.body).toContain('fill="#ffffff"')
+    expect(prodIcon.body).not.toContain('#4ade80')
+  })
+
   /** 一份最小 `out/web`：入口 HTML + 一个带哈希的 asset。 */
   async function makeDesktopBuild(): Promise<string> {
     const dir = await mkdtemp(join(tmpdir(), 'pilot-web-'))
@@ -2158,9 +2200,29 @@ describe('CompanionServer panel surface', () => {
 })
 
 describe('CompanionServer plugin surface', () => {
-  it('serves /api/plugins from the workspace and gates protected routes', async () => {
+  /**
+   * 插件跟人走（`~/.pilot/plugins`），与工作区无关。用例把「人」重定向到一个
+   * 临时主目录，并靠 cleanups 栈还原，断言失败也不会污染后面的用例。
+   */
+  async function useTempHome(label: string): Promise<string> {
+    const root = await mkdtemp(join(tmpdir(), `pilot-${label}-`))
+    const home = join(root, 'home', '.pilot')
+    await mkdir(join(home, 'plugins'), { recursive: true })
+    const previous = process.env['PILOT_HOME']
+    process.env['PILOT_HOME'] = home
+    cleanups.push(() => {
+      if (previous === undefined) delete process.env['PILOT_HOME']
+      else process.env['PILOT_HOME'] = previous
+    })
+    cleanups.push(() => rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }))
+    return home
+  }
+
+  it('serves /api/plugins from the shared plugin scope and gates protected routes', async () => {
     const workspace = await mkdtemp(join(tmpdir(), 'pilot-plugin-ws-'))
-    const pluginDir = join(workspace, '.pilot', 'plugins', 'pilot-auth')
+    cleanups.push(() => rm(workspace, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }))
+    const home = await useTempHome('plugin-home')
+    const pluginDir = join(home, 'plugins', 'pilot-auth')
     await mkdir(pluginDir, { recursive: true })
     const example = fileURLToPath(
       [
@@ -2173,10 +2235,10 @@ describe('CompanionServer plugin surface', () => {
       await writeFile(join(pluginDir, file), await readFile(join(example, file), 'utf8'))
     }
     await writeFile(
-      join(workspace, '.pilot', 'plugins', 'grants.json'),
+      join(home, 'plugins', 'grants.json'),
       JSON.stringify({ 'pilot-auth': { enabled: true, permissions: ['users:read', 'users:write'] } }),
     )
-    const { server, status } = await createServer({ workspacePath: workspace, pluginRoot: workspace })
+    const { server, status } = await createServer({ workspacePath: workspace })
     const base = `http://127.0.0.1:${status.port}`
 
     const discovery = await fetch(`${base}/api/plugins`)
@@ -2211,7 +2273,17 @@ describe('CompanionServer plugin surface', () => {
     await rm(workspace, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
   }, 30_000)
 
-  it('answers 503 for plugin routes when no workspace is open', async () => {
+  it('answers 503 for plugin routes when no plugin root can be resolved', async () => {
+    const keys = ['PILOT_HOME', 'USERPROFILE', 'HOME'] as const
+    const previous = keys.map((key) => process.env[key])
+    for (const key of keys) process.env[key] = ''
+    cleanups.push(() => {
+      keys.forEach((key, index) => {
+        const value = previous[index]
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      })
+    })
     const { server, status } = await createServer()
     const response = await fetch(`http://127.0.0.1:${status.port}/api/plugins`)
     expect(response.status).toBe(503)

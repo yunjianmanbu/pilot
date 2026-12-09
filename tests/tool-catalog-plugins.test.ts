@@ -4,7 +4,13 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { buildToolCatalog } from '../src/shared/tools-catalog'
 import { installBuiltinPlugin } from '../src/main/plugins/studio'
-import { pluginCatalogTools, resetSharedPluginHosts, sharedPluginHost } from '../src/main/plugins/shared'
+import {
+  pluginCatalogTools,
+  pluginHostOptions,
+  resetSharedPluginHosts,
+  sharedPluginHost,
+} from '../src/main/plugins/shared'
+import { pilotPluginsRoot } from '../src/main/pilot-home'
 
 /**
  * 「工具」面板要能回答「这个插件装了什么工具、用过几次」。插件工具在运行时叫
@@ -17,6 +23,13 @@ const cleanups: string[] = []
 
 afterEach(async () => {
   await resetSharedPluginHosts()
+  // 插件是全局的：每个用例从空的 `~/.pilot/plugins` 开始（该目录已指向临时 home）。
+  const installed = pilotPluginsRoot()
+  if (installed) {
+    await rm(installed, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }).catch(
+      () => undefined,
+    )
+  }
   while (cleanups.length) {
     const dir = cleanups.pop()
     if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
@@ -93,7 +106,7 @@ describe('pluginCatalogTools', () => {
   it('reads manifests and grants without starting the plugin', async () => {
     const workspace = await tempWorkspace()
     await installBuiltinPlugin(workspace, 'worklog', { roots: [bundleRoot] })
-    await sharedPluginHost({ root: workspace }).setGrant('worklog', {
+    await sharedPluginHost(pluginHostOptions(workspace)).setGrant('worklog', {
       enabled: true,
       permissions: ['entries:read', 'entries:write', 'host:notify'],
     })
@@ -109,13 +122,13 @@ describe('pluginCatalogTools', () => {
 
     // 面板只是画一行字，不该为了它起一个 Node 子进程：状态目录里不能有 entries。
     const { existsSync } = await import('node:fs')
-    expect(existsSync(join(workspace, '.pilot', 'plugins', '.state', 'worklog'))).toBe(false)
+    expect(existsSync(join(pilotPluginsRoot(), '.state', 'worklog'))).toBe(false)
   })
 
   it('drops every row once the plugin is disabled', async () => {
     const workspace = await tempWorkspace()
     await installBuiltinPlugin(workspace, 'healthcheck', { roots: [bundleRoot] })
-    const host = sharedPluginHost({ root: workspace })
+    const host = sharedPluginHost(pluginHostOptions(workspace))
     await host.setGrant('healthcheck', { enabled: true, permissions: ['checks:read'] })
     expect((await pluginCatalogTools(workspace)).length).toBeGreaterThan(0)
 

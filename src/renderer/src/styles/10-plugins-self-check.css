@@ -22,7 +22,7 @@
   font: inherit;
   font-size: calc(12px * var(--font-scale));
   cursor: pointer;
-  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+  transition: color var(--t-feedback) var(--ease-out), background var(--t-feedback) var(--ease-out), border-color var(--t-feedback) var(--ease-out);
 }
 
 .page-tab:hover,
@@ -44,7 +44,7 @@
   border-radius: 999px;
   background: var(--accent);
   color: var(--accent-ink);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: calc(16px * var(--font-scale));
   text-align: center;
 }
@@ -123,9 +123,37 @@
   gap: 10px;
 }
 
+/*
+ * 勾选导出：勾选框放在标题左侧，与标题首行对齐。
+ * 以前这类卡片没有勾选位，想只带走其中一条只能翻目录。
+ */
+.plugins-card-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 内置应用卡片的「logo + 名字」：logo 与标题基线对齐而不是顶部对齐。 */
+.plugins-card-heading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.plugins-card-title > input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  margin: 3px 0 0;
+  flex: none;
+  accent-color: var(--violet);
+  cursor: pointer;
+}
+
 .plugins-card h3 {
   margin: 0 0 6px;
-  font-size: calc(13.5px * var(--font-scale));
+  font-size: calc(14px * var(--font-scale));
   font-weight: 600;
   color: var(--text);
 }
@@ -137,7 +165,7 @@
   background: var(--panel-2);
   color: var(--faint);
   font-family: var(--font-mono);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 400;
 }
 
@@ -152,7 +180,7 @@
 .plugins-summary {
   margin: 10px 0 0;
   color: var(--muted);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.7;
 }
 
@@ -172,7 +200,7 @@
 
 .plugins-facts span {
   color: var(--faint);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
@@ -180,7 +208,7 @@
 .plugins-facts code {
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   word-break: break-word;
 }
 
@@ -194,7 +222,7 @@
   border-radius: 6px;
   background: var(--panel-2);
   color: var(--muted);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 1.6;
 }
 
@@ -202,15 +230,24 @@
   margin-top: 8px;
   color: var(--faint);
   font-family: var(--font-mono);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   word-break: break-all;
 }
 
+/*
+ * 工具条里既有「签名策略」这种左侧字段，也有一串按钮。原先 justify-content:
+ * space-between 会把每个按钮当成独立项均分整行：应用页 5 个按钮在 1056px 的
+ * 一行上被拉开到间隔 130px 以上，左边成组的关系全丢了，看着像排版散架。
+ * 改为按钮左成组，字段用 margin-right: auto 把按钮组推到右侧——这才是
+ * 「左字段 + 右按钮」原本想表达的布局。
+ */
 .plugins-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  justify-content: space-between;
+  /* 与 `.page-tabs` / `.plugins-tabs` 同档：上 16、下 18，切页时工具条不跳。 */
+  margin: 16px 0 18px;
+  justify-content: flex-start;
   gap: 10px;
 }
 
@@ -219,6 +256,45 @@
   flex-direction: column;
   gap: 5px;
   min-width: 240px;
+  margin-right: auto;
+}
+
+/*
+ * 应用页没有左侧字段，五个按钮按用途分成两组：「打开/导入目录」是「把东西
+ * 拿进来」，「导出/导入资源包/刷新」是「打包与重读」。组内 8px（比按钮之间
+ * 的 10px 略紧，一眼看出是一个整体），右侧组 margin-left: auto 贴右，
+ * 于是这一行也是「左一组 + 右一组」，和插件页「左字段 + 右按钮」同一构图。
+ */
+.plugins-toolbar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.plugins-toolbar-group-end {
+  margin-left: auto;
+}
+
+/*
+ * 应用页 / 插件页的所有直接子块原先 margin 都是 0：工具条底边紧贴
+ * 「新建一个应用」折叠框，折叠框又贴住「随客户端发布的应用」标题，
+ * 块与块只靠边框分界。这里只补相邻兄弟的纵向节奏，页头那层靠它自己的
+ * margin-bottom（24px）与这里的间距折叠，不会变成双倍。
+ *
+ * 间距用 18px 而不是 14px：待办、工具、技能、账号、定时这些页的正文块
+ * 都是 18px（页头 24 + 正文块 18），只有应用页曾是 14，切过来会觉得整页
+ * 比别处抠紧了一挡。
+ */
+/*
+ * 分段条与工具条不吃这一档：它们和待办、工具、技能、账号、定时、会话页的
+ * `.page-tabs` / `.knowledge-levels` 是同一类控件，上间距必须是 16px。
+ * 之前这条规则把 `.plugins-tabs` 的 16px 顶成 18px，插件页与应用页的分段条
+ * 比其它页低 2px；页头 margin-bottom 恰好是 24px 时靠折叠看不出来，
+ * 一旦页头压紧就直接露出来。
+ */
+.plugins-page > * + *:not(.plugins-tabs):not(.plugins-toolbar) {
+  margin-top: 18px;
 }
 
 .plugins-invalid {
@@ -227,7 +303,7 @@
   border-radius: 8px;
   background: var(--amber-soft, var(--panel-2));
   color: var(--muted);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
 }
 
 .plugins-invalid ul {
@@ -243,7 +319,7 @@
 
 .plugins-keys h3 {
   margin: 0 0 10px;
-  font-size: calc(12.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   font-weight: 600;
 }
 
@@ -282,18 +358,18 @@
 }
 
 .plugins-key-list strong {
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
 }
 
 .plugins-key-list code {
   color: var(--faint);
   font-family: var(--font-mono);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .plugins-key-list span {
   color: var(--faint);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .plugins-trust-form {
@@ -305,7 +381,7 @@
 
 .plugins-key-input {
   font-family: var(--font-mono);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 1.6;
   resize: vertical;
 }
@@ -331,7 +407,7 @@
   border-radius: 999px;
   background: var(--panel-2);
   color: var(--muted);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: calc(20px * var(--font-scale));
   text-align: center;
 }
@@ -339,13 +415,13 @@
 .plugins-step strong {
   display: block;
   margin-bottom: 3px;
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
 }
 
 .plugins-step p {
   margin: 0;
   color: var(--faint);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 1.6;
 }
 
@@ -367,7 +443,7 @@
 
 .plugins-result h3 {
   margin: 0;
-  font-size: calc(12.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   font-weight: 600;
 }
 
@@ -398,6 +474,17 @@
   margin: 0;
 }
 
+/* logo 只要一两个字符，跟着输入框默认宽度走会挤成一条缝，给个能看清 emoji 的固定位。 */
+.plugins-form .logo-field {
+  flex: none;
+  width: 84px;
+}
+
+.plugins-form .logo-field .text-input {
+  text-align: center;
+  font-size: calc(17px * var(--font-scale));
+}
+
 .plugins-template-hint {
   flex-basis: 100%;
   padding: 11px 13px;
@@ -406,13 +493,13 @@
 }
 
 .plugins-template-hint strong {
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
 }
 
 .plugins-template-hint p {
   margin: 4px 0 0;
   color: var(--faint);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 1.6;
 }
 
@@ -426,7 +513,7 @@
 
 .plugins-form-hint {
   color: var(--faint);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 /* ── Conversational plugin authoring ─────────────────────────────────────── */
@@ -444,7 +531,7 @@
 .plugins-chat-intro p {
   margin: 0;
   color: var(--muted);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.7;
 }
 
@@ -502,7 +589,7 @@
   border-radius: 999px;
   background: var(--panel-2);
   color: var(--muted);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 1.6;
 }
 
@@ -521,7 +608,7 @@
 
 .plugins-turn-body > p {
   margin: 0;
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.75;
   white-space: pre-wrap;
   word-break: break-word;
@@ -564,14 +651,14 @@
 
 .plugins-fold > summary {
   cursor: pointer;
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   font-weight: 600;
 }
 
 .plugins-fold-note {
   margin: 8px 0 12px;
   color: var(--faint);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 1.7;
 }
 
@@ -605,18 +692,18 @@
 }
 
 .plugins-draft-head strong {
-  font-size: calc(12.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
 }
 
 .plugins-draft-head code {
   color: var(--faint);
   font-family: var(--font-mono);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .plugins-draft-meta {
   color: var(--faint);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .plugins-draft-routes {
@@ -633,13 +720,13 @@
   padding: 7px 9px;
   border-radius: 7px;
   background: var(--surface);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .plugins-draft-route code {
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .plugins-draft-route span {
@@ -657,14 +744,14 @@
   background: var(--panel-2);
   color: var(--muted) !important;
   font-family: var(--font-mono);
-  font-size: calc(9.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .plugins-warn-list {
   margin: 0;
   padding-left: 18px;
   color: var(--warn);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 1.7;
 }
 
@@ -689,7 +776,7 @@
   border-radius: 8px;
   background: var(--surface);
   font-family: var(--font-mono);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 1.6;
 }
 
@@ -884,18 +971,26 @@
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
+/* 角标内的数字用 flex 居中，不用「高度 = line-height」把字顶在行盒中部：
+   11px 数字只有上伸部、没有下伸部，行盒按 ascent/descent 分配后数字墨迹整体偏上
+   0.4px（实测），字号档调大后还会翻成偏下；改成以 font-size 为行盒高再垂直居中，
+   两个档位都是同一方向的亚像素误差。圆角改 999px：字号档调大时胶囊两端跟着变圆，
+   不会像 7px 固定圆角那样在变高后看起来变方。 */
 .quality-bell-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
+  box-sizing: border-box;
   min-width: calc(12px * var(--font-scale));
   height: calc(14px * var(--font-scale));
-  padding: 0 3px;
-  border-radius: 7px;
+  padding: 0 calc(3px * var(--font-scale));
+  border-radius: 999px;
   background: var(--accent);
   color: var(--bg);
-  font-size: calc(9.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 700;
-  line-height: calc(14px * var(--font-scale));
-  text-align: center;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 
@@ -912,7 +1007,7 @@
   border-radius: 8px;
   background: var(--amber-soft);
   color: var(--amber);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.5;
 }
 
@@ -1015,7 +1110,7 @@ button.notice-pending:focus-visible {
 }
 
 .notice-source {
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 700;
   color: var(--muted);
 }
@@ -1030,7 +1125,7 @@ button.notice-pending:focus-visible {
 
 .notice-time {
   flex: none;
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   color: var(--faint);
   font-variant-numeric: tabular-nums;
 }
@@ -1043,7 +1138,7 @@ button.notice-pending:focus-visible {
 .notice-text {
   display: block;
   margin: 0;
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.55;
   color: var(--text-soft);
   white-space: pre-wrap;
@@ -1297,7 +1392,7 @@ button.notice-pending:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 1.5;
   color: var(--faint);
 }
@@ -1401,7 +1496,7 @@ button.notice-pending:focus-visible {
 .module-check-card-body strong {
   overflow: hidden;
   color: var(--text);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1410,7 +1505,7 @@ button.notice-pending:focus-visible {
 
 .module-check-card-body span {
   color: var(--faint);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .module-check-risks {
@@ -1462,14 +1557,14 @@ button.notice-pending:focus-visible {
 
 .module-check-risk-module {
   color: var(--faint);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .severity-chip {
   flex: none;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 650;
 }
 
@@ -1505,7 +1600,7 @@ button.notice-pending:focus-visible {
 .module-check-risk-fix strong {
   margin-right: 7px;
   color: var(--accent);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 700;
 }
 
@@ -1524,7 +1619,7 @@ button.notice-pending:focus-visible {
   border-radius: 6px;
   background: var(--panel-3);
   color: var(--text-soft);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .module-check-manual-note {
@@ -1611,5 +1706,19 @@ button.notice-pending:focus-visible {
   color: var(--faint);
   font-size: calc(11px * var(--font-scale));
   line-height: 1.7;
+}
+
+/*
+ * 应用 logo 对话框：左边一块与卡片上同尺寸的预览，右边一句约束说明。
+ * 预览用的是卡片同一个 AppLogo，改完这里看到的就是列表里会看到的那一个。
+ */
+.icon-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  color: var(--text-soft);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.6;
 }
 

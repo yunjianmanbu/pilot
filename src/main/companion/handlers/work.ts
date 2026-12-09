@@ -73,6 +73,10 @@ export async function handleWorkRequest(
           : {}),
         ...(input.timeOfDay !== undefined ? { timeOfDay: input.timeOfDay } : {}),
         ...(input.startDate !== undefined ? { startDate: input.startDate } : {}),
+        ...(input.watchPath !== undefined ? { watchPath: input.watchPath } : {}),
+        ...(input.watchDebounceMs !== undefined
+          ? { watchDebounceMs: input.watchDebounceMs }
+          : {}),
       })
       host.emitScheduled(sessionId)
       return { task }

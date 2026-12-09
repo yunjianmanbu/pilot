@@ -618,6 +618,18 @@ function adaptToBrowser(bridge: PilotBridge, invoke: BridgeRpc['invoke']): void 
     if (!opened) throw new Error('浏览器拦截了新标签页，请允许弹窗后重试')
   }
 
+  bridge.openFileInBrowser = async (workspace: string, file: string) => {
+    // 服务器模式本来就在真浏览器里，同一份预览已经在 iframe 里画过；这里只是
+    // 把同一个受权限校验的地址开成新标签页，不再重写一遍 URL 编码。
+    const preview = await bridge.previewFile(workspace, file)
+    const href = preview.url ?? ''
+    if (!/^https?:/i.test(href)) {
+      throw new Error('服务器模式下拿不到浏览可直接打开的地址')
+    }
+    const opened = window.open(href, '_blank', 'noopener,noreferrer')
+    if (!opened) throw new Error('浏览器拦截了新标签页，请允许弹窗后重试')
+  }
+
   bridge.openLink = async (url: string) => {
     const target = parseOpenLink(url)
     if (!target) throw new Error('只能打开网页链接、邮件链接与工作区文件')

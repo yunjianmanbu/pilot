@@ -6,10 +6,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   installBuiltinPlugin,
   pluginOverview,
+  pluginScopeRoot,
 } from '../src/main/plugins/studio'
 import { listBuiltinPlugins } from '../src/main/plugins/builtin'
 import { loadPluginManifests } from '../src/main/plugins/manifest'
 import { PluginHost } from '../src/main/plugins/runtime'
+import { pluginHostOptions } from '../src/main/plugins/shared'
+import { pilotPluginsRoot } from '../src/main/pilot-home'
 
 /**
  * The bundled plugins are shipped directories, not templates: these tests
@@ -24,12 +27,24 @@ import { PluginHost } from '../src/main/plugins/runtime'
  */
 const bundleRoot = join(__dirname, '..', 'builtin-plugins')
 const roots = [bundleRoot]
+/** 应用单独打包：`<repo>/pilot/pilot/builtin-apps`。 */
+const appBundleRoot = join(__dirname, '..', 'builtin-apps')
+const appRoots = [appBundleRoot]
 
 const cleanups: string[] = []
 const hosts: PluginHost[] = []
 
 afterEach(async () => {
   while (hosts.length) await hosts.pop()?.stopAll()
+  // 插件是全局的（`~/.pilot/plugins`）：用例之间必须从空目录开始，否则第二个
+  // 用例会撞上第一个装好的插件（报「已经安装过」）。`tests/setup-pilot-home.ts`
+  // 已把 `~/.pilot` 指向本次测试文件专属的临时目录，删这里不会碰真实数据。
+  const installed = pilotPluginsRoot()
+  if (installed) {
+    await rm(installed, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }).catch(
+      () => undefined,
+    )
+  }
   while (cleanups.length) {
     const dir = cleanups.pop()
     if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
@@ -43,15 +58,18 @@ async function tempWorkspace(): Promise<string> {
 }
 
 function makeHost(options: ConstructorParameters<typeof PluginHost>[0]): PluginHost {
-  const host = new PluginHost(options)
+  // 插件跟人走：宿主根是 `~/.pilot` 的父目录，不是用例传进来的工作区。
+  const { root, ...rest } = options
+  const host = new PluginHost({ ...pluginHostOptions(root ?? ''), ...rest })
   hosts.push(host)
   return host
 }
 
 describe('bundled plugin catalog', () => {
-  it('lists the three shipped plugins with their tools, settings and triggers', async () => {
+  it('lists the shipped plugins with their tools, settings and triggers', async () => {
     const items = await listBuiltinPlugins({ roots })
     const byId = new Map(items.map((item) => [item.id, item]))
+    // 插件只放客户端扩展；账本那种独立业务在应用包里，不混进这一条。
     expect([...byId.keys()].sort()).toEqual(['healthcheck', 'snippet', 'worklog'])
     for (const item of items) {
       expect(item.error).toBeNull()
@@ -72,12 +90,34 @@ describe('bundled plugin catalog', () => {
     ])
   })
 
+  it('keeps mini apps in their own bundle so a plugin page never mixes them', async () => {
+    const items = await listBuiltinPlugins({ roots: appRoots, bundle: 'builtin-apps' })
+    const byId = new Map(items.map((item) => [item.id, item]))
+    expect([...byId.keys()].sort()).toEqual(['ledger', 'pilot-gateway'])
+
+    // 账本应用：agent 工具名就是它对用户说话的方式，改名会破坏已有对话记录。
+    const ledger = byId.get('ledger')
+    expect(ledger?.kind).toBe('app')
+    expect(ledger?.tools).toEqual(['balance', 'consume', 'recharge', 'report'])
+    expect(ledger?.permissions).toEqual(['ledger:read', 'ledger:write', 'host:notify'])
+    // 这里是 label（不是 key）：插件面板直接把它们当文案渲染。
+    expect(ledger?.settings).toEqual(['金额符号', '余额不足时提醒'])
+
+    // 网关额度：令牌是 password 类型设置，永远不回渲染进程；只有这一条路由需要写权限。
+    const gatewayApp = byId.get('pilot-gateway')
+    expect(gatewayApp?.kind).toBe('app')
+    expect(gatewayApp?.permissions).toEqual(['gateway:read', 'gateway:write'])
+    expect(gatewayApp?.settings).toEqual(['网关地址', '设备令牌', '设备名'])
+  })
+
   it('marks a plugin installed once it is in the workspace', async () => {
     const workspace = await tempWorkspace()
     await installBuiltinPlugin(workspace, 'snippet', { roots })
     const items = await listBuiltinPlugins({
       roots,
-      installedIds: (await loadPluginManifests(workspace)).map((entry) => entry.id),
+      installedIds: (await loadPluginManifests(pluginScopeRoot(workspace))).map(
+        (entry) => entry.id,
+      ),
     })
     expect(items.find((item) => item.id === 'snippet')?.installed).toBe(true)
     expect(items.find((item) => item.id === 'worklog')?.installed).toBe(false)
@@ -90,14 +130,14 @@ describe('installing a bundled plugin', () => {
     const result = await installBuiltinPlugin(workspace, 'worklog', { roots })
 
     expect(result.id).toBe('worklog')
-    expect(result.dir).toBe(join(workspace, '.pilot', 'plugins', 'worklog'))
+    expect(result.dir).toBe(join(pilotPluginsRoot(), 'worklog'))
     for (const file of ['plugin.json', 'index.mjs']) {
       expect(existsSync(join(result.dir, file))).toBe(true)
     }
     expect(result.signature?.state).toBe('trusted')
     expect(result.trustedKey?.pluginIds).toEqual(['worklog'])
 
-    const installed = await loadPluginManifests(workspace)
+    const installed = await loadPluginManifests(pluginScopeRoot(workspace))
     expect(installed.map((entry) => entry.id)).toEqual(['worklog'])
     expect(installed[0]?.manifest?.tools.map((tool) => tool.name)).toEqual(['log', 'recent'])
 
@@ -118,7 +158,7 @@ describe('installing a bundled plugin', () => {
     const workspace = await tempWorkspace()
     await installBuiltinPlugin(workspace, 'worklog', { roots })
     await expect(installBuiltinPlugin(workspace, 'worklog', { roots })).rejects.toThrow(
-      /已安装/,
+      /安装过/,
     )
   })
 
@@ -158,7 +198,7 @@ describe('a bundled plugin runs as an agent tool', () => {
     expect(JSON.stringify(recent.body)).toContain('把插件工具接到 agent')
 
     // Calls land in the plugin's own state dir, not the workspace root.
-    const stateFile = join(workspace, '.pilot', 'plugins', '.state', 'worklog', 'entries.jsonl')
+    const stateFile = join(pilotPluginsRoot(), '.state', 'worklog', 'entries.jsonl')
     expect(existsSync(stateFile)).toBe(true)
     expect(await readFile(stateFile, 'utf8')).toContain('release')
   })
@@ -185,7 +225,7 @@ describe('a bundled plugin runs as an agent tool', () => {
     expect(grant.config).toEqual({ tag: 'week-46', digestSize: 3, quiet: true })
 
     const raw = JSON.parse(
-      await readFile(join(workspace, '.pilot', 'plugins', 'grants.json'), 'utf8'),
+      await readFile(join(pilotPluginsRoot(), 'grants.json'), 'utf8'),
     ) as Record<string, { config?: Record<string, unknown> }>
     expect(raw.worklog?.config).toEqual({ tag: 'week-46', digestSize: 3, quiet: true })
 

@@ -458,6 +458,106 @@ export function reflectionRefLabel(ref: ReflectionFindingRef): string {
   return ref.line ? `${ref.path}:${ref.line}` : ref.path
 }
 
+/**
+ * 一条结论的「线索键」：同一问题域 + 同一批代码位置，视为同一条线索。
+ *
+ * 反思报告是快照，同一处问题会在多份报告里反复出现，每次换种说法、行号也随代码
+ * 移动而变化。按线索归并之后，历史证据能用「已提过 N 次」代替重复罗列，界面也能
+ * 标出这是第几次提到。行号不参与线索键：它正是随代码变动的那部分。
+ */
+export function reflectionFindingClusterKey(
+  finding: Pick<ReflectionFinding, 'topic' | 'observation' | 'refs'>,
+): string {
+  const paths = [...new Set((finding.refs ?? []).map((ref) => ref.path))].sort().slice(0, MAX_FINDING_REFS)
+  if (paths.length > 0) return `${finding.topic}|@${paths.join(',')}`
+  // 没有代码位置时只能退回文本：数字与标点先归一，避免「3 次」和「5 次」被当成两条。
+  return `${finding.topic}|~${normalizeObservationText(finding.observation).slice(0, 60)}`
+}
+
+/** 归一化观察文本：只用来比较「是不是同一件事」，不用于展示。 */
+function normalizeObservationText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/\d+(?:[.,]\d+)?/g, '#')
+    .replace(/[\s\p{P}\p{S}]+/gu, '')
+}
+
+/** 一条带时间的结论：归并时需要知道它出自哪份报告、什么时候写的。 */
+export interface ReflectionDatedFinding {
+  reportId?: string
+  createdAt: string
+  finding: ReflectionFinding
+}
+
+/** 同一线索下的全部结论。 */
+export interface ReflectionFindingCluster<T extends ReflectionDatedFinding> {
+  key: string
+  /** 按报告时间升序排列。 */
+  items: T[]
+  /** 一共被提过几次。 */
+  count: number
+  /** 涉及几份报告；同一条结论在一份报告里写了两次时 count 会大于 reports。 */
+  reports: number
+  firstSeen: string
+  lastSeen: string
+  /** 最近一次那条：展示与提示词都用它，因为它最贴近当前状态。 */
+  latest: T
+}
+
+/**
+ * 把多份报告里的结论按线索归并。
+ *
+ * 返回顺序按「提过几次」降序：反复出现的才是真正一直没解决的问题，也最该排在
+ * 历史证据前面——否则有限的槽位会被同一份报告里的杂项占满。
+ */
+export function groupReflectionFindings<T extends ReflectionDatedFinding>(
+  items: readonly T[],
+): ReflectionFindingCluster<T>[] {
+  const buckets = new Map<string, T[]>()
+  for (const item of items) {
+    const key = reflectionFindingClusterKey(item.finding)
+    const bucket = buckets.get(key)
+    if (bucket) bucket.push(item)
+    else buckets.set(key, [item])
+  }
+  const clusters: ReflectionFindingCluster<T>[] = []
+  for (const [key, bucket] of buckets) {
+    const sorted = [...bucket].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+    const reports = new Set(sorted.map((item) => item.reportId ?? item.createdAt)).size
+    clusters.push({
+      key,
+      items: sorted,
+      count: sorted.length,
+      reports,
+      firstSeen: sorted[0]!.createdAt,
+      lastSeen: sorted[sorted.length - 1]!.createdAt,
+      latest: sorted[sorted.length - 1]!,
+    })
+  }
+  clusters.sort((a, b) => b.count - a.count || Date.parse(b.lastSeen) - Date.parse(a.lastSeen))
+  return clusters
+}
+
+/**
+ * 同一份报告里的同簇结论只留第一条。
+ *
+ * 模型偶尔把同一个文件上的同一类问题拆成两条（一条讲现象、一条讲后果），占掉
+ * `MAX_REFLECTION_FINDINGS` 的额度。保留第一条——输出顺序即模型认定的重要性。
+ */
+export function dedupeReflectionFindings(
+  findings: readonly ReflectionFinding[],
+): ReflectionFinding[] {
+  const seen = new Set<string>()
+  const kept: ReflectionFinding[] = []
+  for (const finding of findings) {
+    const key = reflectionFindingClusterKey(finding)
+    if (seen.has(key)) continue
+    seen.add(key)
+    kept.push(finding)
+  }
+  return kept
+}
+
 export function sanitizeReflectionReport(value: unknown): ReflectionReport | null {
   if (!value || typeof value !== 'object') return null
   const record = value as Record<string, unknown>

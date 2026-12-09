@@ -1,7 +1,7 @@
 // 用户画像：读取、开关、手动增删。
-// 画像落盘在 userData/user-profile.json（跟着人走，不跟工作区走），所以这一组
-// 通道没有 workspacePath 参数；界面改完由这里统一广播，两端的画像页一起刷新。
-import { app } from 'electron'
+// 画像落盘在用户主目录 `~/.pilot/user-profile.json`（跟着人走，不跟工作区走），
+// 所以这一组通道没有 workspacePath 参数；界面改完由这里统一广播，两端的画像页
+// 一起刷新。同一台机器的另一个 OS 用户看到的是他自己的 home。
 import type { IpcContext } from '../ipc-context'
 import { userProfileService } from '../user-profile-service'
 import {
@@ -11,7 +11,7 @@ import {
 } from '../../shared/user-profile'
 
 export function registerUserProfileIpc(ctx: IpcContext): void {
-  const profiles = () => userProfileService(app.getPath('userData'))
+  const profiles = () => userProfileService(ctx.userRootDir)
 
   const changed = (profile: UserProfile): UserProfile => {
     ctx.broadcast({ type: 'user-profile.changed' })

@@ -10,6 +10,7 @@ coverage/
 .DS_Store
 build/self-source-package.json
 build/self-source-git.json
+build/self-source/
 .selfdev-build/
 release-selfdev/
 

@@ -3,6 +3,7 @@
 // 所有代码挤在 index.ts 里。类型与初值与原入口文件中的 let 声明保持一致。
 import { createAppLog } from './app-log'
 import type { AgentRunner } from './agent/runner'
+import type { BatchController } from './agent/batches'
 import type { AppLogEntry } from './app-log'
 import type { BackgroundScheduler } from './background'
 import type { LagMonitor } from './runtime-health'
@@ -61,6 +62,11 @@ export const appState = {
   guestEngine: null as Engine | null,
   scheduler: null as AgentScheduler | null,
   reflect: null as ReflectService | null,
+  /**
+   * 分批计划驱动器（主引擎那一套）。装配完成前为 null，IPC 会明确拒绝，
+   * 不会静默返回空计划让界面以为「没有批次」。
+   */
+  batches: null as BatchController | null,
   /** 自愈服务：由失败的那一轮提出提案，用户确认后开修复会话。 */
   selfHeal: null as SelfHealService | null,
   /** 邮件通知：把运行事件翻成一封「发给自己」的信；设置里的邮箱与事件开关都读同一份 store。 */
@@ -78,6 +84,12 @@ export const appState = {
   background: null as BackgroundScheduler | null,
   /** 主进程事件循环延迟采样；用来区分「模型慢」与「主进程被堵住」。 */
   lagMonitor: null as LagMonitor | null,
+  /**
+   * 用户主目录 `~/.pilot`：跟着「人」走、不跟工作区走的那一层。
+   * 未解析出来时（拿不到 home）回退到 userData，宁可位置难看也不丢数据。
+   */
+  userHome: "",
+
   /**
    * 应急引擎（超级 Pilot）。它是**另一套** store / 回退点 / 运行器，与主引擎
    * 互不影响；装配失败时这里为 null，界面会明确说「未能启动」而不是假装可用。

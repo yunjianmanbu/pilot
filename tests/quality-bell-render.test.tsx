@@ -180,6 +180,8 @@ describe('NotificationCenter badge', () => {
       { kind: 'accounts' },
       { kind: 'quality' },
       { kind: 'settings' },
+      // 自愈提案的通知：点它落到「进化 → 自愈记录」。
+      { kind: 'self-heal' },
       { kind: 'update' },
     ]
     for (const target of targets) {
@@ -211,6 +213,7 @@ describe('NotificationCenter badge', () => {
       { kind: 'accounts' },
       { kind: 'quality' },
       { kind: 'settings' },
+      { kind: 'self-heal' },
       { kind: 'update' },
     ]
     const labels = targets.map(noticeTargetLabel)

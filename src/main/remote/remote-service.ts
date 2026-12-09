@@ -57,6 +57,7 @@ export class RemoteService {
       deviceName: host.deviceName,
       relayHost: relayHostOf(host.relayUrl),
       addedAt: host.addedAt,
+      kind: host.kind,
       state: entry?.state ?? 'idle',
       ...(entry?.error ? { error: entry.error } : {}),
       ...(entry?.connectedAt ? { connectedAt: entry.connectedAt } : {}),
@@ -70,6 +71,20 @@ export class RemoteService {
    * 处理了 `pair.pending`，这里不重复实现等待逻辑。
    */
   async pair(linkText: string, name?: string): Promise<RemoteHostView> {
+    return this.adopt(linkText, name, 'desktop')
+  }
+
+  /**
+   * 登记码批准后控制端主动反连被控端。
+   *
+   * 与 `pair` 的唯一区别是 `kind: 'cli'`——它来自 `remote.enroll`，不是用户
+   * 粘进来的接入码。配对本身仍然是同一条协议，所以凭据、幂等、落盘都复用。
+   */
+  async adopt(
+    linkText: string,
+    name: string | undefined,
+    kind: 'desktop' | 'cli',
+  ): Promise<RemoteHostView> {
     const target = parseRemotePairingText(linkText)
     const credentials = await pairRemoteDesktop(target, name ? { name } : {})
     const keys: SealedKeys = {
@@ -90,6 +105,7 @@ export class RemoteService {
       tokenSealed: seal(credentials.token),
       keysSealed: seal(JSON.stringify(keys)),
       addedAt: new Date().toISOString(),
+      kind,
     }
     await this.store.addRemoteHost(record)
     await this.dropLink(record.id)

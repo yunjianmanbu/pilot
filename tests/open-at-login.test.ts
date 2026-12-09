@@ -10,23 +10,23 @@ const hooks = {
 }
 
 /**
- * 开机自启是一个「设置 → 系统注册」的开关：
- * - 出厂必须关闭，不能替用户往系统自启列表里塞一项；
- * - 保存过一次 true 之后，重启应用仍要记得（否则每次开机都要重新勾）；
- * - 手改 settings.json 写进非布尔值时按关闭处理，不能把字符串当真值。
+ * 开机自启是一个「设置 → 系统注册」的开关，出厂默认开启（用户随时可关）：
+ * - 新装与缺字段的旧存档都按「开」处理；
+ * - 显式存过 false 之后，重启应用仍要记得（否则用户关了又会被重新打开）；
+ * - 手改配置写进非布尔值时按关闭处理，不能把字符串当真值。
  */
 describe('openAtLogin setting', () => {
-  it('is off by default', () => {
-    const state = sanitize({ version: 1, settings: {} })
-
-    expect(state.settings.openAtLogin).toBe(false)
-    expect(defaults().settings.openAtLogin).toBe(false)
-  })
-
-  it('keeps an explicit true across sanitize', () => {
-    const state = sanitize({ settings: { openAtLogin: true } })
+  it('is on by default', () => {
+    const state = sanitize({ version: 3, settings: {} })
 
     expect(state.settings.openAtLogin).toBe(true)
+    expect(defaults().settings.openAtLogin).toBe(true)
+  })
+
+  it('keeps an explicit false across sanitize', () => {
+    const state = sanitize({ settings: { openAtLogin: false } })
+
+    expect(state.settings.openAtLogin).toBe(false)
   })
 
   it('treats a truthy non-boolean as off', () => {
@@ -38,14 +38,14 @@ describe('openAtLogin setting', () => {
   it('writes through applySettingsUpdate only when the field is present', () => {
     const state = sanitize({ settings: {} })
 
-    applySettingsUpdate(state.settings, { openAtLogin: true }, hooks)
-    expect(state.settings.openAtLogin).toBe(true)
-
-    applySettingsUpdate(state.settings, { notifyDesktop: true }, hooks)
-    expect(state.settings.openAtLogin).toBe(true)
-
     applySettingsUpdate(state.settings, { openAtLogin: false }, hooks)
     expect(state.settings.openAtLogin).toBe(false)
+
+    applySettingsUpdate(state.settings, { notifyDesktop: true }, hooks)
+    expect(state.settings.openAtLogin).toBe(false)
+
+    applySettingsUpdate(state.settings, { openAtLogin: true }, hooks)
+    expect(state.settings.openAtLogin).toBe(true)
   })
 })
 

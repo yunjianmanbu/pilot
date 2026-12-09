@@ -18,6 +18,7 @@ export type FrequencyMode =
   | 'at'
   | 'once'
   | 'interval'
+  | 'watch'
   | 'minutes'
   | 'hourly'
   | 'hours'
@@ -41,6 +42,10 @@ export interface FrequencyValue {
   timeOfDay: string
   /** 可选起始日期 "YYYY-MM-DD"，只对 daily 有意义。 */
   startDate: string
+  /** mode=watch：工作区内的相对路径（文件或目录）。 */
+  watchPath: string
+  /** mode=watch：去抖秒数，面板上按秒输入，交给 store 时乘 1000。 */
+  watchDebounceMs: number
   /** 自定义输入非法时的提示。 */
   error: string
 }
@@ -49,6 +54,7 @@ const MODE_OPTIONS: Array<{ value: FrequencyMode; label: string }> = [
   { value: 'at', label: t('指定时间') },
   { value: 'once', label: t('稍后一次') },
   { value: 'interval', label: t('固定间隔') },
+  { value: 'watch', label: t('文件变化时') },
   { value: 'minutes', label: t('每隔几分钟') },
   { value: 'hourly', label: t('每小时') },
   { value: 'hours', label: t('每隔几小时') },
@@ -132,6 +138,8 @@ interface FrequencySeed {
   monthDay: string
   custom: string
   startDate: string
+  watchPath: string
+  watchSeconds: string
 }
 
 function seedFromValue(initial?: Partial<FrequencyValue>): FrequencySeed {
@@ -148,6 +156,8 @@ function seedFromValue(initial?: Partial<FrequencyValue>): FrequencySeed {
     monthDay: '1',
     custom: initial?.cron ?? '0 9 * * 1-5',
     startDate: initial?.startDate ?? '',
+    watchPath: initial?.watchPath ?? '',
+    watchSeconds: String(Math.round((initial?.watchDebounceMs ?? 2_000) / 1_000)),
   }
   // 编辑已有 cron 任务时把表达式拆回各个输入框，否则用户一打开编辑看到的就是默认值，
   // 保存后会把「工作日 9 点」改成「每天 9 点」。
@@ -184,7 +194,17 @@ export function frequencyFromTask(task: ScheduledTask, now: Date = new Date()): 
     cron: '',
     timeOfDay: task.timeOfDay ?? '09:00',
     startDate: task.startDate ?? '',
+    watchPath: '',
+    watchDebounceMs: 2_000,
     error: '',
+  }
+  if (task.kind === 'watch') {
+    return {
+      ...base,
+      mode: 'watch',
+      watchPath: task.watchPath ?? '',
+      watchDebounceMs: task.watchDebounceMs ?? 2_000,
+    }
   }
   if (task.kind === 'once') {
     const at = new Date(task.nextRunAt)
@@ -235,6 +255,8 @@ export function ScheduleFrequency({
   const [monthDay, setMonthDay] = useState(seed.monthDay)
   const [custom, setCustom] = useState(seed.custom)
   const [startDate, setStartDate] = useState(seed.startDate)
+  const [watchPath, setWatchPath] = useState(seed.watchPath)
+  const [watchSeconds, setWatchSeconds] = useState(seed.watchSeconds)
 
   const value = useMemo<FrequencyValue>(() => {
     const delayMinutes = clampInt(delay, 1, 10_080, 20)
@@ -247,6 +269,8 @@ export function ScheduleFrequency({
       runAt: runAt.trim(),
       timeOfDay: `${pad2(hour)}:${pad2(minute)}`,
       startDate: mode === 'daily' ? startDate.trim() : '',
+      watchPath: mode === 'watch' ? watchPath.trim() : '',
+      watchDebounceMs: mode === 'watch' ? clampInt(watchSeconds, 1, 600, 2) * 1_000 : 2_000,
     }
     if (mode === 'at') {
       const at = parseRunAtInput(runAt)
@@ -259,6 +283,15 @@ export function ScheduleFrequency({
     }
     if (mode === 'once') return { ...base, cron: '', error: '' }
     if (mode === 'interval') return { ...base, cron: '', error: '' }
+    if (mode === 'watch') {
+      // 路径为空要在这里拦：否则 store 会报「需要填一个工作区内的相对路径」，
+      // 而面板上看不到是哪一项没填。
+      return {
+        ...base,
+        cron: '',
+        error: base.watchPath ? '' : t('填一个工作区内的路径，例如 src 或 README.md'),
+      }
+    }
     if (mode === 'custom') {
       const parsed = parseCron(custom)
       return {
@@ -300,6 +333,8 @@ export function ScheduleFrequency({
     monthDay,
     custom,
     startDate,
+    watchPath,
+    watchSeconds,
   ])
 
   useEffect(() => onChange(value), [onChange, value])
@@ -313,7 +348,10 @@ export function ScheduleFrequency({
         ? t('{v1} 分钟后执行一次', { v1: value.delayMinutes })
         : value.mode === 'interval'
           ? t('从保存时刻起每 {v1} 分钟执行一次', { v1: value.intervalMinutes })
-          : value.error
+          : value.mode === 'watch'
+            ? value.error ||
+              t('{v1} 一有改动就执行一次', { v1: value.watchPath })
+            : value.error
             ? value.error
             : `${describeCron(value.cron, english ? 'en' : 'zh')}${
                 value.startDate ? t('（从 {v1} 起）', { v1: value.startDate }) : ''
@@ -367,6 +405,34 @@ export function ScheduleFrequency({
             />
             <span>{t('分钟')}</span>
           </label>
+        ) : null}
+        {mode === 'watch' ? (
+          <>
+            <label className="schedule-param schedule-param-wide">
+              <span>{t('监听路径')}</span>
+              <input
+                className="todo-add-input"
+                value={watchPath}
+                placeholder="src/index.ts"
+                spellCheck={false}
+                disabled={disabled}
+                onChange={(event) => setWatchPath(event.target.value)}
+              />
+            </label>
+            <label className="schedule-param">
+              <span>{t('变化后等')}</span>
+              <input
+                className="todo-add-input"
+                type="number"
+                min={1}
+                max={600}
+                value={watchSeconds}
+                disabled={disabled}
+                onChange={(event) => setWatchSeconds(event.target.value)}
+              />
+              <span>{t('秒')}</span>
+            </label>
+          </>
         ) : null}
         {mode === 'minutes' ? (
           <label className="schedule-param">

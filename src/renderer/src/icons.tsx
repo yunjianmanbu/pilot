@@ -1,4 +1,5 @@
 import type { ReactNode, SVGProps } from 'react'
+import type { BuildChannel } from '../../shared/build-channel'
 
 type IconProps = SVGProps<SVGSVGElement>
 
@@ -299,6 +300,13 @@ export const BookmarkIcon = (props: IconProps) => (
   </Base>
 )
 
+/** 收藏一个文件：星标（角标用「书签」会与项目记忆撞图形）。 */
+export const StarIcon = (props: IconProps) => (
+  <Base {...props}>
+    <path d="M12 3.4l2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6L3.3 9.8l6-.9L12 3.4Z" />
+  </Base>
+)
+
 /** 派给子代理 / 委派给另一个执行者：两个人。 */
 export const UsersIcon = (props: IconProps) => (
   <Base {...props}>
@@ -451,6 +459,29 @@ export const RefreshIcon = (props: IconProps) => (
   <Base {...props}>
     <path d="M21 12a9 9 0 1 1-2.6-6.4" />
     <path d="M21 3v6h-6" />
+  </Base>
+)
+
+/**
+ * 密钥可见性：睁眼 = 当前是密文，点它看明文（形状即动作，不写成「显示/隐藏」两个字）。
+ *
+ * 眼白用一条上弧 + 一条下弧围成，瞳孔单独一个圆：14px 下闭眼那版靠一条斜线
+ * 划穿，两者剪影不同，不会误认成「复制」或「查看详情」的圆点。
+ */
+export const EyeIcon = (props: IconProps) => (
+  <Base {...props}>
+    <path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12Z" />
+    <circle cx="12" cy="12" r="2.9" />
+  </Base>
+)
+
+/** 密文状态（已显示明文时用）：同一只眼被一条斜线划掉。 */
+export const EyeOffIcon = (props: IconProps) => (
+  <Base {...props}>
+    <path d="M2.5 12S6 5.8 12 5.8c1.5 0 2.8.4 4 1" />
+    <path d="M19.4 9.2c1.3 1.5 2.1 2.8 2.1 2.8S18 18.2 12 18.2c-1.2 0-2.3-.2-3.3-.6" />
+    <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+    <path d="M3.6 3.6 20.4 20.4" />
   </Base>
 )
 
@@ -643,17 +674,35 @@ const PILOT_P_PATH =
   'M22.5 31H33V39H22.5A3.5 3.5 0 0 1 19 35.5V34.5A3.5 3.5 0 0 1 22.5 31Z' +
   'M33 15A12 12 0 0 1 33 39L33 31A4 4 0 0 0 33 23Z'
 
+/** 开发版右下角圆点色，与 scripts/brand-icon.mjs 的 GREEN 一致。 */
+const DEV_DOT = '#4ade80'
+
 export const PilotMark = (props: IconProps) => (
   <svg viewBox="0 0 64 64" fill="none" aria-hidden="true" {...props}>
     <path d={PILOT_P_PATH} fill="currentColor" />
   </svg>
 )
 
-/** Color version of the Pilot mark, matching the application icon. */
-export const PilotLogo = (props: IconProps) => (
+/**
+ * Color version of the Pilot mark, matching the application icon.
+ *
+ * 右下角圆点是两个构建通道的唯一视觉差别：产品版白点（与 P 同色），开发版
+ * 绿点。底色与字形两版相同，与窗口图标、安装包图标、官网 logo 一致。
+ * 未传 `channel` 时按产品版画——`pilot serve` 的浏览器面板与首个渲染帧都
+ * 还没拿到通道，默认白点不会闪一下别的颜色。
+ */
+export const PilotLogo = ({
+  channel = 'production',
+  ...props
+}: IconProps & { channel?: BuildChannel }) => (
   <svg viewBox="0 0 64 64" aria-hidden="true" {...props}>
     <rect x="2" y="2" width="60" height="60" rx="14.5" fill="#101c2d" />
     <path d={PILOT_P_PATH} fill="#ffffff" />
-    <circle cx="47.5" cy="47.5" r="5.5" fill="#4ade80" />
+    <circle
+      cx="47.5"
+      cy="47.5"
+      r="5.5"
+      fill={channel === 'dev' ? DEV_DOT : '#ffffff'}
+    />
   </svg>
 )

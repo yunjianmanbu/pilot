@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,11 +14,21 @@ import {
 } from '../src/main/plugins/assistant'
 import { PLUGIN_MANIFEST_FILE, parsePluginManifest } from '../src/main/plugins/manifest'
 import { pluginDirFor, pluginOverview, setSignaturePolicy } from '../src/main/plugins/studio'
+import { pilotPluginsRoot } from '../src/main/pilot-home'
 
 const cleanups: string[] = []
 
 afterEach(async () => {
   await Promise.all(cleanups.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  // 插件是全局的（`~/.pilot/plugins`）：用例之间必须从空目录开始，否则第二个
+  // 用例会撞上第一个装好的插件（报「已经安装了」）。`tests/setup-pilot-home.ts`
+  // 已把 `~/.pilot` 指向本次测试文件专属的临时目录，删这里不会碰真实数据。
+  const installed = pilotPluginsRoot()
+  if (installed) {
+    await rm(installed, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }).catch(
+      () => undefined,
+    )
+  }
 })
 
 async function tempDir(label: string): Promise<string> {
@@ -176,7 +187,8 @@ describe('plugin assistant generation', () => {
     expect(view.attempts).toBe(1)
     expect(view.routes).toHaveLength(1)
     expect(view.permissions).toEqual(['products:read'])
-    await expect(stat(join(workspace, '.pilot', 'plugins'))).rejects.toThrow()
+    // 草稿阶段一个字节都不落盘：全局插件目录也不能存在。
+    expect(existsSync(pilotPluginsRoot())).toBe(false)
   })
 
   it('feeds the validation error back once, then accepts the repair', async () => {
@@ -278,7 +290,7 @@ describe('plugin assistant install', () => {
     ).rejects.toThrow(/plugin.activate/)
   })
 
-  it('signs automatically when the workspace policy is required', async () => {
+  it('signs automatically when the global policy is required', async () => {
     const workspace = await tempDir('required')
     await setSignaturePolicy(workspace, 'required')
     const result = await installDraftPlugin(workspace, {

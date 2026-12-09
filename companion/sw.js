@@ -1,6 +1,6 @@
 /* Pilot phone app shell cache. Network-first so local development never goes stale. */
-const SHELL_CACHE = 'pilot-shell-v9'
-const RUNTIME_CACHE = 'pilot-runtime-v9'
+const SHELL_CACHE = 'pilot-shell-v10'
+const RUNTIME_CACHE = 'pilot-runtime-v10'
 const SCOPE_PATH = new URL(self.registration.scope).pathname.replace(/\/+$/, '')
 const shellUrl = (name) => `${SCOPE_PATH}/${name}`
 const SHELL = [
@@ -12,6 +12,10 @@ const SHELL = [
   shellUrl('icons/icon.svg'),
   shellUrl('icons/maskable.svg'),
   shellUrl('icons/icon.png'),
+  // 开发版面板引用的是绿点版本（服务端按通道改写 HTML），离线时同样要有。
+  shellUrl('icons/icon-dev.svg'),
+  shellUrl('icons/maskable-dev.svg'),
+  shellUrl('icons/icon-dev.png'),
 ]
 
 self.addEventListener('install', (event) => {

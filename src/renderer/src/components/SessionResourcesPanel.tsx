@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { FavoriteToggle } from './FavoriteToggle'
 import type { BrowserAccountView } from '../../../shared/browser-accounts'
 import type {
   DynamicToolInfo,
@@ -9,6 +10,7 @@ import type {
   Session,
   SessionArtifact,
   SessionLink,
+  SessionSummary,
   ToolCatalogEntry,
   ToolRisk,
   WorkspaceSummary,
@@ -16,10 +18,12 @@ import type {
 import {
   describeLink,
   excerpt,
+  filterFavoriteSessions,
   queryPairs,
   readResourcesExpanded,
   RESOURCE_TABS,
   sessionMemories,
+  workspaceLabel,
   writeResourcesExpanded,
   type ResourceTab,
 } from '../session-resources'
@@ -47,6 +51,7 @@ import {
   PopoutIcon,
   RefreshIcon,
   SearchIcon,
+  StarIcon,
   TrashIcon,
   UsersIcon,
   WrenchIcon,
@@ -82,6 +87,7 @@ function tabLabel(tab: ResourceTab): string {
   if (tab === 'memory') return t('会话记忆')
   if (tab === 'artifacts') return t('新增/修改文件')
   if (tab === 'accounts') return t('会话账号')
+  if (tab === 'favorites') return t('会话收藏')
   return t('工作区文件')
 }
 
@@ -92,6 +98,7 @@ function tabIcon(tab: ResourceTab, size = 13): ReactNode {
   if (tab === 'memory') return <BookmarkIcon width={size} height={size} />
   if (tab === 'artifacts') return <FileIcon width={size} height={size} />
   if (tab === 'accounts') return <UsersIcon width={size} height={size} />
+  if (tab === 'favorites') return <StarIcon width={size} height={size} />
   return <FilesIcon width={size} height={size} />
 }
 
@@ -165,6 +172,9 @@ export function FilePreviewPane({
         >
           <CopyIcon width={14} height={14} />
         </button>
+        {workspace ? (
+          <FavoriteToggle workspace={workspace.path} path={preview.path} onNotice={onNotice} />
+        ) : null}
       </div>
       <div className="preview-meta">
         <span>{preview.language}</span>
@@ -238,6 +248,8 @@ export function SessionResourcesPanel({
   onDeleteMemory,
   onOpenMemoryPanel,
   onOpenAccounts,
+  onOpenSession,
+  onFavoriteChange,
   onClose,
   onError,
   onNotice,
@@ -260,6 +272,10 @@ export function SessionResourcesPanel({
   onOpenMemoryPanel?: () => void
   /** Jump to the accounts page ("登录一次，后面都在对话里用”). */
   onOpenAccounts?: () => void
+  /** 收藏 tab：打开另一条会话（可能是别的项目里的会话）。 */
+  onOpenSession?: (sessionId: string, workspacePath: string) => void
+  /** 收藏状态变了，让外壳同步侧栏与当前会话对象。 */
+  onFavoriteChange?: (sessionId: string, favorite: boolean) => void
   onClose: () => void
   onError: (message: string) => void
   onNotice: (message: string) => void
@@ -286,6 +302,12 @@ export function SessionResourcesPanel({
 
   const [artifacts, setArtifacts] = useState<SessionArtifact[] | null>(null)
   const [artifactPreview, setArtifactPreview] = useState<FilePreview | null>(null)
+
+  // 收藏是唯一跨会话的一类资源：列表来自主进程汇总（全部工作区），
+  // 因此不复用按会话缓存的 `loadSessionResource`。
+  const [favoriteSessions, setFavoriteSessions] = useState<SessionSummary[] | null>(null)
+  const [activeFavoriteId, setActiveFavoriteId] = useState<string | null>(null)
+  const [favoriteBusy, setFavoriteBusy] = useState(false)
   const [activeMemoryId, setActiveMemoryId] = useState<string | null>(null)
   const [memoryBusy, setMemoryBusy] = useState<string | null>(null)
 
@@ -484,6 +506,26 @@ export function SessionResourcesPanel({
     }
   }, [sessionId, resourceVersion, workspacePath, refreshKey, onError])
 
+  // 收藏列表跨工作区，量级只有几条，不缓存也不分页：打开抽屉、点刷新、
+  // 本面板里改过收藏之后各拉一次就够。读取失败不拦其余 tab。
+  useEffect(() => {
+    let cancelled = false
+    window.pilot
+      .favoriteSessions()
+      .then((list) => {
+        if (!cancelled) setFavoriteSessions(list)
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) {
+          setFavoriteSessions([])
+          onError(reason instanceof Error ? reason.message : String(reason))
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [refreshKey, onError])
+
   // A change bar row names one file: preview it straight away on the artifacts tab.
   const seedKey = artifactSeed?.key
   const seedPath = artifactSeed?.path
@@ -591,6 +633,39 @@ export function SessionResourcesPanel({
     return visiblePairs.find((pair) => pair.key === activePairKey) ?? visiblePairs[0] ?? null
   }, [activePairKey, visiblePairs])
 
+  /**
+   * 收藏哪些会话由主进程的会话记录决定（`favorite: true`），本面板只负责
+   * 写入后重拉一次列表，不在渲染层另存一份更容易过时的副本。
+   */
+  const toggleFavorite = async (targetId: string, next: boolean): Promise<void> => {
+    if (favoriteBusy) return
+    setFavoriteBusy(true)
+    try {
+      await window.pilot.updateSession(targetId, { favorite: next })
+      setFavoriteSessions(await window.pilot.favoriteSessions())
+      onFavoriteChange?.(targetId, next)
+      onNotice(next ? t('已加入会话收藏') : t('已取消会话收藏'))
+    } catch (reason) {
+      onError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setFavoriteBusy(false)
+    }
+  }
+
+  const visibleFavorites = useMemo(() => {
+    if (!favoriteSessions) return null
+    return filterFavoriteSessions(favoriteSessions, needle)
+  }, [favoriteSessions, needle])
+
+  const activeFavorite = useMemo(() => {
+    if (!visibleFavorites || visibleFavorites.length === 0) return null
+    return (
+      visibleFavorites.find((entry) => entry.id === activeFavoriteId) ??
+      visibleFavorites[0] ??
+      null
+    )
+  }, [activeFavoriteId, visibleFavorites])
+
   // The workspace store keeps the only copy of every entry; this session only
   // records which ids its prompt carried. Written-but-unread entries are added
   // so a remember call shows up immediately, before the next run re-injects it.
@@ -625,6 +700,8 @@ export function SessionResourcesPanel({
     knowledge: pairs ? pairTotal : null,
     memory: session ? memoryRows.length : null,
     artifacts: artifacts?.length ?? null,
+    // 收藏是跨会话的：没读回来之前给省略号占位，真正的 0 是「一条都没收藏」。
+    favorites: favoriteSessions ? favoriteSessions.length : '…',
     // 账号要逐号探端口，比其余几类慢；加载中先给省略号占位，
     // 不让「会话账号」看起来又成「点了才有」。真正的 0 是「这个会话没绑号」。
     accounts: sessionId
@@ -942,6 +1019,87 @@ export function SessionResourcesPanel({
             </span>
           </button>
         ))}
+      </div>
+    )
+  }
+
+  /** 收藏列表：跨工作区，标题 + 项目名，点一条在右侧预览。 */
+  const renderFavoritesList = (): ReactNode => {
+    if (!visibleFavorites) return loadingRow(t('加载中…'))
+    if (visibleFavorites.length === 0) {
+      return emptyState(
+        <StarIcon width={26} height={26} />,
+        needle ? t('没有匹配的收藏会话') : t('还没有收藏的会话'),
+        needle
+          ? t('换一个关键词，或清空搜索查看全部收藏。')
+          : t('在会话上点星标，就会收进这里，关掉这个项目也能回来。'),
+      )
+    }
+    return (
+      <div className="file-list">
+        {visibleFavorites.map((entry) => (
+          <button
+            type="button"
+            className={`resource-row${entry.id === activeFavorite?.id ? ' is-active' : ''}`}
+            key={entry.id}
+            onClick={() => setActiveFavoriteId(entry.id)}
+            title={entry.title}
+          >
+            <span className="file-icon favorite">
+              <StarIcon width={15} height={15} />
+            </span>
+            <span className="resource-row-main">
+              <span className="resource-row-title">
+                <Highlighted text={entry.title} query={query} />
+              </span>
+              <span className="resource-row-sub">
+                {workspaceLabel(entry.workspacePath)} · {formatRelative(entry.updatedAt)}
+                {entry.running ? ` · ${t('运行中')}` : ''}
+              </span>
+            </span>
+          </button>
+        ))}
+      </div>
+    )
+  }
+
+  const renderFavoritesPreview = (): ReactNode => {
+    if (!activeFavorite) {
+      return <div className="resource-hint">{t('从左侧选择一条收藏会话。')}</div>
+    }
+    const entry = activeFavorite
+    const isCurrent = entry.id === sessionId
+    return (
+      <div className="resource-detail favorite-preview">
+        <div className="resource-detail-head">
+          <span className="resource-detail-title">{entry.title}</span>
+          <span className="resource-detail-actions">
+            <button
+              type="button"
+              className="button ghost small"
+              disabled={favoriteBusy}
+              onClick={() => void toggleFavorite(entry.id, false)}
+            >
+              <StarIcon width={13} height={13} />
+              {t('取消收藏')}
+            </button>
+            <button
+              type="button"
+              className="button small"
+              disabled={isCurrent}
+              onClick={() => onOpenSession?.(entry.id, entry.workspacePath)}
+            >
+              <HistoryIcon width={13} height={13} />
+              {isCurrent ? t('当前会话') : t('打开会话')}
+            </button>
+          </span>
+        </div>
+        <div className="resource-meta">
+          <span>{t('项目')}：{workspaceLabel(entry.workspacePath)}</span>
+          <span>{t('消息')}：{entry.messageCount}</span>
+          <span>{t('更新于')} {formatRelative(entry.updatedAt)}</span>
+        </div>
+        <div className="resource-path">{entry.workspacePath}</div>
       </div>
     )
   }
@@ -1332,6 +1490,8 @@ export function SessionResourcesPanel({
       )
     }
     if (tab === 'links') return renderLinksPreview()
+    // 收藏预览必须先于 `previewLoading`：那一步只看文件预览的载入态。
+    if (tab === 'favorites') return renderFavoritesPreview()
     if (tab === 'tools') return renderToolsPreview()
     if (tab === 'knowledge') return renderKnowledgePreview()
     if (tab === 'memory') return renderMemoryPreview()
@@ -1405,6 +1565,25 @@ export function SessionResourcesPanel({
             <h2>{session?.title || workspace?.name || t('未选择会话')}</h2>
           </div>
           <div className="drawer-head-actions">
+            {/* 收藏当前会话的入口：tab 里的列表只能看/取消，要把一条会话收进去
+                总得有个地方点。星标在这里，与侧栏读的是同一份收藏态。 */}
+            {session ? (
+              <button
+                type="button"
+                className={`icon-button${session.favorite === true ? ' is-selected' : ''}`}
+                title={
+                  session.favorite === true ? t('取消收藏这个会话') : t('收藏这个会话')
+                }
+                aria-label={
+                  session.favorite === true ? t('取消收藏这个会话') : t('收藏这个会话')
+                }
+                aria-pressed={session.favorite === true}
+                disabled={favoriteBusy}
+                onClick={() => void toggleFavorite(session.id, session.favorite !== true)}
+              >
+                <StarIcon width={15} height={15} />
+              </button>
+            ) : null}
             {/* 两态图标：未展开是向外的箭头（铺满整个界面），已展开是向内的
                 箭头（收回侧边）。同一个位置，图标方向随状态翻转，用户不用
                 猜「这个方框图标到底能不能再点一下」。 */}
@@ -1515,7 +1694,9 @@ export function SessionResourcesPanel({
                       ? renderKnowledgeList()
                       : tab === 'memory'
                         ? renderMemoryList()
-                        : renderArtifactsList()}
+                        : tab === 'favorites'
+                          ? renderFavoritesList()
+                          : renderArtifactsList()}
           </div>
           <div className="resources-preview">{renderPreview()}</div>
         </div>

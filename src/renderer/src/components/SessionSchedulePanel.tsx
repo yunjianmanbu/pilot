@@ -21,6 +21,7 @@ const KIND_SHORT: Record<ScheduledTask['kind'], string> = {
   interval: t('间隔'),
   daily: t('每天'),
   cron: t('周期'),
+  watch: t('文件变化'),
 }
 
 function formatLocal(iso: string | undefined): string {
@@ -36,6 +37,10 @@ function formatLocal(iso: string | undefined): string {
 }
 
 function kindHint(task: ScheduledTask): string {
+  // watch 没有「下次什么时候」，显示存下来的监听路径比一个哨兵时间有用得多。
+  if (task.kind === 'watch') {
+    return t('{v1} 一有改动就执行', { v1: task.watchPath ?? '' })
+  }
   if (task.kind === 'cron' && task.cron) return describeCron(task.cron)
   if (task.kind === 'interval') return t('每 {v1} 分钟', { v1: task.intervalMinutes ?? 0 })
   if (task.kind === 'daily') {
@@ -55,6 +60,8 @@ export const EMPTY_FREQUENCY: FrequencyValue = {
   cron: '0 9 * * *',
   timeOfDay: '09:00',
   startDate: '',
+  watchPath: '',
+  watchDebounceMs: 2_000,
   error: '',
 }
 
@@ -84,6 +91,19 @@ export function frequencyToInput(
   if (frequency.mode === 'interval') {
     if (frequency.intervalMinutes < 1) return { error: t('间隔至少 1 分钟') }
     return { input: { content, kind: 'interval', intervalMinutes: frequency.intervalMinutes } }
+  }
+  if (frequency.mode === 'watch') {
+    if (frequency.error || !frequency.watchPath) {
+      return { error: frequency.error || t('填一个工作区内的路径，例如 src 或 README.md') }
+    }
+    return {
+      input: {
+        content,
+        kind: 'watch',
+        watchPath: frequency.watchPath,
+        watchDebounceMs: frequency.watchDebounceMs,
+      },
+    }
   }
   // 「每天 + 起始日期」走旧的 daily 语义：cron 表达不了「从哪天起」。
   // 必须先判：这条路径根本不用 cron，若排在表达式检查后面，旧 daily 任务
@@ -137,6 +157,7 @@ export function SessionSchedulePanel({
   onConvertTodoToSchedule,
   onConvertToTodo,
   onNotice,
+  onEmptyChange,
 }: {
   sessionId: string
   seed: ScheduleSeed | null
@@ -147,6 +168,11 @@ export function SessionSchedulePanel({
   ) => Promise<ScheduledTask | null>
   onConvertToTodo: (taskId: string) => Promise<unknown>
   onNotice: (message: string, level?: 'info' | 'warn' | 'error') => void
+  /**
+   * 告诉输入框这一块是不是空的（还没读到数据时不报）：三块都空时它们并排成
+   * 一行，省掉竖着堆三张空卡的高度。判断在 composer 里做，这里只报事实。
+   */
+  onEmptyChange?: (empty: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
   const [formOpen, setFormOpen] = useState(false)
@@ -178,6 +204,11 @@ export function SessionSchedulePanel({
   }, [sessionId])
 
   useEffect(() => load(), [load])
+
+  useEffect(() => {
+    if (tasks === null) return
+    onEmptyChange?.(tasks.length === 0)
+  }, [tasks, onEmptyChange])
 
   // 别的入口（对话里的 schedule_task 工具、右侧联动）改了定时任务时同步一次。
   useEffect(

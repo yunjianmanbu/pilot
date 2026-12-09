@@ -1,16 +1,19 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
-  DEV_MINOR_LEAD,
+  DEV_BOOTSTRAP_MINOR_LEAD,
+  DEV_VERSION_FILE_NAME,
   DEFAULT_MIN_MINOR_GAP,
   EXEMPT_OPEN_VERSIONS,
   MIN_MINOR_GAP_BY_REPO,
+  bootstrapDevVersion,
   checkOpenSourceVersion,
-  deriveDevVersion,
   deriveOpenSourceVersion,
   isExemptOpenVersion,
   minMinorGapFor,
+  nextDevVersion,
   parseVersion,
+  productVersionFromDev,
 } from '../scripts/lib/open-source-version.mjs'
 
 /**
@@ -18,7 +21,8 @@ import {
  * 或者「开源仓反而比产品版还新」——两种都不报错，只是悄悄发生。所以正反两个方向
  * 都钉住：合规版本必须放行，差一个 minor 必须拦下。
  *
- * 口径：开发版 = 产品 minor + 2；开源版 = 产品 minor − 2；落差都算在中间那位。
+ * 口径：开发版自己一账、末位自增，产品版取开发版号去掉 `-dev.<时间戳>`；
+ * 只有开源版还按「产品 minor − 2」计落差。
  */
 describe('parseVersion', () => {
   it('接受带不带 v 的 x.y.z', () => {
@@ -33,19 +37,33 @@ describe('parseVersion', () => {
   })
 })
 
-describe('deriveDevVersion', () => {
-  it('开发版主干比产品版高两个 minor', () => {
-    expect(deriveDevVersion('1.5.4')).toBe('1.7.4')
-    expect(deriveDevVersion('1.10.0')).toBe('1.12.0')
+describe('开发版独立自增', () => {
+  it('下一版是末位 +1，不跳 minor，也不看产品版号', () => {
+    expect(nextDevVersion('1.10.9')).toBe('1.10.10')
+    expect(nextDevVersion('1.10.99')).toBe('1.10.100')
+    expect(nextDevVersion('1.8.9')).toBe('1.8.10')
   })
 
-  it('跨 major 也按 minor 相加，不进位', () => {
-    expect(deriveDevVersion('1.99.2')).toBe('1.101.2')
+  it('需要时可以显式跨 minor / major', () => {
+    expect(nextDevVersion('1.10.9', 'minor')).toBe('1.11.0')
+    expect(nextDevVersion('1.10.9', 'major')).toBe('2.0.0')
   })
 
-  it('默认落差就是常量 DEV_MINOR_LEAD', () => {
-    expect(DEV_MINOR_LEAD).toBe(2)
-    expect(deriveDevVersion('2.0.0', 0)).toBe('2.0.0')
+  it('产品版号 = 开发版号去掉 -dev.<时间戳>', () => {
+    expect(productVersionFromDev('1.10.10-dev.202612031642')).toBe('1.10.10')
+    expect(productVersionFromDev('1.10.10')).toBe('1.10.10')
+    expect(productVersionFromDev('not-a-version')).toBeNull()
+  })
+
+  it('计数器装在 pilot/pilot/dev-version.json', () => {
+    expect(DEV_VERSION_FILE_NAME).toBe('dev-version.json')
+  })
+
+  it('旧公式只在计数器首次初始化时用，结果不会低于历史号', () => {
+    expect(DEV_BOOTSTRAP_MINOR_LEAD).toBe(2)
+    // 产品 1.8.9 的旧口径就是本机实际出过的最高号 1.10.9，从这里再 +1 不会降级。
+    expect(nextDevVersion(bootstrapDevVersion('1.8.9'))).toBe('1.10.10')
+    expect(bootstrapDevVersion('2.0.0', 0)).toBe('2.0.0')
   })
 })
 
@@ -134,17 +152,17 @@ describe('README 必须写明三条版本线', () => {
   const readme = readFileSync(new URL('../README.zh-CN.md', import.meta.url), 'utf8')
   const readmeEn = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
 
-  it('中文 README 讲清开发版领先两个迭代、开源版落后两个大版本', () => {
-    expect(readme).toContain('DEV_MINOR_LEAD')
+  it('中文 README 讲清开发版自增、产品版取号、开源版落后两个大版本', () => {
+    expect(readme).toContain('DEV_VERSION_FILE_NAME')
     expect(readme).toContain('MIN_MINOR_GAP_BY_REPO')
-    expect(readme).toMatch(/领先/)
+    expect(readme).toMatch(/自增/)
     expect(readme).toMatch(/落后/)
   })
 
   it('英文 README 同一条规则不能缺', () => {
-    expect(readmeEn).toContain('DEV_MINOR_LEAD')
+    expect(readmeEn).toContain('nextDevVersion')
     expect(readmeEn).toContain('MIN_MINOR_GAP_BY_REPO')
-    expect(readmeEn).toMatch(/leads? the product build/i)
-    expect(readmeEn).toMatch(/leads? the open-source build/i)
+    expect(readmeEn).toMatch(/own counter/i)
+    expect(readmeEn).toMatch(/trails? the product build/i)
   })
 })

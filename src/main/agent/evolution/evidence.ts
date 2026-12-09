@@ -1,4 +1,5 @@
 import type {
+  EvidenceCandidate,
   EvolutionCycle,
   EvolutionPolicy,
   ProfileEvidence,
@@ -62,6 +63,43 @@ export function runEvidence(run: RunRecord, index: number): string {
   }
   if (run.error) parts.push(`error=${scrub(run.error, 200)}`)
   return parts.join(' | ')
+}
+
+/** Structured facts for a future comparison; this function never selects a policy. */
+export function evidenceCandidates(runs: readonly RunRecord[]): EvidenceCandidate[] {
+  const groups = [
+    { field: 'continuationReason', value: (run: RunRecord) => run.continuationReason },
+    {
+      field: 'verification.outcome',
+      value: (run: RunRecord) => run.verification && run.verification.attempted > 0
+        ? run.verification.lastOutcome
+        : undefined,
+    },
+    {
+      field: 'verification.afterLastEdit',
+      value: (run: RunRecord) => {
+        // 没改文件的一轮不存在「改动后是否验证」。只读任务里跑测试同样会记
+        // attempted，若照常归组就会把「根本没编辑」读成「改了没验证」。
+        if (run.verification?.filesChanged !== true) return undefined
+        return run.verification.checkedAfterLastEdit ? 'passed' : 'missing'
+      },
+    },
+  ] as const
+  const candidates: EvidenceCandidate[] = []
+  for (const group of groups) {
+    const counts = new Map<string, number>()
+    for (const run of runs) {
+      const key = group.value(run)
+      if (key) counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    if (counts.size === 0) continue
+    candidates.push({
+      field: group.field,
+      count: [...counts.values()].reduce((sum, count) => sum + count, 0),
+      values: [...counts].map(([key, count]) => ({ key, count })),
+    })
+  }
+  return candidates
 }
 
 export function evidenceText(runs: RunRecord[]): string {

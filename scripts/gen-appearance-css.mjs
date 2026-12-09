@@ -40,6 +40,7 @@ const APP_VUE = existsSync(join(pilotDir, 'pilot-link', 'App.vue'))
   : null
 
 const ACCENTS = [
+  'dream',
   'pine',
   'indigo',
   'clay',

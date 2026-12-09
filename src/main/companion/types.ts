@@ -72,6 +72,13 @@ export interface StoredPhone {
    * 按 `client` 处理：宁可少给，不可误放行。
    */
   role?: 'host' | 'client'
+  /**
+   * 这条凭据只用来登记节点（`remote.enroll`），不是一台可用设备。
+   *
+   * CLI 被控端没有界面，登记码只能是 autoApprove 的；用这个标记把随之而来的
+   * 连接限制在登记这一件事上，落盘时也会被丢掉（临时身份不该跨重启存在）。
+   */
+  purpose?: 'enroll'
   pairedAt: string
   lastSeen: string | null
   /**
@@ -107,6 +114,11 @@ export interface PairingOffer {
   roomKey: string
   /** 由已配对手机申请的换机二维码：扫码直接配对，不问电脑端。 */
   autoApprove: boolean
+  /**
+   * 登记码：被控端连上来只为了提交自己的接入码，不是要当一台可用设备。
+   * 这类连接只能调 `remote.enroll`，配对后不落盘。
+   */
+  enrollOnly?: boolean
   /** 浏览器页面申请的一次性凭据（无二维码），存放在 accessOffers 里。 */
   viaAccess?: boolean
   /**
@@ -291,14 +303,18 @@ export interface CompanionOptions {
   }
   /**
    * Desktop in-app updater. The paired phone may check, download and install,
-   * because it can already drive the agent; installation is still blocked
-   * while any agent run is active.
+   * because it can already drive the agent. `install()` is still blocked while
+   * any agent run is active; the phone uses `installWhenIdle()` there instead,
+   * which either installs at once (idle now) or queues the install until every
+   * run finishes.
    */
   update?: {
     state(): UpdateState
     check(): Promise<UpdateState>
     download(): Promise<UpdateState>
     install(): Promise<void>
+    installWhenIdle?(): UpdateState
+    cancelInstallWhenIdle?(): UpdateState
   }
   /**
    * Snapshot access for the paired phone. Optional so a host without the

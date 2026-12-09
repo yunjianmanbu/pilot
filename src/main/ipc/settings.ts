@@ -2,15 +2,20 @@
 // 由 index.ts 的 registerIpc 机械搬出：只把 handle 换成 ctx.handle，其余语句逐字保留。
 import type { IpcContext } from "../ipc-context";
 import { app, clipboard, dialog, nativeImage, session, shell } from "electron";
+import type { OpenDialogOptions } from "electron";
 import { basename, join } from "node:path";
 import { buildToolCatalog, countToolCalls } from "../../shared/tools-catalog";
 import { promptCatalog, promptSnapshots } from "../agent/prompt-catalog";
-import { SkillsService } from "../agent/skills";
+import { SkillsService, writeSkillDir } from "../agent/skills";
+import { exportSkills, importSkills } from "../agent/skill-import";
+import { skillArchiveName } from "../agent/skill-pack";
 import {
   ensureBuiltinSkills,
   installSkill as installSkillFromMarket,
   listSkillMarket,
+  pruneLegacyWorkspaceSkills,
 } from "../agent/skills-market";
+import { userSkillsRoot } from "../pilot-home";
 import { promptHash, recordPromptRevisions } from "../prompt-history";
 import type { PromptView } from "../../shared/prompts";
 import { crashEntry } from "../app-audit";
@@ -30,6 +35,7 @@ import {
 } from "../agent/hook-rules";
 import { loadHookConfig } from "../agent/hooks";
 import { evolutionEnabled } from "../evolution-gate";
+import { processBuildChannel } from "../build-info";
 import type {
   HookRuleAction,
   HookRuleEvent,
@@ -58,6 +64,9 @@ import type {
   Session,
   SettingsUpdate,
   SkillDetail,
+  SkillExportResult,
+  SkillSaveInput,
+  SkillImportResult,
   SkillInstallResult,
   SkillListItem,
   SkillMarketView,
@@ -90,6 +99,9 @@ export function registerSettingsIpc(ctx: IpcContext): void {
       activeSession,
       version: app.getVersion(),
       platform: process.platform,
+      // 品牌标与窗口/安装包图标共用同一套通道配色（产品版白点、开发版绿点），
+      // 所以渲染层也要拿到通道，而不是只靠「是否开自进化」反推。
+      channel: processBuildChannel(),
       // 桌面端带原生窗口（含右上角三按钮）；`pilot serve` 的 `app` 是 shim，
       // 它自报 `pilotHost: 'server'`，面板据此改用浏览器自己的能力。
       host: (app as unknown as { pilotHost?: HostKind }).pilotHost ?? "desktop",
@@ -708,10 +720,7 @@ export function registerSettingsIpc(ctx: IpcContext): void {
   );
 
   ctx.handle("pilot:global-instructions-open", async () => {
-    const file = await ensureGlobalInstructions(
-      app.getPath("userData"),
-      ctx.store.uiLocale(),
-    );
+    const file = await ensureGlobalInstructions(ctx.userRootDir, ctx.store.uiLocale());
     const error = await shell.openPath(file);
     if (error) throw new Error(error);
     return file;
@@ -728,29 +737,53 @@ export function registerSettingsIpc(ctx: IpcContext): void {
    * 由模型 write_skill 写下的新技能，不必重启。一个技能写坏了只会从列表里
    * 消失（SkillsService.load 里 catch 掉），不会让整个面板报错。
    */
+  /**
+   * 全局技能目录：跟着「人」走，任何工作区都能用（例如用户自己维护的禅道技能）。
+   * 与工作区同名时工作区胜，所以「这个项目不要那么干」仍能就地覆盖。
+   *
+   * `~/.pilot/skills`（`PILOT_HOME` 可覆盖），不是 userData：换机器、换安装目录
+   * 时这一份应当跟着人走；同一台机器的另一个 OS 用户拿到的是他自己的 home。
+   */
+  const skillsGlobalRoot = (): string => userSkillsRoot(ctx.userRootDir);
+
   const skillDetail = (doc: NonNullable<ReturnType<SkillsService["read"]>>): SkillDetail => ({
     name: doc.name,
     description: doc.description,
     ...(doc.whenToUse ? { whenToUse: doc.whenToUse } : {}),
-    path: `.pilot/skills/${doc.dir}/SKILL.md`,
+    scope: doc.scope,
+    path:
+      doc.scope === "global"
+        ? join(doc.rootDir, "SKILL.md")
+        : `.pilot/skills/${doc.dir}/SKILL.md`,
     bodyChars: doc.body.length,
     resources: doc.resources,
     body: doc.body,
   });
 
   ctx.handle("pilot:skills-list", async (path: string): Promise<SkillListItem[]> => {
-    // 内置办公技能是「默认拥有」的：第一次打开技能页时补装，用户自己写过
-    // 的同名技能不会被覆盖（ensureBuiltinSkills 内部判断）。失败不影响列表。
+    // 内置办公技能是「默认拥有」的：第一次打开技能页时补装进**用户级**目录，
+    // 用户自己写过的同名技能不会被覆盖（ensureBuiltinSkills 内部判断）。
+    // 失败不影响列表。
+    const globalRoot = skillsGlobalRoot();
     try {
-      await ensureBuiltinSkills(path);
+      await ensureBuiltinSkills(globalRoot);
     } catch {
-      // 内置包缺失或安装失败时，下面照常返回工作区里已有的技能。
+      // 内置包缺失或安装失败时，下面照常返回已有技能。
     }
-    const service = new SkillsService(path);
+    // 老版本往每个工作区的 `.pilot/skills` 复制过官方技能：全局已经有了同名、
+    // 且工作区那份没被改过的，就地清掉，不再一个项目一份。用户改过的留着。
+    if (globalRoot) await pruneLegacyWorkspaceSkills(globalRoot, path).catch(() => []);
+    const service = new SkillsService(path, globalRoot);
     const summaries = await service.load();
     return summaries.map((summary) => {
       const doc = service.read(summary.name);
-      if (!doc) return { ...summary, path: `.pilot/skills/${summary.name}/SKILL.md`, bodyChars: 0, resources: [] };
+      if (!doc)
+        return {
+          ...summary,
+          path: `.pilot/skills/${summary.name}/SKILL.md`,
+          bodyChars: 0,
+          resources: [],
+        };
       const { body: _body, ...rest } = skillDetail(doc);
       return rest;
     });
@@ -758,8 +791,23 @@ export function registerSettingsIpc(ctx: IpcContext): void {
 
   ctx.handle(
     "pilot:skills-market",
-    async (path: string): Promise<SkillMarketView> => listSkillMarket(path),
+    async (path: string): Promise<SkillMarketView> => {
+      // 技能库看的是用户级目录：装一次、所有工作区可见。
+      const globalRoot = skillsGlobalRoot();
+      if (globalRoot && path) await pruneLegacyWorkspaceSkills(globalRoot, path).catch(() => []);
+      return listSkillMarket(globalRoot);
+    },
   );
+
+  ctx.handle("pilot:skills-open-global-dir", async (): Promise<string> => {
+    // 目录可能还不存在（全新安装、从没放过全局技能）：先建出来，否则打开
+    // 资源管理器会报错，用户第一眼就碰壁。
+    const dir = skillsGlobalRoot();
+    await mkdir(dir, { recursive: true });
+    const error = await shell.openPath(dir);
+    if (error) throw new Error(`无法打开全局技能目录：${error}`);
+    return dir;
+  });
 
   ctx.handle(
     "pilot:skills-install",
@@ -769,7 +817,9 @@ export function registerSettingsIpc(ctx: IpcContext): void {
       overwrite?: boolean,
     ): Promise<SkillInstallResult> => {
       // 安装后必须让下一次 run 重新看到新技能：这里不缓存，SkillsService 每次新建。
-      const result = await installSkillFromMarket(path, name, { overwrite: overwrite === true });
+      const result = await installSkillFromMarket(skillsGlobalRoot(), name, {
+        overwrite: overwrite === true,
+      });
       return result;
     },
   );
@@ -777,10 +827,136 @@ export function registerSettingsIpc(ctx: IpcContext): void {
   ctx.handle(
     "pilot:skills-read",
     async (path: string, name: string): Promise<SkillDetail | null> => {
-      const service = new SkillsService(path);
+      const service = new SkillsService(path, skillsGlobalRoot());
       await service.load();
       const doc = service.read(name);
       return doc ? skillDetail(doc) : null;
+    },
+  );
+
+  /**
+   * 导入外部技能。
+   *
+   * 默认装到当前工作区的 `.pilot/skills`（与 create_skill 一致），`scope: 'global'`
+   * 时装到用户级目录、所有工作区可用。真正写盘前会先过 `skill-pack.ts` 的兼容
+   * 层并重写成标准 SKILL.md——「导入成功但模型不认识」是这里最想避免的失败。
+   *
+   * `paths` 为空才弹系统文件框；界面在冲突重试时会把上次的 `sources` 传回来，
+   * 用户不用再选一遍文件。
+   */
+  ctx.handle(
+    "pilot:skills-import",
+    async (
+      workspacePath: string,
+      options?: { paths?: string[]; overwrite?: boolean; scope?: "workspace" | "global" },
+    ): Promise<SkillImportResult | null> => {
+      const scope = options?.scope === "global" ? "global" : "workspace";
+      const targetRoot =
+        scope === "global" ? skillsGlobalRoot() : join(workspacePath, ".pilot", "skills");
+
+      let paths = (options?.paths ?? []).filter((item) => typeof item === "string" && item);
+      if (paths.length === 0) {
+        const dialogOptions: OpenDialogOptions = {
+          title: scope === "global" ? "导入技能（所有工作区可用）" : "导入技能到当前工作区",
+          defaultPath: app.getPath("documents"),
+          // Windows 上文件与文件夹可以同框选择；macOS 只会显示文件夹，
+          // 这也是「把整个技能目录拖进来」最常见的用法，不需要再分一个入口。
+          properties: ["openFile", "openDirectory", "multiSelections"],
+          filters: [
+            { name: "技能文件", extensions: ["md", "markdown", "mdc", "txt", "skill", "zip"] },
+          ],
+        };
+        const picked = ctx.mainWindow
+          ? await dialog.showOpenDialog(ctx.mainWindow, dialogOptions)
+          : await dialog.showOpenDialog(dialogOptions);
+        if (picked.canceled || picked.filePaths.length === 0) return null;
+        paths = picked.filePaths;
+      }
+
+      return importSkills({
+        paths,
+        targetRoot,
+        scope,
+        overwrite: options?.overwrite === true,
+      });
+    },
+  );
+
+  /**
+   * 导出技能：不传 `names` 表示导出当前可见的全部（工作区 + 全局）。
+   *
+   * 包内形状是 `<name>/SKILL.md` 加附属文件，与导入侧对称，别的 agent 也能直接收。
+   */
+  ctx.handle(
+    "pilot:skills-export",
+    async (workspacePath: string, names?: string[]): Promise<SkillExportResult | null> => {
+      const service = new SkillsService(workspacePath, skillsGlobalRoot());
+      await service.load();
+      const wanted =
+        names && names.length > 0 ? names : service.list().map((item) => item.name);
+      const targets = wanted
+        .map((name) => service.read(name))
+        .filter((doc): doc is NonNullable<typeof doc> => Boolean(doc))
+        .map((doc) => ({ name: doc.name, dir: doc.rootDir }));
+      if (targets.length === 0) throw new Error("没有可导出的技能");
+
+      const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+      const dialogOptions = {
+        title: "导出技能",
+        defaultPath: join(
+          app.getPath("documents"),
+          skillArchiveName(
+            targets.map((item) => item.name),
+            stamp,
+          ),
+        ),
+        filters: [{ name: "技能包", extensions: ["zip"] }],
+      };
+      const picked = ctx.mainWindow
+        ? await dialog.showSaveDialog(ctx.mainWindow, dialogOptions)
+        : await dialog.showSaveDialog(dialogOptions);
+      if (picked.canceled || !picked.filePath) return null;
+
+      return exportSkills({ skills: targets, targetPath: picked.filePath });
+    },
+  );
+
+  /**
+   * 面板里直接新建 / 编辑一条技能（不经过对话）。
+   *
+   * 校验、frontmatter 生成与落盘全部走 `writeSkillDir`：它和模型侧的
+   * `create_skill` 共用同一份规则（名字不能越出目录、正文不能空、有长度上限），
+   * 所以这里只负责选目录与把 scope 翻译成真实根目录。
+   */
+  ctx.handle(
+    "pilot:skills-save",
+    async (workspacePath: string, input: SkillSaveInput): Promise<SkillListItem> => {
+      if (!input || typeof input !== 'object') throw new Error("缺少技能内容");
+      const scope = input.scope === "global" ? "global" : "workspace";
+      const root = scope === "global" ? skillsGlobalRoot() : join(workspacePath, ".pilot", "skills");
+      if (!root) throw new Error("全局技能目录不可用");
+      const created = await writeSkillDir(root, {
+        name: String(input.name ?? ""),
+        description: String(input.description ?? ""),
+        ...(input.whenToUse ? { whenToUse: String(input.whenToUse) } : {}),
+        body: String(input.body ?? ""),
+        // create 模式不允许默默覆盖（全局目录同样）：用户点了「新建」却把旧的写没了，
+        // 是最难发现的丢数据。只有明确点「保存」进来的 edit 才覆盖。
+        overwrite: input.mode === "edit",
+      });
+      ctx.broadcast({ type: "tools.changed", workspacePath });
+      return {
+        name: created.name,
+        description: String(input.description ?? ""),
+        ...(input.whenToUse ? { whenToUse: String(input.whenToUse) } : {}),
+        scope,
+        path:
+          scope === "global"
+            ? join(root, created.name, "SKILL.md")
+            : `.pilot/skills/${created.name}/SKILL.md`,
+        bodyChars: String(input.body ?? "").length,
+        resources: [],
+      };
     },
   );
 

@@ -36,7 +36,10 @@ function memoryStorage(seed: Record<string, string> = {}): ComposerPanelStorage 
   }
 }
 
-function composer(panels: { todos: boolean; schedule: boolean }): string {
+function composer(
+  panels: { todos: boolean; schedule: boolean; batches: boolean },
+  extra: { uiMode?: 'daily' | 'pro'; contextUsage?: { tokens: number; messages: number } | null } = {},
+): string {
   const session = { id: 's1', todos: [] } as unknown as Session
   const noop = vi.fn()
   return renderToStaticMarkup(
@@ -47,7 +50,8 @@ function composer(panels: { todos: boolean; schedule: boolean }): string {
       planSettled
       hasKey
       hideKeyWarning
-      contextUsage={null}
+      uiMode={extra.uiMode ?? 'pro'}
+      contextUsage={extra.contextUsage ?? null}
       panels={panels}
       onTogglePanel={noop}
       composerSeed={null}
@@ -73,31 +77,43 @@ function composer(panels: { todos: boolean; schedule: boolean }): string {
 }
 
 describe('composer panel visibility', () => {
-  it('both panels are on when nothing was ever stored', () => {
-    expect(readComposerPanels(null)).toEqual({ todos: true, schedule: true })
+  it('all panels are on when nothing was ever stored', () => {
+    expect(readComposerPanels(null)).toEqual({ todos: true, schedule: true, batches: true })
     // 空存储（首次打开）也必须按开启处理。
-    expect(readComposerPanels(memoryStorage())).toEqual({ todos: true, schedule: true })
+    expect(readComposerPanels(memoryStorage())).toEqual({
+      todos: true,
+      schedule: true,
+      batches: true,
+    })
   })
 
   it('a closed panel is written as raw JSON and comes back after a restart', () => {
     const storage = memoryStorage()
-    persistComposerPanels({ todos: false, schedule: true }, storage)
+    persistComposerPanels({ todos: false, schedule: true, batches: true }, storage)
     // 先断言真的写进了存储里的原始字符串，不是只改了内存里的对象。
-    expect(storage.raw.get(COMPOSER_PANELS_KEY)).toBe('{"todos":false,"schedule":true}')
+    expect(storage.raw.get(COMPOSER_PANELS_KEY)).toBe(
+      '{"todos":false,"schedule":true,"batches":true}',
+    )
 
     // 换一个全新的存储包装读同一份底层数据 = 冷启动后重新读一遍。
     const restarted = memoryStorage(Object.fromEntries(storage.raw))
-    expect(readComposerPanels(restarted)).toEqual({ todos: false, schedule: true })
+    expect(readComposerPanels(restarted)).toEqual({
+      todos: false,
+      schedule: true,
+      batches: true,
+    })
   })
 
   it('only an explicit false closes a panel', () => {
-    const cases: Array<[string, { todos: boolean; schedule: boolean }]> = [
-      ['not json at all', { todos: true, schedule: true }],
-      ['"false"', { todos: true, schedule: true }],
-      ['{"todos":"false","schedule":"no"}', { todos: true, schedule: true }],
-      ['{"todos":0}', { todos: true, schedule: true }],
-      ['{"todos":false}', { todos: false, schedule: true }],
-      ['{}', { todos: true, schedule: true }],
+    const on = { todos: true, schedule: true, batches: true }
+    const cases: Array<[string, { todos: boolean; schedule: boolean; batches: boolean }]> = [
+      ['not json at all', on],
+      ['"false"', on],
+      ['{"todos":"false","schedule":"no"}', on],
+      ['{"todos":0}', on],
+      ['{"todos":false}', { ...on, todos: false }],
+      // 老数据（只存过 todos/schedule 两个键）里没有 batches，按开处理。
+      ['{}', on],
     ]
     for (const [raw, expected] of cases) {
       expect(readComposerPanels(memoryStorage({ [COMPOSER_PANELS_KEY]: raw })), raw).toEqual(
@@ -115,20 +131,31 @@ describe('composer panel visibility', () => {
         throw new Error('quota denied')
       },
     }
-    expect(readComposerPanels(throwing)).toEqual({ todos: true, schedule: true })
+    expect(readComposerPanels(throwing)).toEqual({ todos: true, schedule: true, batches: true })
   })
 
-  it('renders both panels and both dots when they are on', () => {
-    const html = composer({ todos: true, schedule: true })
+  it('renders all panels and their dots when they are on', () => {
+    const html = composer({ todos: true, schedule: true, batches: true })
     expect(html).toContain('todo-panel')
     expect(html).toContain('aria-pressed="true"')
     // 圆点带着「点了会发生什么」的名字，读屏用户才知道它们是开关。
     expect(html).toContain('title="隐藏待办面板"')
     expect(html).toContain('title="隐藏定时任务面板"')
+    expect(html).toContain('title="隐藏分批任务面板"')
+    // 分批面板挂在上方：没有计划时也要显示「还没有分批计划」，
+    // 否则点开圆点是一片空白，用户以为坏了。
+    expect(html).toContain('batches-panel')
+    expect(html).toContain('还没有分批计划')
+  })
+
+  it('hides the batches panel but keeps its dot when it is off', () => {
+    const html = composer({ todos: true, schedule: true, batches: false })
+    expect(html).not.toContain('batches-panel')
+    expect(html).toContain('title="显示分批任务面板"')
   })
 
   it('labels each toggle with its panel title and sits after the attach buttons', () => {
-    const html = composer({ todos: true, schedule: true })
+    const html = composer({ todos: true, schedule: true, batches: true })
     // 只有两颗小圆点时没人知道它们管什么，标题文字必须跟着渲染。
     expect(html).toContain('待办</button>')
     expect(html).toContain('定时任务</button>')
@@ -148,10 +175,22 @@ describe('composer panel visibility', () => {
     expect(html).toContain('title="显示定时任务面板"')
   })
 
+  it('日常模式不挂上下文用量那一串，专业模式才显示', () => {
+    // 那一串是运行细节，普通用户看不懂也不会用；切到专业就回来。
+    const usage = { tokens: 12345, messages: 7 }
+    const daily = composer({ todos: true, schedule: true }, { uiMode: 'daily', contextUsage: usage })
+    expect(daily).not.toContain('context-tokens')
+    const pro = composer({ todos: true, schedule: true }, { uiMode: 'pro', contextUsage: usage })
+    expect(pro).toContain('context-tokens')
+    // 零用量两边都不挂：没对话时多一行「≈ 0 tokens」只是噪声。
+    const zero = composer({ todos: true, schedule: true }, { uiMode: 'pro', contextUsage: { tokens: 0, messages: 0 } })
+    expect(zero).not.toContain('context-tokens')
+  })
+
   it('no longer prints the approval / project-instruction status line', () => {
     // 那一行（「全部自动 · 本地工作区」「项目指令 · AGENTS.md」）整个去掉了：
     // 审批模式在顶栏和审批卡上都能看到，再挂一行只是占掉输入框正上方一条。
-    const html = composer({ todos: true, schedule: true })
+    const html = composer({ todos: true, schedule: true, batches: true })
     expect(html).not.toContain('本地工作区')
     expect(html).not.toContain('项目指令')
     expect(html).not.toContain('composer-hint')

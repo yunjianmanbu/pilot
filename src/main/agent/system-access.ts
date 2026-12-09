@@ -10,6 +10,7 @@ import type {
   WorkspaceSummary,
 } from '../../shared/types'
 import { compareVersions, summarizeComparison, versionMetrics } from '../../shared/version-stats'
+import { cacheHitPercent } from '../../shared/usage'
 import { EPHEMERAL_DIR_NAMES } from '../../shared/checkpoint-ignore'
 import { redactSecrets } from './redact'
 
@@ -265,8 +266,13 @@ function safeUrl(value: string, limit = 200): string {
 }
 
 function pct(value: number, total: number): string {
-  if (total <= 0) return '0%'
-  return `${Math.round((value / total) * 100)}%`
+  const percentage = cacheHitPercent(total, value)
+  if (percentage === null) {
+    return value > 0 && total > 0 && value > total
+      ? 'inconsistent (cache hits exceed prompt tokens)'
+      : 'unavailable'
+  }
+  return `${percentage}%`
 }
 
 function durationMs(run: RunRecord): number | null {
@@ -456,6 +462,7 @@ export function buildExecutionRecordsReport(
       return `Model latency: ${parts.join(' · ')} (${thinking.length} run(s) with thinking time)`
     })(),
     `Cache: ${pct(sums((run) => run.cacheHitTokens ?? 0), sums((run) => run.promptTokens))} of prompt tokens were cache hits`,
+    `Cache writes: ${sums((run) => run.cacheCreationTokens ?? 0)} tokens (billed as uncached input, not hits)`,
     `Feedback: ${feedbackUp} up / ${feedbackDown} down · evidence window: ${evidence.runs} runs, ${evidence.failures} failures`,
     '',
     'Slowest finished runs:',
@@ -570,6 +577,9 @@ export function buildSystemStrategyReport(
       '',
       '[Checkpoints]',
       `retention=${settings.checkpointRetention}; maxBytes=${settings.checkpointMaxBytes}; beforeShell=${settings.checkpointShell}`,
+      // 自动快照的开关与粒度决定这台机器上「开工前要等多久」，模型据此判断
+      // 长扫描是不是它自己可以解释的既有代价，而不是当成异常去反复重试。
+      `auto=${settings.checkpointEnabled ? settings.checkpointGranularity : 'off'}${settings.checkpointGranularity === 'interval' && settings.checkpointEnabled ? `(${settings.checkpointIntervalMinutes}min)` : ''}`,
       `snapshotIgnore=${settings.checkpointIgnore.length > 0 ? settings.checkpointIgnore.join(',') : '(none)'} (snapshots only; the file tree still shows these paths)`,
       `alwaysIgnoredDirs=${EPHEMERAL_DIR_NAMES.join(',')} (scratch/generated names, never snapshotted)`,
     )

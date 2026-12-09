@@ -101,6 +101,7 @@ const settings: SettingsView = {
   shellInterpreterDetail: 'Git Bash',
   defaultApprovalMode: 'auto',
   permissionRules: { allow: ['git status'], ask: [], deny: ['rm -rf /'] },
+  allowFileWrites: true,
   trustedCommands: ['git status'],
   classifierModel: '',
   reviewModel: '',
@@ -123,10 +124,14 @@ const settings: SettingsView = {
   checkpointRetention: 20,
   checkpointMaxBytes: 250 * 1024 * 1024,
   checkpointShell: true,
+  checkpointEnabled: true,
+  checkpointGranularity: 'every-write',
+  checkpointIntervalMinutes: 10,
   checkpointIgnore: [],
   checkpointScope: 'all',
   notifyDesktop: true,
   openAtLogin: false,
+  reapSessionProcesses: true,
   notifyEmailEnabled: false,
   notifyEmailEvents: ['reflect.report'],
   hooksEnabled: false,
@@ -134,6 +139,7 @@ const settings: SettingsView = {
   relayUrl: '',
   globalInstructionsPath: '/home/user/PILOT.md',
   theme: 'dark',
+  uiMode: 'pro',
   fontSize: 'standard',
   locale: 'zh-CN',
   systemLocale: 'zh-CN',
@@ -181,6 +187,8 @@ const settings: SettingsView = {
   judgeProviders: [],
   serverMode: false,
   serverPort: 4317,
+  defaultWorkspacePath: '',
+  taskFolderMode: false,
 }
 
 const workspace = (path: string): WorkspaceSummary => ({
@@ -258,6 +266,7 @@ const runsA: RunRecord[] = [
     completionTokens: 100,
     totalTokens: 600,
     cacheHitTokens: 0,
+    cacheCreationTokens: 25,
     toolCalls: 2,
     toolErrors: 2,
     prompt: 'retry the failing build',
@@ -415,10 +424,26 @@ describe('buildExecutionRecordsReport', () => {
     expect(report).toContain('Averages: 7.0 steps')
     expect(report).toContain('cache hits')
     expect(report).toContain('31%')
+    expect(report).toContain('Cache writes: 25 tokens')
+    expect(report).toContain('billed as uncached input, not hits')
     expect(report).toContain('Phase averages: model 30.0s')
     expect(report).toContain('Slowest finished runs:')
     expect(report).toContain('run-2')
     expect(report).not.toContain('run-3')
+  })
+
+  it('flags inconsistent cache totals instead of presenting a clamped percentage', () => {
+    const store = makeStore()
+    store.runs = () => [
+      run({ id: 'bad-cache', startedAt: '2026-01-01T00:00:00.000Z', cacheHitTokens: 900 }),
+    ]
+    const report = buildExecutionRecordsReport(store, {
+      workspacePath: '/ws-a',
+      grant: grant({ allWorkspaces: false }),
+      args: { limit: 20 },
+    })
+    expect(report).toContain('inconsistent (cache hits exceed prompt tokens)')
+    expect(report).not.toContain('180%')
   })
 
   it('redacts credential-shaped strings from prompts and errors', () => {
@@ -510,6 +535,34 @@ describe('buildSystemStrategyReport', () => {
     expect(report).not.toContain('[Checkpoints]')
     expect(report).not.toContain('[Profiles]')
     expect(report).not.toContain('[Evolution]')
+  })
+
+  it('exposes the auto-snapshot switch and granularity, so a slow first scan looks expected', () => {
+    const base = {
+      workspacePath: '/ws-a',
+      skills: [],
+      dynamicTools: [],
+      globalInstructions: [],
+      projectInstructions: [],
+      args: { sections: ['checkpoints'] },
+    }
+
+    const everyWrite = buildSystemStrategyReport(makeStore(), { ...base, settings })
+    expect(everyWrite).toContain('auto=every-write')
+
+    const byInterval = buildSystemStrategyReport(makeStore(), {
+      ...base,
+      settings: { ...settings, checkpointGranularity: 'interval', checkpointIntervalMinutes: 30 },
+    })
+    expect(byInterval).toContain('auto=interval(30min)')
+
+    const disabled = buildSystemStrategyReport(makeStore(), {
+      ...base,
+      settings: { ...settings, checkpointEnabled: false },
+    })
+    expect(disabled).toContain('auto=off')
+    // 关掉时不该再报一个被忽略的间隔。
+    expect(disabled).not.toContain('min)')
   })
 
   it('describes the effective profiles, evolution policy and containers', () => {

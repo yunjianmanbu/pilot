@@ -9,9 +9,11 @@ import {
   isTrustedSkillUrl,
   listSkillMarket,
   parseSkillIndex,
+  pruneLegacyWorkspaceSkills,
   readInstalledSkills,
   resetEnsureCache,
   sha256Hex,
+  workspaceSkillsRoot,
   type SkillIndex,
 } from '../src/main/agent/skills-market'
 import { parseSkillMarkdown, SkillsService } from '../src/main/agent/skills'
@@ -134,16 +136,18 @@ describe('installSkill', () => {
   it('installs a builtin skill and records the install', async () => {
     const pack = await builtinPack([{ name: 'word-documents', description: 'docx' }])
     const workspace = await tempDir('pilot-skills-ws-')
-    const result = await installSkill(workspace, 'word-documents', { roots: [pack] })
+    const skillsRoot = workspaceSkillsRoot(workspace)
+    const result = await installSkill(skillsRoot, 'word-documents', { roots: [pack] })
     expect(result).toMatchObject({
       name: 'word-documents',
       version: '1.0.0',
-      path: '.pilot/skills/word-documents/SKILL.md',
+      // 装完返回的是真实写入路径：技能目录不一定是工作区，不能返回相对路径。
+      path: join(workspace, '.pilot', 'skills', 'word-documents', 'SKILL.md'),
       updated: false,
     })
     const onDisk = await readFile(join(workspace, '.pilot', 'skills', 'word-documents', 'SKILL.md'), 'utf8')
     expect(onDisk.startsWith('---\nname: word-documents')).toBe(true)
-    const record = await readInstalledSkills(workspace)
+    const record = await readInstalledSkills(skillsRoot)
     expect(record.skills['word-documents']).toMatchObject({ sourceId: 'builtin', version: '1.0.0' })
     // 装完 SkillsService 必须能读到它，且记账文件不会被当成技能。
     const service = new SkillsService(workspace)
@@ -158,10 +162,11 @@ describe('installSkill', () => {
     index.skills[0]!.sha256 = 'f'.repeat(64)
     await writeFile(indexFile, `${JSON.stringify(index, null, 2)}\n`, 'utf8')
     const workspace = await tempDir('pilot-skills-ws-')
-    await expect(installSkill(workspace, 'excel', { roots: [pack] })).rejects.toThrow(/正文校验失败/)
+    const skillsRoot = workspaceSkillsRoot(workspace)
+    await expect(installSkill(skillsRoot, 'excel', { roots: [pack] })).rejects.toThrow(/正文校验失败/)
     // 拒装时一个字节都不该落盘。
     await expect(stat(join(workspace, '.pilot', 'skills', 'excel', 'SKILL.md'))).rejects.toThrow()
-    expect((await readInstalledSkills(workspace)).skills).toEqual({})
+    expect((await readInstalledSkills(skillsRoot)).skills).toEqual({})
   })
 
   it('refuses a body whose frontmatter claims another name', async () => {
@@ -175,7 +180,8 @@ describe('installSkill', () => {
     index.skills[0]!.sha256 = sha256Hex(impostor)
     await writeFile(indexFile, `${JSON.stringify(index, null, 2)}\n`, 'utf8')
     const workspace = await tempDir('pilot-skills-ws-')
-    await expect(installSkill(workspace, 'pdf', { roots: [pack] })).rejects.toThrow(/与索引不符/)
+    const skillsRoot = workspaceSkillsRoot(workspace)
+    await expect(installSkill(skillsRoot, 'pdf', { roots: [pack] })).rejects.toThrow(/与索引不符/)
   })
 
   it('refuses a bodyUrl that escapes the pack directory', async () => {
@@ -189,23 +195,25 @@ describe('installSkill', () => {
     index.skills[0]!.bodyUrl = `../${outside.split(/[\\/]/).pop()}/SKILL.md`
     await writeFile(indexFile, `${JSON.stringify(index, null, 2)}\n`, 'utf8')
     const workspace = await tempDir('pilot-skills-ws-')
-    await expect(installSkill(workspace, 'markdown', { roots: [pack] })).rejects.toThrow(/内置包外面/)
+    const skillsRoot = workspaceSkillsRoot(workspace)
+    await expect(installSkill(skillsRoot, 'markdown', { roots: [pack] })).rejects.toThrow(/内置包外面/)
   })
 
   it('does not overwrite a skill the user wrote by hand', async () => {
     const pack = await builtinPack([{ name: 'image-processing', description: 'images' }])
     const workspace = await tempDir('pilot-skills-ws-')
+    const skillsRoot = workspaceSkillsRoot(workspace)
     const own = skillBody('image-processing', 'my own flow')
     await mkdir(join(workspace, '.pilot', 'skills', 'image-processing'), { recursive: true })
     await writeFile(join(workspace, '.pilot', 'skills', 'image-processing', 'SKILL.md'), own, 'utf8')
 
-    await expect(installSkill(workspace, 'image-processing', { roots: [pack] })).rejects.toThrow(/同名技能/)
+    await expect(installSkill(skillsRoot, 'image-processing', { roots: [pack] })).rejects.toThrow(/同名技能/)
     expect(
       await readFile(join(workspace, '.pilot', 'skills', 'image-processing', 'SKILL.md'), 'utf8'),
     ).toBe(own)
 
     // 用户明确要求覆盖时才写。
-    const result = await installSkill(workspace, 'image-processing', { roots: [pack], overwrite: true })
+    const result = await installSkill(skillsRoot, 'image-processing', { roots: [pack], overwrite: true })
     expect(result.updated).toBe(true)
     expect(
       await readFile(join(workspace, '.pilot', 'skills', 'image-processing', 'SKILL.md'), 'utf8'),
@@ -238,8 +246,9 @@ describe('installSkill', () => {
       return new Response(text, { status: 200 })
     }) as unknown as typeof fetch
     const workspace = await tempDir('pilot-skills-ws-')
+    const skillsRoot = workspaceSkillsRoot(workspace)
     const pack = await builtinPack([{ name: 'other', description: 'x' }])
-    const result = await installSkill(workspace, 'remote-skill', {
+    const result = await installSkill(skillsRoot, 'remote-skill', {
       roots: [pack],
       registryUrl: 'https://pilot.medpilot.cc/skills/index.json',
       fetchImpl,
@@ -270,8 +279,9 @@ describe('installSkill', () => {
     const fetchImpl = (async () => new Response(JSON.stringify(index), { status: 200 })) as unknown as typeof fetch
     const pack = await builtinPack([{ name: 'other', description: 'x' }])
     const workspace = await tempDir('pilot-skills-ws-')
+    const skillsRoot = workspaceSkillsRoot(workspace)
     await expect(
-      installSkill(workspace, 'sneaky', {
+      installSkill(skillsRoot, 'sneaky', {
         roots: [pack],
         registryUrl: 'https://pilot.medpilot.cc/skills/index.json',
         fetchImpl,
@@ -287,42 +297,65 @@ describe('ensureBuiltinSkills', () => {
       { name: 'excel-workbooks', description: 'xlsx' },
     ])
     const workspace = await tempDir('pilot-skills-ws-')
+    const skillsRoot = workspaceSkillsRoot(workspace)
     const own = skillBody('word-documents', 'my own')
     await mkdir(join(workspace, '.pilot', 'skills', 'word-documents'), { recursive: true })
     await writeFile(join(workspace, '.pilot', 'skills', 'word-documents', 'SKILL.md'), own, 'utf8')
 
-    const first = await ensureBuiltinSkills(workspace, { roots: [pack], cache: false })
+    const first = await ensureBuiltinSkills(skillsRoot, { roots: [pack], cache: false })
     expect(first).toEqual(['excel-workbooks'])
     expect(await readFile(join(workspace, '.pilot', 'skills', 'word-documents', 'SKILL.md'), 'utf8')).toBe(own)
 
     // 再跑一次不该重复安装。
-    const second = await ensureBuiltinSkills(workspace, { roots: [pack], cache: false })
+    const second = await ensureBuiltinSkills(skillsRoot, { roots: [pack], cache: false })
     expect(second).toEqual([])
 
     // 重启等价：新进程只有磁盘，记账文件必须能读回来。
-    const record = await readInstalledSkills(workspace)
+    const record = await readInstalledSkills(skillsRoot)
     expect(Object.keys(record.skills)).toEqual(['excel-workbooks'])
+  })
+
+  it('serves two different workspaces from one user-level copy', async () => {
+    // 用户提的问题：点到第二个项目会话，官方技能库又复制一份。
+    // 现在两个工作区共用同一个用户级技能目录，谁都不再有自己的副本。
+    const pack = await builtinPack([{ name: 'word-documents', description: 'docx' }])
+    const userRoot = await tempDir('pilot-home-')
+    const first = await tempDir('pilot-skills-ws-a-')
+    const second = await tempDir('pilot-skills-ws-b-')
+
+    expect(await ensureBuiltinSkills(userRoot, { roots: [pack], cache: false })).toEqual(['word-documents'])
+    // 切到另一个项目：没有新装，也没有新副本。
+    expect(await ensureBuiltinSkills(userRoot, { roots: [pack], cache: false })).toEqual([])
+
+    for (const workspace of [first, second]) {
+      const documents = await new SkillsService(workspace, userRoot).load()
+      expect(documents.map((doc) => [doc.name, doc.scope])).toEqual([['word-documents', 'global']])
+      // 工作区目录下不该再出现 .pilot/skills。
+      await expect(stat(join(workspace, '.pilot', 'skills'))).rejects.toThrow()
+    }
   })
 
   it('upgrades a market-installed skill when the pack version moves on', async () => {
     const workspace = await tempDir('pilot-skills-ws-')
+    const skillsRoot = workspaceSkillsRoot(workspace)
     const v1 = await builtinPack([{ name: 'pdf-documents', description: 'v1' }])
-    await ensureBuiltinSkills(workspace, { roots: [v1], cache: false })
+    await ensureBuiltinSkills(skillsRoot, { roots: [v1], cache: false })
     const v2 = await builtinPack([
       { name: 'pdf-documents', description: 'v2', version: '1.1.0', text: skillBody('pdf-documents', 'v2') },
     ])
-    const changed = await ensureBuiltinSkills(workspace, { roots: [v2], cache: false })
+    const changed = await ensureBuiltinSkills(skillsRoot, { roots: [v2], cache: false })
     expect(changed).toEqual(['pdf-documents'])
     const onDisk = await readFile(join(workspace, '.pilot', 'skills', 'pdf-documents', 'SKILL.md'), 'utf8')
     expect(onDisk).toContain('description: v2')
-    expect((await readInstalledSkills(workspace)).skills['pdf-documents']?.version).toBe('1.1.0')
+    expect((await readInstalledSkills(skillsRoot)).skills['pdf-documents']?.version).toBe('1.1.0')
   })
 
   it('reports a broken builtin pack instead of throwing out of a run', async () => {
     const pack = await tempDir('pilot-skills-broken-')
     await writeFile(join(pack, 'index.json'), '{"schema":1,"skills":[]}', 'utf8')
     const workspace = await tempDir('pilot-skills-ws-')
-    await expect(ensureBuiltinSkills(workspace, { roots: [pack], cache: false })).rejects.toThrow()
+    const skillsRoot = workspaceSkillsRoot(workspace)
+    await expect(ensureBuiltinSkills(skillsRoot, { roots: [pack], cache: false })).rejects.toThrow()
     // 工作区保持干净，没有半个技能。
     const service = new SkillsService(workspace)
     expect(await service.load()).toEqual([])
@@ -336,9 +369,10 @@ describe('listSkillMarket', () => {
       { name: 'excel-workbooks', description: 'xlsx' },
     ])
     const workspace = await tempDir('pilot-skills-ws-')
-    await installSkill(workspace, 'word-documents', { roots: [pack] })
+    const skillsRoot = workspaceSkillsRoot(workspace)
+    await installSkill(skillsRoot, 'word-documents', { roots: [pack] })
 
-    const view = await listSkillMarket(workspace, { roots: [pack], localOnly: true })
+    const view = await listSkillMarket(skillsRoot, { roots: [pack], localOnly: true })
     expect(view.sources).toHaveLength(1)
     expect(view.sources[0]).toMatchObject({ id: 'builtin', trusted: true, skillCount: 2 })
     const byName = Object.fromEntries(view.skills.map((item) => [item.name, item]))
@@ -355,7 +389,7 @@ describe('listSkillMarket', () => {
     const upgraded = await builtinPack([
       { name: 'word-documents', description: 'docx', version: '1.1.0', text: skillBody('word-documents', 'docx v1.1') },
     ])
-    const next = await listSkillMarket(workspace, { roots: [upgraded], localOnly: true })
+    const next = await listSkillMarket(skillsRoot, { roots: [upgraded], localOnly: true })
     expect(next.skills[0]).toMatchObject({ installed: true, installedVersion: '1.0.0', updatable: true })
   })
 
@@ -366,15 +400,17 @@ describe('listSkillMarket', () => {
     index.skills[0]!.sha256 = 'e'.repeat(64)
     await writeFile(indexFile, `${JSON.stringify(index, null, 2)}\n`, 'utf8')
     const workspace = await tempDir('pilot-skills-ws-')
-    const view = await listSkillMarket(workspace, { roots: [pack], localOnly: true })
+    const skillsRoot = workspaceSkillsRoot(workspace)
+    const view = await listSkillMarket(skillsRoot, { roots: [pack], localOnly: true })
     expect(view.skills[0]?.error).toMatch(/正文校验失败/)
   })
 
   it('keeps the builtin row when the remote registry is unreachable', async () => {
     const pack = await builtinPack([{ name: 'word-documents', description: 'docx' }])
     const workspace = await tempDir('pilot-skills-ws-')
+    const skillsRoot = workspaceSkillsRoot(workspace)
     const fetchImpl = (async () => new Response('nope', { status: 503, statusText: 'Service Unavailable' })) as unknown as typeof fetch
-    const view = await listSkillMarket(workspace, {
+    const view = await listSkillMarket(skillsRoot, {
       roots: [pack],
       registryUrl: 'https://pilot.medpilot.cc/skills/index.json',
       fetchImpl,
@@ -389,11 +425,12 @@ describe('listSkillMarket', () => {
   it('explains a site that serves a web page instead of the index', async () => {
     const pack = await builtinPack([{ name: 'word-documents', description: 'docx' }])
     const workspace = await tempDir('pilot-skills-ws-')
+    const skillsRoot = workspaceSkillsRoot(workspace)
     const fetchImpl = (async () =>
       new Response('<!DOCTYPE html><html><body>404 Not Found</body></html>', {
         status: 200,
       })) as unknown as typeof fetch
-    const view = await listSkillMarket(workspace, {
+    const view = await listSkillMarket(skillsRoot, {
       roots: [pack],
       registryUrl: 'https://pilot.medpilot.cc/skills/index.json',
       fetchImpl,
@@ -423,13 +460,62 @@ describe('listSkillMarket', () => {
     }
     const fetchImpl = (async () => new Response(JSON.stringify(index), { status: 200 })) as unknown as typeof fetch
     const workspace = await tempDir('pilot-skills-ws-')
-    const view = await listSkillMarket(workspace, {
+    const skillsRoot = workspaceSkillsRoot(workspace)
+    const view = await listSkillMarket(skillsRoot, {
       roots: [pack],
       registryUrl: 'https://pilot.medpilot.cc/skills/index.json',
       fetchImpl,
     })
     expect(view.skills).toHaveLength(1)
     expect(view.skills[0]).toMatchObject({ sourceId: 'builtin', description: 'official' })
+  })
+})
+
+describe('pruneLegacyWorkspaceSkills', () => {
+  it('removes the old per-workspace copy once the user-level one exists', async () => {
+    const pack = await builtinPack([{ name: 'word-documents', description: 'docx' }])
+    const workspace = await tempDir('pilot-skills-ws-')
+    const legacyRoot = workspaceSkillsRoot(workspace)
+    // 老版本的行为：官方技能被装进了每个工作区。
+    await installSkill(legacyRoot, 'word-documents', { roots: [pack] })
+    const userRoot = await tempDir('pilot-home-')
+    await installSkill(userRoot, 'word-documents', { roots: [pack] })
+
+    expect(await pruneLegacyWorkspaceSkills(userRoot, workspace)).toEqual(['word-documents'])
+    await expect(stat(join(legacyRoot, 'word-documents', 'SKILL.md'))).rejects.toThrow()
+    // 空掉的 `.pilot/skills` 也一并删掉，否则界面上看起来技能还在这儿。
+    await expect(stat(legacyRoot)).rejects.toThrow()
+    // 技能没丢：用户级那份还在，断网也读得到。
+    const kept = await readFile(join(userRoot, 'word-documents', 'SKILL.md'), 'utf8')
+    expect(kept).toContain('name: word-documents')
+    expect(Object.keys((await readInstalledSkills(legacyRoot)).skills)).toEqual([])
+  })
+
+  it('keeps a workspace copy the user edited', async () => {
+    const pack = await builtinPack([{ name: 'image-processing', description: 'images' }])
+    const workspace = await tempDir('pilot-skills-ws-')
+    const legacyRoot = workspaceSkillsRoot(workspace)
+    await installSkill(legacyRoot, 'image-processing', { roots: [pack] })
+    const edited = `${await readFile(join(legacyRoot, 'image-processing', 'SKILL.md'), 'utf8')}\n自己的补记\n`
+    await writeFile(join(legacyRoot, 'image-processing', 'SKILL.md'), edited, 'utf8')
+    const userRoot = await tempDir('pilot-home-')
+    await installSkill(userRoot, 'image-processing', { roots: [pack] })
+
+    // 改过就不是技能库的原样副本了，属于这个项目自己的东西，不动。
+    expect(await pruneLegacyWorkspaceSkills(userRoot, workspace)).toEqual([])
+    expect(await readFile(join(legacyRoot, 'image-processing', 'SKILL.md'), 'utf8')).toContain('自己的补记')
+  })
+
+  it('keeps the workspace copy when the user-level one is missing', async () => {
+    const pack = await builtinPack([{ name: 'pdf-documents', description: 'pdf' }])
+    const workspace = await tempDir('pilot-skills-ws-')
+    const legacyRoot = workspaceSkillsRoot(workspace)
+    await installSkill(legacyRoot, 'pdf-documents', { roots: [pack] })
+    const userRoot = await tempDir('pilot-home-')
+
+    // 全局还没装：宁可留着旧副本，也不能让人凭空少一个技能。
+    expect(await pruneLegacyWorkspaceSkills(userRoot, workspace)).toEqual([])
+    expect(await readFile(join(legacyRoot, 'pdf-documents', 'SKILL.md'), 'utf8')).toContain('name: pdf-documents')
   })
 })
 
@@ -456,7 +542,8 @@ describe('builtin pack shipped with the app', () => {
     }
 
     const workspace = await tempDir('pilot-skills-ws-')
-    const installed = await ensureBuiltinSkills(workspace, { roots: [pack], cache: false })
+    const skillsRoot = workspaceSkillsRoot(workspace)
+    const installed = await ensureBuiltinSkills(skillsRoot, { roots: [pack], cache: false })
     expect(installed).toHaveLength(6)
     const list = await new SkillsService(workspace).load()
     expect(list.map((item) => item.name).sort()).toEqual(index.skills.map((skill) => skill.name).sort())
@@ -465,6 +552,6 @@ describe('builtin pack shipped with the app', () => {
     expect(sha256Hex(first.replace(/\r\n?/g, '\n'))).toBe(
       index.skills.find((skill) => skill.name === 'word-documents')?.sha256,
     )
-    expect(await readInstalledSkills(workspace)).toMatchObject({ schema: 1 })
+    expect(await readInstalledSkills(skillsRoot)).toMatchObject({ schema: 1 })
   })
 })

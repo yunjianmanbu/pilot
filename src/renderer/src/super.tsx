@@ -219,11 +219,17 @@ function App(): React.JSX.Element {
   }, [status?.dataDir])
 
   const autonomous = status?.autonomy
+  // 产品版的应急工作区是它自己的数据面目录，不是可改的源码：文案不能写成
+  // 「改自身源码」，否则会让人去安装包里找一份根本不存在的代码。
+  const selfSource = Boolean(status?.selfSource)
   const blockerText = useMemo(() => {
     if (!autonomous) return ''
-    if (autonomous.active) return t('完全自主档已生效：读写、联网、改自身源码都不再逐次确认。')
+    if (autonomous.active)
+      return selfSource
+        ? t('完全自主档已生效：读写、联网、改自身源码都不再逐次确认。')
+        : t('完全自主档已生效：读写、联网、改配置都不再逐次确认。')
     return `${t('完全自主档未生效')}：${autonomous.blockers.join('、') || t('原因未知')}`
-  }, [autonomous])
+  }, [autonomous, selfSource])
 
   return (
     <>
@@ -240,7 +246,7 @@ function App(): React.JSX.Element {
             <h2>{t('状态')}</h2>
             <div className="k">{t('数据面目录')}</div>
             <div className="v">{status?.dataDir || '—'}</div>
-            <div className="k">{t('工作区')}</div>
+            <div className="k">{selfSource ? t('工作区（自身源码）') : t('工作区（应急目录）')}</div>
             <div className="v">{status?.workspace || '—'}</div>
             <div className="k">{t('模型')}</div>
             <div className="v">
@@ -358,7 +364,9 @@ function App(): React.JSX.Element {
               {note ? <span className={noteBad ? 'note bad' : 'note'}>{note}</span> : null}
             </div>
             <div className="note">
-              {t('它不看主界面的设置：审批固定「全部自动 + 完全自主」，改自身源码后能直接构建验证。')}
+              {selfSource
+                ? t('它不看主界面的设置：审批固定「全部自动 + 完全自主」，改自身源码后能直接构建验证。')
+                : t('它不看主界面的设置：审批固定「全部自动 + 完全自主」，改完可在本机验证。')}
             </div>
           </div>
         </section>

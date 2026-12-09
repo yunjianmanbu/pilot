@@ -27,6 +27,7 @@ import {
   accessLevelOf,
   canApproveRisk,
   canManageHost,
+  isHostOnlyMethod,
   isLocalOnlyMethod,
   APPROVAL_EXEC_LOCAL_ONLY_ERROR,
   CLIENT_NO_SPACE_ERROR,
@@ -154,9 +155,6 @@ describe('access level from the connection', () => {
 describe('what a browser visitor may not touch', () => {
   it('locks the operations that change this computer, its credentials or its spend', () => {
     for (const method of [
-      'update.check',
-      'update.download',
-      'update.install',
       'evolution.state',
       'evolution.apply',
       'reflect.settings',
@@ -188,6 +186,24 @@ describe('what a browser visitor may not touch', () => {
     ]) {
       expect(isLocalOnlyMethod(method), method).toBe(true)
     }
+  })
+
+  it('keeps updates for whoever can manage this computer, but not for a browser visitor', () => {
+    // 电脑上的更新不属于「本机专属」：配对手机是自己的另一块屏幕，
+    // 要能点「空闲时重启」；但客户机用户不该改这台电脑上的软件。
+    for (const method of [
+      'update.state',
+      'update.check',
+      'update.download',
+      'update.install',
+      'update.installIdle',
+      'update.cancelIdle',
+    ]) {
+      expect(isLocalOnlyMethod(method), method).toBe(false)
+      expect(isHostOnlyMethod(method), method).toBe(true)
+    }
+    // 命名相近但无关的方法不能被前缀误伤。
+    expect(isHostOnlyMethod('models.update')).toBe(false)
   })
 
   it('leaves the work itself open: sessions, chat, files, approvals, review', () => {

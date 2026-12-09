@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  CONTINUE_PROMPT,
-  PLAN_CONTINUE_PROMPT,
-  continuationPrompt,
-} from '../src/main/agent/continuation-prompt'
+import { CONTINUE_PROMPT, continuationPrompt } from '../src/main/agent/continuation-prompt'
 import { countRequestedTasks } from '../src/shared/step-budget'
 
 describe('continuationPrompt', () => {
@@ -26,7 +22,7 @@ describe('continuationPrompt', () => {
   })
 
   it('keeps the task counter at one so the prompt cannot inflate the budget', () => {
-    const prompt = continuationPrompt(PLAN_CONTINUE_PROMPT, {
+    const prompt = continuationPrompt(CONTINUE_PROMPT, {
       steps: 120,
       status: 'completed',
       openItems: 1,

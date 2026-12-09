@@ -16,6 +16,14 @@ export interface ServeOptions {
   /** Print the panel URL and pairing link only, without starting anything. */
   checkOnly: boolean
   /**
+   * 被控端登记码：启动后把自己登记到这台控制端。
+   *
+   * 用的就是 `pilot remote enroll <登记码>`。它就是一次 `serve`——CLI 被控端
+   * 必须自己常驻（要有主机、工作区、执行器）才接得住后续指令，所以不另造
+   * 一个只跑一次的子进程。
+   */
+  enrollInvite: string
+  /**
    * 服务器模式：允许同局域网的其他机器访问并各自配对。默认关闭，只监听本机回环，
    * 防止误把控制台、工作区和模型 Key 暴露给同网络的任何设备。
    */
@@ -90,6 +98,8 @@ const HELP = `Pilot 服务器模式
 用法：
   pilot run "任务文字"      跑一次任务后退出（非交互；Key 读 PILOT_API_KEY）
   pilot serve [选项]        启动无界面服务，浏览器打开控制台面板
+  pilot remote enroll <登记码>
+                            作为被控节点把自己登记到一台 Pilot（需已配置中继）
   pilot update            检查并增量升级服务器安装（只下载有变化的文件）
   pilot pair                请在 serve 运行的终端里输入 pair 生成新的配对链接
   pilot workspaces          列出已添加的工作区
@@ -121,8 +131,14 @@ serve 选项：
   -w, --workspace <目录>    添加为工作区，可重复；默认使用当前目录
       --public-url <地址>   外部访问地址，如 https://pilot.example.com/（用于配对链接）
       --relay-url <地址>    指定 Pilot Link 中继，如 wss://relay.example.com/ws
+      --enroll <登记码>     启动后把自己登记到控制端（等同 pilot remote enroll）
       --check               只校验参数与目录，不启动服务
   -h, --help                显示本帮助
+
+被控节点（pilot remote enroll）：
+  在被控机上执行，参数里的登记码由控制端【任务资源 → 远程 Pilot】生成。
+  本机必须能访问同一个中继（--relay-url 或 PILOT_RELAY_URL），否则控制端
+  无法反连；登记成功后会继续常驻，Ctrl+C 结束即不再接受指令。
 
 环境变量：
   PILOT_API_KEY             模型 API Key（也可以在控制台设置页填写）
@@ -163,6 +179,8 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     workspaces: [],
     publicUrl: '',
     relayUrl: '',
+    /** 只由 `pilot remote enroll <登记码>` / `--enroll` 填写。 */
+    enrollInvite: '',
     checkOnly: false,
     serverMode: ['1', 'true', 'yes'].includes(
       (env['PILOT_SERVER_MODE'] ?? '').trim().toLowerCase(),
@@ -191,6 +209,29 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
       ) {
         command = flag
         hasCommand = true
+        continue
+      }
+      // `pilot remote enroll <登记码>`：被控端把自己登记到本机 Pilot。
+      // 运行形态就是 serve（要常驻才接得住指令），所以这里直接映射过去。
+      if (!hasCommand && flag === 'remote') {
+        const sub = argv[index + 1]
+        if (sub !== 'enroll') {
+          errors.push('remote 只支持 enroll：pilot remote enroll <登记码>')
+          hasCommand = true
+          command = 'help'
+          continue
+        }
+        const code = argv[index + 2]
+        if (!code || code.startsWith('-')) {
+          errors.push('请提供控制端生成的登记码：pilot remote enroll <登记码>')
+          hasCommand = true
+          command = 'help'
+          continue
+        }
+        options.enrollInvite = code
+        command = 'serve'
+        hasCommand = true
+        index += 2
         continue
       }
       // `pilot run "修一下这个 bug"` — the first bare word is the task itself.
@@ -262,6 +303,18 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
           }
         } catch {
           errors.push(`--public-url 不是合法地址：${raw}`)
+        }
+        break
+      }
+      case 'enroll': {
+        // `pilot serve --enroll <登记码>`：与 `remote enroll` 等价，方便写进脚本。
+        const raw = taken()
+        if (raw !== null) {
+          options.enrollInvite = raw
+          if (!hasCommand) {
+            command = 'serve'
+            hasCommand = true
+          }
         }
         break
       }

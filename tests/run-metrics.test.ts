@@ -93,6 +93,39 @@ describe('run performance metrics', () => {
     expect(result.usageSteps[0]?.firstTokenMs).toBeUndefined()
   })
 
+  it('sums cache creation across calls and keeps per-step samples', async () => {
+    const model = measured([
+      {
+        content: '',
+        toolCalls: [call('cache-1', 'read_file', { path: 'a' })],
+        usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120, cacheHitTokens: 30, cacheMissTokens: 60, cacheCreationTokens: 10 },
+      },
+      {
+        content: 'done',
+        toolCalls: [],
+        usage: { promptTokens: 200, completionTokens: 40, totalTokens: 240, cacheHitTokens: 60, cacheMissTokens: 130, cacheCreationTokens: 10 },
+      },
+    ])
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'read a' }],
+      tools,
+      maxSteps: 3,
+      verificationGate: false,
+      policy: () => 'auto',
+      executeTool: async () => ({ ok: true, output: 'x' }),
+    })
+    expect(result.usage).toEqual({
+      promptTokens: 300,
+      completionTokens: 60,
+      totalTokens: 360,
+      cacheHitTokens: 90,
+      cacheMissTokens: 190,
+      cacheCreationTokens: 20,
+    })
+    expect(result.usageSteps.map((step) => step.cacheCreationTokens)).toEqual([10, 10])
+  })
+
   it('counts compaction rewrites and budget extensions as diagnostics', async () => {
     // Small message budget forces the mechanical fitter; unlimited steps keep
     // the run short so only the compaction counter is exercised here.
@@ -118,5 +151,87 @@ describe('run performance metrics', () => {
     expect(result.diagnostics.stepExtensions).toBe(0)
     expect(result.diagnostics.reflections).toBe(0)
     expect(result.diagnostics.contextCompactions).toBeGreaterThanOrEqual(0)
+  })
+
+  it('records real check outcomes without changing results', async () => {
+    const checks = [
+      { name: 'run_command', description: 'run', inputSchema: { type: 'object', properties: {} }, risk: 'exec' as const },
+      { name: 'write_file', description: 'write', inputSchema: { type: 'object', properties: {} }, risk: 'write' as const },
+    ]
+    const model = measured([
+      { content: '', toolCalls: [call('w', 'write_file', { path: 'a.ts' })], usage },
+      { content: '', toolCalls: [call('ok', 'run_command', { command: 'npm test' })], usage },
+      { content: '', toolCalls: [call('w2', 'write_file', { path: 'a.ts' })], usage },
+      { content: '', toolCalls: [call('bad', 'run_command', { command: 'npm test' })], usage },
+      { content: 'done', toolCalls: [], usage },
+    ])
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'change and check' }],
+      tools: checks,
+      maxSteps: 6,
+      verificationGate: false,
+      policy: () => 'auto',
+      executeTool: async ({ call }) => call.id === 'bad'
+        ? { ok: false, output: '', error: 'assertion failed' }
+        : { ok: true, output: 'ok' },
+    })
+    expect(result.status).toBe('completed')
+    expect(result.verification).toMatchObject({
+      attempted: 2, passed: 1, failed: 1, filesChanged: true,
+      checkedAfterLastEdit: false, lastOutcome: 'failed', lastTool: 'run_command', lastStep: 4,
+    })
+    expect(result.checked).toBe(false)
+  })
+
+  it('reports a passing check observed after an edit through the incremental snapshot', async () => {
+    const observations: Array<NonNullable<typeof result.verification>> = []
+    const model = measured([
+      { content: '', toolCalls: [call('e1', 'write_file', { path: 'a.ts' })], usage },
+      { content: '', toolCalls: [call('c1', 'run_command', { command: 'npm test' })], usage },
+      { content: 'done', toolCalls: [], usage },
+    ])
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'edit then verify' }],
+      tools: [
+        { name: 'write_file', description: 'edit', inputSchema: { type: 'object', properties: {} }, risk: 'write' },
+        { name: 'run_command', description: 'run', inputSchema: { type: 'object', properties: {} }, risk: 'exec' },
+      ],
+      maxSteps: 4,
+      verificationGate: false,
+      policy: () => 'auto',
+      onVerification: (verification) => observations.push(verification),
+      executeTool: async ({ call }) => call.name === 'write_file'
+        ? { ok: true, output: 'edited' }
+        : { ok: true, output: '1 passed' },
+    })
+    expect(observations).toHaveLength(1)
+    expect(observations[0]).toMatchObject({ attempted: 1, passed: 1, checkedAfterLastEdit: true })
+    expect(result.verification).toMatchObject({ attempted: 1, passed: 1, checkedAfterLastEdit: true })
+  })
+
+  it('does not record an interrupted command as a failed verification', async () => {
+    const model = measured([
+      { content: '', toolCalls: [call('e1', 'apply_patch', { path: 'a' })], usage },
+      { content: '', toolCalls: [call('c1', 'run_command', { command: 'npm test' })], usage },
+      { content: 'stopped', toolCalls: [], usage },
+    ])
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'edit then verify' }],
+      tools: [
+        { name: 'apply_patch', description: 'edit', inputSchema: { type: 'object', properties: {} }, risk: 'write' },
+        { name: 'run_command', description: 'run', inputSchema: { type: 'object', properties: {} }, risk: 'exec' },
+      ],
+      maxSteps: 4,
+      verificationGate: false,
+      policy: () => 'auto',
+      executeTool: async ({ call }) => call.name === 'apply_patch'
+        ? { ok: true, output: 'edited' }
+        : { ok: false, output: '', error: 'Run cancelled', interrupted: true },
+    })
+    expect(result.verification).toBeUndefined()
+    expect(result.checked).toBe(false)
   })
 })

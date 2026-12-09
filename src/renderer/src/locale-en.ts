@@ -15,8 +15,6 @@ export const en: Record<string, string> = {
   "3 分钟": "3 minutes",
   "30 分钟": "30 minutes",
   "5 分钟": "5 minutes",
-  "Ctrl+Enter 保存 · 敏感信息（Key、Token）不会被保存":
-    "Ctrl+Enter to save · secrets (keys, tokens) are not saved",
   "Enter 发送 · Shift+Enter 换行 · 可附图/参照 · @ 调技能":
     "Enter to send · Shift+Enter for a new line · attach images/references · @ for skills",
   "Linux 版": "Linux",
@@ -24,21 +22,17 @@ export const en: Record<string, string> = {
   "OS 沙箱": "OS sandbox",
   "Pilot 不会上传会话或 API Key；连接器只负责转发端到端加密后的密文。":
     "Pilot never uploads sessions or API keys; the connector only forwards end-to-end encrypted ciphertext.",
-  "Pilot 不在前台时，任务完成、运行失败或等待审批会发一条系统通知。点击通知可回到对应会话。":
-    "When Pilot is in the background, finished runs, failures and pending approvals send a system notification. Click it to return to the session.",
+  "Pilot 不在前台时，运行失败或等待审批会发一条系统通知。任务完成不弹通知，改在侧栏会话行挂「已完成待查看」并在顶部提示，点开即清除。":
+    "When Pilot is in the background, run failures and pending approvals send a system notification. Finished runs do not pop up: the session row in the sidebar carries a “done, not seen” badge and a line at the top says how many are waiting.",
   "Pilot 从真实运行中反思，提出行为改进；每个版本都要经过独立模型评审，通过后才会生效，并且随时可回滚。":
     "Pilot reflects on real runs and proposes behavior improvements. Every version is reviewed by an independent model before it can take effect, and you can roll back at any time.",
   "Pilot 会在你的本地工作区中阅读、修改和运行代码。每个工作区拥有独立记忆，并能在真实运行中持续优化自己的行为。":
     "Pilot reads, edits and runs code in your local workspace. Each workspace keeps its own memory and keeps improving its behavior from real runs.",
-  "Pilot 会在失败运行、工具报错、负反馈或长时间探查后自动复盘，也可以在上面的输入框里直接写入长期偏好。":
-    "Pilot automatically reflects after failed runs, tool errors, negative feedback or a long exploration; you can also write long-term preferences in the box above.",
   "Pilot 写入工作区文件后，这里会显示相对会话起点的差异。":
     "Files Pilot writes in the workspace are shown here as a diff against the session start.",
   "Pilot 只在被授权的工作区内读写文件、执行命令。":
     "Pilot only reads, writes and runs commands inside the workspace you authorize.",
   "Pilot 回复": "Pilot",
-  "Pilot 官方不提供公共中继服务。手机与电脑不在同一网络时，需要部署你自己的 Pilot Link 中继器；它只按房间转发端到端加密的密文，不保存会话。":
-    "Pilot does not run a public relay. When the phone and desktop are not on the same network, deploy your own Pilot Link relay; it forwards end-to-end encrypted ciphertext per room and stores no sessions.",
   "Pilot 成功写入或修改的文件会自动收集到这里。":
     "Files Pilot successfully writes or modifies are collected here automatically.",
   "Pilot 手机 App": "Pilot mobile app",
@@ -71,8 +65,8 @@ export const en: Record<string, string> = {
   "改为全部自动并允许": "Switch to Full auto and allow",
   "允许无人值守的个人构建": "Allow unattended personal builds",
   "完全自主（放开全部限制）": "Full autonomy (lift all limits)",
-  "开启后不再逐次询问：可访问任意网络，可在工作区外读取任意资源、数据与日志，并可在工作区外的目录执行命令与长驻进程，可修改 Pilot 自身源码与 .pilot 配置（写入仍限于工作区和自身源码目录），可在无人值守时构建，并自动获得内视与自检权限。只在本会话为「全部自动」且 token 与步数上限都达标时生效；凭据、密钥、浏览器会话等隐私路径仍永远拒绝，每次越界都会写审计日志。":
-    "No more per-call prompts: any network host, reading any resource, data or log outside the workspace, running commands and long-lived processes in directories outside the workspace, editing Pilot's own source and .pilot config (writes stay inside the workspace and Pilot's own source directory), unattended builds, plus automatic introspection and self-check access. It only takes effect when the session is in Fully automatic mode and both the token and step budgets are set high enough; credential, key and browser-session paths are still always refused, and every boundary crossing is written to the audit log.",
+  "开启后不再逐次询问：可访问任意网络，可在工作区外读取任意资源、数据与日志，可修改 Pilot 自身源码与 .pilot 配置（写入仍限于工作区和自身源码目录），可在无人值守时构建，并自动获得内视与自检权限。只在本会话为「全部自动」且 token 与步数上限都达标时生效；凭据、密钥、浏览器会话等隐私路径仍永远拒绝，每次越界都会写审计日志。":
+    "No more per-call prompts: any network host, reading any resource, data or log outside the workspace, editing Pilot's own source and .pilot config (writes stay inside the workspace and Pilot's own source directory), unattended builds, plus automatic introspection and self-check access. It only takes effect when the session is in Fully automatic mode and both the token and step budgets are set high enough; credential, key and browser-session paths are still always refused, and every boundary crossing is written to the audit log.",
   "完全自主暂未生效：{v1}。补齐后自动生效，无需重新开启。":
     "Full autonomy is not active yet: {v1}. It turns on by itself once that is fixed; no need to toggle it again.",
   "默认审批模式不是「全部自动」":
@@ -123,6 +117,10 @@ export const en: Record<string, string> = {
     "This account may not use that model. Pick another model or request access, then continue.",
   "检查模型名称、API Key 与账户余额，改好后再继续。":
     "Check the model name, API key and account balance, then continue.",
+  "模型额度已用尽，等额度重置或换模型后再继续；现在重试不会改变结果。":
+    "This model's quota is used up. Wait for the reset or switch models, then continue; retrying cannot fix it.",
+  "模型额度已用尽": "Model quota used up",
+  "账户余额不足": "Account balance too low",
   "已完成的部分已保留在工作区，继续会接着计划往下走。":
     "Finished work is kept in the workspace; continuing picks up the remaining plan.",
   "已修复，继续": "Fixed, continue",
@@ -139,8 +137,8 @@ export const en: Record<string, string> = {
   "不完整快照不能安全地回退文件": "An incomplete snapshot cannot safely restore files",
   "不完整：跳过": "Incomplete: skipped",
   "不自动拒绝": "Never auto-reject",
-  "个任务执行中。安装会退出 Pilot，请等任务完成或停止后再重启安装。":
-    " tasks are running. Installation quits Pilot; wait for them to finish or stop them before retrying.",
+  "当前有 {v1} 个任务执行中。安装会退出 Pilot，可以等它们完成，或点「空闲时重启」让它自己装。":
+    "{v1} task(s) are running. Installing quits Pilot; wait for them to finish, or use “Restart when idle” to let it install itself.",
   "个会话": " sessions",
   "个会话 ·": " sessions ·",
   "个过大或超出预算的文件": " files that were too large or over budget",
@@ -162,8 +160,8 @@ export const en: Record<string, string> = {
   "二维码已过期": "QR code expired",
   "云服务器一键安装": "One-click cloud install",
   "交接修复": "Hand off fix",
-  "仅在中途失败、达到步数上限或计划未完成时触发":
-    "Only after a mid-run failure, step limit or unfinished plan",
+  "仅在中途失败或达到步数上限时触发，正常完成的一轮不会自动继续":
+    "Only after a mid-run failure or a step limit; a run that finished never auto-continues",
   "仅对话": "Chat only",
   "仅局域网": "LAN only",
   "仅文件": "Files only",
@@ -180,10 +178,18 @@ export const en: Record<string, string> = {
   "任务已暂停": "Task paused",
   "任务已暂停，可继续": "Task paused; can resume",
   "任务已暂停，可随时从断点继续。": "Task paused; resume anytime from the checkpoint.",
+  "{v1} 个任务已完成，点开查看": "{v1} finished; open to review",
+  "{v1} 个任务执行失败，点开查看": "{v1} failed; open to review",
+  "{v1} 个任务已完成、{v2} 个失败，点开查看": "{v1} finished, {v2} failed; open to review",
+  "跳到最早那个待查看的会话": "Jump to the oldest unread session",
+  "这一轮已完成，点开查看结果": "This round finished; open to see the result",
+  "这一轮以失败结束，点开查看原因": "This round failed; open to see why",
+  "已完成待查看": "Finished · unread",
+  "失败待查看": "Failed · unread",
   "任务执行中，完成后才能重启安装": "A task is running; install after it finishes",
   "任务执行中，结束后可编辑": "A task is running; edit after it finishes",
-  "任务未完成时，自动从中断处继续，直到完成或达到上面的次数上限。手动暂停的会话不会自动继续。":
-    "When a task stops before finishing, continue automatically from the interruption until it completes or reaches the limit above. Manually paused sessions are never resumed automatically.",
+  "中途失败或撞上单轮步数上限时，自动从中断处继续，直到完成或达到上面的次数上限。正常完成的一轮不会自己再开一轮；手动暂停的会话也不会自动继续。":
+    "After a mid-run failure or hitting the per-run step limit, continue automatically from the interruption until it completes or reaches the limit above. A run that finished is never continued again, and manually paused sessions are never resumed automatically.",
   "运行中：图片会随下一条排队消息发送": "Running: images are sent with the next queued message",
   "运行中：文件会随下一条排队消息作为参照发送":
     "Running: files are sent as references with the next queued message",
@@ -204,9 +210,25 @@ export const en: Record<string, string> = {
   "会话不存在，可能已被删除": "Session not found; it may have been deleted",
   "会话已删除。": "Session deleted.",
   "会话排序": "Session order",
+  "会话索引": "Session index",
   "会话操作": "Session actions",
   "更多会话操作": "More session actions",
   "会话记录": "Session transcript",
+  "收藏这个会话": "Favorite this session",
+  "取消收藏这个会话": "Remove this session from favorites",
+  "会话收藏": "Session favorites",
+  "已加入会话收藏": "Added to session favorites",
+  "已取消会话收藏": "Removed from session favorites",
+  "没有匹配的收藏会话": "No matching favorite sessions",
+  "还没有收藏的会话": "No favorite sessions yet",
+  "换一个关键词，或清空搜索查看全部收藏。":
+    "Try another keyword, or clear the search to see all favorites.",
+  "在会话上点星标，就会收进这里，关掉这个项目也能回来。":
+    "Star a session and it lands here, so you can come back after closing the project.",
+  "从左侧选择一条收藏会话。": "Pick a favorite session on the left.",
+  "当前会话": "Current session",
+  "消息": "Messages",
+  "更新于": "Updated",
   "低": "Low",
   "你写入": "You",
   "例如：评估 2026-11-10 的发布流程，重点检查版本号、签名和下载清单是否一致。":
@@ -395,9 +417,20 @@ export const en: Record<string, string> = {
   "在手机上继续会话、查看执行过程并审批工具调用。消息端到端加密。":
     "Continue sessions, watch execution and approve tool calls from your phone. Messages are end-to-end encrypted.",
   "在文件夹中显示": "Show in folder",
-  "在每次 run_shell 执行前快照工作区文件，便于回退脚本造成的修改。快照排除 .git、node_modules 等大型目录。":
-    "Snapshot workspace files before each run_shell so script changes can be rolled back. .git, node_modules and other large directories are excluded.",
+  "在每次 run_shell 执行前快照工作区文件，便于回退脚本造成的修改。仅在「每次写操作前」粒度下生效；快照排除 .git、node_modules 等大型目录。":
+    "Snapshot workspace files before each run_shell so script changes can be rolled back. Only applies at the every-write granularity; .git, node_modules and other large directories are excluded.",
   "在线": "Online",
+  "自动回退点": "Automatic checkpoints",
+  "开启后按下面的粒度在运行过程中自动快照工作区；关闭后不再自动创建，手动创建与回退前的安全快照仍可用。大型工程关掉它可以明显减少每次开工前的等待。":
+    "When on, the workspace is snapshotted automatically at the granularity below. When off, no automatic checkpoint is taken, while manual checkpoints and the safety snapshot before a restore still work. On a large project turning it off visibly shortens the wait before work starts.",
+  "自动快照粒度": "Checkpoint granularity",
+  "每次写操作前：运行前与每次 shell 前都拍，回退最细、也最慢。每轮一次：只拍运行前那一次，长轮次里的多次 shell 不再重复扫描。按间隔：两次自动快照至少隔下面的分钟数，间隔内直接跳过。":
+    "Before every write: snapshot before the run and before each shell call — the finest rollback and the slowest. Once per run: snapshot only before the run, so repeated shell calls in a long turn no longer rescan. By interval: keep at least the given number of minutes between automatic snapshots and skip anything in between.",
+  "每次写操作前": "Before every write",
+  "每轮一次": "Once per run",
+  "自动快照间隔": "Checkpoint interval",
+  "两次自动快照之间的最小间隔（分钟，1–240）；仅「按间隔」粒度下生效。":
+    "Minimum minutes between automatic snapshots (1–240); only used at the by-interval granularity.",
   "地址由 PILOT_RELAY_URL 环境变量指定，界面中的修改不会生效。":
     "The URL comes from PILOT_RELAY_URL; changes in the UI have no effect.",
   "域名": "Domain",
@@ -410,6 +443,28 @@ export const en: Record<string, string> = {
   "打开日志": "Open logs",
   "还没有日志记录": "No log entries yet",
   "复制代码": "Copy code",
+  "显示源码": "Show source",
+  "回复目录": "Answer sections",
+  "显示图表": "Show diagram",
+  "正在绘制图表…": "Drawing diagram…",
+  "图已省略末尾 {n} 行：那几行不是有效的图语法":
+    "Diagram drawn without its last {n} line(s): those lines are not valid diagram syntax",
+  "图表语法无法解析。": "The diagram syntax could not be parsed.",
+  "图表未能渲染，已显示源码": "The diagram could not be rendered; showing the source",
+  "第 {line} 行的节点文字里有未加引号的括号，用双引号包起来即可，例如 A[\"说明(补充)\"]":
+    "Line {line} has unquoted parentheses in node text; wrap the label in double quotes, e.g. A[\"note (extra)\"]",
+  "第 {line} 行的节点文字里有未加引号的竖线，用双引号包起来即可，例如 A[\"左|右\"]":
+    "Line {line} has an unquoted pipe in node text; wrap the label in double quotes, e.g. A[\"left|right\"]",
+  "放大查看图表": "Enlarge diagram",
+  "点击放大查看": "Click to enlarge",
+  "图表预览": "Diagram preview",
+  "点击空白处或按 Esc 关闭": "Click the background or press Esc to close",
+  "图片预览": "Image preview",
+  "点击放大": "Click to enlarge",
+  "放大查看图片": "Open a larger view",
+  "关闭预览": "Close preview",
+  "上一张": "Previous image",
+  "下一张": "Next image",
   "复制命令": "Copy command",
   "复制失败，请稍后重试。": "Copy failed; try again later.",
   "复制失败": "Copy failed",
@@ -479,13 +534,45 @@ export const en: Record<string, string> = {
   "审批超时": "Approval timeout",
   "审批超时需要在 0 到 3,600 秒之间。":
     "The approval timeout must be between 0 and 3,600 seconds.",
-  "对比基线：本会话最早的保留快照 · 撤销按文件进行":
-    "Baseline: the session's earliest kept snapshot · undo is per file",
+  "对比基线：本会话最早的保留快照 · 撤销按文件进行 · 已留 {v1} 条行级评论":
+    "Baseline: the session's earliest kept snapshot · undo is per file · {v1} line comment(s)",
+  "对比基线：本会话最早的保留快照 · 撤销按文件进行 · 鼠标移到差异行上可以留评论":
+    "Baseline: the session's earliest kept snapshot · undo is per file · hover a diff line to comment",
+  "新增行": "Added line",
+  "删除行": "Removed line",
+  "上下文行": "Context line",
+  "第 {v1} 行": "line {v1}",
+  "行内容：{v1}": "line text: {v1}",
+  "在这一行留评论": "Comment on this line",
+  "这一行有 {v1} 条评论": "{v1} comment(s) on this line",
+  "删除这条评论": "Delete this comment",
+  "这一行要怎么改？例如：这里少了一个判空，路径可能是 undefined。":
+    "What should change here? For example: this needs a null check, the path may be undefined.",
+  "添加评论": "Add comment",
+  "评论已保存。": "Comment saved.",
+  "已复制 {v1} 条评论。": "Copied {v1} comment(s).",
+  "请按下面这些行级意见修改，改完告诉我每一处怎么改的：\n\n{v1}":
+    "Please apply the line-level review comments below, then tell me what you changed at each spot:\n\n{v1}",
+  "{v1} 条评论": "{v1} comment(s)",
+  "未定位的评论（{v1}）": "Unanchored comments ({v1})",
+  "这些评论所在的行已经不在当前差异里了（文件被撤销或又改过）。意见还留着，只是不再挂在某一行上。":
+    "The lines these comments were written on are no longer in this diff (the file was reverted or edited again). The comments are kept, but no longer attached to a line.",
+  "复制评论": "Copy comments",
+  "按评论让 Pilot 继续改": "Ask Pilot to apply the comments",
   "尚未启用全局画像": "No global profile enabled yet",
   "尚未确认": "Not confirmed",
   "尚未连接": "Not connected",
-  "尚未配置 API Key，点击设置后即可开始。":
-    "No API key yet; open Settings to get started.",
+  "已保存，但本机解不开，请重新填写":
+    "Saved, but it cannot be decrypted on this computer; please fill it in again",
+  "密钥无法解密": "The key cannot be decrypted",
+  "还没有可用的 API Key，点击前往「模型」页填一个。":
+    "No usable API key yet; click to fill one in on the Models page.",
+  "还没有可用的 API Key，先在「模型」页填一个再发送。":
+    "No usable API key yet; fill one in on the Models page before sending.",
+  "已保存的 API Key 在本机解不开（换过电脑、重装或系统凭据被重置），请在「模型」页重新填一次。":
+    "The saved API key cannot be decrypted on this computer (different machine, reinstall or reset system credentials); please fill it in again on the Models page.",
+  "远程会话的历史消息不能在本机修改":
+    "History of a remote session cannot be edited on this computer",
   "局域网直连": "Direct LAN",
   "展开": "Expand",
   "详情": "Details",
@@ -514,6 +601,8 @@ export const en: Record<string, string> = {
   "已复制": "Copied",
   "已把选中内容加入待办。": "Selection added to todos.",
   "选中内容": "Selected text",
+  "选中后生成一套能直接用的应用；想改字段就让 Agent 在这个目录上改。":
+    "Creates a ready-to-use app; ask the Agent to change fields in this directory later.",
   "已恢复": "Restored",
   "已截断": "Truncated",
   "已把定时任务转为待办。": "Scheduled task moved to todos.",
@@ -547,13 +636,14 @@ export const en: Record<string, string> = {
   "取用本机构建": "Use local build",
   "开发版不请求任何更新服务器：检查、取包与校验都在本机完成。新的构建由 package-dev.mjs 出包后投放到本机更新目录，安装仍需要重启并手动确认。":
     "A dev build never contacts an update server: checking, copying and verifying all happen on this machine. package-dev.mjs drops each new build into the local update folder; installing still needs a restart and your confirmation.",
-  "开启后 Pilot 会在本机启动配对服务。同一局域网可直接连接，跨网络需先配置自建中继器。":
-    "Enabling starts the pairing service on this machine. The same LAN connects directly; cross-network needs a relay.",
   "开启后即可配对": "Enable to start pairing",
+  "会话结束回收进程": "Reap processes when a session ends",
+  "默认开启：会话被删除、所属工作区被移除或数量超上限被裁剪时，把它启动的长驻进程（开发服务器、预览、监听脚本等）一并结束，不再占着端口。关掉后这些进程活到 Pilot 退出；改完开着的进程不受影响，只对之后结束的会话生效。":
+    "On by default: when a session is deleted, its workspace is removed, or it is trimmed past the limit, its long-lived processes (dev servers, previews, watchers) are stopped too instead of holding the port. Turn it off and they live until Pilot exits; changing this never affects processes already running, only sessions that end afterwards.",
   "开启手机连接": "Enable mobile link",
   "开机自启": "Open at login",
-  "登录系统后自动启动 Pilot 并在托盘待命，手机重连时不用先去开电脑。仅安装版生效，开发模式不写入系统自启项。":
-    "Launches Pilot into the tray when you sign in, so the phone can reconnect without opening the computer first. Installed builds only; development runs never register a login item.",
+  "默认开启：登录系统后自动启动 Pilot 并在托盘待命，手机重连时不用先去开电脑。关掉后不会再被打开。仅安装版生效，开发模式不写入系统自启项。":
+    "On by default: launches Pilot into the tray when you sign in, so the phone can reconnect without opening the computer first. Once you turn it off it stays off. Installed builds only; development runs never register a login item.",
   "开始复盘": "Start review",
   "开始这个任务": "Start this task",
   "当前": "Current",
@@ -566,7 +656,6 @@ export const en: Record<string, string> = {
   "当前工作区": "Current workspace",
   "当前工作区尚未启用画像": "No profile enabled for this workspace",
   "当前工作区画像": "Current workspace profile",
-  "当前有": "Currently",
   "当前版本": "Current version",
   "当前运行画像": "Current run profile",
   "当前通过自建中继器跨网络配对。":
@@ -599,8 +688,6 @@ export const en: Record<string, string> = {
   "手动": "Manual",
   "手机与电脑之间使用 ECDH P-256 + HKDF + AES-256-GCM 端到端加密。中继器只转发密文， 无法读取会话、命令或 API Key；配对凭证保存在电脑用户数据目录，可随时在这里解除。":
     "Phone and desktop use ECDH P-256 + HKDF + AES-256-GCM end-to-end encryption. The relay forwards ciphertext only and cannot read sessions, commands or API keys; pairing credentials stay in the desktop user data directory and can be removed here anytime.",
-  "手机与电脑可以不在同一网络。自建中继器只转发端到端加密的密文；关闭电脑或退出 Pilot 后会断开。":
-    "Phone and desktop can be on different networks. Your relay forwards end-to-end encrypted ciphertext only; closing the desktop or quitting Pilot disconnects them.",
   "手机与电脑需要连接同一个局域网。关闭电脑或退出 Pilot 后会自动断开。":
     "Phone and desktop must share a LAN. Closing the desktop or quitting Pilot disconnects them.",
   "手机可创建的工作区": "Workspaces the phone may create",
@@ -734,9 +821,42 @@ export const en: Record<string, string> = {
   "显示全部会话": "Show all sessions",
   "显示待办面板": "Show the todo panel",
   "显示定时任务面板": "Show the scheduled tasks panel",
-  "待办与定时任务面板开关": "Todo and scheduled task panel toggles",
+  "待办 / 定时任务 / 分批面板开关": "Todo / scheduled task / batches panel toggles",
+  "面板": "Panels",
   "隐藏待办面板": "Hide the todo panel",
   "隐藏定时任务面板": "Hide the scheduled tasks panel",
+  "隐藏分批任务面板": "Hide the batches panel",
+  "显示分批任务面板": "Show the batches panel",
+  "分批": "Batches",
+  "分批任务": "Batched tasks",
+  "待跑": "Waiting",
+  "进行中": "Running",
+  "已完成": "Done",
+  "跳过": "Skip",
+  "还没有分批计划": "No batch plan yet",
+  "还没有分批计划：让 Pilot 用 plan_batches 把大任务拆成每批一次独立运行，它跑完一批会自动接着下一批。":
+    "No batch plan yet: have Pilot split the work with plan_batches so each batch is its own run, and it starts the next one as soon as one finishes.",
+  "第 {v1}/{v2} 批 · 进行中": "Batch {v1}/{v2} · running",
+  "共 {v1} 批 · 完成 {v2} · 失败 {v3}": "{v1} batches · {v2} done · {v3} failed",
+  "已完成 {v1} / 共 {v2} 批": "{v1} of {v2} batches done",
+  "开始第 {v1} 批": "Start batch {v1}",
+  "第 {v1} 批正在跑，结束后自动开始第 {v2} 批。":
+    "Batch {v1} is running; batch {v2} starts when it ends.",
+  "{v1} 个页面": "{v1} pages",
+  "这一轮还在跑：这一批会在当前运行结束后开始。":
+    "This run is still going: the batch starts once it ends.",
+  "这一批已退回待跑，但当前运行还没结束，结束后会接着跑。":
+    "This batch is back to waiting; it starts once the current run ends.",
+  "清空分批计划？已完成与失败的记录也会一起清掉。":
+    "Clear the batch plan? Finished and failed records are deleted too.",
+  "清空这份计划，已有的批次记录一起删掉":
+    "Clear this plan and delete the recorded batches",
+  "开着时：一批正常结束就自动发下一批，不需要人守在这里":
+    "When on, a batch that ends normally starts the next one automatically; nobody has to stay here.",
+  "自动推进已开": "Auto-advance on",
+  "自动推进已关": "Auto-advance off",
+  "回到待跑并立刻再试一次": "Back to waiting, then retry now",
+  "这一批不跑了，标记为已跳过": "Skip this batch and mark it skipped",
   "暂停": "Pause",
   "暂停当前任务，可随时继续": "Pause the current task; resume anytime",
   "暂停当前任务？暂停后可随时点「继续」接着执行。":
@@ -750,6 +870,8 @@ export const en: Record<string, string> = {
   "更新可用": "Update available",
   "更新已下载，点击查看安装": "Update downloaded; click to install",
   "更早的 {v1} 项执行过程 · 展开": "{v1} earlier execution steps · expand",
+  "更早 {v1} 条": "{v1} earlier",
+  "更晚 {v1} 条": "{v1} later",
   "最多参照 8 个项目": "Up to 8 projects",
   "最多附图 {v1} 张": "Up to {v1} images",
   "一次最多上传 {v1} 个文件": "Up to {v1} files per upload",
@@ -779,6 +901,10 @@ export const en: Record<string, string> = {
   "未配置中继地址；手机与电脑只能在同一局域网内连接。手机端要求 wss://。":
     "No relay URL; phone and desktop can only connect over the same LAN. The phone requires wss://.",
   "本地文件": "Local files",
+  "本地": "Local",
+  "{v1} 工作区 · {v2} 会话": "{v1} workspaces · {v2} sessions",
+  "收起本地工作区与会话": "Collapse local workspaces and sessions",
+  "展开本地工作区与会话": "Expand local workspaces and sessions",
   "本工作区的新运行会使用这个版本的提示词与策略。":
     "New runs in this workspace use this version's prompt and strategy.",
   "本机预览": "Local preview",
@@ -794,7 +920,8 @@ export const en: Record<string, string> = {
   "条消息": " messages",
   "条消息前": " messages earlier",
   "条记录": " records",
-  "条记忆": " memories",
+  "条项目记忆": " project memories",
+  "条全局记忆": " global memories",
   "查看": "View",
   "查看全局提示词增补": "View global prompt additions",
   "查看当前会话": "View current session",
@@ -884,14 +1011,22 @@ export const en: Record<string, string> = {
   "第五评估": "Fifth evaluator",
   "第六评估": "Sixth evaluator",
   "未命名模型": "Unnamed model",
-  "至少保留一个模型资源。": "Keep at least one model resource.",
-  "至少启用一个模型资源。": "Keep at least one model resource enabled.",
-  "会话模型不能使用已停用的模型资源。":
-    "The session model cannot use a disabled model resource.",
-  "每个模型资源都要填写接口地址和模型名。":
-    "Every model resource needs an endpoint and model name.",
-  "模型资源的接口地址必须是 http:// 或 https:// 地址：{v1}":
-    "A model resource endpoint must be an http:// or https:// address: {v1}",
+  "这张卡片要填写接口地址和模型名。":
+    "This card needs an endpoint and a model name.",
+  "接口地址必须是 http:// 或 https:// 地址：{v1}":
+    "The endpoint must be an http:// or https:// address: {v1}",
+  "至少要有一张卡片处于启用状态。": "Keep at least one card enabled.",
+  "至少要保留一张已保存的模型卡片。":
+    "Keep at least one saved model card.",
+  "这张卡片已保存。": "Card saved.",
+  "模型卡片已删除。": "Model card deleted.",
+  "保存这张卡片": "Save this card",
+  "请先保存这张模型卡片，再选择它。":
+    "Save this model card before selecting it.",
+  "保存会话与复盘": "Save session and review",
+  "保存评估模型": "Save evaluators",
+  "会话与复盘已保存。": "Session and review models saved.",
+  "评估模型已保存。": "Evaluation models saved.",
   "同一个模型资源不能重复作为评估模型。":
     "The same model resource cannot be used as an evaluator twice.",
   "次完成": " completed",
@@ -920,10 +1055,8 @@ export const en: Record<string, string> = {
     "Every task records steps, tool errors, tokens and your feedback.",
   "每次运行按类别配额挑选最有价值的记忆，而不是简单取最新几条。":
     "Each run picks the most valuable memories per category quota instead of simply taking the newest ones.",
-  "每次运行按类别配额注入最多 {v1} 条（{v2} 条真的被用过），单条超过 {v3} 字符会被截断，磁盘上限 {v4} 条。":
-    "Each run injects at most {v1} entries on a per-category quota ({v2} have actually been used); an entry longer than {v3} characters is truncated, and the workspace keeps up to {v4}.",
-  "每次运行前，项目记忆被放入系统提示。":
-    "Project memory is injected into the system prompt before each run.",
+  "每次运行前，项目记忆与全局记忆合并后放入系统提示。":
+    "Before each run, project memory and global memory are merged into the system prompt.",
   "按进化机制的节奏自动完成提案、独立评审和启用；失败率明显上升时自动回滚。":
     "Runs proposal, independent review and activation on the evolution mechanism's cadence; a clear failure-rate regression rolls back automatically.",
   "自动运行系统进化": "Run system evolution automatically",
@@ -933,6 +1066,7 @@ export const en: Record<string, string> = {
     "Sandbox unavailable: commands run with normal permissions, and unsandboxed shell always asks",
   "沙箱内命令自动放行": "Auto-approve commands in the sandbox",
   "没有匹配的会话。": "No matching sessions.",
+  "没有执行中的会话。": "No sessions are running.",
   "没有发现需要处理的问题。": "No issues to fix.",
   "没有变化": "No changes",
   "没有可回滚的历史全局版本。": "No earlier global version to roll back to.",
@@ -986,10 +1120,16 @@ export const en: Record<string, string> = {
     "Scan with your phone camera or browser to open Pilot Link and confirm pairing.",
   "由工作区提升": "Promoted from a workspace",
   "电脑标识": "Desktop ID",
-  "外观": "Appearance",
-  "暗色与浅色两套主题，只有一处主题色标记选中、焦点和进度，长时间使用也不刺眼。":
-    "Two themes, dark and light; a single accent marks selection, focus and progress, so it stays calm over long sessions.",
   "主题模式": "Theme mode",
+  "界面模式": "Interface mode",
+  "日常": "Everyday",
+  "专业": "Advanced",
+  "只显示常用设置，其余收起来。":
+    "Shows only the settings you use often.",
+  "显示全部设置与运行细节。":
+    "Shows every setting and every run detail.",
+  "切到「专业」随时找回，能力一项没少。":
+    "Switch to Advanced to get anything back; no capability is removed.",
   "深色": "Dark",
   "浅色": "Light",
   "字号": "Text size",
@@ -1000,11 +1140,9 @@ export const en: Record<string, string> = {
     "Text only; buttons and spacing stay the same. Standard is the original size.",
   "任务完成、运行失败或等待审批时提醒你；桌面通知与邮件通知都在这里。":
     "Get a reminder when a run finishes, fails or waits for approval; desktop and email notifications both live here.",
-  "Pilot 在前台时也会显示；点击通知可回到对应会话。":
-    "Shown even while Pilot is in the foreground; click a notification to jump back to its session.",
+  "任务完成不弹通知：侧栏该会话挂「已完成待查看」，顶部还有一条「N 个任务已完成」。":
+    "Finished runs never pop up: the session row gets a “done, not seen” badge and a line at the top counts them.",
   "界面语言": "Interface language",
-  "界面语言。默认跟随系统；智能体始终使用你提问的语言回复。":
-    "Interface language. Follows the system by default; the agent always replies in the language you write in.",
   "的窗口为": " has a context window of",
   "目录别名": "Directory alias",
   "目录别名不能重复，工具靠它区分根目录。":
@@ -1016,6 +1154,16 @@ export const en: Record<string, string> = {
   "移除参照": "Remove reference",
   "移除图片": "Remove image",
   "移除工作区": "Remove workspace",
+  "默认工作区不能移除：它是「新建任务」的落点。要更换，请在设置 → 工作区里改默认位置。":
+    "The default workspace cannot be removed: it is where new tasks land. To change it, point the default at another workspace in Settings → Workspace.",
+  " · 默认工作区": " · default workspace",
+  " 默认工作区不能移除，可以在设置 → 工作区里换成另一个。":
+    " The default workspace cannot be removed; point it at another workspace in Settings → Workspace.",
+  "默认工作区不能移除，只能改到别的工作区":
+    "The default workspace cannot be removed; point the default at another workspace instead",
+  "改默认工作区…": "Change default workspace…",
+  "只清掉 Pilot 里的会话、记忆与运行记录，不删磁盘文件夹":
+    "Only clears this workspace's sessions, memory and run records inside Pilot; the folder on disk is kept",
   "移除授权": "Remove authorization",
   "移除这个目录": "Remove this directory",
   "稍后一次": "Later once",
@@ -1057,8 +1205,30 @@ export const en: Record<string, string> = {
   "自动（可用时启用）": "Auto (enabled when available)",
   "自学习循环": "Self-learning loop",
   "自建中继器": "Self-hosted relay",
-  "自建中继器已连接": "Self-hosted relay connected",
-  "自建中继器待命": "Self-hosted relay ready",
+  "中继服务器": "Relay server",
+  "中继方式": "Relay mode",
+  "官方中继": "Official relay",
+  "空闲 {v1} 位": "{v1} slots free",
+  "容量未知": "Capacity unknown",
+  "中继器待命": "Relay ready",
+  "中继器已连接": "Relay connected",
+  "重新查询容量": "Check capacity again",
+  "官方中继共 {v1} 条通道，已用 {v2} 条。":
+    "The official relay has {v1} channels, {v2} in use.",
+  "没有取到官方中继的容量信息，可能是网络不通或中继未升级。":
+    "Could not read the official relay's capacity; the network may be blocked or the relay is not upgraded.",
+  "无需自建服务器，点一下即保存生效；只转发端到端加密的密文。":
+    "No server to run: one click saves and activates it; it forwards end-to-end encrypted ciphertext only.",
+  "不经过任何中继，手机与电脑必须连接同一个局域网。":
+    "No relay at all; the phone and desktop must be on the same LAN.",
+  "填写自己部署的中继地址，可带 #k= 准入码。":
+    "Enter your own relay URL, optionally with a #k= admission code.",
+  "手机与电脑不在同一网络时需要中继：直接用官方中继（推荐），或部署你自己的 Pilot Link 中继器。两者都只按房间转发端到端加密的密文，不保存会话。":
+    "Different networks need a relay: use the official relay (recommended), or deploy your own Pilot Link relay. Both forward end-to-end encrypted ciphertext per room and store no sessions.",
+  "手机与电脑可以不在同一网络。中继器只转发端到端加密的密文；关闭电脑或退出 Pilot 后会断开。":
+    "Phone and desktop can be on different networks. The relay forwards end-to-end encrypted ciphertext only; closing the desktop or quitting Pilot disconnects them.",
+  "开启后 Pilot 会在本机启动配对服务。同一局域网可直接连接，跨网络可选用官方中继或自建中继器。":
+    "Enabling starts the pairing service on this machine. The same LAN connects directly; across networks, use the official relay or a self-hosted one.",
   "自我进化": "Evolution",
   "自我进化版本已更新。": "Evolution version updated.",
   "至少保留一个可读取的目录。": "Keep at least one readable directory.",
@@ -1110,6 +1280,7 @@ export const en: Record<string, string> = {
   "记忆如何工作": "How memory works",
   "设置": "Settings",
   "打开设置": "Open settings",
+  "打开自愈记录": "Open the self-heal log",
   "双击顶栏切换全屏": "Double-click the title bar to toggle full screen",
   "设置已保存。": "Settings saved.",
   "证据": "Evidence",
@@ -1156,16 +1327,37 @@ export const en: Record<string, string> = {
   "关闭这个进程，并通知智能体": "Close this process and tell the agent",
   "关闭 {label}": "Close {label}",
   "已运行 {time}": "up {time}",
-  "刚刚启动": "just started",
+  /* 详情弹层用「不到 1 分钟」而不是「刚刚启动」：两处都拼在「已运行 {time}」里。 */
+  "不到 1 分钟": "under a minute",
+  "展开进程列表": "Expand the process list",
+  "收起进程列表": "Collapse the process list",
+  "查看 {label} 的详情": "Show details for {label}",
+  "进程详情": "Process details",
+  "进程号": "PID",
+  "工作目录": "Working directory",
+  "启动时间": "Started",
+  "命令行": "Command line",
+  "复制输出": "Copy the output",
+  "已就绪": "Ready",
+  "已退出（代码 {code}）": "Exited (code {code})",
+  "只显示最后 {n} 行": "Showing the last {n} lines",
+  "还没有输出": "No output yet",
+  "结束进程": "Stop process",
   "{n} 分钟": "{n} min",
   "{n} 小时 {m} 分": "{n} h {m} min",
   "运行中遇到工具报错会先即时反思并调整方案；失败、工具报错或负反馈后还会结合报错细节自动复盘。":
     "Tool errors during a run trigger immediate reflection and a plan adjustment; failures, tool errors and negative feedback also trigger a review with the actual error details.",
   "运行参数": "Run parameters",
+  "档位": "Tier",
+  "只调预算，不换模型": "Changes the budget, not the model",
+  "快速": "Quick",
+  "深度": "Deep",
+  "允许改动文件": "Allow file changes",
+  "关闭后写文件与打补丁一律拒绝，只读分析仍可用；全部自动模式也绕不过它。":
+    "When off, writing files and applying patches are refused; read-only analysis still works. Even full-auto mode cannot bypass it.",
   "运行复盘": "Run review",
   "运行失败": "Run failed",
   "运行样本": "Run samples",
-  "运行画像": "Run profile",
   "运行证据": "Run evidence",
   "运行项目测试，定位并修复所有失败项":
     "Run the project tests, find and fix every failure",
@@ -1216,7 +1408,7 @@ export const en: Record<string, string> = {
   "还没有选中的会话": "No session selected yet",
   "还没有选择会话": "No session selected yet",
   "还没有选择工作区": "No workspace selected yet",
-  "还没有项目记忆": "No project memory yet",
+  "还没有记忆": "No memory yet",
   "这个会话没有可审阅的文件变更": "No reviewable file changes in this session",
   "这个会话还没有产出文件": "This session has not produced files",
   "这个会话还没有可检索的对话": "This session has no searchable conversation",
@@ -1282,6 +1474,8 @@ export const en: Record<string, string> = {
   "默认值适合大多数任务；增大上下文会消耗更多 tokens。当前模型":
     "Defaults suit most tasks; a larger context costs more tokens. The current model",
   "（未指定）": "(not specified)",
+  "（空指令）": "(empty instruction)",
+  "第 {v1} 条指令": "Instruction {v1}",
   "（这一轮还没有回复）": "(no reply in this round yet)",
   " · {v1} 处修改": " · {v1} edits",
   " · 目标：{v1}": " · Objective: {v1}",
@@ -1374,8 +1568,14 @@ export const en: Record<string, string> = {
   "名称": "Name",
   "只在本机显示": "Shown only on this machine",
   "例如 通义千问": "for example Qwen",
-  "OpenAI 兼容接口地址": "OpenAI-compatible endpoint",
+  "OpenAI 兼容接口地址，也可填 Anthropic 协议地址（如 …/api/anthropic）":
+    "OpenAI-compatible endpoint, or an Anthropic address such as …/api/anthropic",
   "仅保存在本机并加密": "Stored on this machine, encrypted",
+  "密钥明文可见性": "Toggle key visibility",
+  "显示密钥": "Show key",
+  "隐藏密钥": "Hide key",
+  "已保存的密钥不回显，重新填写时可核对":
+    "A saved key is never shown again; re-enter it to check it",
   "评审未通过（{v1} 分）。\n\n{v2}": "Review failed ({v1} points).\n\n{v2}",
   "全局画像 v{v1} 已启用。": "Global profile v{v1} enabled.",
   "全局评审通过（{v1} 分）。\n\n全局规则影响所有工作区，不会自动启用；请确认后手动启用 v{v2}。":
@@ -1389,10 +1589,14 @@ export const en: Record<string, string> = {
   "删除会话「{v1}」": "Delete session “{v1}”",
   "删除会话「{v1}」？\n\n聊天记录会从本机删除，项目记忆和进化版本不受影响。":
     "Delete session “{v1}”?\n\nThe chat is removed from this machine; project memory and evolution versions stay.",
+  "删除远程会话「{v1}」？\n\n聊天记录会从对方电脑上删除，本机不受影响。":
+    "Delete remote session “{v1}”?\n\nThe chat is removed from that computer; this machine is unaffected.",
+  "远程会话已删除。": "Remote session deleted.",
+  "删除 {v1} 上的会话失败：{v2}": "Could not delete the session on {v1}: {v2}",
   "删除全局候选版本 v{v1}？": "Delete global candidate v{v1}?",
   "按对话内容估算的上下文用量 · {v1} 条消息":
     "Context estimated from this conversation · {v1} messages",
-  "上下文 ≈ {v1} tokens": "Context ≈ {v1} tokens",
+  "上下文 ≈ {v1}": "Context ≈ {v1}",
   "上下文已压缩：整理 {v1} 条旧工具输出，移除 {v2} 条早期消息（约 {v3} tokens）。":
     "Context compacted: {v1} old tool outputs reorganized, {v2} early messages removed (~{v3} tokens).",
   "上下文预算需要在 8,000 到 {v1} 之间。":
@@ -1722,9 +1926,26 @@ export const en: Record<string, string> = {
   "移除技能": "Remove skill",
   "使用技能 {v1}：先调用 use_skill 读完它，再按它的步骤处理下面的任务。":
     "Use skill {v1}: call use_skill to read it first, then follow its steps for the task below.",
-  "技能：这个工作区里可复用的多步流程，点开可看全文或指定这次用哪一条":
-    "Skills: reusable multi-step procedures in this workspace. Open one to read it in full, or pick it for this run.",
+  "技能：这里列出全局与这个工作区可复用的多步流程，点开可看全文或指定这次用哪一条":
+    "Skills: reusable multi-step procedures from your global set and this workspace. Open one to read it in full, or pick it for this run.",
   "工作区技能": "Workspace skill",
+  "全局技能": "Global skill",
+  "全局技能目录": "Global skills folder",
+  "打开全局技能目录：放进去的技能每个工作区都能用":
+    "Open the global skills folder: skills placed here work in every workspace",
+  "删除这条全局记忆？所有项目都不再使用它。":
+    "Delete this global memory? No project will use it any more.",
+  "只对当前工作区生效": "Applies to this workspace only",
+  "写入项目记忆": "Write to project memory",
+  "跟着你走，换任何项目都生效": "Follows you across every project",
+  "写入全局记忆": "Write to global memory",
+  "写入全局": "Write globally",
+  "项目记忆只在本工作区生效；全局记忆跟着你走，换项目也不用重新交代，两层会一起注入，同一句内容以项目层为准。":
+    "Project memory stays in this workspace; global memory follows you, so a new project needs no re-briefing. Both layers are injected together and the project layer wins for identical wording.",
+  "Pilot 会在失败运行、工具报错、负反馈或长时间探查后自动复盘，也可以在上面的输入框里直接写入长期偏好——项目层只在本工作区生效，全局层跟着你走。":
+    "Pilot reflects after failed runs, tool errors, negative feedback or long exploration, and you can write long-term preferences above: the project layer stays in this workspace, the global layer follows you.",
+  "每次运行按类别配额注入最多 {v1} 条（{v2} 条真的被用过），单条超过 {v3} 字符会被截断，磁盘上限 {v4} 条。项目层与全局层会一起参与挑选，同内容项目层优先。":
+    "Each run injects at most {v1} memories by category quota ({v2} actually used); entries over {v3} characters are truncated and the disk keeps {v4}. Project and global layers are ranked together, and the project layer wins on identical content.",
   "{v1} 字符": "{v1} characters",
   "{v1} 个附属文件": "{v1} attached files",
   "看这份技能的完整说明": "Read the full instructions for this skill",
@@ -1736,8 +1957,8 @@ export const en: Record<string, string> = {
     "Skills live in a workspace's .pilot/skills folder, so pick a workspace first to see them.",
   "选择一个工作区后，这里会列出它的全部技能。":
     "Once you pick a workspace, its skills are listed here.",
-  "技能是可复用的多步流程，存在于 {v1} 的 .pilot/skills 里。Pilot 会自己按需加载；你也可以点「用这条」指定这次用哪一条。":
-    "Skills are reusable multi-step procedures stored in .pilot/skills of {v1}. Pilot loads them on demand; you can also click \"Use this one\" to pick one for this run.",
+  "技能是可复用的多步流程：全局的在 ~/.pilot/skills（所有工作区共用一份），这个项目自己的在 {v1} 的 .pilot/skills。Pilot 会自己按需加载；你也可以点「用这条」指定这次用哪一条。":
+    "Skills are reusable multi-step procedures: global ones live in ~/.pilot/skills (one copy for every workspace), project ones in .pilot/skills of {v1}. Pilot loads them on demand; you can also click \"Use this one\" to pick one for this run.",
   "条技能": "skills",
   "条带附属文件": "with attached files",
   "字符正文": "characters of instructions",
@@ -1771,10 +1992,11 @@ export const en: Record<string, string> = {
   "可信来源": "Trusted source",
   "不在可信名单": "Not on the trust list",
   "{v1} 条": "{v1} skills",
-  "工作区里已经有同名技能「{v1}」，它不是技能库安装的。覆盖会替换 .pilot/skills/{v1}/SKILL.md，确认继续？":
-    "The workspace already has a skill named \"{v1}\" that was not installed from the library. Overwriting replaces .pilot/skills/{v1}/SKILL.md. Continue?",
+  "用户级技能目录里已经有同名技能「{v1}」，它不是技能库安装的。覆盖会替换 ~/.pilot/skills/{v1}/SKILL.md，确认继续？":
+    "Your user skill directory already has a skill named \"{v1}\" that was not installed from the library. Overwriting replaces ~/.pilot/skills/{v1}/SKILL.md. Continue?",
   "技能「{v1}」已更新到 v{v2}": "Skill \"{v1}\" updated to v{v2}",
-  "技能「{v1}」已安装到工作区（v{v2}）": "Skill \"{v1}\" installed into the workspace (v{v2})",
+  "技能「{v1}」已安装（所有工作区可用，v{v2}）":
+    "Skill \"{v1}\" installed for all workspaces (v{v2})",
   "重新读取技能清单": "Reload the skill list",
   "正在读取技能清单…": "Reading skills…",
   "这个工作区还没有技能": "This workspace has no skills yet",
@@ -1786,6 +2008,99 @@ export const en: Record<string, string> = {
     "Use the workspace skill \"{v1}\". Call use_skill to read it first, then briefly say what it asks for and which steps you will take, and ask me for the concrete task. Do not touch any files until I confirm.",
   "把我刚才让你做过的那套流程整理成一个工作区技能：用 create_skill 写到 .pilot/skills/<简短英文名>/SKILL.md，description 一句话说清它做什么，when_to_use 写清什么情况下该用，正文写成分步可执行的步骤，并把怎么验证成功一起写进去。如果一时想不起具体流程，先问我要整理哪一件。":
     "Turn the process I just had you run into a workspace skill: use create_skill to write .pilot/skills/<short-english-name>/SKILL.md. Describe in one line what it does, state clearly in when_to_use when to use it, write the body as step-by-step instructions, and include how to verify success. If you cannot tell which process I mean, ask me first.",
+  "已经有同名技能：{v1}。覆盖它们的 SKILL.md 吗？（目录里的其它文件保持不动）":
+    "Skills with these names already exist: {v1}. Overwrite their SKILL.md? (Other files in those folders stay untouched)",
+  "已跳过 {v1} 条同名技能，没有覆盖": "Skipped {v1} skill(s) with the same name; nothing was overwritten",
+  "导入 {v1} 条技能": "Imported {v1} skill(s)",
+  "其中 {v1} 条做了兼容处理": "{v1} of them were adapted to Pilot's format",
+  "跳过 {v1} 条": "Skipped {v1}",
+  "已导出 {v1} 条技能到 {v2}（{v3}）": "Exported {v1} skill(s) to {v2} ({v3})",
+  "有 {v1} 个文件没有导出（超过 5 MB 或读不了）":
+    "{v1} file(s) were not exported (over 5 MB or unreadable)",
+  "导入外部技能：支持 .md / .mdc / .txt / .zip 或整个技能目录，不是标准格式也能用（会自动补齐名字与描述）":
+    "Import external skills: .md / .mdc / .txt / .zip or a whole skill folder. Non-standard files work too: name and description are filled in for you.",
+  "导入中…": "Importing…",
+  "导入技能": "Import skill",
+  "导入到全局": "Import to global",
+  "导入到全局技能目录：装一次，所有工作区都能用；插件与应用也是全局装一次即可":
+    "Import into the global skills folder: install once and every workspace can use it. Plugins and apps are installed globally the same way.",
+  "装到了全局技能目录，所有工作区可用":
+    "Installed into the global skills folder, available in every workspace",
+  "导出技能": "Export skills",
+  "导入会在写盘前把外部技能翻译成 Pilot 认识的标准格式：名字不合规会改成目录名、缺描述会用正文第一段补上、别的工具才用的字段会忽略，改了什么都会在提示里说明。导出的 zip 是「每条一个目录 + SKILL.md」，别的 agent 也能直接用。":
+    "Import rewrites an external skill into the format Pilot understands before anything is written: an invalid name becomes the folder name, a missing description is taken from the first paragraph, and fields only other tools use are ignored. Whatever changed is reported. The exported zip is one folder per skill plus SKILL.md, which other agents can read as is.",
+  "已导出 {v1} 个应用到 {v2}（{v3} KB）": "Exported {v1} app(s) to {v2} ({v3} KB)",
+  "有 {v1} 个条目没带上：{v2}": "{v1} item(s) were left out: {v2}",
+  "已导入 {v1} 个应用（{v2}）": "Imported {v1} app(s): {v2}",
+  "这个包里没有应用，{v1} 个插件请到「插件」页查看":
+    "No apps in this pack; see the Plugins page for the {v1} plugin(s)",
+  "{v1} 条没导进来：{v2}": "{v1} item(s) failed: {v2}",
+  "只导出勾选的 {v1} 个应用（app.json 与页面代码）":
+    "Export only the {v1} selected app(s): app.json and page code",
+  "把全部应用打成一个 zip（带 pack.json 清单），另一台机器用「导入资源包」就能装。注意：业务数据在 ~/.pilot/plugins/.state，不随包带走。":
+    "Pack every app into one zip (pack.json included) that another machine installs with Import pack. Note: business data lives in ~/.pilot/plugins/.state and is not packed.",
+  "导出所选 {v1} 个": "Export {v1} selected",
+  "导出全部": "Export all",
+  "导出中…": "Exporting…",
+  "选一个 zip 资源包（或应用目录）导入；同名冲突不自动覆盖":
+    "Pick a zip pack (or an app folder) to import; same-name conflicts are never overwritten silently",
+  "选一个 zip 资源包（或插件目录）导入；同名冲突不自动覆盖":
+    "Pick a zip pack (or a plugin folder) to import; same-name conflicts are never overwritten silently",
+  "导入资源包": "Import pack",
+  "勾选「{v1}」用于导出": "Select 「{v1}」 for export",
+  "勾选后「导出」只带这一个": "When checked, Export carries only this one",
+  "勾选后「导出」只带这一条": "When checked, Export carries only this one",
+  "把这条插件的目录与清单交给对话，让模型改代码或处理逻辑":
+    "Hand this plugin's folder and manifest to the chat so the model can change its code or logic",
+  "交给对话优化": "Improve in chat",
+  "用 Pilot 改造": "Rebuild with Pilot",
+  "在应用自己的目录里开一个新会话，用 Pilot 定制改造它的页面与业务":
+    "Open a new chat inside the app's own folder so Pilot can customize its pages and logic",
+  "这个应用的目录读不出来，先刷新应用列表":
+    "This app's folder is unreadable; refresh the app list first",
+  "已导出 {v1} 个插件到 {v2}（{v3} KB）": "Exported {v1} plugin(s) to {v2} ({v3} KB)",
+  "已导入 {v1} 条资源（{v2}）": "Imported {v1} item(s): {v2}",
+  "只导出勾选的 {v1} 个插件": "Export only the {v1} selected plugin(s)",
+  "把全部插件打成一个 zip（带 pack.json 清单），另一台机器用「导入资源包」就能装":
+    "Pack every plugin into one zip (pack.json included) that another machine installs with Import pack",
+  "请帮我修改插件「{v1}」（id {v2}，目录 {v3}）。先读 plugin.json 与入口代码并说明它现在做什么、有哪些路由与权限，然后问我要改什么。先不要改文件，等我确认。":
+    "Please change the plugin 「{v1}」 (id {v2}, folder {v3}). Read plugin.json and the entry code first, say what it does and which routes and permissions it declares, then ask what I want changed. Do not edit files yet; wait for my confirmation.",
+  "只导出勾选的 {v1} 条技能": "Export only the {v1} selected skill(s)",
+  "把全部技能导成一个 zip（每条一个目录、带上附属文件），可直接带到另一台机器或另一个 agent；勾选卡片则只导出勾选的":
+    "Export every skill as one zip (one folder per skill, attached files included) that works on another machine or with another agent; tick cards to export only those",
+  "导出所选 {v1} 条": "Export {v1} selected",
+  "直接在面板里改描述、触发条件与正文":
+    "Edit the description, trigger and body right here in the panel",
+  "编辑技能「{v1}」": "Edit skill 「{v1}」",
+  "手写一条技能": "Write a skill by hand",
+  "保存后立即生效": "Takes effect as soon as you save",
+  "直接写成 SKILL.md，不经对话": "Written straight to SKILL.md, no chat needed",
+  "名字（目录名）": "Name (folder name)",
+  "编辑时不能改名；换个名字等于另一条技能，请新建。":
+    "The name is fixed while editing; a different name is a different skill, so create a new one.",
+  "字母、数字、中文、- 和 _，它会成为 .pilot/skills/<名字>/ 目录。":
+    "Letters, digits, Chinese, - and _; it becomes the .pilot/skills/<name>/ folder.",
+  "范围": "Scope",
+  "这个工作区": "This workspace",
+  "全局（所有工作区可用）": "Global (every workspace)",
+  "一句话描述": "One-line description",
+  "例如：把本周提交整理成周报": "e.g. turn this week's commits into a weekly report",
+  "什么时候用（可选）": "When to use (optional)",
+  "例如：用户提到周报、本周进展、汇报": "e.g. the user mentions a weekly report or progress",
+  "正文（Markdown 步骤）": "Body (Markdown steps)",
+  "1. 先找出本周的提交…\n2. 按项目分组…\n3. 验证：周报里每个项目都有提交链接":
+    "1. Collect this week's commits…\n2. Group them by project…\n3. Check: every project in the report links its commits",
+  "{v1} 字符。写清步骤和「怎么算成功」，别写成一整篇散文。":
+    "{v1} characters. Spell out the steps and what counts as success; don't write an essay.",
+  "改为交给对话写": "Let the chat write it instead",
+  "保存修改": "Save changes",
+  "创建技能": "Create skill",
+  "读不到技能「{v1}」的正文": "Could not read the body of skill 「{v1}」",
+  "技能「{v1}」已保存": "Skill 「{v1}」 saved",
+  "技能「{v1}」已创建（{v2}）": "Skill 「{v1}」 created ({v2})",
+  "直接在这里写名字、描述与正文，保存即生效，不用开对话":
+    "Write the name, description and body here; saving applies it at once, no chat needed",
+  "手写一条": "Write one",
   "测试目标最多 20 个。": "You can list at most 20 test targets.",
   "测试目标必须是 http:// 或 https:// 地址，且不能包含用户名或密码：{v1}":
     "A test target must be an http:// or https:// URL without a username or password: {v1}",
@@ -2024,6 +2339,8 @@ export const en: Record<string, string> = {
   "在独立窗口打开，不影响正在执行的任务":
     "Open in its own window, leaving the running task alone",
   "新窗口": "New window",
+  "已打开的文件": "Open files",
+  "关闭这个文件": "Close this file",
   "重新读取文件": "Reload the file",
   "缺少文件参数，请从主界面重新打开。":
     "No file was given; open it again from the main window.",
@@ -2106,7 +2423,6 @@ export const en: Record<string, string> = {
   "看评估分数、裁决候选版本：超过基线才会生成候选":
     "See the score and rule on candidate builds; a candidate only appears once it beats the baseline",
   "还没有质量数据：先选择一个工作区，再让评估模型打分。": "No quality data yet: select a workspace, then let the judge model score it.",
-  "应用": "App",
   "后台任务": "Background task",
   "审批": "Approval",
   "更新": "Update",
@@ -2142,6 +2458,80 @@ export const en: Record<string, string> = {
     "How many evaluations pass before metric weights are recomputed (weak and unmeasured dimensions get re-weighted). Set 0 to turn automatic tuning off and re-tune by hand from the Output quality panel.",
 
   "插件": "Plugins",
+  "应用": "Apps",
+  "独立业务": "Standalone business",
+  "随客户端发布的应用": "Apps bundled with the client",
+  "应用：独立于客户端的一套业务，页面定义在 app.json 里，由手机端渲染":
+    "Apps: run independently of this client, with pages defined in app.json and rendered on the phone",
+  "把这个应用目录当作工作区打开，在它自己的会话里改页面与业务":
+    "Open this app directory as a workspace and change its pages and business in its own session",
+  "作为工作区打开": "Open as workspace",
+  "应用承载一套独立业务，不是客户端的功能扩展。分两种：小程序由 app.json 描述页面，手机端和内置浏览器都能打开；网页应用自带 HTML，在浏览器或内置浏览器里打开。应用跟人走，装一次所有工作区都能用，位置固定为 {v1}。":
+    "An app carries its own line of business and is not an extension of this client. There are two kinds: a mini app describes its pages in app.json and opens on the phone and in the built-in browser; a web app ships its own HTML and opens in the browser or the built-in browser. An app follows the person, so once installed every workspace can use it; it always lives at {v1}.",
+  "小程序": "Mini app",
+  "网页应用": "Web app",
+  "类型": "Type",
+  "小程序（手机端与内置浏览器都能打开）": "Mini app (phone and built-in browser)",
+  "网页应用（浏览器或内置浏览器打开）": "Web app (browser or built-in browser)",
+  "在内置浏览器里打开": "Open in the built-in browser",
+  "在系统浏览器里打开": "Open in the system browser",
+  "浏览器打开": "Open in browser",
+  "已在内置浏览器里打开 {v1}。": "Opened {v1} in the built-in browser.",
+  "已在浏览器里打开 {v1}。": "Opened {v1} in your browser.",
+  "打开应用目录": "Open the app folder",
+  "导入应用目录": "Import an app folder",
+  "选择应用目录（里面有 app.json 和 plugin.json）":
+    "Pick an app folder (it must contain app.json and plugin.json)",
+  "已导入应用 {v1}，启用后可在手机端打开。":
+    "Imported app {v1}; enable it to open it on the phone.",
+  "{v1} 里没有 app.json，它被当作插件装到了插件页。应用必须自带 app.json 页面描述。":
+    "{v1} has no app.json, so it was installed as a plugin and appears on the Plugins page. An app must ship its own app.json page description.",
+  "重新读取应用目录": "Re-read the app folder",
+  "已安装应用 {v1}，启用后可在手机端打开。":
+    "Installed app {v1}; enable it to open it on the phone.",
+  "应用随客户端发布，装了就能用；它和插件不一样，启用一次就是全局的——换哪个工作区、手机端，看到的都是同一份。":
+    "An app ships with the client and is ready once installed. Unlike a plugin, enabling it is global: every workspace and the phone see the same app.",
+  "读取应用…": "Reading apps…",
+  "新建一个应用": "Create an app",
+  "已更新「{v1}」的 logo。": "Updated the logo for “{v1}”.",
+  "已用所选图片作为「{v1}」的 logo。": "The chosen image is now the logo for “{v1}”.",
+  "设置应用 logo": "Set app logo",
+  "设 logo": "Set logo",
+  "未设 logo": "No logo yet",
+  "logo": "Logo",
+  "应用建好了，但 logo 没设上：{v1}": "The app was created, but its logo was not saved: {v1}",
+  "设置 logo": "Set logo",
+  "手机端列表、内置浏览器和这里的卡片共用同一个 logo。现在：":
+    "The phone list, the built-in browser and the card here all share one logo. Current: ",
+  "默认（名字首字）": "Default (first character of the name)",
+  "字体 logo 填 1-4 个字（emoji 也行），图片 logo 选一张 png / jpg / svg / webp，不超过 64 KB。":
+    "A text logo takes 1-4 characters (emoji works); an image logo takes one png / jpg / svg / webp under 64 KB.",
+  "字体 logo": "Text logo",
+  "选图片…": "Choose image…",
+  "恢复默认": "Reset to default",
+  "生成一个应用骨架：自己的账本 + 页面。小程序得到 app.json，手机端与内置浏览器都按它渲染；网页应用多一个 web/index.html。目录固定为 ~/.pilot/apps/<id>/（跟人走，所有工作区共用），生成后在这里启用就能预览。":
+    "Scaffolds an app with its own ledger and pages. A mini app gets an app.json that both the phone and the built-in browser render; a web app also gets web/index.html. It always lands in ~/.pilot/apps/<id>/ (shared by every workspace); enable it here and preview it right away.",
+  "应用 id": "App id",
+  "我的记录本": "My records",
+  "一句话说明这个应用解决什么问题": "One line on what this app handles",
+  "生成应用": "Create app",
+  "打开生成目录": "Open the created folder",
+  "已生成应用「{v1}」并启用，点「打开」就能在内置浏览器里预览。目录 {v2}。":
+    "Created and enabled the app “{v1}”. Press Open to preview it in the built-in browser. Folder: {v2}.",
+  "还没有安装应用": "No app installed yet",
+  "安装上面的内置应用，或把别人给你的一整个应用目录放进 ~/.pilot/apps/。":
+    "Install one of the bundled apps above, or drop a whole app folder someone gave you into ~/.pilot/apps/.",
+  "缺 app.json": "app.json missing",
+  "{v1} 个动作": "{v1} actions",
+  "页面动作": "Page actions",
+  "删除应用": "Delete app",
+  "删除应用「{v1}」及其数据目录？这个操作不可撤销。":
+    "Delete app \"{v1}\" together with its data folder? This cannot be undone.",
+  "未授予": "Not granted",
+  "手机端只读这里的应用：未启用的应用不会出现在手机的「应用」页，页面数据也只走加密通道。":
+    "The phone only reads the apps listed here: a disabled one never shows up on the phone, and page data only travels over the encrypted channel.",
+  "要给客户端加工具或路由，请到「插件」页；应用只负责业务页面与它自己的数据。":
+    "To add tools or routes to the client, use the Plugins page; an app only owns its business pages and its own data.",
   "插件视图": "Plugin views",
   "插件市场与插件助手": "Plugin market and assistant",
   "市场": "Market",
@@ -2208,15 +2598,15 @@ export const en: Record<string, string> = {
   "签名文件损坏": "Signature file unreadable",
   "公钥": "Public key",
   "分发给客户时贴这个": "Share this with your customers",
-  "导入当前工作区": "Import into this workspace",
+  "导入插件库": "Import into plugin library",
   "未启用": "Disabled",
   "这些目录没能通过清单校验": "These folders failed manifest validation",
   "插件代码写到你自己选的文件夹，必须是空目录或还不存在。":
     "The plugin is written into a folder you choose; it must be empty or not exist yet.",
   "生成 plugin.json、入口文件、README 和 .gitignore。":
     "Generates plugin.json, the entry file, README and .gitignore.",
-  "可选地生成自己的密钥并签名，然后一键导入当前工作区。":
-    "Optionally mint your own key and sign, then import into this workspace in one click.",
+  "可选地生成自己的密钥并签名，然后一键导入插件库。":
+    "Optionally mint your own key and sign, then import into the plugin library in one click.",
   "例如：D:\\work\\my-plugin": "e.g. D:\\work\\my-plugin",
   "在 .keys/ 里生成 ed25519 密钥对并写入 plugin.sig":
     "Create an ed25519 key pair in .keys/ and write plugin.sig",
@@ -2229,12 +2619,12 @@ export const en: Record<string, string> = {
   "选择插件创建目录": "Choose the plugin folder",
   "已在 {v1} 生成插件「{v2}」，共 {v3} 个文件。":
     "Created “{v2}” in {v1} with {v3} files.",
-  "已安装到工作区并启用授权流程。回到「已安装」标签勾选启用。":
-    "Installed into the workspace. Open the Installed tab and enable it there.",
+  "已安装并启用授权流程。回到「已安装」标签勾选启用。":
+    "Installed and enabled for the permission flow. Open the Installed tab and tick it on.",
   "已安装 {v1}，并用本机密钥签名、加入信任库。":
-    "Installed {v1}, signed it with this workspace's key and trusted that key.",
-  "已用工作区密钥签名，并把公钥加入信任库。":
-    "Signed with the workspace key and added the public key to the trust store.",
+    "Installed {v1}, signed it with this machine's key and trusted that key.",
+  "已用本机密钥签名，并把公钥加入信任库。":
+    "Signed with this machine's key and added the public key to the trust store.",
   "删除插件「{v1}」及其目录？这个操作不可撤销。":
     "Delete plugin “{v1}” and its folder? This cannot be undone.",
   "已删除 {v1}。": "Removed {v1}.",
@@ -2242,8 +2632,8 @@ export const en: Record<string, string> = {
   "已移出信任库；用它签名的插件会回到「来源未知」。":
     "Removed from the trust store; plugins it signed are unknown signers again.",
   "和 Pilot 对话做插件": "Build a plugin by talking to Pilot",
-  "说清插件处理哪些路由、需要什么权限、数据存在哪里；Pilot 给出清单和入口代码，校验通过后你点确认才会写入工作区。":
-    "Describe which routes it serves, what permissions it needs and where the data lives. Pilot drafts the manifest and entry code; nothing is written until you confirm.",
+  "说清插件处理哪些路由、需要什么权限、数据存在哪里；Pilot 给出清单和入口代码，校验通过后你点确认才会写入插件库。":
+    "Describe which routes it serves, what permissions it needs and where the data lives. Pilot drafts the manifest and entry code; nothing is written to the plugin library until you confirm.",
   "试试这样说：": "Try one of these:",
   "给我一个按条码查商品档案的插件，只读，权限 products:read。":
     "Give me a read-only plugin that looks up a product by barcode, with products:read.",
@@ -2266,10 +2656,10 @@ export const en: Record<string, string> = {
   "公开": "Public",
   "需要登录": "Sign-in required",
   "写入后立即启用": "Enable right after writing",
-  "用工作区密钥签名": "Sign with the workspace key",
+  "用本机密钥签名": "Sign with this machine's key",
   "签名策略是 required，写入时必须签名。":
     "The signature policy is required, so writing always signs.",
-  "写入工作区": "Write to workspace",
+  "写入插件库": "Write to plugin library",
   "把需求填回输入框": "Put the request back in the box",
   "收起代码": "Hide code",
   "查看清单与代码": "Show manifest and code",
@@ -2279,14 +2669,14 @@ export const en: Record<string, string> = {
   "已启用，可以直接调用它声明的路由。": "it is enabled and its routes are callable.",
   "尚未启用，到「已安装」标签勾选启用。":
     "it is not enabled yet — enable it on the Installed tab.",
-  "插件安装在工作区里，因此需要一个工作区才能浏览、安装和创建。":
-    "Plugins live inside a workspace, so pick one before browsing, installing or creating.",
+  "插件装在用户主目录的 {v1} 下，所有工作区共用一份；打开这个页面仍需要一个工作区。":
+    "Plugins live in {v1} under your home folder and every workspace shares them; opening this page still needs a workspace.",
   "选择一个工作区后，这里会显示可安装的插件市场、已安装插件和插件助手。":
     "Pick a workspace to see the market, your installed plugins and the plugin assistant.",
-  "插件独立进程运行，能访问 HTTP 路由、声明权限并参与登录。安装位置固定为 {v1}；插件助手可以把你自己的插件写到任意一个你选的目录，再导入这里。":
-    "Plugins run in their own process: they serve HTTP routes, declare permissions and can provide sign-in. Installation always lands in {v1}; the assistant can write your own plugin to any folder you choose, then import it here.",
-  "市场列表内置在应用里，不需要联网；安装时用本工作区的密钥签名并加入信任库，所以你随时能核对文件有没有被改。":
-    "The market list ships with the app, so no network is needed. Installing signs the plugin with this workspace's key and trusts it, so you can always tell whether the files changed.",
+  "插件独立进程运行，能访问 HTTP 路由、声明权限并参与登录。安装位置固定为 {v1}，所有工作区共用一份；插件助手可以把你自己的插件写到任意一个你选的目录，再导入这里。":
+    "Plugins run in their own process: they serve HTTP routes, declare permissions and can provide sign-in. Installation always lands in {v1}, shared by every workspace; the assistant can write your own plugin to any folder you choose, then import it here.",
+  "市场列表内置在应用里，不需要联网；安装时用本机密钥签名并加入信任库，所以你随时能核对文件有没有被改。":
+    "The market list ships with the app, so no network is needed. Installing signs the plugin with this machine's key and trusts it, so you can always tell whether the files changed.",
   "从「市场」装一个，或用「插件助手」把自己的插件生成到某个目录后导入。":
     "Install one from the Market tab, or generate your own into a folder with the Assistant and import it.",
   "还没有信任任何密钥。未签名的插件在本机可以运行，但状态会显示为「未签名」。":
@@ -2842,20 +3232,21 @@ export const en: Record<string, string> = {
   "工具错误率": "Tool error rate",
   "内视异常": "Self-check issues",
   "源码风险": "Source risks",
-  "偏好": "Preferences",
-  "偏好：外观与界面语言": "Preferences: appearance and interface language",
-  "偏好已保存。": "Preferences saved.",
   "外观与语言": "Appearance and language",
-  "主题、字号和界面语言。选中会立刻预览，保存后生效。":
-    "Theme, font size and interface language. A change previews immediately and applies once saved.",
-  "模型设置已保存。": "Model settings saved.",
+  "主题与字号选中后立刻预览，点底部的「保存设置」才写入；界面语言保存后整页刷新一次。":
+    "Theme and font size preview as soon as you pick them and are written only when you press Save; changing the interface language reloads the page once.",
   "会话 · 复盘 · 评估": "Sessions · Review · Evaluation",
   "所有模型都从这里配置。会话、复盘和评估只引用资源；密钥仅保存在本机并加密。":
     "Every model is configured here. Sessions, review and evaluation only reference these resources; keys are encrypted and kept on this machine.",
   "模型：会话、复盘与评估引用的全部端点":
     "Models: every endpoint referenced by sessions, review and evaluation",
-  "模型密钥与偏好见左下角「模型」「偏好」。":
-    "Model keys and preferences live in “Models” and “Preferences” at the bottom left.",
+  "模型密钥与端点见左下角「模型」。":
+    "Model keys and endpoints live in “Models” at the bottom left.",
+  "基础": "Basics",
+  "运行与权限": "Runtime and permissions",
+  "服务与记录": "Services and records",
+  "改动只对下一次任务生效，正在跑的那一轮不受影响。":
+    "Changes apply to the next run; the one already running is unaffected.",
   "对话卡点":
     "Run trail",
   "看这次运行停在哪一步、停了多久":
@@ -2938,6 +3329,18 @@ export const en: Record<string, string> = {
     "Preparing",
   "空闲":
     "Idle",
+  "空闲时重启":
+    "Restart when idle",
+  "取消空闲重启":
+    "Cancel idle restart",
+  "取消空闲重启失败：{v1}":
+    "Could not cancel the idle restart: {v1}",
+  "不打断正在执行的任务，全部结束后自动安装并重启":
+    "Without interrupting running tasks: install and restart once they all finish",
+  "已排定空闲重启：{v1} 个任务全部结束后自动安装并重启。":
+    "Idle restart is queued: once all {v1} task(s) finish, Pilot installs and restarts automatically.",
+  "正在安装更新并重启…":
+    "Installing the update and restarting…",
   "已结束":
     "Finished",
   "第 {v1} 步 · 已调用工具 {v2} 次":
@@ -2976,6 +3379,8 @@ export const en: Record<string, string> = {
     "Super Pilot (emergency channel)",
   "Pilot 自己出问题时用它修自己。它有自己的存储、回退点与运行器，不排队也不参与回退点维护，所以主引擎卡住时仍能发指令。它拥有自身源码与配置的完整读写权限，但不改会话与设置。":
     "Use it to repair Pilot when Pilot itself misbehaves. It has its own store, checkpoints and runner, never queues and never joins checkpoint maintenance, so it still takes instructions while the main engine is stuck. It has full read/write access to its own source and config, but does not touch sessions or settings.",
+  "Pilot 自己出问题时用它修自己。它有自己的存储、回退点与运行器，不排队也不参与回退点维护，所以主引擎卡住时仍能发指令。它能读写自己的应急目录与配置，但不改会话与设置。":
+    "Use it to repair Pilot when Pilot itself misbehaves. It has its own store, checkpoints and runner, never queues and never joins checkpoint maintenance, so it still takes instructions while the main engine is stuck. It can read and write its own emergency directory and config, but does not touch sessions or settings.",
   "刷新状态":
     "Refresh status",
   "正在打开…":
@@ -2992,6 +3397,8 @@ export const en: Record<string, string> = {
     "Inactive",
   "读写、联网、改自身源码都不逐次确认":
     "File writes, network access and source edits need no confirmation",
+  "读写、联网、改配置都不逐次确认":
+    "File writes, network access and config edits need no confirmation",
   "原因未知":
     "Unknown reason",
   "最近错误":
@@ -3000,6 +3407,8 @@ export const en: Record<string, string> = {
     "Data directory",
   "工作区（自身源码）":
     "Workspace (its own source)",
+  "工作区（应急目录）":
+    "Workspace (emergency directory)",
   "模型通道来源":
     "Model channel",
   "已从主客户端继承；主客户端读不出来时用自己存下的那份":
@@ -3044,6 +3453,8 @@ export const en: Record<string, string> = {
     "Rescue finished with failures; see the details on the left.",
   "完全自主档已生效：读写、联网、改自身源码都不再逐次确认。":
     "Full autonomy is active: file writes, network access and source edits are no longer confirmed one by one.",
+  "完全自主档已生效：读写、联网、改配置都不再逐次确认。":
+    "Full autonomy is active: file writes, network access and config edits are no longer confirmed one by one.",
   "完全自主档未生效":
     "Full autonomy is not active",
   "应急通道 · 独立数据面 · 全权限":
@@ -3080,6 +3491,8 @@ export const en: Record<string, string> = {
     "Cancel run",
   "它不看主界面的设置：审批固定「全部自动 + 完全自主」，改自身源码后能直接构建验证。":
     "It ignores the main window's settings: approvals are fixed to “all automatic + full autonomy”, so it can edit its own source and build to verify right away.",
+  "它不看主界面的设置：审批固定「全部自动 + 完全自主」，改完可在本机验证。":
+    "It ignores the main window's settings: approvals are fixed to “all automatic + full autonomy”, so changes can be verified on this machine.",
   "会话报告": "Session report",
   "这一轮做了什么、改了什么、验证过没有":
     "What this run did, what it changed, and whether it was verified",
@@ -3166,7 +3579,6 @@ export const en: Record<string, string> = {
   "导出为 .zip": "Export as .zip",
   "导出 PDF": "Export PDF",
   "导出 Word": "Export Word",
-  "导出中…": "Exporting…",
   "已导出到 {v1}": "Saved to {v1}",
   "导出失败：{v1}": "Export failed: {v1}",
   "没有可导出的内容": "Nothing to export",
@@ -3601,12 +4013,9 @@ export const en: Record<string, string> = {
   "特异性题": "Specific tasks",
   "还没有定位到自升级源码目录。": "The self-upgrade source directory has not been located yet.",
   "用户画像": "User profile",
-  "用户画像：跟着人走的长期偏好，换工作区也保留":
-    "User profile: long-term preferences that follow you across workspaces",
   "用户画像已更新。": "User profile updated.",
-  "跟着人走的长期上下文": "Long-term context that follows the person",
-  "这里记的是「你习惯怎么被回应」：换工作区、换会话都保留，并按优先级挑一部分放进每次运行的系统提示。这个仓库里的事请写进项目记忆。":
-    "This page records how you like to be answered: it survives workspace and session changes, and a ranked subset goes into every system prompt. Facts about this repository belong in project memory.",
+  "记的是「你习惯怎么被回应」：换工作区、换会话都保留，并按优先级挑一部分放进每次运行的系统提示。这个仓库里的事请写进项目记忆。":
+    "Records how you like to be answered: it survives workspace and session changes, and a ranked subset goes into every system prompt. Facts about this repository belong in project memory.",
   "偏好条目": "Preference entries",
   "累计运行": "Total runs",
   "用过的工作区": "Workspaces used",
@@ -3665,48 +4074,36 @@ export const en: Record<string, string> = {
     "The model can add entries too: when it judges something belongs to the person rather than the project, it records it itself.",
   "提示：画像越具体越有用。「短一点」不如「结论先说，过程折叠」；笼统的条目既占预算又难生效。":
     "Tip: specific entries help more. \"Lead with the conclusion, fold the process\" beats \"be shorter\"; vague entries waste budget and rarely land.",
-  "画像": "Profile",
   "打开用户画像": "Open the user profile",
 
   // 自愈（self-heal）：失败 → 诊断 → 用户确认 → 修复会话 → 结论。
   "自愈": "Self-heal",
   "自愈记录": "Self-heal records",
-  "自愈提案": "Self-heal proposal",
   "运行失败后的诊断、修复提案与结果；确认后才开修复会话":
     "Diagnosis, fix proposals and outcomes after a failed run; a fix session only starts after you confirm",
   "运行失败后 Pilot 先做诊断，等你点确认才开修复会话去改代码并重跑；每次尝试都记在这里，也可以作为自动优化的素材。":
     "When a run fails, Pilot diagnoses it first and only opens a fix session after you confirm; every attempt is recorded here and can feed auto-optimization.",
-  "这一轮失败了，Pilot 已给出修复方案，等你确认。":
-    "This run failed; Pilot has a fix plan waiting for your confirmation.",
-  "这一轮失败了，要不要自动修？": "This run failed. Fix it automatically?",
-  "确认后 Pilot 会在这个工作区开一个修复会话：自己改代码、自己重跑验证。":
-    "On confirm, Pilot opens a fix session in this workspace: it changes the code and re-runs the check itself.",
-  "改动照常走沙箱、审批与回退点，不提交、不发布。":
-    "Changes still go through the sandbox, approvals and checkpoints; nothing is committed or published.",
-  "失败类型": "Failure type",
-  "失败原文": "Raw error",
+  "这一轮失败了，Pilot 已给出修复方案，可在「设置 → 进化 → 自愈记录」里查看和确认。":
+    "This run failed. Pilot has a fix plan: open Settings → Evolution → Self-heal records to review and confirm it.",
   "（没有错误信息）": "(no error message)",
-  "诊断": "Diagnosis",
   "建议先看：{v1}": "Start with: {v1}",
-  "修复步骤": "Fix steps",
-  "失败的工具调用": "Failed tool calls",
-  "忽略这条": "Ignore this",
   "开始修复": "Start fixing",
   "忽略": "Ignore",
   "最近自愈": "Recent self-heals",
   "有 {v1} 条提案在等你确认。": "{v1} proposals are waiting for your confirmation.",
   "最多保留 30 条；同一句错误 10 分钟内不重复打扰。":
     "Keeps the latest 30; the same error is not raised again within 10 minutes.",
+  "共 {v1} 条：待确认 {v2}、已修好 {v3}、没修好 {v4}、已忽略 {v5}。":
+    "{v1} records: {v2} pending, {v3} healed, {v4} not fixed, {v5} ignored.",
+  "修复成功率 {v1}%。": "Repair success rate {v1}%.",
+  "已提过 {v1} 次": "Reported {v1} times",
+  "首见 {v1}": "First seen {v1}",
+  "同一个失败出现了 {v1} 次：{v2}": "The same failure appeared {v1} times: {v2}",
   "还没有自愈记录。运行失败并且判定可修时，这里会出现提案。":
     "No self-heal records yet. When a run fails and looks fixable, a proposal shows up here.",
   "结论：{v1}": "Outcome: {v1}",
   "已尝试 {v1} 次": "Attempted {v1} times",
   "打开修复会话": "Open fix session",
-  "现在没能开修复会话。": "Could not open a fix session right now.",
-  "已开一个修复会话，修完会回写到自愈记录。":
-    "A fix session is open; its result will be written back to the self-heal record.",
-  "已忽略这条，10 分钟内不再提同一句错误。":
-    "Ignored; the same error will not be raised again for 10 minutes.",
   "读取 {v1} 的会话失败：{v2}": "Could not read {v1}'s sessions: {v2}",
   "已连上 {v1}": "Connected to {v1}",
   "连接 {v1} 失败：{v2}": "Could not connect to {v1}: {v2}",
@@ -3718,10 +4115,9 @@ export const en: Record<string, string> = {
   "移除失败：{v1}": "Could not remove: {v1}",
   "已接入 {v1}。点它的组头插头按钮建立连接。":
     "Added {v1}. Click the plug on its group header to connect.",
-  "连接中…": "Connecting…",
   "连接失败": "Connection failed",
   "远程会话": "Remote session",
-  "本机会话": "Local sessions",
+  "返回本机会话": "Back to local sessions",
   "断开": "Disconnect",
   "还没有连上 {v1}，连上之后才能读取对方的会话。":
     "Not connected to {v1} yet; its sessions appear after you connect.",
@@ -3731,14 +4127,18 @@ export const en: Record<string, string> = {
   "在 {v1} 上继续这条任务…": "Continue this task on {v1}…",
   "连接断开后不能发送消息": "You cannot send messages while disconnected",
   "停止远程执行": "Stop the remote run",
-  "停止": "Stop",
+  "在 {v1} 上执行，本机只显示结果。":
+    "Runs on {v1}; this computer only shows the result.",
   "任务在 {v1}（{v2}）上执行，本机只显示结果。":
     "The task runs on {v1} ({v2}); this computer only shows the result.",
-  "执行过程 · {v1} 步": "Steps · {v1}",
   "连接中": "Connecting",
   "远程执行机": "Remote computers",
+  "展开远程执行机会话": "Expand remote execution sessions",
+  "收起远程执行机会话": "Collapse remote execution sessions",
   "{count} 台远程执行机，{sessions} 条远程会话":
     "{count} remote computers, {sessions} remote sessions",
+  "{online}/{count} 台在线 · {sessions} 会话":
+    "{online}/{count} online · {sessions} sessions",
   "接入远程电脑": "Add a remote computer",
   "断开 {v1}": "Disconnect {v1}",
   "连接 {v1}": "Connect {v1}",
@@ -3760,5 +4160,109 @@ export const en: Record<string, string> = {
   "凭据只保存在这台电脑上，并且加密存放；随时可以移除。":
     "The credentials stay on this computer, encrypted; you can remove them at any time.",
   "正在配对…": "Pairing…",
-  "接入": "Add"
+  "接入": "Add",
+  "对方电脑": "Other computer",
+  "粘接入码": "Paste a code",
+  "命令行节点": "Command-line node",
+  "让对方控制本机": "Let another computer control this",
+  "「{v1}」已登记为远程节点。": "{v1} is now enrolled as a remote node.",
+  "本机已登记给「{v1}」，它可以在远程电脑里连上这台机器。":
+    "This machine is enrolled to {v1}; it can connect to this machine from Remote computers.",
+  "点下面的「生成登记码」，把命令复制到那台机器上执行（需要能访问同一个中继）。":
+    "Click Generate enroll code below and run that command on the other machine (it must reach the same relay).",
+  "被控端会连回本机提交登记，这里出现一条待批准请求。":
+    "The controlled machine connects back and files an enrollment request, which shows up here for approval.",
+  "批准后本机反连它完成配对，之后它一直等你的指令，不需要人在它前面点确认。":
+    "After you approve, this machine connects back to finish pairing; from then on it waits for your commands with nobody needed at its keyboard.",
+  "「{v1}」已登记，可以在侧栏的远程电脑里连上它了。":
+    "{v1} is enrolled; you can connect to it from Remote computers in the sidebar.",
+  "桌面端": "Desktop",
+  "来源：{v1} · 发起于 {v2}": "From: {v1} · started at {v2}",
+  "批准并接入": "Approve and connect",
+  "登记码 {v1} 分钟内有效，只能用于登记一次。":
+    "The enroll code is valid for {v1} minutes and works once.",
+  " 当前只能局域网直连：控制和我都在同一网络时才能登记。":
+    " Only direct LAN works for now: both machines must be on the same network to enroll.",
+  "正在生成…": "Generating…",
+  "生成登记码": "Generate enroll code",
+  "在要控制这台电脑的那台 Pilot 上打开「接入远程电脑」→「命令行节点」，点「生成登记码」。":
+    "On the Pilot that should control this machine, open Add a remote computer → Command-line node and click Generate enroll code.",
+  "把登记码（以 pilot://pair# 开头）粘到下面：本机把控制权交给对方。":
+    "Paste the enroll code (it starts with pilot://pair#) below: this machine hands control to the other one.",
+  "对方点批准后本机就登记完成，不需要这边再确认；随时可以断开或在连接设置里停用。":
+    "Once the other side approves, enrollment completes with no confirmation here; you can disconnect or disable it in connection settings at any time.",
+  "已交给「{v1}」控制，可以在对方电脑的远程列表里看到本机。":
+    "Control handed to {v1}; this machine now appears in that computer's remote list.",
+  "已提交，正在等对方批准（最多十分钟）；关掉这个弹框就取消这次等待。":
+    "Submitted and waiting for approval (up to ten minutes); closing this dialog cancels the wait.",
+  "取消等待": "Cancel waiting",
+  "等待批准…": "Waiting for approval…",
+  "请求登记": "Request enrollment",
+  "登记同样是一次批准：没人点批准，被控端十分钟后自己放弃。":
+    "Enrollment is an approval too: with nobody approving, the controlled side gives up after ten minutes.",
+  "批准之前对方执行不了任何指令；登记成功后可在对方的远程列表里移除。":
+    "Nothing runs on the other side before approval; after enrollment you can remove it from that computer's remote list.",
+  // 收藏（favorites）：文件预览右上角星标，收藏页集中查看。
+  "收藏": "Favorites",
+  "收藏这个文件": "Favorite this file",
+  "已加入收藏": "Added to favorites",
+  "取消收藏": "Remove from favorites",
+  "已取消收藏": "Removed from favorites",
+  "收藏的文件": "Favorite files",
+  "收藏列表": "Favorite list",
+  "{v1} 个文件 · 在文件预览右上角点星标即加入":
+    "{v1} file(s). Click the star at the top right of a file preview to add one.",
+  "还没有收藏的文件。": "No favorite files yet.",
+  "在文件预览右上角点星标，就能把它收进这里，之后随时打开。":
+    "Click the star in the top-right of a file preview to keep it here and reopen it any time.",
+  "打不开这个文件：{v1}": "Could not open this file: {v1}",
+  "用系统默认浏览器打开这个文件：脚本、外部接口和模块在这层沙箱里不工作":
+    "Open this file in the system browser: scripts, external requests and modules do not work inside this sandbox",
+  "选一个收藏的文件查看内容": "Pick a favorite file to see its content",
+  "收藏的文件：在文件预览里点星标即可收藏，随时回来快速查看":
+    "Favorite files: star a file in the preview to keep it here for quick access",
+  // 默认工作区（default workspace）：换位置、迁移、每个任务一个文件夹。
+  "选择文件夹开始": "Choose a folder to start",
+  "文件就存在这个目录里": "Files live in this directory",
+  "选择默认工作区的新位置（现有文件会先复制过去）":
+    "Choose a new location for the default workspace (existing files are copied over first)",
+  "已迁移到 {v1}，旧目录保留在磁盘上。":
+    "Moved to {v1}; the old directory is kept on disk.",
+  "点「新建任务」时文件就落在默认工作区里。没设过默认位置时，系统用 Pilot 自己的「文档 / Pilot」，不会拿你添加的某个项目当默认——用哪个项目由你决定，不由添加顺序决定。换位置是先把现有内容复制过去、文件数校对一致后才切换，旧目录保留在磁盘上。":
+    "New tasks keep their files in the default workspace. If you never picked one, the system uses Pilot's own Documents / Pilot — it never substitutes one of your added projects, because which project is the default is your call, not the order they were added in. Changing the location copies the existing content over, checks that the file count matches, and only then switches; the old directory stays on disk.",
+  "选择默认工作区": "Choose the default workspace",
+  "选择位置…": "Choose location…",
+  "默认工作区位置": "Default workspace location",
+  "Pilot 会在这个目录里读写文件；换成你自己的项目目录也可以。":
+    "Pilot reads and writes files in this directory; pointing it at your own project directory works too.",
+  "未设置": "Not set",
+  "更换位置…": "Change location…",
+  "或者直接从已有工作区里选": "Or pick one of your existing workspaces below",
+  "之后新建任务会落在 {v1}。": "New tasks will now go to {v1}.",
+  "每个任务一个文件夹": "One folder per task",
+  "开启后每次新建任务都在默认工作区下建一个 TASK-日期时间 目录，文件、回退点与会话都落在里面，多个任务互不干扰。关着时所有任务共用默认工作区（默认关）。":
+    "When on, each new task gets its own TASK-<date-time> directory under the default workspace holding its files, checkpoints and sessions, so tasks never interfere. When off, every task shares the default workspace (off by default).",
+  "打开别的本地文件夹作为工作区": "Open another local folder as the workspace",
+  "已把「{v1}」绑定到链接。": "Bound “{v1}” to a link.",
+  "已解除「{v1}」的链接绑定。": "Removed the link binding for “{v1}”.",
+  "已绑链接": "Link bound",
+  "绑定一个网页地址：手机端应用入口与「打开」都直达它":
+    "Bind a web address: the phone's app tile and “Open” here both go straight to it",
+  "改链接": "Change link",
+  "绑链接": "Bind link",
+  "绑定链接": "Bind a link",
+  "填一个 http(s) 地址，手机端应用入口与这里的「打开」都直达它；清空就回到本地页面。":
+    "Enter an http(s) address: the phone's app tile and “Open” here both go straight to it. Clear it to fall back to the local page.",
+  "链接地址": "Link address",
+  "只有 http 与 https 能绑：app.json 可能从别处导入，不能让它指向本机文件。":
+    "Only http and https can be bound: app.json may be imported from elsewhere, so it must never point at a local file.",
+  "文件变化": "File change",
+  "文件变化时": "When a file changes",
+  "{v1} 一有改动就执行": "Runs whenever {v1} changes",
+  "{v1} 一有改动就执行一次": "Runs once whenever {v1} changes",
+  "监听路径": "Watch path",
+  "变化后等": "Wait after change",
+  "秒": "sec",
+  "填一个工作区内的路径，例如 src 或 README.md":
+    "Enter a path inside the workspace, for example src or README.md"
 }

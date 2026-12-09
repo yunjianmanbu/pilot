@@ -16,6 +16,17 @@ const MEDIA_HOST = 'local'
 const DIR_SEGMENT = 'd'
 
 /**
+ * Leading path segment carrying the workspace a URL belongs to.
+ *
+ * Media used to be served only from the *active* workspace, which broke every
+ * preview of a file that lives elsewhere — a favourite from another project, a
+ * document window opened from the favourites list. The URL now names its own
+ * root (`w/<base64url(absolute root)>/…`); the main process still decides
+ * whether that root may be read, so this is a routing hint, not a permission.
+ */
+const WORKSPACE_SEGMENT = 'w'
+
+/**
  * HTTP prefix used when no custom scheme exists (`pilot serve` in a browser).
  *
  * A browser tab cannot register `pilot-media:`, so the headless host serves the
@@ -268,13 +279,26 @@ function posixSegments(value: string): string[] {
     .filter((part) => part.length > 0 && part !== '.')
 }
 
+function mediaOriginFor(): string {
+  return mediaOrigin ? `${mediaOrigin}/` : `${MEDIA_SCHEME}://${MEDIA_HOST}/`
+}
+
+/** `w/<base64url(root)>/` for an explicit root; empty when the active one applies. */
+function scopePath(workspace?: string | null): string {
+  const value = String(workspace ?? '').trim()
+  return value ? `${WORKSPACE_SEGMENT}/${encodeMediaPath(value)}/` : ''
+}
+
 /**
  * `pilot-media://local/<base64url(workspace-relative path)>` — absolute paths
  * are refused, because the main process decodes this with the workspace jail.
+ *
+ * Pass `workspace` (an absolute root the main process already knows) when the
+ * file may live outside the active workspace; the folder, file and reference
+ * builders all keep that scope in the URL.
  */
-export function mediaUrlFor(relativePath: string): string {
-  const encoded = encodeMediaPath(relativePath)
-  return mediaOrigin ? `${mediaOrigin}/${encoded}` : `${MEDIA_SCHEME}://${MEDIA_HOST}/${encoded}`
+export function mediaUrlFor(relativePath: string, workspace?: string | null): string {
+  return `${mediaOriginFor()}${scopePath(workspace)}${encodeMediaPath(relativePath)}`
 }
 
 /**
@@ -282,10 +306,11 @@ export function mediaUrlFor(relativePath: string): string {
  * reference inside a served document is appended instead of replacing the last
  * segment. The empty (workspace root) folder is encoded as `.`.
  */
-export function mediaDirUrlFor(dir: string): string {
+export function mediaDirUrlFor(dir: string, workspace?: string | null): string {
   const normalized = posixSegments(dir).join('/')
-  const path = `${DIR_SEGMENT}/${encodeMediaPath(normalized || '.')}/`
-  return mediaOrigin ? `${mediaOrigin}/${path}` : `${MEDIA_SCHEME}://${MEDIA_HOST}/${path}`
+  return `${mediaOriginFor()}${scopePath(workspace)}${DIR_SEGMENT}/${encodeMediaPath(
+    normalized || '.',
+  )}/`
 }
 
 /**
@@ -293,11 +318,11 @@ export function mediaDirUrlFor(dir: string): string {
  * local HTML page loaded from here resolves `img/logo.png` (and its own CSS/JS)
  * against the folder instead of a flat encoded blob.
  */
-export function mediaFileUrlFor(relativePath: string): string {
+export function mediaFileUrlFor(relativePath: string, workspace?: string | null): string {
   const segments = posixSegments(relativePath)
   const name = segments.pop() ?? ''
-  if (!name) return mediaUrlFor(relativePath)
-  return `${mediaDirUrlFor(segments.join('/'))}${encodeURIComponent(name)}`
+  if (!name) return mediaUrlFor(relativePath, workspace)
+  return `${mediaDirUrlFor(segments.join('/'), workspace)}${encodeURIComponent(name)}`
 }
 
 export interface MediaUrlTarget {
@@ -305,6 +330,11 @@ export interface MediaUrlTarget {
   base: string
   /** Path below {@link base}: the file itself, or anything relative to it. */
   tail: string
+  /**
+   * Absolute root the URL names, present only for scoped URLs. The main process
+   * verifies it before serving; `undefined` means "the active workspace".
+   */
+  workspace?: string
 }
 
 function decodeSegment(value: string): string | null {
@@ -328,7 +358,16 @@ export function parseMediaUrl(raw: unknown): MediaUrlTarget | null {
   // Only the host we generate is served; a foreign one is a malformed URL, not
   // a second route into the disk.
   if (parsed.host && parsed.host !== MEDIA_HOST) return null
-  const segments = parsed.pathname.split('/').filter((part) => part.length > 0)
+  let segments = parsed.pathname.split('/').filter((part) => part.length > 0)
+  let workspace: string | undefined
+  if (segments[0] === WORKSPACE_SEGMENT) {
+    const encoded = decodeSegment(segments[1] ?? '')
+    const root = encoded === null ? null : decodeMediaPath(encoded)
+    if (!root) return null
+    workspace = root
+    segments = segments.slice(2)
+  }
+  const scope = workspace === undefined ? {} : { workspace }
   if (segments[0] === DIR_SEGMENT) {
     const encoded = decodeSegment(segments[1] ?? '')
     const base = encoded === null ? null : decodeMediaPath(encoded)
@@ -339,10 +378,10 @@ export function parseMediaUrl(raw: unknown): MediaUrlTarget | null {
       if (decoded === null) return null
       rest.push(decoded)
     }
-    return { base: base === '.' ? '' : base, tail: rest.join('/') }
+    return { base: base === '.' ? '' : base, tail: rest.join('/'), ...scope }
   }
   const decoded = segments[0] ? decodeMediaPath(decodeSegment(segments[0]) ?? '') : null
-  return decoded ? { base: '', tail: decoded } : null
+  return decoded ? { base: '', tail: decoded, ...scope } : null
 }
 
 /**
@@ -371,7 +410,11 @@ export function mediaPathFromUrl(raw: unknown): string | null {
  * to a `pilot-media:` URL. Absolute, external and `..` references are refused,
  * so a document cannot point the renderer at anything outside the workspace.
  */
-export function resolveMediaRef(baseDir: string, ref: unknown): string | null {
+export function resolveMediaRef(
+  baseDir: string,
+  ref: unknown,
+  workspace?: string | null,
+): string | null {
   if (typeof ref !== 'string') return null
   const text = ref.trim()
   if (!text) return null
@@ -385,7 +428,7 @@ export function resolveMediaRef(baseDir: string, ref: unknown): string | null {
   if (decoded === null) return null
   // A leading slash means "from the workspace root", the same as a web server.
   const joined = joinMediaPath(decoded.startsWith('/') ? '' : baseDir, decoded)
-  return joined ? mediaUrlFor(joined) : null
+  return joined ? mediaUrlFor(joined, workspace) : null
 }
 
 /* ── zoom ───────────────────────────────────────────────────────────────── */

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { buildSystemPrompt } from '../src/main/agent/prompt'
+import { buildSystemPrompt, wantsSelfUpdate } from '../src/main/agent/prompt'
 import { ADVICE_PROTOCOL_LINES, ADVICE_PROTOCOL_TITLE } from '../src/main/agent/prompt'
+import { ANSWER_SHAPE_LINES, ANSWER_SHAPE_TITLE } from '../src/main/agent/prompt'
 import { summarizeLearning } from '../src/main/agent/learning'
 import type { ProfileVersion } from '../src/shared/types'
 
@@ -170,14 +171,27 @@ describe('buildSystemPrompt thinking language', () => {
   it('pins the thinking language to the app language, not to the user language', () => {
     const chinese = buildSystemPrompt({ ...base, locale: 'zh-CN' })
     expect(chinese).toContain('Thinking is different')
-    expect(chinese).toContain('written in Simplified Chinese, the language the app UI and system use')
+    expect(chinese).toContain(
+      'Write every reasoning/thinking block in Simplified Chinese, the language the app UI and system use',
+    )
     // The answer still follows whoever is writing; thinking is the part that
     // changes with the system language.
     expect(chinese).toContain('Answer in the language the user writes in')
 
     const english = buildSystemPrompt({ ...base, locale: 'en' })
-    expect(english).toContain('written in English, the language the app UI and system use')
+    expect(english).toContain(
+      'Write every reasoning/thinking block in English, the language the app UI and system use',
+    )
     expect(english).not.toContain('written in Simplified Chinese')
+  })
+
+  it('keeps the answer in the pinned app language instead of the request language', () => {
+    const pinnedEnglish = buildSystemPrompt({ ...base, locale: 'en', localePinned: true })
+    expect(pinnedEnglish).toContain('Answer in English')
+    expect(pinnedEnglish).toContain('the user pinned the app language to English in Settings')
+    // Headings and the closing marker must not fall back to the request language.
+    expect(pinnedEnglish).toContain('Translate the headings into English')
+    expect(pinnedEnglish).not.toContain("Translate the headings into the user's language")
   })
 
   it('keeps identifiers untranslated inside a thinking block', () => {
@@ -391,5 +405,85 @@ describe('buildSystemPrompt completion contract', () => {
     expect(text).not.toContain('Operating rules:')
     expect(text).toContain('Never try to work around a denial')
     expect(text).toContain('name the exact step, the boundary')
+  })
+})
+
+describe('buildSystemPrompt answer shape', () => {
+  // 用户反馈「最终回复看不懂、有点乱」，取样近期 6 条回复发现：单段落最长 741
+  // 字、表格单元格里塞整句话、四段报告用粗体行。规则必须每轮都在——只在某类
+  // 回合注入，其它回合的排版就没人管。
+  const base = {
+    root: 'E:\\work\\acme',
+    topLevel: 'src',
+    memory: [],
+    profile: null,
+    plan: null,
+    selfUpdate: false,
+  }
+
+  it('carries the readability rules on every kind of turn', () => {
+    for (const text of [
+      buildSystemPrompt(base),
+      buildSystemPrompt({ ...base, analysis: true }),
+      buildSystemPrompt({ ...base, continuation: true }),
+      buildSystemPrompt({ ...base, approvalMode: 'auto' }),
+    ]) {
+      expect(text).toContain(ANSWER_SHAPE_TITLE)
+      for (const line of ANSWER_SHAPE_LINES) expect(text).toContain(line)
+    }
+  })
+
+  it('puts the plain conclusion before paths and names the readable shapes', () => {
+    const text = buildSystemPrompt(base)
+    expect(text).toContain('Open with one plain sentence the reader can act on')
+    // 四段报告用粗体行时，屏幕上没有分区可循；标题才是分段手段。
+    expect(text).toContain('not as a bold line')
+    // 表格单元格塞长句是最实际的那条：近 6 条回复里 5-16 行表格都在装整句。
+    expect(text).toContain('keep it under roughly 20 Chinese characters')
+    expect(text).toContain('at most four columns')
+    // 已经渲染的 mermaid 能力要真的被用上，否则「结构关系」只会写成大段文字。
+    expect(text).toContain('fenced')
+    expect(text).toContain('mermaid block')
+    expect(text).toContain('the chat renders it')
+    expect(text).toContain('Never draw a diagram for a single fact')
+  })
+
+  it('limits a bullet to one fact so a list does not become dotted prose', () => {
+    // 取样里最长的一条清单是 5 项、每项 3 行，读完像一整张带圆点的长文。
+    const text = buildSystemPrompt(base)
+    expect(text).toContain('A bullet holds one fact on one line')
+    expect(text).toContain('a wall of text with dots in it')
+  })
+
+  it('forbids invented shorthand and process jargon', () => {
+    // 「看不懂」不只来自长段落，也来自自造词：P0/P1、「落点」「收口」这些
+    // 项目管治黑话读者要翻译一道才能用。
+    const text = buildSystemPrompt(base)
+    expect(text).toContain('Speak in the words the reader already uses')
+    expect(text).toContain('process jargon')
+    expect(text).toContain('P0/P1')
+    expect(text).toContain('「落点」')
+  })
+})
+
+describe('wantsSelfUpdate', () => {
+  it('recognizes a request aimed at the agent itself', () => {
+    expect(wantsSelfUpdate('帮我优化一下你自己')).toBe(true)
+    expect(wantsSelfUpdate('优化你自己')).toBe(true)
+    expect(wantsSelfUpdate('自我升级')).toBe(true)
+    expect(wantsSelfUpdate('把你自己进化一下')).toBe(true)
+    expect(wantsSelfUpdate('你继续进化')).toBe(true)
+    expect(wantsSelfUpdate('evolve yourself')).toBe(true)
+    expect(wantsSelfUpdate('optimize yourself for large repos')).toBe(true)
+  })
+
+  it('does not fire on ordinary development wording', () => {
+    // 「进化」作裸词时在这类句子里很常见，命中会把普通任务改道成
+    // propose_self_update。
+    expect(wantsSelfUpdate('优化这个查询')).toBe(false)
+    expect(wantsSelfUpdate('提升一下性能')).toBe(false)
+    expect(wantsSelfUpdate('让这个模块进化一下')).toBe(false)
+    expect(wantsSelfUpdate('人类进化史的资料整理一下')).toBe(false)
+    expect(wantsSelfUpdate('把这个函数重构得更短')).toBe(false)
   })
 })

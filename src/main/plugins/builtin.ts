@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import type { PluginBuiltinItem } from '../../shared/types'
 import { electronAppInfo } from '../electron-paths'
 import { parsePluginManifest, PLUGIN_MANIFEST_FILE, type PluginManifest } from './manifest'
+import { readAppSpec } from './app-spec'
 
 /**
  * Plugins that travel inside the release package.
@@ -20,6 +21,8 @@ import { parsePluginManifest, PLUGIN_MANIFEST_FILE, type PluginManifest } from '
  * trusted, because the user is installing bytes that came with the app.
  */
 export const BUILTIN_PLUGINS_DIR = 'builtin-plugins'
+/** 随应用发布的应用（独立业务），与插件分开打包、分开展示。 */
+export const BUILTIN_APPS_DIR = 'builtin-apps'
 /** Keep the bundle in step with MAX_PLUGINS: a workspace can hold them all. */
 const MAX_BUILTIN_PLUGINS = 16
 
@@ -33,20 +36,23 @@ const MAX_BUILTIN_PLUGINS = 16
  * subdirectory per plugin - the same convention `builtin-tools` uses for the
  * tool bundle, so `findBuiltinPluginsRoot` never has to append the name again.
  */
-export function builtinPluginsRootCandidates(input: {
-  packaged?: boolean
-  appPath?: string
-  resourcesPath?: string
-  packageRoot?: string
-}): string[] {
+export function builtinPluginsRootCandidates(
+  input: {
+    packaged?: boolean
+    appPath?: string
+    resourcesPath?: string
+    packageRoot?: string
+  },
+  bundle: string = BUILTIN_PLUGINS_DIR,
+): string[] {
   const candidates: string[] = []
   if (input.packaged && input.resourcesPath) {
-    candidates.push(join(input.resourcesPath, BUILTIN_PLUGINS_DIR))
+    candidates.push(join(input.resourcesPath, bundle))
   }
-  if (input.packageRoot) candidates.push(join(input.packageRoot, BUILTIN_PLUGINS_DIR))
+  if (input.packageRoot) candidates.push(join(input.packageRoot, bundle))
   if (input.appPath) {
-    candidates.push(join(input.appPath, BUILTIN_PLUGINS_DIR))
-    candidates.push(join(input.appPath, '..', BUILTIN_PLUGINS_DIR))
+    candidates.push(join(input.appPath, bundle))
+    candidates.push(join(input.appPath, '..', bundle))
   }
   return [...new Set(candidates.map((candidate) => resolve(candidate)))]
 }
@@ -55,21 +61,27 @@ export function builtinPluginsRootCandidates(input: {
  * Resolve the bundle from the running shell. `electron-paths` is imported
  * lazily on purpose: unit tests and the headless server pass `roots` instead.
  */
-async function detectRoots(): Promise<string[]> {
+async function detectRoots(bundle: string = BUILTIN_PLUGINS_DIR): Promise<string[]> {
   const info = await electronAppInfo()
-  const roots = builtinPluginsRootCandidates({
-    packaged: info.packaged,
-    ...(info.appPath ? { appPath: info.appPath } : {}),
-    ...(info.resourcesPath ? { resourcesPath: info.resourcesPath } : {}),
-    ...(process.env['PILOT_PACKAGE_ROOT'] ? { packageRoot: process.env['PILOT_PACKAGE_ROOT'] } : {}),
-  })
-  if (process.env['PILOT_DEBUG_PLUGIN_ROOTS']) console.log('[builtin-plugins] roots', roots)
+  const roots = builtinPluginsRootCandidates(
+    {
+      packaged: info.packaged,
+      ...(info.appPath ? { appPath: info.appPath } : {}),
+      ...(info.resourcesPath ? { resourcesPath: info.resourcesPath } : {}),
+      ...(process.env['PILOT_PACKAGE_ROOT'] ? { packageRoot: process.env['PILOT_PACKAGE_ROOT'] } : {}),
+    },
+    bundle,
+  )
+  if (process.env['PILOT_DEBUG_PLUGIN_ROOTS']) console.log(`[${bundle}] roots`, roots)
   return roots
 }
 
 /** The first bundle directory that actually exists, or null. */
-export async function findBuiltinPluginsRoot(roots?: string[]): Promise<string | null> {
-  for (const root of roots ?? (await detectRoots())) {
+export async function findBuiltinPluginsRoot(
+  roots?: string[],
+  bundle: string = BUILTIN_PLUGINS_DIR,
+): Promise<string | null> {
+  for (const root of roots ?? (await detectRoots(bundle))) {
     try {
       if (statSync(root).isDirectory()) return root
     } catch {
@@ -91,17 +103,19 @@ export interface BuiltinPluginSource {
   manifest: PluginManifest | null
   error: string | null
 }
-
 /**
  * Read every directory in the bundle. Directories are the source of truth:
  * a broken manifest is reported, not skipped, so a typo during packaging is
  * visible on the plugins page rather than as a missing card.
  */
-export async function listBuiltinPluginSources(roots?: string[]): Promise<{
+export async function listBuiltinPluginSources(
+  roots?: string[],
+  bundle: string = BUILTIN_PLUGINS_DIR,
+): Promise<{
   root: string | null
   entries: BuiltinPluginSource[]
 }> {
-  const root = await findBuiltinPluginsRoot(roots)
+  const root = await findBuiltinPluginsRoot(roots, bundle)
   if (!root) return { root: null, entries: [] }
   const dir = root
   const names = (await readdir(dir, { withFileTypes: true }))
@@ -169,17 +183,28 @@ async function readManifestFile(pluginDir: string, expectedId: string): Promise<
 export async function listBuiltinPlugins(options: {
   roots?: string[]
   installedIds?: string[]
+  /** 默认 `builtin-plugins`；传 `builtin-apps` 就是应用。 */
+  bundle?: string
 } = {}): Promise<PluginBuiltinItem[]> {
   const installed = new Set(options.installedIds ?? [])
-  const { entries } = await listBuiltinPluginSources(options.roots)
+  const bundle = options.bundle ?? BUILTIN_PLUGINS_DIR
+  const { entries } = await listBuiltinPluginSources(options.roots, bundle)
   const out: PluginBuiltinItem[] = []
   for (const entry of entries) {
     const manifest = entry.manifest
+    // 应用卡片和已安装的应用用同一张 logo：没设就交给界面画名字首字。
+    const spec =
+      bundle === BUILTIN_APPS_DIR
+        ? await readAppSpec(entry.dir, entry.id).catch(() => null)
+        : null
     out.push({
       id: entry.id,
       name: manifest?.name ?? entry.id,
       summary: manifest?.description ?? '',
       version: manifest?.version ?? 0,
+      kind: bundle === BUILTIN_APPS_DIR ? 'app' : 'plugin',
+      icon: spec?.icon ?? '',
+      iconData: spec?.iconData ?? '',
       permissions: manifest?.permissions ?? [],
       tools: manifest?.tools.map((tool) => tool.name) ?? [],
       settings: manifest?.settings.map((setting) => setting.label) ?? [],
@@ -201,10 +226,11 @@ export async function listBuiltinPlugins(options: {
 export async function findBuiltinPlugin(
   id: string,
   roots?: string[],
+  bundle: string = BUILTIN_PLUGINS_DIR,
 ): Promise<{ dir: string; manifest: PluginManifest } | null> {
   const wanted = String(id ?? '').trim()
   if (!wanted) return null
-  const { entries } = await listBuiltinPluginSources(roots)
+  const { entries } = await listBuiltinPluginSources(roots, bundle)
   const entry = entries.find((item) => item.manifest?.id === wanted) ?? entries.find((item) => item.id === wanted)
   if (!entry || !entry.manifest) return null
   return { dir: entry.dir, manifest: entry.manifest }

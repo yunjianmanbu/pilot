@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type {
   ApprovalMode,
+  CheckpointGranularity,
   CheckpointPreview,
   CheckpointScope,
   CompanionStatus,
+  FontSizePreference,
   QualityPublishTarget,
   SandboxMode,
   SandboxStatus,
@@ -12,7 +14,11 @@ import type {
   SettingsView,
   SystemInfo,
   TestCaptchaMode,
+  ThemeMode,
+  UiMode,
+  WorkspaceSummary,
 } from "../../../shared/types";
+import type { LocaleSetting } from "../../../shared/i18n";
 import { DISK_LOW_BYTES, formatBytes } from "../../../shared/system-info";
 import { formatLogRecords } from "../../../shared/app-log-view";
 import { autonomyBlockers as autonomyBlockersFor } from "../../../shared/autonomy";
@@ -29,7 +35,19 @@ import {
 } from "../../../shared/server-mode";
 import { InfoIcon, SparkIcon, XIcon } from "../icons";
 import { copyText } from "../clipboard";
-import { t } from "../i18n";
+import { applyLocaleSetting, t } from "../i18n";
+import {
+  SETTING_SECTIONS,
+  groupLabel,
+  sectionGroups,
+  settingSections,
+} from "../settings-sections";
+import type {
+  SettingsSectionGroup,
+  SettingsSectionId,
+} from "../settings-sections";
+import { AppearanceSettings } from "./AppearanceSettings";
+import { UserProfilePanel } from "./UserProfilePanel";
 import { CheckpointScopeSummary } from "./CheckpointScopeSummary";
 import { EvolutionHub, type EvolutionTab } from "./EvolutionHub";
 import { Field, Toggle } from "./form-fields";
@@ -41,6 +59,13 @@ import {
   type MailSettingsDraft,
 } from "./MailNotifySettings";
 import { HARD_CEILING_MAX } from "../../../shared/step-budget";
+import {
+  MODEL_TIER_PRESETS,
+  detectModelTier,
+  isModelTierId,
+  tierBudget,
+  type ModelTierId,
+} from "../../../shared/model-tiers";
 import { RuntimeLogPanel } from "./RuntimeLogPanel";
 import { PromptLibraryPanel } from "./PromptLibraryPanel";
 import { SuperPilotSettings } from "./SuperPilotSettings";
@@ -61,61 +86,47 @@ function grantedAtLabel(iso: string): string {
 }
 
 /**
- * Left-hand index of the settings sheet.
- *
- * The dialog had grown into one long column where model endpoints, sandbox rules
- * and appearance all looked alike; the index turns it into a few named groups
- * you can jump to, and the active group follows the scroll position.
+ * 设置弹窗。左侧索引的数据与过滤规则在 `../settings-sections`：那部分是纯数据，
+ * 单测能直接验，不必挂载整个弹窗。
  */
-type SettingsSectionId =
-  | "runtime"
-  | "testing"
-  | "sandbox"
-  | "evolution"
-  | "server"
-  | "notify"
-  | "logs"
-  | "prompts"
-  | "super";
-
-/**
- * 进化是唯一入口：复盘评估、自动复盘、自动进化、探索学习与质量闸门
- * 都是它下面的页签，所以索引里不再单列「自我学习」。
- */
-const SETTING_SECTIONS: Array<{ id: SettingsSectionId; label: string }> = [
-  { id: "runtime", label: t("运行参数") },
-  { id: "testing", label: t("测试与工具") },
-  { id: "sandbox", label: t("权限与沙箱") },
-  { id: "evolution", label: t("进化") },
-  { id: "server", label: t("网页服务") },
-  { id: "notify", label: t("通知") },
-  { id: "logs", label: t("运行日志") },
-  { id: "prompts", label: t("提示词") },
-  { id: "super", label: t("超级 Pilot") },
-];
-
 /** 设置里的「进化」分节由 App 注入：它要拿运行状态和十几个回调，透传会撑大这个签名。 */
 export interface SettingsEvolutionHelpers {
   /** 进化面板里跳到通知配置：这里不关弹窗，直接切分节。 */
   openNotify: () => void;
 }
 
-/**
- * 设置左侧索引。产品版不提供「进化」：索引项、分节、页签都不出现，
- * 否则点进去只会看到一块空白。
- */
-function settingSections(
-  evolution: boolean,
-): Array<{ id: SettingsSectionId; label: string }> {
-  return SETTING_SECTIONS.filter(
-    (entry) => evolution || entry.id !== "evolution",
-  );
-}
-
 /** 复盘页签里的历史列表：只带列表要显示的两项，不引整个 SessionSummary。 */
 export interface ReviewSessionEntry {
   id: string;
   title: string;
+}
+
+/**
+ * 档位的界面名字。刻意不出现任何模型型号：档位只调预算，模型型号由用户
+ * 自己的模型资源决定，写进名字里会让人以为「换档＝换模型」。
+ *
+ * 每个名字都写成字面量的 `t(...)`：改成 `t(LABELS[id])` 这种动态 key 后，
+ * 英文词表扫描找不到它，英文界面会静默退回中文。
+ */
+function tierLabel(id: ModelTierId): string {
+  switch (id) {
+    case "fast":
+      return t("快速");
+    case "deep":
+      return t("深度");
+    default:
+      return t("标准");
+  }
+}
+
+/** 三个预设，外加只在手动改过预算数值时出现的「自定义」。 */
+function tierOptions(active: ModelTierId | null): Array<{ value: string; label: string }> {
+  const options: Array<{ value: string; label: string }> = MODEL_TIER_PRESETS.map((tier) => ({
+    value: tier.id,
+    label: tierLabel(tier.id),
+  }));
+  if (!active) options.push({ value: "custom", label: t("自定义") });
+  return options;
 }
 
 const APPROVAL_OPTIONS: Array<{ value: ApprovalMode; label: string }> = [
@@ -147,8 +158,15 @@ function linesOf(value: string): string[] {
  * Which section the settings dialog should reveal on open.
  *
  * 'notify' 是反思页把邮箱与通知搬到设置后留在原地的入口：点过去要直接落在「通知」分组上。
+ * 'workspace' 是从侧栏「改默认工作区…」过来的：默认工作区不能移除，只能换成另一个。
  */
-export type SettingsFocus = "notify" | null;
+export type SettingsFocus =
+  | "notify"
+  | "selfHeal"
+  | "appearance"
+  | "profile"
+  | "workspace"
+  | null;
 
 export function SettingsDialog({
   settings,
@@ -164,6 +182,9 @@ export function SettingsDialog({
   reviewSessions,
   onOpenReviewSession,
   onOpenSession,
+  userProfileRevision = 0,
+  onReloadWorkspaces,
+  workspaceCandidates = [],
 }: {
   settings: SettingsView;
   /** Active workspace; only decides which volume the environment panel measures. */
@@ -191,6 +212,17 @@ export function SettingsDialog({
   onOpenReviewSession: (sessionId: string) => void;
   /** 运行日志里点「查看卡点」：先关设置，再切到那个会话。 */
   onOpenSession?: (sessionId: string) => void;
+  /** 画像在运行中被模型补充过时，内嵌的画像面板要立刻看见（原先靠切页刷新）。 */
+  userProfileRevision?: number;
+  /** 迁默认工作区后让外壳重拉一次 bootstrap：侧栏分组与会话都得跟着换归属。 */
+  onReloadWorkspaces?: () => void | Promise<void>;
+  /**
+   * 已登记的主工作区，用来让用户直接指定「默认工作区」是哪一个。
+   *
+   * 没有这份列表时，老用户只能靠「更换位置」把整个目录复制走——那件事很重，
+   * 而多数人想要的只是「新建任务默认落到我另一个已经加进来的目录」。
+   */
+  workspaceCandidates?: ReadonlyArray<Pick<WorkspaceSummary, "path" | "name" | "parentPath">>;
 }) {
   const [maxSteps, setMaxSteps] = useState(String(settings.maxSteps));
   const [maxTokens, setMaxTokens] = useState(String(settings.maxTokens));
@@ -201,6 +233,20 @@ export function SettingsDialog({
   const [maxOutputTokens, setMaxOutputTokens] = useState(
     String(settings.maxOutputTokens),
   );
+  // 档位不是独立设置项，而是从预算三元组反查出来的视图：改了任意一个数值，
+  // 档位就自动落到「自定义」，不会出现「显示标准、实际 220 步」的漂移。
+  const activeTier = detectModelTier({
+    maxSteps: Number(maxSteps) || 0,
+    maxContextTokens: Number(maxContextTokens) || 0,
+    maxOutputTokens: Number(maxOutputTokens) || 0,
+  });
+  const applyTier = (value: string) => {
+    if (!isModelTierId(value)) return;
+    const budget = tierBudget(value);
+    setMaxSteps(String(budget.maxSteps));
+    setMaxContextTokens(String(budget.maxContextTokens));
+    setMaxOutputTokens(String(budget.maxOutputTokens));
+  };
   const [temperature, setTemperature] = useState(String(settings.temperature));
   const [autoReflect, setAutoReflect] = useState(settings.autoReflect);
   const [autoEvolve, setAutoEvolve] = useState(settings.autoEvolve);
@@ -254,6 +300,14 @@ export function SettingsDialog({
   const [sandboxAutoAllow, setSandboxAutoAllow] = useState(
     settings.sandboxAutoAllow,
   );
+  // 能力开关（能不能改文件），与上面的审批偏好分开：关掉后写文件类工具直接拒绝。
+  const [allowFileWrites, setAllowFileWrites] = useState(
+    settings.allowFileWrites,
+  );
+  /** 每个任务一个文件夹：开启后在默认工作区下建 TASK-* 目录。 */
+  const [taskFolderMode, setTaskFolderMode] = useState(settings.taskFolderMode);
+  const [migratingWorkspace, setMigratingWorkspace] = useState(false);
+  const [workspaceNotice, setWorkspaceNotice] = useState("");
   const [fullAutonomy, setFullAutonomy] = useState(settings.fullAutonomy);
   // 设置页只能看到默认审批模式：会话级模式由用户随时切换，所以这里只能给出
   // 「按当前设置会/不会生效」的预判，真正生效仍由运行时的 autonomyPolicy 判定。
@@ -293,6 +347,14 @@ export function SettingsDialog({
   const [checkpointShell, setCheckpointShell] = useState(
     settings.checkpointShell,
   );
+  const [checkpointEnabled, setCheckpointEnabled] = useState(
+    settings.checkpointEnabled,
+  );
+  const [checkpointGranularity, setCheckpointGranularity] =
+    useState<CheckpointGranularity>(settings.checkpointGranularity);
+  const [checkpointIntervalMinutes, setCheckpointIntervalMinutes] = useState(
+    String(settings.checkpointIntervalMinutes),
+  );
   // One pattern per line keeps the control honest: spaces and globs are legal
   // inside a pattern, so a comma-separated field would be ambiguous.
   const [checkpointIgnore, setCheckpointIgnore] = useState(
@@ -317,6 +379,13 @@ export function SettingsDialog({
   const [notifyDesktop, setNotifyDesktop] = useState(settings.notifyDesktop);
   /** 开机自启：装了安装包才有意义，开发模式勾上也进不了系统自启列表。 */
   const [openAtLogin, setOpenAtLogin] = useState(settings.openAtLogin);
+  /**
+   * 会话结束回收进程：会话被删、被清空时，把它启动的长驻进程一并结束。
+   * 关掉后恢复旧行为——进程活到 Pilot 退出，适合「进程要跨会话继续跑」的用法。
+   */
+  const [reapSessionProcesses, setReapSessionProcesses] = useState(
+    settings.reapSessionProcesses,
+  );
   // 邮箱与通知配置的草稿：和整张设置表一起提交，所以放在这里而不是子组件里。
   const [mail, setMail] = useState<MailSettingsDraft>(() =>
     mailSettingsDraftFrom(settings),
@@ -328,17 +397,87 @@ export function SettingsDialog({
   const [companion, setCompanion] = useState<CompanionStatus | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  /**
+   * 外观与语言原本是左下角单独一页，靠自己的保存按钮落盘。
+   * 搬进设置后不能只读 settings 渲染：主题与字号要「选中即预览」，
+   * 所以先存本地草稿，保存时跟整张表一起提交，关闭不保存则回滚。
+   */
+  const [theme, setTheme] = useState<ThemeMode>(settings.theme);
+  /**
+   * 界面模式：日常只露出四项。和主题一样走本地草稿，切换后左侧索引立刻变短，
+   * 点「保存设置」才落盘；关掉不动则回到原来的列表。
+   */
+  const [uiMode, setUiMode] = useState<UiMode>(settings.uiMode);
+  const [fontSize, setFontSize] = useState<FontSizePreference>(
+    settings.fontSize,
+  );
+  const [locale, setLocale] = useState<LocaleSetting>(settings.locale);
+  /** 保存成功后不要回滚预览：关弹窗时 cleanup 恢复的是旧的 props 快照。 */
+  const savedRef = useRef(false);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset["theme"] = theme;
+    root.dataset["fontSize"] = fontSize;
+    void window.pilot.previewTheme({ theme }).catch(() => undefined);
+    return () => {
+      if (savedRef.current) return;
+      root.dataset["theme"] = settings.theme;
+      root.dataset["fontSize"] = settings.fontSize;
+      void window.pilot.previewTheme(null).catch(() => undefined);
+    };
+  }, [theme, fontSize, settings.theme, settings.fontSize]);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const [activeSection, setActiveSection] =
-    useState<SettingsSectionId>("runtime");
+  const visibleSections = settingSections(evolutionEnabled, uiMode);
+  /**
+   * 深链进来时首帧就要落在目标分节上。只靠下面的 effect 会先画一帧「运行参数」
+   * 再跳过去，从铃铛点自愈通知时那一下闪烁很明显。
+   *
+   * 目标分节可能被日常模式收起（自愈→进化就是这种），那就落到第一项，
+   * 否则主区域开出来是空的。
+   */
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(() => {
+    const preferred: SettingsSectionId =
+      focusSection === "notify"
+        ? "notify"
+        : focusSection === "selfHeal"
+          ? "evolution"
+          : focusSection === "appearance"
+            ? "appearance"
+            : focusSection === "profile"
+              ? "profile"
+              : focusSection === "workspace"
+                ? "workspace"
+                : "runtime";
+    return settingSections(evolutionEnabled, settings.uiMode).some(
+      (entry) => entry.id === preferred,
+    )
+      ? preferred
+      : "appearance";
+  });
+  /**
+   * 当前分节被模式收起时（从专业切到日常、而当前停在「运行参数」上）
+   * 落到第一项，否则主区域整块空掉。
+   */
+  useEffect(() => {
+    if (!visibleSections.some((entry) => entry.id === activeSection)) {
+      setActiveSection(visibleSections[0]?.id ?? "appearance");
+    }
+    // visibleSections 每次渲染都是新数组，依赖只写 uiMode 与进化开关。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uiMode, evolutionEnabled]);
   /** One ref per group; a deep link can scroll to the group it names. */
   const sectionRefs = useRef<
     Partial<Record<SettingsSectionId, HTMLElement | null>>
   >({});
 
-  // The reflection page links here for the mailbox and notification block.
+  // The reflection page links here for the mailbox and notification block;
+  // the self-heal notice links here for the heal record list.
   useEffect(() => {
     if (focusSection === "notify") setActiveSection("notify");
+    if (focusSection === "selfHeal") setActiveSection("evolution");
+    if (focusSection === "appearance") setActiveSection("appearance");
+    if (focusSection === "profile") setActiveSection("profile");
   }, [focusSection]);
 
   // Switching a group shows only that group, so the panel is never a long
@@ -512,6 +651,81 @@ export function SettingsDialog({
     }
   };
 
+  /**
+   * 换默认工作区位置。主进程复制并校验，成功后才改设置；这里只负责选目录、
+   * 把结果告诉外壳并把提示留在分节里（弹框会继续开着，用户能看到新路径）。
+   */
+  const migrateWorkspace = async () => {
+    setWorkspaceNotice("");
+    try {
+      const picked = await window.pilot.pickFolder(
+        t("选择默认工作区的新位置（现有文件会先复制过去）"),
+      );
+      if (!picked) return;
+      setMigratingWorkspace(true);
+      const next = await window.pilot.migrateDefaultWorkspace(picked);
+      onSaved({ ...settings, defaultWorkspacePath: next });
+      setWorkspaceNotice(t("已迁移到 {v1}，旧目录保留在磁盘上。", { v1: next }));
+      await onReloadWorkspaces?.();
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : String(caught);
+      setWorkspaceNotice(message);
+    } finally {
+      setMigratingWorkspace(false);
+    }
+  };
+
+  /**
+   * 直接指定默认工作区（不复制目录）。
+   *
+   * 「更换位置」会先把整个目录复制到新位置、校对文件数再切设置，适合搬家；
+   * 但最常见的诉求是「我另外加过好几个项目，以后新建任务都落到 A」——
+   * 那就只该改一个字段，没理由让用户等一次复制。
+   */
+  const useAsDefaultWorkspace = async (path: string) => {
+    setWorkspaceNotice("");
+    if (!path) return;
+    setMigratingWorkspace(true);
+    try {
+      const view = await window.pilot.updateSettings({ defaultWorkspacePath: path });
+      onSaved(view);
+      setWorkspaceNotice(t("之后新建任务会落在 {v1}。", { v1: path }));
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : String(caught);
+      setWorkspaceNotice(message);
+    } finally {
+      setMigratingWorkspace(false);
+    }
+  };
+
+  /**
+   * 还没设过默认位置时选一个目录。没有旧目录可复制，所以走「只改指向」这条，
+   * 不是 `migrateWorkspace()`（那里会先复制整个目录，源为空只会报错）。
+   */
+  const pickDefaultWorkspace = async () => {
+    setWorkspaceNotice("");
+    try {
+      const picked = await window.pilot.pickFolder(t("选择默认工作区"));
+      if (!picked) return;
+      await useAsDefaultWorkspace(picked);
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : String(caught);
+      setWorkspaceNotice(message);
+    }
+  };
+
+  /**
+   * 候选：已登记的主工作区里，除当前默认那个以外的。“当前这个已经生效，不必再点一下”。
+   */
+  const otherWorkspaces = (() => {
+    const key = (value: string) =>
+      value.trim().replace(/[\\/]+/g, "/").replace(/\/+$/, "").toLowerCase();
+    const current = key(settings.defaultWorkspacePath || "");
+    return workspaceCandidates.filter(
+      (candidate) => !candidate.parentPath && key(candidate.path) !== current,
+    );
+  })();
+
   const save = async () => {
     setError("");
     const steps = Number(maxSteps);
@@ -682,6 +896,8 @@ export function SettingsDialog({
       sandboxMode,
       sandboxNetwork,
       sandboxAutoAllow,
+      allowFileWrites,
+      taskFolderMode,
       fullAutonomy,
       allowUnattendedBuild,
       learningMode,
@@ -697,6 +913,12 @@ export function SettingsDialog({
       checkpointMaxBytes: Math.round(maxMb * 1024 * 1024),
       checkpointScope,
       checkpointShell,
+      checkpointEnabled,
+      checkpointGranularity,
+      checkpointIntervalMinutes: Math.min(
+        240,
+        Math.max(1, Math.round(Number(checkpointIntervalMinutes) || 10)),
+      ),
       checkpointIgnore: checkpointIgnore
         .split("\n")
         .map((line) => line.trim())
@@ -705,6 +927,7 @@ export function SettingsDialog({
       mcpEnabled,
       notifyDesktop,
       openAtLogin,
+      reapSessionProcesses,
       notifyEmailEnabled: mailPlan.enabled,
       notifyEmailEvents: mail.notifyEmailEvents,
       // 输入框被删空 = 用户要清掉这个邮箱：发 null 才算清除。发空串会被后端
@@ -722,14 +945,24 @@ export function SettingsDialog({
           : {}),
       serverMode,
       serverPort: normalizeServerPort(port, DEFAULT_SERVER_PORT),
+      // 外观与语言：原先由「偏好」页单独保存，现在跟整张设置表一起提交。
+      theme,
+      uiMode,
+      fontSize,
+      locale,
     };
 
     setSaving(true);
     try {
       const view = await window.pilot.updateSettings(input);
+      savedRef.current = true;
       onSaved(view);
       if (mailPlan.warning) onWarn?.(mailPlan.warning);
       onClose();
+      // 语言换定后跟启动时一样整页重解析一次，否则只有新渲染的文案变语言。
+      if (applyLocaleSetting(view.locale, [view.systemLocale])) {
+        window.location.reload();
+      }
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : String(caught);
       setError(message);
@@ -893,7 +1126,7 @@ export function SettingsDialog({
   );
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
+    <div className="modal-backdrop settings-backdrop" onMouseDown={onClose}>
       <div
         className="modal settings-modal"
         role="dialog"
@@ -918,20 +1151,183 @@ export function SettingsDialog({
 
         <div className="modal-body settings-body">
           <nav className="settings-nav" aria-label={t("设置分组")}>
-            {settingSections(evolutionEnabled).map((entry) => (
-              <button
-                key={entry.id}
-                type="button"
-                className={`settings-nav-item${activeSection === entry.id ? " is-active" : ""}`}
-                onClick={() => jumpTo(entry.id)}
-                aria-current={activeSection === entry.id}
-              >
-                {entry.label}
-              </button>
+            {sectionGroups(settingSections(evolutionEnabled, uiMode)).map((group) => (
+              <div className="settings-nav-group" key={group.group}>
+                {/*
+                 * 分组标题也是按钮：左侧三行小字看着像页签，纯文字点下去没有反应，
+                 * 用户会当成「这一项坏了」（「运行与权限」「服务与记录」都这么被报过）。
+                 * 点它落到该组第一项，与点条目本身同一个效果。
+                 */}
+                <button
+                  type="button"
+                  className="settings-nav-group-title"
+                  onClick={() => {
+                    const first = group.items[0];
+                    if (first) jumpTo(first.id);
+                  }}
+                >
+                  {groupLabel(group.group)}
+                </button>
+                {group.items.map((entry) => (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    className={`settings-nav-item${activeSection === entry.id ? " is-active" : ""}`}
+                    onClick={() => jumpTo(entry.id)}
+                    aria-current={activeSection === entry.id}
+                  >
+                    {entry.label}
+                  </button>
+                ))}
+              </div>
             ))}
           </nav>
 
           <div className="settings-main" ref={bodyRef}>
+            {/* 外观与画像原先各自是左下角一整页；并进设置后旧入口全部移除。 */}
+            <section
+              className="settings-section"
+              hidden={activeSection !== "appearance"}
+              ref={(element) => {
+                sectionRefs.current.appearance = element;
+              }}
+            >
+              <div className="settings-section-head">
+                <div>
+                  <h3>{t("外观与语言")}</h3>
+                  <p>
+                    {t(
+                      "主题与字号选中后立刻预览，点底部的「保存设置」才写入；界面语言保存后整页刷新一次。",
+                    )}
+                  </p>
+                </div>
+              </div>
+              <AppearanceSettings
+                theme={theme}
+                fontSize={fontSize}
+                locale={locale}
+                systemLocale={settings.systemLocale}
+                uiMode={uiMode}
+                onUiModeChange={setUiMode}
+                onThemeChange={setTheme}
+                onFontSizeChange={setFontSize}
+                onLocaleChange={setLocale}
+              />
+            </section>
+
+            <section
+              className="settings-section settings-section-embedded"
+              hidden={activeSection !== "profile"}
+              ref={(element) => {
+                sectionRefs.current.profile = element;
+              }}
+            >
+              {/* 画像面板自带标题、开关与条目列表，只在切到这一节时读一次文件。 */}
+              {activeSection === "profile" ? (
+                <UserProfilePanel revision={userProfileRevision} />
+              ) : null}
+            </section>
+
+            <section
+              className="settings-section"
+              hidden={activeSection !== "workspace"}
+              ref={(element) => {
+                sectionRefs.current.workspace = element;
+              }}
+            >
+              <div className="settings-section-head">
+                <div>
+                  <h3>{t("工作区")}</h3>
+                  <p>
+                    {t(
+                      "点「新建任务」时文件就落在默认工作区里。没设过默认位置时，系统用 Pilot 自己的「文档 / Pilot」，不会拿你添加的某个项目当默认——用哪个项目由你决定，不由添加顺序决定。换位置是先把现有内容复制过去、文件数校对一致后才切换，旧目录保留在磁盘上。",
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <div className="field-grid">
+                <Field
+                  label={t("默认工作区位置")}
+                  hint={t("Pilot 会在这个目录里读写文件；换成你自己的项目目录也可以。")}
+                  wide
+                >
+                  <div className="path-row">
+                    <input
+                      className="text-input mono"
+                      value={settings.defaultWorkspacePath || t("未设置")}
+                      readOnly
+                      spellCheck={false}
+                    />
+                    <button
+                      type="button"
+                      className="button ghost small"
+                      onClick={() => void migrateWorkspace()}
+                      disabled={migratingWorkspace || !settings.defaultWorkspacePath}
+                      hidden={!settings.defaultWorkspacePath}
+                    >
+                      {migratingWorkspace ? <i className="spinner" /> : null}
+                      {t("更换位置…")}
+                    </button>
+                    {/*
+                      还没设过默认位置时没有东西可搬，只让用户指一个目录，
+                      否则这里只剩一行「未设置」和一个置灰的按钮，无处可点。
+                    */}
+                    {settings.defaultWorkspacePath ? null : (
+                      <button
+                        type="button"
+                        className="button ghost small"
+                        onClick={() => void pickDefaultWorkspace()}
+                        disabled={migratingWorkspace}
+                      >
+                        {migratingWorkspace ? <i className="spinner" /> : null}
+                        {t("选择位置…")}
+                      </button>
+                    )}
+                  </div>
+                  {/*
+                    只改指向、不搬文件。已加进来的工作区直接列出来，一点就生效：
+                    「新建任务落到哪个目录」本来就只是一个设置项，不该迫使
+                    用户把几十 GB 的项目复制一遍。
+                  */}
+                  {otherWorkspaces.length > 0 ? (
+                    <div className="workspace-default-picker">
+                      <span className="workspace-default-hint">
+                        {t("或者直接从已有工作区里选")}
+                      </span>
+                      <div className="workspace-default-options">
+                        {otherWorkspaces.map((candidate) => (
+                          <button
+                            key={candidate.path}
+                            type="button"
+                            className="button ghost small"
+                            title={candidate.path}
+                            disabled={migratingWorkspace}
+                            onClick={() => void useAsDefaultWorkspace(candidate.path)}
+                          >
+                            {candidate.name || candidate.path}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </Field>
+              </div>
+
+              <div className="toggle-list">
+                <Toggle
+                  checked={taskFolderMode}
+                  onChange={setTaskFolderMode}
+                  label={t("每个任务一个文件夹")}
+                  description={t(
+                    "开启后每次新建任务都在默认工作区下建一个 TASK-日期时间 目录，文件、回退点与会话都落在里面，多个任务互不干扰。关着时所有任务共用默认工作区（默认关）。",
+                  )}
+                />
+              </div>
+
+              {workspaceNotice ? <p className="settings-note">{workspaceNotice}</p> : null}
+            </section>
+
             <section
               className="settings-section"
               hidden={activeSection !== "runtime"}
@@ -951,6 +1347,17 @@ export function SettingsDialog({
                     {t("tokens，超出部分会被自动收敛。")}
                   </p>
                 </div>
+              </div>
+
+              <div className="field-grid">
+                <Field label={t("档位")} hint={t("只调预算，不换模型")}>
+                  <SelectMenu
+                    value={activeTier ?? "custom"}
+                    options={tierOptions(activeTier)}
+                    onChange={applyTier}
+                    ariaLabel={t("档位")}
+                  />
+                </Field>
               </div>
 
               <div className="field-grid three">
@@ -1037,7 +1444,7 @@ export function SettingsDialog({
                 </Field>
                 <Field
                   label={t("自动继续次数上限")}
-                  hint={t("仅在中途失败、达到步数上限或计划未完成时触发")}
+                  hint={t("仅在中途失败或达到步数上限时触发，正常完成的一轮不会自动继续")}
                 >
                   <input
                     className="text-input mono"
@@ -1059,7 +1466,7 @@ export function SettingsDialog({
                   onChange={setAutoContinue}
                   label={t("长任务自动继续")}
                   description={t(
-                    "任务未完成时，自动从中断处继续，直到完成或达到上面的次数上限。手动暂停的会话不会自动继续。",
+                    "中途失败或撞上单轮步数上限时，自动从中断处继续，直到完成或达到上面的次数上限。正常完成的一轮不会自己再开一轮；手动暂停的会话也不会自动继续。",
                   )}
                 />
                 <Toggle
@@ -1100,6 +1507,22 @@ export function SettingsDialog({
                   label={t("Shell 运行模式")}
                   description={t(
                     "允许智能体执行带管道、重定向和变量的完整 shell 命令。每次调用都必须由你单独批准，即使会话已设为自动允许；shell 可以访问工作区之外的内容，请只对可信命令授权。关闭后，子智能体也不能自己跑白名单校验（run_check），改动会交回主智能体验证。",
+                  )}
+                />
+                <Toggle
+                  checked={openAtLogin}
+                  onChange={setOpenAtLogin}
+                  label={t("开机自启")}
+                  description={t(
+                    "默认开启：登录系统后自动启动 Pilot 并在托盘待命，手机重连时不用先去开电脑。关掉后不会再被打开。仅安装版生效，开发模式不写入系统自启项。",
+                  )}
+                />
+                <Toggle
+                  checked={reapSessionProcesses}
+                  onChange={setReapSessionProcesses}
+                  label={t("会话结束回收进程")}
+                  description={t(
+                    "默认开启：会话被删除、所属工作区被移除或数量超上限被裁剪时，把它启动的长驻进程（开发服务器、预览、监听脚本等）一并结束，不再占着端口。关掉后这些进程活到 Pilot 退出；改完开着的进程不受影响，只对之后结束的会话生效。",
                   )}
                 />
               </div>
@@ -1359,7 +1782,54 @@ export function SettingsDialog({
                 )}
               </Field>
 
+              <Toggle
+                checked={checkpointEnabled}
+                onChange={setCheckpointEnabled}
+                label={t("自动回退点")}
+                description={t(
+                  "开启后按下面的粒度在运行过程中自动快照工作区；关闭后不再自动创建，手动创建与回退前的安全快照仍可用。大型工程关掉它可以明显减少每次开工前的等待。",
+                )}
+              />
+
               <div className="field-grid">
+                <Field
+                  label={t("自动快照粒度")}
+                  hint={t(
+                    "每次写操作前：运行前与每次 shell 前都拍，回退最细、也最慢。每轮一次：只拍运行前那一次，长轮次里的多次 shell 不再重复扫描。按间隔：两次自动快照至少隔下面的分钟数，间隔内直接跳过。",
+                  )}
+                >
+                  <SelectMenu
+                    value={checkpointGranularity}
+                    options={[
+                      { value: "every-write", label: t("每次写操作前") },
+                      { value: "per-run", label: t("每轮一次") },
+                      { value: "interval", label: t("按间隔") },
+                    ]}
+                    onChange={(value) =>
+                      setCheckpointGranularity(value as CheckpointGranularity)
+                    }
+                    ariaLabel={t("自动快照粒度")}
+                  />
+                </Field>
+                {checkpointGranularity === "interval" ? (
+                  <Field
+                    label={t("自动快照间隔")}
+                    hint={t(
+                      "两次自动快照之间的最小间隔（分钟，1–240）；仅「按间隔」粒度下生效。",
+                    )}
+                  >
+                    <input
+                      className="text-input mono"
+                      type="number"
+                      min={1}
+                      max={240}
+                      value={checkpointIntervalMinutes}
+                      onChange={(event) =>
+                        setCheckpointIntervalMinutes(event.target.value)
+                      }
+                    />
+                  </Field>
+                ) : null}
                 <Field
                   label={t("OS 沙箱")}
                   hint={sandbox?.detail ?? t("正在检测运行环境…")}
@@ -1523,7 +1993,7 @@ export function SettingsDialog({
                   onChange={setFullAutonomy}
                   label={t("完全自主（放开全部限制）")}
                   description={t(
-                    "开启后不再逐次询问：可访问任意网络，可在工作区外读取任意资源、数据与日志，并可在工作区外的目录执行命令与长驻进程，可修改 Pilot 自身源码与 .pilot 配置（写入仍限于工作区和自身源码目录），可在无人值守时构建，并自动获得内视与自检权限。只在本会话为「全部自动」且 token 与步数上限都达标时生效；凭据、密钥、浏览器会话等隐私路径仍永远拒绝，每次越界都会写审计日志。",
+                    "开启后不再逐次询问：可访问任意网络，可在工作区外读取任意资源、数据与日志，可修改 Pilot 自身源码与 .pilot 配置（写入仍限于工作区和自身源码目录），可在无人值守时构建，并自动获得内视与自检权限。只在本会话为「全部自动」且 token 与步数上限都达标时生效；凭据、密钥、浏览器会话等隐私路径仍永远拒绝，每次越界都会写审计日志。",
                   )}
                 />
                 {fullAutonomy && autonomyBlockers.length > 0 ? (
@@ -1545,6 +2015,14 @@ export function SettingsDialog({
                   </p>
                 ) : null}
                 <Toggle
+                  checked={allowFileWrites}
+                  onChange={setAllowFileWrites}
+                  label={t("允许改动文件")}
+                  description={t(
+                    "关闭后写文件与打补丁一律拒绝，只读分析仍可用；全部自动模式也绕不过它。",
+                  )}
+                />
+                <Toggle
                   checked={sandboxAutoAllow}
                   onChange={setSandboxAutoAllow}
                   label={t("沙箱内命令自动放行")}
@@ -1565,7 +2043,7 @@ export function SettingsDialog({
                   onChange={setCheckpointShell}
                   label={t("Shell 执行前创建回退点")}
                   description={t(
-                    "在每次 run_shell 执行前快照工作区文件，便于回退脚本造成的修改。快照排除 .git、node_modules 等大型目录。",
+                    "在每次 run_shell 执行前快照工作区文件，便于回退脚本造成的修改。仅在「每次写操作前」粒度下生效；快照排除 .git、node_modules 等大型目录。",
                   )}
                 />
                 <Toggle
@@ -1596,7 +2074,8 @@ export function SettingsDialog({
             >
               {/*
               进化面板自带页签与打分卡，外层不再包一层 settings-section-head：
-              它自己的标题比这里的 h3 更具体。
+              它自己的页头（`page-head`）由 11-supervisor-theme-hooks.css 压到
+              与 h3 同档的 14px，所以切到这一节时标题不会突然变大一号。
 
               复盘评估与自动/学习开关也在这里：进化是全产品唯一入口，
               侧栏不再单独放复盘按钮，运行参数里也不再散落探索学习与质量闸门。
@@ -1605,6 +2084,7 @@ export function SettingsDialog({
             */}
               {evolutionEnabled && evolutionTabs ? (
                 <EvolutionHub
+                  initialTab={focusSection === "selfHeal" ? "self-heal" : undefined}
                   tabs={[
                     ...evolutionTabs({
                       openNotify: () => setActiveSection("notify"),
@@ -1644,14 +2124,6 @@ export function SettingsDialog({
                 </div>
               </div>
               <div className="toggle-list">
-                <Toggle
-                  checked={openAtLogin}
-                  onChange={setOpenAtLogin}
-                  label={t("开机自启")}
-                  description={t(
-                    "登录系统后自动启动 Pilot 并在托盘待命，手机重连时不用先去开电脑。仅安装版生效，开发模式不写入系统自启项。",
-                  )}
-                />
                 <Toggle
                   checked={serverMode}
                   onChange={setServerMode}
@@ -1782,7 +2254,7 @@ export function SettingsDialog({
               <div className="settings-subhead">
                 <strong>{t("桌面通知")}</strong>
                 <span>
-                  {t("Pilot 在前台时也会显示；点击通知可回到对应会话。")}
+                  {t("任务完成不弹通知：侧栏该会话挂「已完成待查看」，顶部还有一条「N 个任务已完成」。")}
                 </span>
               </div>
               <div className="toggle-list">
@@ -1791,7 +2263,7 @@ export function SettingsDialog({
                   onChange={setNotifyDesktop}
                   label={t("桌面通知")}
                   description={t(
-                    "Pilot 不在前台时，任务完成、运行失败或等待审批会发一条系统通知。点击通知可回到对应会话。",
+                    "Pilot 不在前台时，运行失败或等待审批会发一条系统通知。任务完成不弹通知，改在侧栏会话行挂「已完成待查看」并在顶部提示，点开即清除。",
                   )}
                 />
               </div>
@@ -1807,7 +2279,7 @@ export function SettingsDialog({
             </section>
 
             <section
-              className="settings-section"
+              className="settings-section settings-section-embedded"
               hidden={activeSection !== "logs"}
               ref={(element) => {
                 sectionRefs.current.logs = element;
@@ -1822,7 +2294,7 @@ export function SettingsDialog({
             </section>
 
             <section
-              className="settings-section"
+              className="settings-section settings-section-embedded"
               hidden={activeSection !== "prompts"}
               ref={(element) => {
                 sectionRefs.current.prompts = element;
@@ -1833,7 +2305,7 @@ export function SettingsDialog({
             </section>
 
             <section
-              className="settings-section"
+              className="settings-section settings-section-embedded"
               hidden={activeSection !== "super"}
               ref={(element) => {
                 sectionRefs.current.super = element;
@@ -1853,7 +2325,13 @@ export function SettingsDialog({
 
         <div className="modal-footer">
           <span className="settings-note">
-            {t("模型密钥与偏好见左下角「模型」「偏好」。")}
+            {/* 底部这句只管「这一页还缺什么」：外观、画像这类分组里
+                再提模型密钥只是噪音，不如空着把位置让给保存按钮。 */}
+            {activeSection === "runtime" || activeSection === "testing"
+              ? t("模型密钥与端点见左下角「模型」。")
+              : activeSection === "sandbox"
+                ? t("改动只对下一次任务生效，正在跑的那一轮不受影响。")
+                : ""}
           </span>
           <div className="modal-actions">
             <button type="button" className="button ghost" onClick={onClose}>

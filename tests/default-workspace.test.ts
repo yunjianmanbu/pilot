@@ -1,0 +1,332 @@
+/**
+ * 默认工作区的四件事必须真落盘、真建目录：
+ *   1. 首次启动自动准备「文档 / Pilot」并设为当前工作区；
+ *   2. 顶栏「新建任务」不给路径时落到默认工作区，不弹选文件夹；
+ *   3. 开启「每个任务一个文件夹」后，任务目录是主工作区下的 TASK-*，
+ *      会话仍归属主工作区（parentWorkspacePath），否则侧栏会多出一堆同名分组；
+ *   4. 换默认工作区位置是「复制 + 校对 + 切设置」，运行中的任务不迁移。
+ *
+ * 与 persist-roundtrip 同样两头下注：磁盘上必须能读到，新 Store 必须能回显。
+ */
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+let userDataDir = ''
+
+vi.mock('electron', () => ({
+  app: {
+    getPath: () => userDataDir,
+    getLocale: () => 'zh-CN',
+  },
+  safeStorage: {
+    isEncryptionAvailable: () => false,
+    encryptString: () => {
+      throw new Error('not available in tests')
+    },
+    decryptString: () => {
+      throw new Error('not available in tests')
+    },
+  },
+}))
+
+import { Store } from '../src/main/store'
+
+const cleanups: string[] = []
+let root = ''
+
+async function coreText(): Promise<string> {
+  return readFile(join(userDataDir, 'pilot-core.json'), 'utf8')
+}
+
+async function restart(): Promise<Store> {
+  const store = new Store()
+  await store.load()
+  return store
+}
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'pilot-default-ws-'))
+  cleanups.push(root)
+  userDataDir = join(root, 'user-data')
+})
+
+afterEach(async () => {
+  while (cleanups.length) {
+    const dir = cleanups.pop()
+    if (dir) await rm(dir, { recursive: true, force: true })
+  }
+})
+
+describe('默认工作区', () => {
+  it('首次启动建出「文档 / Pilot」、登记为当前工作区并落盘', async () => {
+    const seeded = join(root, 'Documents', 'Pilot')
+    const store = new Store()
+    await store.load()
+    const path = await store.ensureDefaultWorkspace(seeded)
+
+    expect(path).toBeTruthy()
+    expect(store.activeWorkspace()).toBe(path)
+    expect(store.workspaces().map((workspace) => workspace.path)).toContain(path)
+    // 磁盘上真有这两件东西：目录本身，以及记住它的设置。
+    expect(await coreText()).toContain('defaultWorkspacePath')
+
+    const reopened = await restart()
+    expect(reopened.settings().defaultWorkspacePath).toBe(path)
+    expect(reopened.workspaces().map((workspace) => workspace.path)).toContain(path)
+  })
+
+  it('已有工作区的老用户：默认仍落在 Pilot 自己的目录，不接管他的项目', async () => {
+    const own = join(root, 'my-project')
+    const systemDir = join(root, 'Documents', 'Pilot')
+    await mkdir(own, { recursive: true })
+    const store = new Store()
+    await store.load()
+    await store.addWorkspace(own)
+    const seeded = await store.ensureDefaultWorkspace(systemDir)
+    const systemReal = await realpath(systemDir)
+    const ownReal = await realpath(own)
+
+    // 用户从没指定过默认工作区。挑他最早添加的项目等于替他决定「下次还写这个」，
+    // 而这个决定只取决于他当初先加了谁——所以一律落到 Pilot 自己的目录。
+    expect(seeded).toBe(systemReal)
+    expect(store.settings().defaultWorkspacePath).toBe(systemReal)
+    expect(store.defaultWorkspacePath()).toBe(systemReal)
+    expect(store.settings().defaultWorkspacePinned).toBe(false)
+    // 他自己加的项目还在，只是不再是默认。
+    expect(store.workspaces().map((workspace) => workspace.path)).toContain(ownReal)
+
+    const reopened = await restart()
+    expect(reopened.settings().defaultWorkspacePath).toBe(systemReal)
+    expect(reopened.defaultWorkspacePath()).toBe(systemReal)
+  })
+
+  it('老版本自动挑出来的默认值，升级后被换回 Pilot 目录', async () => {
+    const own = join(root, 'my-project')
+    const systemDir = join(root, 'Documents', 'Pilot')
+    await mkdir(own, { recursive: true })
+    const ownReal = await realpath(own)
+    const store = new Store()
+    await store.load()
+    await store.addWorkspace(own)
+    // 旧版本会把「列表里最早那个工作区」直接写进 defaultWorkspacePath，
+    // 磁盘上没有 defaultWorkspacePinned：这正是「我没设过，它却自己选了」。
+    const raw = JSON.parse(await coreText()) as { settings: Record<string, unknown> }
+    raw.settings.defaultWorkspacePath = ownReal
+    delete raw.settings.defaultWorkspacePinned
+    await writeFile(join(userDataDir, 'pilot-core.json'), JSON.stringify(raw), 'utf8')
+
+    const upgraded = await restart()
+    const seeded = await upgraded.ensureDefaultWorkspace(systemDir)
+
+    expect(seeded).toBe(await realpath(systemDir))
+    expect(upgraded.settings().defaultWorkspacePath).toBe(await realpath(systemDir))
+    expect((await upgraded.createSession('')).workspacePath).toBe(await realpath(systemDir))
+  })
+
+  it('多个工作区时，默认值不跟列表顺序、也不跟当前打开的工作区跑', async () => {
+    const first = join(root, 'first')
+    const current = join(root, 'current')
+    const systemDir = join(root, 'Documents', 'Pilot')
+    await mkdir(first, { recursive: true })
+    await mkdir(current, { recursive: true })
+    const store = new Store()
+    await store.load()
+    await store.addWorkspace(first)
+    await store.addWorkspace(current)
+    const currentReal = await realpath(current)
+    expect(store.activeWorkspace()).toBe(currentReal)
+
+    const seeded = await store.ensureDefaultWorkspace(systemDir)
+    const systemReal = await realpath(systemDir)
+
+    expect(seeded).toBe(systemReal)
+    expect(store.settings().defaultWorkspacePath).toBe(systemReal)
+    expect(store.defaultWorkspacePath()).toBe(systemReal)
+    // 当前打开的目录不被抢走：默认工作区只是新建任务的落点。
+    expect(store.activeWorkspace()).toBe(currentReal)
+    expect((await store.createSession('')).workspacePath).toBe(systemReal)
+  })
+
+  it('用户指定的默认工作区被删掉后，退回 Pilot 目录而不是顺手接管别的工作区', async () => {
+    const gone = join(root, 'gone')
+    const alive = join(root, 'alive')
+    const systemDir = join(root, 'Documents', 'Pilot')
+    await mkdir(gone, { recursive: true })
+    await mkdir(alive, { recursive: true })
+    const store = new Store()
+    await store.load()
+    const goneRec = await store.addWorkspace(gone)
+    await store.addWorkspace(alive)
+    await store.updateSettings({ defaultWorkspacePath: goneRec.path })
+    await rm(gone, { recursive: true, force: true })
+
+    const seeded = await store.ensureDefaultWorkspace(systemDir)
+
+    expect(seeded).toBe(await realpath(systemDir))
+    expect(store.settings().defaultWorkspacePinned).toBe(false)
+    expect(store.settings().defaultWorkspacePath).not.toBe(await realpath(alive))
+  })
+
+  it('用户把默认工作区清空后重启，系统补回 Pilot 目录', async () => {
+    const own = join(root, 'my-project')
+    const systemDir = join(root, 'Documents', 'Pilot')
+    await mkdir(own, { recursive: true })
+    const store = new Store()
+    await store.load()
+    await store.addWorkspace(own)
+    await store.updateSettings({ defaultWorkspacePath: '' })
+    expect(store.settings().defaultWorkspacePath).toBe('')
+    expect(store.settings().defaultWorkspacePinned).toBe(false)
+
+    // 重启：设置里为空 ⇒ 启动流程重新准备，不留下「未设置」。
+    const reopened = await restart()
+    const seeded = await reopened.ensureDefaultWorkspace(systemDir)
+    const systemReal = await realpath(systemDir)
+
+    expect(seeded).toBe(systemReal)
+    expect(reopened.settings().defaultWorkspacePath).toBe(systemReal)
+    expect((await reopened.createSession('')).workspacePath).toBe(systemReal)
+  })
+
+  it('新建任务不给路径时落到默认工作区；开关打开后落到 TASK-* 子目录', async () => {
+    const seeded = join(root, 'Documents', 'Pilot')
+    const store = new Store()
+    await store.load()
+    const parent = (await store.ensureDefaultWorkspace(seeded))!
+
+    const plain = await store.createSession('')
+    expect(plain.workspacePath).toBe(parent)
+
+    await store.updateSettings({ taskFolderMode: true })
+    const task = await store.createSession(parent, { title: '整理资料' })
+    // 会话自己的目录是 TASK-<时间戳>-<标题>，仍归属主工作区。
+    expect(task.workspacePath.startsWith(parent)).toBe(true)
+    expect(task.workspacePath).not.toBe(parent)
+    expect(task.workspacePath.split(/[\\/]/).pop()).toMatch(/^TASK-\d{8}-\d{6}/)
+    const summary = store.sessions(parent).find((entry) => entry.id === task.id)
+    expect(summary?.parentWorkspacePath).toBe(parent)
+    // 主工作区的列表里必须能看见这个任务，否则用户以为没建成功。
+    expect(store.sessions(parent).some((entry) => entry.id === task.id)).toBe(true)
+
+    const reopened = await restart()
+    expect(reopened.settings().taskFolderMode).toBe(true)
+    const restored = reopened.session(task.id)
+    expect(restored?.workspacePath).toBe(task.workspacePath)
+  })
+
+  it('换位置先复制并校对，设置与任务目录一起搬，旧目录留着', async () => {
+    const seeded = join(root, 'Documents', 'Pilot')
+    const store = new Store()
+    await store.load()
+    const parent = (await store.ensureDefaultWorkspace(seeded))!
+    await store.updateSettings({ taskFolderMode: true })
+    const task = await store.createSession(parent, { title: 'a' })
+    await writeFile(join(task.workspacePath, 'note.md'), 'hello', 'utf8')
+
+    const target = join(root, 'Pilot2')
+    const moved = await store.migrateDefaultWorkspace(target)
+
+    expect(moved).toBeTruthy()
+    expect(store.settings().defaultWorkspacePath).toBe(moved)
+    expect(store.activeWorkspace()).toBe(moved)
+    // 复制而不是移动：源目录与文件都还在。
+    expect(await readFile(join(task.workspacePath, 'note.md'), 'utf8')).toBe('hello')
+    expect(
+      await readFile(join(moved, task.workspacePath.split(/[\\/]/).pop()!, 'note.md'), 'utf8'),
+    ).toBe('hello')
+    // 会话跟着换到新目录，不会指向已经不登记的旧工作区记录。
+    const movedSession = store.session(task.id)
+    expect(movedSession?.workspacePath.startsWith(moved)).toBe(true)
+    expect(store.sessions(moved).some((entry) => entry.id === task.id)).toBe(true)
+
+    const reopened = await restart()
+    expect(reopened.settings().defaultWorkspacePath).toBe(moved)
+    expect(reopened.session(task.id)?.workspacePath.startsWith(moved)).toBe(true)
+  })
+
+  it('有任务在跑时拒绝迁移，设置和目录都不动', async () => {
+    const seeded = join(root, 'Documents', 'Pilot')
+    const store = new Store()
+    await store.load()
+    const parent = (await store.ensureDefaultWorkspace(seeded))!
+    const task = await store.createSession(parent)
+    store.setRunning(task.id, true)
+
+    await expect(store.migrateDefaultWorkspace(join(root, 'Pilot2'))).rejects.toThrow()
+    expect(store.settings().defaultWorkspacePath).toBe(parent)
+  })
+
+  it('启动时把当前工作区对齐到默认工作区，重启后仍从默认工作区开始', async () => {
+    const def = join(root, 'default-home')
+    const browsed = join(root, 'browsed')
+    await mkdir(def, { recursive: true })
+    await mkdir(browsed, { recursive: true })
+    const store = new Store()
+    await store.load()
+    await store.addWorkspace(def)
+    await store.addWorkspace(browsed)
+    await store.updateSettings({ defaultWorkspacePath: def })
+    // 用户上次浏览停在 browsed：重启前 activeWorkspace 就是它。
+    expect(store.activeWorkspace()).toBe(await realpath(browsed))
+
+    const preferred = await store.alignStartupWorkspace()
+
+    expect(preferred).toBe(await realpath(def))
+    expect(store.activeWorkspace()).toBe(await realpath(def))
+    const reopened = await restart()
+    expect(reopened.activeWorkspace()).toBe(await realpath(def))
+  })
+
+  it('默认工作区未登记时不强行改当前工作区，不把用户推进不存在的目录', async () => {
+    const current = join(root, 'current')
+    await mkdir(current, { recursive: true })
+    const store = new Store()
+    await store.load()
+    await store.addWorkspace(current)
+    // 设置里写一个从未登记过的路径（用户手动删掉了那个工作区分组）。
+    await store.updateSettings({ defaultWorkspacePath: join(root, 'never-registered') })
+
+    expect(await store.alignStartupWorkspace()).toBeNull()
+    expect(store.activeWorkspace()).toBe(await realpath(current))
+  })
+
+  it('系统准备的默认工作区不会在启动时把当前浏览抢走', async () => {
+    const project = join(root, 'project')
+    const systemDir = join(root, 'Documents', 'Pilot')
+    await mkdir(project, { recursive: true })
+    const store = new Store()
+    await store.load()
+    await store.addWorkspace(project)
+    // 系统目录这时还不存在：由 `ensureDefaultWorkspace()` 建出来并登记，
+    // 这正是首次启动的真实顺序（先有他自己加的项目，再有 Pilot 自己的目录）。
+    // 用户上次停在自己的项目里；默认落点是系统准备的 Pilot 目录。
+    const seeded = await store.ensureDefaultWorkspace(systemDir)
+    expect(seeded).toBe(await realpath(systemDir))
+    expect(store.settings().defaultWorkspacePinned).toBe(false)
+    await store.setActiveWorkspace(await realpath(project))
+
+    // 没指定过默认位置的人，开机就该停在昨天那个项目，而不是被拉去空目录。
+    expect(await store.alignStartupWorkspace()).toBeNull()
+    expect(store.activeWorkspace()).toBe(await realpath(project))
+    // 但「新建任务」仍然落到默认工作区。
+    expect((await store.createSession('')).workspacePath).toBe(await realpath(systemDir))
+  })
+
+  it('默认工作区与任务目录开关能真落盘并在重启后回显', async () => {
+    const seeded = join(root, 'Documents', 'Pilot')
+    const store = new Store()
+    await store.load()
+    await store.ensureDefaultWorkspace(seeded)
+    await store.updateSettings({ defaultWorkspacePath: seeded, taskFolderMode: true })
+
+    const disk = await coreText()
+    expect(disk).toContain('"taskFolderMode":true')
+
+    const reopened = await restart()
+    expect(reopened.settings().defaultWorkspacePath).toBe(seeded)
+    expect(reopened.settings().taskFolderMode).toBe(true)
+    expect(reopened.defaultWorkspacePath()).toBe(seeded)
+  })
+})

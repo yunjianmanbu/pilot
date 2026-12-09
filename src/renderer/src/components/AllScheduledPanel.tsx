@@ -12,6 +12,7 @@ const KIND_LABELS: Record<ScheduleKind, string> = {
   interval: t('间隔'),
   daily: t('每天'),
   cron: t('cron'),
+  watch: t('文件变化'),
 }
 
 function formatLocal(iso: string | undefined): string {
@@ -27,6 +28,7 @@ function formatLocal(iso: string | undefined): string {
 }
 
 function kindHint(task: ScheduledTask): string {
+  if (task.kind === 'watch') return t('{v1} 一有改动就执行', { v1: task.watchPath ?? '' })
   if (task.kind === 'cron' && task.cron) return describeCron(task.cron)
   if (task.kind === 'interval') return t('每 {v1} 分钟', { v1: task.intervalMinutes ?? 0 })
   if (task.kind === 'daily') return t('每天 {v1}', { v1: task.timeOfDay ?? '' })

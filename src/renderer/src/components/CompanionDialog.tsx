@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CompanionPairing, CompanionStatus } from '../../../shared/types'
-import { RELAY_DOWNLOADS } from '../../../shared/relay'
+import {
+  OFFICIAL_RELAY_URL,
+  RELAY_DOWNLOADS,
+  isOfficialRelay,
+  type RelayCapacity,
+} from '../../../shared/relay'
 import { copyText } from '../clipboard'
 import { scrollBehaviorNow } from '../a11y/reduced-motion'
 import { useEscapeClose } from './useEscapeClose'
@@ -16,6 +21,9 @@ import {
   XIcon,
 } from '../icons'
 import { t } from '../i18n'
+
+/** 中继区的三个可选方式：官方中继、仅局域网、自建地址。 */
+type RelayPick = 'official' | 'lan' | 'custom'
 
 interface CompanionDialogProps {
   open: boolean
@@ -55,6 +63,11 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
   const [relaySaving, setRelaySaving] = useState(false)
   const [relaySaved, setRelaySaved] = useState(false)
   const [relayError, setRelayError] = useState('')
+  // 中继的空闲通道数：来自中继自己的 /capacity。null 表示探测失败或还没返回，
+  // 界面显示「容量未知」而不是 0 —— 0 会让人以为中继已满。
+  const [capacity, setCapacity] = useState<RelayCapacity | null>(null)
+  const [capacityBusy, setCapacityBusy] = useState(false)
+  const [customOpen, setCustomOpen] = useState(false)
   const [cloudDomain, setCloudDomain] = useState('')
   const [cloudEmail, setCloudEmail] = useState('')
   const [copiedCommand, setCopiedCommand] = useState(false)
@@ -254,6 +267,51 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
 
   const saveRelay = useCallback(() => applyRelay(relayInput), [applyRelay, relayInput])
 
+  const envLocked = status?.relaySource === 'env'
+  // 当前生效的中继方式以「已保存地址」为准，而不是输入框里的临时文本，否则
+  // 还没保存就会把某一项显示成选中。
+  const relayPick: RelayPick = isOfficialRelay(status?.relayUrl)
+    ? 'official'
+    : status?.relayUrl
+      ? 'custom'
+      : 'lan'
+
+  const probeCapacity = useCallback(async (url?: string) => {
+    setCapacityBusy(true)
+    try {
+      setCapacity(await window.pilot.relayCapacity(url))
+    } catch {
+      // 查不到就是查不到：保持 null，界面显示「容量未知」而不是 0。
+      setCapacity(null)
+    } finally {
+      setCapacityBusy(false)
+    }
+  }, [])
+
+  // 只有官方中继的容量会影响「该选哪一个」，所以打开对话框就查一次；自建
+  // 地址由列表下方的「重新查询容量」按需触发。
+  useEffect(() => {
+    if (!open) return
+    void probeCapacity(OFFICIAL_RELAY_URL)
+  }, [open, probeCapacity])
+
+  const pickRelay = useCallback(
+    (kind: RelayPick) => {
+      if (relaySaving || envLocked) return
+      if (kind === 'custom') {
+        setCustomOpen(true)
+        return
+      }
+      // 切到官方或仅局域网时收起地址框，否则看过的输入框会一直挂在下面。
+      setCustomOpen(false)
+      const next = kind === 'official' ? OFFICIAL_RELAY_URL : ''
+      // 已经是这一项时不要重存：保存会清掉当前配对二维码。
+      if ((status?.relayUrl ?? '') === next) return
+      void applyRelay(next)
+    },
+    [applyRelay, envLocked, relaySaving, status?.relayUrl],
+  )
+
   const addRoot = useCallback(async () => {
     if (rootBusy) return
     try {
@@ -353,9 +411,9 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
               <p>
                 {running
                   ? status?.relayUrl
-                    ? t("手机与电脑可以不在同一网络。自建中继器只转发端到端加密的密文；关闭电脑或退出 Pilot 后会断开。")
+                    ? t("手机与电脑可以不在同一网络。中继器只转发端到端加密的密文；关闭电脑或退出 Pilot 后会断开。")
                     : t("手机与电脑需要连接同一个局域网。关闭电脑或退出 Pilot 后会自动断开。")
-                  : t("开启后 Pilot 会在本机启动配对服务。同一局域网可直接连接，跨网络需先配置自建中继器。")}
+                  : t("开启后 Pilot 会在本机启动配对服务。同一局域网可直接连接，跨网络可选用官方中继或自建中继器。")}
               </p>
             </div>
             <button
@@ -384,9 +442,9 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
                   >
                     {status?.relayUrl
                       ? !status.running
-                        ? t("自建中继器待命")
+                        ? t("中继器待命")
                         : status.relayConnected
-                          ? t("自建中继器已连接")
+                          ? t("中继器已连接")
                           : t("中继器连接中")
                       : t("局域网直连")}
                   </span>
@@ -402,9 +460,9 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
               <div>
                 <h3>
                   <LinkIcon width={15} height={15} />
-                  {t("自建中继器")}</h3>
+                  {t("中继服务器")}</h3>
                 <p>
-                  {t("Pilot 官方不提供公共中继服务。手机与电脑不在同一网络时，需要部署你自己的 Pilot Link 中继器；它只按房间转发端到端加密的密文，不保存会话。")}</p>
+                  {t("手机与电脑不在同一网络时需要中继：直接用官方中继（推荐），或部署你自己的 Pilot Link 中继器。两者都只按房间转发端到端加密的密文，不保存会话。")}</p>
               </div>
               <span className={`companion-relay-pill${status?.relayUrl ? ' is-on' : ''}`}>
                 {status?.relayUrl ? t("已配置") : t("仅局域网")}
@@ -432,6 +490,97 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
                 v{RELAY_DOWNLOADS.version} {t("· 需要 Node.js 22+ · 含部署示例")}</span>
             </div>
 
+            <div className="relay-picks" role="radiogroup" aria-label={t("中继方式")}>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={relayPick === 'official'}
+                className={`relay-pick${relayPick === 'official' ? ' is-active' : ''}${
+                  !status?.relayUrl && relayPick === 'lan' ? ' is-default' : ''
+                }`}
+                disabled={relaySaving || envLocked}
+                onClick={() => pickRelay('official')}
+              >
+                <span className="relay-pick-mark" aria-hidden="true" />
+                <span className="relay-pick-body">
+                  <span className="relay-pick-title">
+                    {t("官方中继")}
+                    <span className="relay-pick-tag">{t("推荐")}</span>
+                    <span
+                      className={`relay-capacity${
+                        capacityBusy
+                          ? ' is-busy'
+                          : capacity
+                            ? capacity.free === 0
+                              ? ' is-full'
+                              : ''
+                            : ' is-unknown'
+                      }`}
+                    >
+                      {capacityBusy
+                        ? t("查询中…")
+                        : capacity
+                          ? t("空闲 {v1} 位", { v1: capacity.free })
+                          : t("容量未知")}
+                    </span>
+                  </span>
+                  <span className="relay-pick-note">
+                    {t("无需自建服务器，点一下即保存生效；只转发端到端加密的密文。")}</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={relayPick === 'lan'}
+                className={`relay-pick${relayPick === 'lan' ? ' is-active' : ''}`}
+                disabled={relaySaving || envLocked}
+                onClick={() => pickRelay('lan')}
+              >
+                <span className="relay-pick-mark" aria-hidden="true" />
+                <span className="relay-pick-body">
+                  <span className="relay-pick-title">{t("仅局域网")}</span>
+                  <span className="relay-pick-note">
+                    {t("不经过任何中继，手机与电脑必须连接同一个局域网。")}</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={relayPick === 'custom'}
+                className={`relay-pick${relayPick === 'custom' ? ' is-active' : ''}`}
+                disabled={relaySaving || envLocked}
+                onClick={() => pickRelay('custom')}
+              >
+                <span className="relay-pick-mark" aria-hidden="true" />
+                <span className="relay-pick-body">
+                  <span className="relay-pick-title">{t("自建中继器")}</span>
+                  <span className="relay-pick-note">
+                    {t("填写自己部署的中继地址，可带 #k= 准入码。")}</span>
+                </span>
+              </button>
+            </div>
+
+            <div className="relay-picks-foot">
+              <button
+                type="button"
+                className="button ghost small"
+                onClick={() => void probeCapacity(OFFICIAL_RELAY_URL)}
+                disabled={capacityBusy}
+              >
+                <RefreshIcon width={14} height={14} />
+                {capacityBusy ? t("查询中…") : t("重新查询容量")}
+              </button>
+              <span className="relay-picks-hint">
+                {capacity
+                  ? t("官方中继共 {v1} 条通道，已用 {v2} 条。", {
+                      v1: capacity.total,
+                      v2: capacity.used,
+                    })
+                  : t("没有取到官方中继的容量信息，可能是网络不通或中继未升级。")}
+              </span>
+            </div>
+
+            {customOpen || relayPick === 'custom' ? (
             <label className="relay-field">
               <span>{t("中继地址")}</span>
               <div className="relay-input-row">
@@ -453,6 +602,7 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
                   {t("保存")}</button>
               </div>
             </label>
+            ) : null}
 
             <div className="relay-status">
               {status?.relaySource === 'env' ? (

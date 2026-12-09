@@ -5,6 +5,7 @@ import {
   accountState,
   describeLink,
   excerpt,
+  filterFavoriteSessions,
   queryPairs,
   readResourcesExpanded,
   RESOURCE_TABS,
@@ -12,6 +13,7 @@ import {
   sessionAccountGroups,
   sessionMemories,
   unboundSessionAccounts,
+  workspaceLabel,
   writeResourcesExpanded,
   type ResourcePrefsStorage,
 } from '../src/renderer/src/session-resources'
@@ -20,7 +22,7 @@ import {
 // 坏 URL 不能抛错、查询参数要能拆成可读的键值、摘录必须是一行，账号要按平台收敛。
 
 describe('session resource tabs', () => {
-  it('keeps the seven categories in the order the panel renders them', () => {
+  it('keeps the categories in the order the panel renders them', () => {
     expect(RESOURCE_TABS).toEqual([
       'files',
       'links',
@@ -29,7 +31,30 @@ describe('session resource tabs', () => {
       'memory',
       'artifacts',
       'accounts',
+      // 收藏是唯一跨会话的一类，排在最后：切会话时这一格的数字不变。
+      'favorites',
     ])
+  })
+})
+
+describe('session favorites', () => {
+  const rows = [
+    { id: 'a', title: '体检报告解读', workspacePath: 'E:\\code\\patient-intake' },
+    { id: 'b', title: '修一个表格 bug', workspacePath: '/home/me/manbu-agent-workspace' },
+  ]
+
+  it('项目名只取路径末段，Windows 与 POSIX 分隔符都认', () => {
+    expect(workspaceLabel('E:\\code\\patient-intake')).toBe('patient-intake')
+    expect(workspaceLabel('/home/me/manbu-agent-workspace/')).toBe('manbu-agent-workspace')
+    expect(workspaceLabel('')).toBe('')
+  })
+
+  it('搜索同时命中标题与项目名，空关键词返回全部', () => {
+    expect(filterFavoriteSessions(rows, '')).toHaveLength(2)
+    expect(filterFavoriteSessions(rows, '体检').map((row) => row.id)).toEqual(['a'])
+    // 只记得项目名也要找得到：收藏是跨工作区的
+    expect(filterFavoriteSessions(rows, 'manbu').map((row) => row.id)).toEqual(['b'])
+    expect(filterFavoriteSessions(rows, '不存在的词')).toEqual([])
   })
 })
 

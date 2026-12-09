@@ -134,9 +134,18 @@ export interface LoopOptions {
   keepRecentToolResults?: number
   maxToolOutputChars?: number
   temperature?: number
+  /**
+   * One-line language rule re-stated in the newest user message before every
+   * model call (see `withLanguageReminder`). The same rule already sits at the
+   * end of the system prompt, which was not enough once the session had a long
+   * history in another language.
+   */
+  languageReminder?: string
   signal?: AbortSignal
   emit?: (event: LoopEvent) => void | Promise<void>
   pullMessages?: () => Promise<AgentMessage[]>
+  /** Latest observed verification facts, including when the model throws before loop return. */
+  onVerification?: (verification: NonNullable<LoopResult['verification']>) => void
   policy?: (
     tool: AgentToolDefinition,
     call: ToolCall,
@@ -161,6 +170,33 @@ export interface LoopOptions {
   pullTools?: () => AgentToolDefinition[] | Promise<AgentToolDefinition[]>
   /** Inject a plan-check reminder after this many steps without a plan update. 0 disables. */
   planReminderEvery?: number
+  /** Tool name that saves a multi-run batch plan. Defaults to `plan_batches`. */
+  batchToolName?: string
+  /**
+   * A batch plan saved for this session counts as already split, so the batch
+   * gate stays silent. Read from the session body, not from the model's own
+   * step plan: the step plan is exactly what a drifting run rewrites.
+   */
+  hasBatchPlan?: boolean
+  /**
+   * The user's own wording says the work is not a single run (whole project,
+   * 1:1, all pages). Set from the prompt, never from the plan.
+   */
+  largeFromPrompt?: boolean
+  /**
+   * The step plan saved for this session before this run started.
+   *
+   * Passed so the plan guard compares against the persisted plan instead of
+   * starting blank every run: a run that starts blank lets the model delete a
+   * finished item once per run and still look monotonic inside that run.
+   */
+  planState?: { goal: string; items: { text: string; status: string }[] } | null
+  /**
+   * Anchor for `checkPlanUpdate`. Present only when the caller can say whether
+   * the user's own wording asked for the whole job; absent means the guard falls
+   * back to the previous plan's goal (in-run comparison only).
+   */
+  planGuardContext?: { userScale?: boolean }
   /**
    * Step at which to ask the model to stop investigating and answer with what
    * it has. Used for read-only analysis, where an over-long search is worse
@@ -311,6 +347,17 @@ export interface LoopResult {
   filesChanged: number
   /** True when a verification-like command succeeded after the last change. */
   checked: boolean
+  /** Tool-observed checks, including failures and checks made before an edit. Absent when none ran. */
+  verification?: {
+    attempted: number
+    passed: number
+    failed: number
+    filesChanged: boolean
+    checkedAfterLastEdit: boolean
+    lastOutcome?: 'passed' | 'failed'
+    lastTool?: string
+    lastStep?: number
+  }
   timings: AgentTimings
   /** Model-call counters (calls, attempts, reasoning volume). */
   calls: AgentCallStats

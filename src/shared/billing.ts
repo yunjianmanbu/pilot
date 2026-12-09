@@ -137,6 +137,8 @@ export interface UsageTokens {
   completionTokens: number
   cacheHitTokens?: number
   cacheMissTokens?: number
+  /** Informational for Anthropic; included in the uncached-input price. */
+  cacheCreationTokens?: number
 }
 
 /**
@@ -181,6 +183,7 @@ export interface BillingRun {
   completionTokens: number
   cacheHitTokens?: number
   cacheMissTokens?: number
+  cacheCreationTokens?: number
 }
 
 /**
@@ -201,6 +204,7 @@ export function summarizeUsage(runs: BillingRun[]): ModelUsageSummary {
         completionTokens: 0,
         cacheHitTokens: 0,
         cacheMissTokens: 0,
+        cacheCreationTokens: 0,
         estimatedCostUsd: null,
       } satisfies ModelUsageRow)
     const split = cacheSplit(run)
@@ -209,6 +213,7 @@ export function summarizeUsage(runs: BillingRun[]): ModelUsageSummary {
     row.completionTokens += Math.max(0, run.completionTokens || 0)
     row.cacheHitTokens += split.hit
     row.cacheMissTokens += split.miss
+    row.cacheCreationTokens += run.cacheCreationTokens ?? 0
     const cost = costOfUsage(model, run, new Date(run.startedAt))
     if (cost !== null) row.estimatedCostUsd = (row.estimatedCostUsd ?? 0) + cost
     rows.set(key, row)
@@ -222,6 +227,7 @@ export function summarizeUsage(runs: BillingRun[]): ModelUsageSummary {
     completionTokens: 0,
     cacheHitTokens: 0,
     cacheMissTokens: 0,
+    cacheCreationTokens: 0,
     estimatedCostUsd: ordered.some((row) => row.estimatedCostUsd !== null) ? 0 : null,
     unpricedModels: [],
   }
@@ -231,6 +237,7 @@ export function summarizeUsage(runs: BillingRun[]): ModelUsageSummary {
     summary.completionTokens += row.completionTokens
     summary.cacheHitTokens += row.cacheHitTokens
     summary.cacheMissTokens += row.cacheMissTokens
+    summary.cacheCreationTokens += row.cacheCreationTokens
     if (row.estimatedCostUsd === null) summary.unpricedModels.push(row.model)
     else if (summary.estimatedCostUsd !== null) summary.estimatedCostUsd += row.estimatedCostUsd
   }
@@ -244,5 +251,6 @@ export function withCacheUsage(usage: AgentUsage | undefined): UsageTokens {
     completionTokens: usage?.completionTokens ?? 0,
     cacheHitTokens: usage?.cacheHitTokens,
     cacheMissTokens: usage?.cacheMissTokens,
+    cacheCreationTokens: usage?.cacheCreationTokens,
   }
 }

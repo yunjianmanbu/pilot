@@ -103,7 +103,12 @@ export function assertInside(root: string, target: string): void {
   const rel = relative(normalize(root), normalize(target))
   if (rel === '') return
   if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-    throw new Error('Path escapes the selected workspace')
+    // 回显两边路径：只写一句 “escapes” 时，模型无法分辨是自己传了绝对路径还是
+    // 拼错了工作区根，只能原样再试一次。
+    throw new Error(
+      `Path escapes the selected workspace: ${toPosix(target)} is outside ${toPosix(root)}. ` +
+        'Every path must be workspace-relative (for example "pilot/pilot/src/main/store.ts").',
+    )
   }
 }
 

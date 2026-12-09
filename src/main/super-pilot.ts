@@ -9,7 +9,8 @@
 //   2. **不排队、不让路**：它不注册到 `BackgroundScheduler`，也不参与回退点维护。
 //      用户按下发送就立刻开跑，中间没有「等会话空闲」这一层。
 //   3. **全权限**：会话固定「全部自动 + 完全自主档」，读工作区外、写自身配置、
-//      联网都不再逐次确认，工作区就是自身源码，改完能直接构建验证。
+//      联网都不再逐次确认。开发版的工作区就是自身源码，改完能直接构建验证；
+//      产品版没有源码可指，工作区退回自己的应急目录（见 `resolveWorkspace`）。
 //
 // 它**不能**绕过 JS 单线程：如果主进程事件循环被同步死循环堵住，超级 Pilot 一样卡。
 // 那种情况的正确出路是设置页的「运行日志」（看事件循环延迟与副线队列）加上这里的
@@ -32,14 +33,18 @@ import {
   autonomyBlockers,
   autonomyPolicy,
 } from '../shared/autonomy'
+import { evolutionEnabled } from './evolution-gate'
 
 /** 页面轮询与推送共用的一份状态：只含可读字段，不含任何密钥。 */
 export type { SuperPilotMessage, SuperPilotRescueResult, SuperPilotStatus }
 
 export interface SuperPilotOptions {
   userDataDir: string
-  /** 自身源码目录；拿不到时退回数据面下的空工作区。 */
-  selfSource: () => Promise<string>
+  /**
+   * 自身源码目录。**产品版不注入**：安装包里没有源码，注入了只会让人以为能改
+   * 自己的代码；不注入时工作区退回数据面下的应急目录（见 `resolveWorkspace`）。
+   */
+  selfSource?: () => Promise<string>
   /** 主 store：只用来复制模型通道，读失败就跳过。 */
   sourceStore: () => Store | null
   log: (entry: AppLogEntry) => void
@@ -68,6 +73,8 @@ export class SuperPilot {
   private inheritedFromHost = false
   private readonly dataDir: string
   private workspace = ''
+  /** 当前工作区是不是自身源码；产品版永远 false，界面按它换文案。 */
+  private usesSelfSource = false
 
   constructor(private readonly options: SuperPilotOptions) {
     this.dataDir = join(options.userDataDir, 'super-pilot')
@@ -102,6 +109,7 @@ export class SuperPilot {
     this.lastError = ''
     await mkdir(this.dataDir, { recursive: true })
     this.workspace = await this.resolveWorkspace()
+    this.usesSelfSource = this.workspace !== join(this.dataDir, 'workspace')
     const store = new Store(this.dataDir)
     await store.load()
     // 模型通道：主 store 能读就同步一份到自己的盘上；读不出来就用上次同步的。
@@ -156,7 +164,8 @@ export class SuperPilot {
 
   private async resolveWorkspace(): Promise<string> {
     try {
-      const path = (await this.options.selfSource()).trim()
+      // 产品版没有 selfSource 注入（也没有源码可指）：直接落到数据面工作区。
+      const path = this.options.selfSource ? (await this.options.selfSource()).trim() : ''
       if (path) return path
     } catch (error) {
       this.options.log({
@@ -185,9 +194,12 @@ export class SuperPilot {
       fullAutonomy: true,
       maxTokens: tokens,
       maxSteps: steps,
-      // 自身配置写入（技能 / 记忆 / 动态工具 / 钩子）走这里。
-      selfSourceMode: 'custom',
-      selfSourceCustomPath: this.workspace,
+      // 自身配置写入（技能 / 记忆 / 动态工具 / 钩子）只开发版走这里。产品版要是
+      // 也写这两项，就等于把应急数据目录声明成「自身源码」：沙箱的可写根会跟着
+      // 外扩，设置里也会留下一个产品版并不存在的源码路径。
+      ...(evolutionEnabled()
+        ? { selfSourceMode: 'custom' as const, selfSourceCustomPath: this.workspace }
+        : {}),
     })
   }
 
@@ -216,6 +228,7 @@ export class SuperPilot {
         state: 'failed',
         dataDir: this.dataDir,
         workspace: this.workspace || this.dataDir,
+        selfSource: this.usesSelfSource,
         model: '',
         baseUrl: '',
         approvalMode: 'auto',
@@ -241,6 +254,7 @@ export class SuperPilot {
       state: running ? 'running' : 'ready',
       dataDir: this.dataDir,
       workspace: this.workspace,
+      selfSource: this.usesSelfSource,
       model: view.model,
       baseUrl: view.baseUrl,
       approvalMode: view.defaultApprovalMode,

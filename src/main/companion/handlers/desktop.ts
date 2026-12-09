@@ -11,6 +11,7 @@ import { join, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { MEDIA_HTTP_PREFIX } from '../../../shared/media'
 import { serveMediaRequest } from '../../preview'
+import { previewRootFor } from '../../preview-root'
 import { CONTENT_TYPES, STATIC_ROUTES } from '../helpers'
 import type { CompanionServer } from '../server'
 
@@ -203,7 +204,7 @@ async function sendMedia(
       method: request.method ?? 'GET',
       headers,
     }),
-    () => server.options.store.activeWorkspace() ?? null,
+    (workspace) => previewRootFor(server.options.store, workspace),
   )
   const out: Record<string, string> = {}
   result.headers.forEach((value, key) => {

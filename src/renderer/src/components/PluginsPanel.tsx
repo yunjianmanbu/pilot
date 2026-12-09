@@ -84,13 +84,17 @@ function emptyOverview(workspace: string): PluginOverview {
   return {
     workspace,
     pluginsDir: '',
+    appsDir: '',
     plugins: [],
+    apps: [],
     invalid: [],
     market: [],
     builtin: [],
+    builtinApps: [],
     trustedKeys: [],
     policy: 'warn',
     templates: [],
+    appTemplates: [],
     maxPlugins: 16,
   }
 }
@@ -115,7 +119,14 @@ function shortKey(keyId: string | null): string {
   if (!keyId) return '—'
   return keyId.replace(/^ed25519-/, '').slice(0, 8)}
 
-export function PluginsPanel({ workspace }: { workspace: WorkspaceSummary | null }) {
+export function PluginsPanel({
+  workspace,
+  onAsk,
+}: {
+  workspace: WorkspaceSummary | null
+  /** 把一句提示词丢进对话：面板里改不动的东西交给模型去改。 */
+  onAsk?: (prompt: string) => void
+}) {
   const [tab, setTab] = useState<Tab>('market')
   const [overview, setOverview] = useState<PluginOverview | null>(null)
   const [loading, setLoading] = useState(false)
@@ -142,6 +153,11 @@ export function PluginsPanel({ workspace }: { workspace: WorkspaceSummary | null
   // Trust store input.
   const [pastedKey, setPastedKey] = useState('')
   const [keyLabel, setKeyLabel] = useState('')
+
+  /** 勾选导出的插件 id；空表示不挑，导出全部。 */
+  const [selected, setSelected] = useState<string[]>([])
+  /** 资源包的导出 / 导入在做的时候把工具栏按钮置灰。 */
+  const [packBusy, setPackBusy] = useState('')
 
   const refresh = useCallback(async (): Promise<void> => {
     if (!workspace) {
@@ -223,6 +239,7 @@ export function PluginsPanel({ workspace }: { workspace: WorkspaceSummary | null
   const create = async (): Promise<void> => {
     await act('create', async () => {
       const result = await window.pilot.plugins.create({
+        kind: 'plugin',
         targetDir,
         id: pluginId,
         name: pluginName,
@@ -250,7 +267,7 @@ export function PluginsPanel({ workspace }: { workspace: WorkspaceSummary | null
         publicKey: created.publicKey ?? undefined,
         label: `${pluginName}（本机创建）`,
       })
-      setNotice(t("已安装到工作区并启用授权流程。回到「已安装」标签勾选启用。"))
+      setNotice(t("已安装并启用授权流程。回到「已安装」标签勾选启用。"))
       setTab('installed')
       await refresh()
     })
@@ -288,7 +305,7 @@ export function PluginsPanel({ workspace }: { workspace: WorkspaceSummary | null
     if (!workspace) return
     await act(`sign:${plugin.id}`, async () => {
       await window.pilot.plugins.sign(workspace.path, plugin.id)
-      setNotice(t("已用工作区密钥签名，并把公钥加入信任库。"))
+      setNotice(t("已用本机密钥签名，并把公钥加入信任库。"))
       await refresh()
     })
   }
@@ -332,6 +349,92 @@ export function PluginsPanel({ workspace }: { workspace: WorkspaceSummary | null
         ),
       )
     })
+  }
+
+  // ── 资源包：导出勾选的插件 / 导入别人的包 ────────────────────────────────
+
+  const toggleSelect = (id: string): void => {
+    setSelected((previous) =>
+      previous.includes(id) ? previous.filter((item) => item !== id) : [...previous, id],
+    )
+  }
+
+  /**
+   * 导出成 zip：勾了就只带勾的，没勾就全部。
+   *
+   * 以前要把自己的插件带到另一台机器，只能去 `.pilot/plugins` 里找目录手动打包。
+   */
+  const exportPack = async (): Promise<void> => {
+    if (!workspace) return
+    const ids = selected.length > 0 ? selected : data.plugins.map((plugin) => plugin.id)
+    if (ids.length === 0) return
+    setPackBusy('export')
+    setError('')
+    setNotice('')
+    try {
+      const result = await window.pilot.plugins.exportPack(
+        workspace.path,
+        ids.map((id) => ({ kind: 'plugin' as const, id })),
+        'plugin',
+      )
+      if (!result) return
+      setNotice(
+        t('已导出 {v1} 个插件到 {v2}（{v3} KB）', {
+          v1: result.count,
+          v2: result.path,
+          v3: Math.max(1, Math.round(result.bytes / 1024)),
+        }),
+      )
+      if (result.skipped.length > 0) {
+        setError(
+          t('有 {v1} 个条目没带上：{v2}', {
+            v1: result.skipped.length,
+            v2: result.skipped.slice(0, 3).join('；'),
+          }),
+        )
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setPackBusy('')
+    }
+  }
+
+  /**
+   * 导入：主进程弹一个「文件或目录」对话框，选完直接装（签名校验仍走 installPlugin）。
+   * 同名冲突不自动覆盖，失败原因逐条列出来。
+   */
+  const importPack = async (force = false): Promise<void> => {
+    if (!workspace) return
+    setPackBusy('import')
+    setError('')
+    setNotice('')
+    try {
+      const result = await window.pilot.plugins.importPack(workspace.path, force)
+      if (!result) return
+      await refresh()
+      setNotice(
+        t('已导入 {v1} 条资源（{v2}）', {
+          v1: result.imported.length,
+          v2: result.imported.length > 0 ? result.imported.map((item) => item.id).join('、') : t('无'),
+        }),
+      )
+      if (result.failed.length > 0) {
+        setError(
+          t('{v1} 条没导进来：{v2}', {
+            v1: result.failed.length,
+            v2: result.failed
+              .slice(0, 3)
+              .map((item) => `${item.source}：${item.error}`)
+              .join('；'),
+          }),
+        )
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setPackBusy('')
+    }
   }
 
   // ── Conversational authoring ─────────────────────────────────────────────
@@ -412,7 +515,7 @@ export function PluginsPanel({ workspace }: { workspace: WorkspaceSummary | null
               {t("能力扩展")}
             </div>
             <h1>{t("插件")}</h1>
-            <p>{t("插件安装在工作区里，因此需要一个工作区才能浏览、安装和创建。")}</p>
+            <p>{t("插件装在用户主目录的 {v1} 下，所有工作区共用一份；打开这个页面仍需要一个工作区。", { v1: '~/.pilot/plugins' })}</p>
           </div>
         </div>
         <div className="empty-panel">
@@ -434,8 +537,8 @@ export function PluginsPanel({ workspace }: { workspace: WorkspaceSummary | null
           </div>
           <h1>{t("插件市场与插件助手")}</h1>
           <p>
-            {t("插件独立进程运行，能访问 HTTP 路由、声明权限并参与登录。安装位置固定为 {v1}；插件助手可以把你自己的插件写到任意一个你选的目录，再导入这里。", {
-              v1: '.pilot/plugins/<id>/',
+            {t("插件独立进程运行，能访问 HTTP 路由、声明权限并参与登录。安装位置固定为 {v1}，所有工作区共用一份；插件助手可以把你自己的插件写到任意一个你选的目录，再导入这里。", {
+              v1: '~/.pilot/plugins/<id>/',
             })}
           </p>
         </div>
@@ -654,7 +757,7 @@ export function PluginsPanel({ workspace }: { workspace: WorkspaceSummary | null
             {t("下面的市场模板是脚手架：装的是一个能跑的空壳，适合改成自己的业务插件。")}
           </div>
           <div className="tools-note">
-            {t("市场列表内置在应用里，不需要联网；安装时用本工作区的密钥签名并加入信任库，所以你随时能核对文件有没有被改。")}
+            {t("市场列表内置在应用里，不需要联网；安装时用本机密钥签名并加入信任库，所以你随时能核对文件有没有被改。")}
           </div>
         </section>
       ) : null}
@@ -678,6 +781,32 @@ export function PluginsPanel({ workspace }: { workspace: WorkspaceSummary | null
             >
               <FolderIcon width={14} height={14} />
               {t("打开插件目录")}
+            </button>
+            <button
+              type="button"
+              className="button ghost"
+              disabled={packBusy !== '' || data.plugins.length === 0}
+              onClick={() => void exportPack()}
+              title={
+                selected.length > 0
+                  ? t("只导出勾选的 {v1} 个插件", { v1: selected.length })
+                  : t("把全部插件打成一个 zip（带 pack.json 清单），另一台机器用「导入资源包」就能装")
+              }
+            >
+              {packBusy === 'export'
+                ? t("导出中…")
+                : selected.length > 0
+                  ? t("导出所选 {v1} 个", { v1: selected.length })
+                  : t("导出全部")}
+            </button>
+            <button
+              type="button"
+              className="button ghost"
+              disabled={packBusy !== ''}
+              onClick={() => void importPack()}
+              title={t("选一个 zip 资源包（或插件目录）导入；同名冲突不自动覆盖")}
+            >
+              {packBusy === 'import' ? t("导入中…") : t("导入资源包")}
             </button>
           </div>
 
@@ -712,7 +841,15 @@ export function PluginsPanel({ workspace }: { workspace: WorkspaceSummary | null
                 return (
                   <article className="tools-card plugins-card" key={plugin.id}>
                     <div className="tools-card-head">
-                      <div>
+                      <div className="plugins-card-title">
+                        <input
+                          type="checkbox"
+                          checked={selected.includes(plugin.id)}
+                          onChange={() => toggleSelect(plugin.id)}
+                          aria-label={t("勾选「{v1}」用于导出", { v1: plugin.name })}
+                          title={t("勾选后「导出」只带这一条")}
+                        />
+                        <div>
                         <h3>
                           {plugin.name} <span className="plugins-id">{plugin.id}</span>
                         </h3>
@@ -730,8 +867,25 @@ export function PluginsPanel({ workspace }: { workspace: WorkspaceSummary | null
                             <span className="tools-chip source-workspace">{t("身份提供者")}</span>
                           ) : null}
                         </div>
+                        </div>
                       </div>
                       <div className="tools-actions">
+                        <button
+                          type="button"
+                          className="button ghost"
+                          disabled={!onAsk}
+                          title={t("把这条插件的目录与清单交给对话，让模型改代码或处理逻辑")}
+                          onClick={() =>
+                            onAsk?.(
+                              t(
+                                '请帮我修改插件「{v1}」（id {v2}，目录 {v3}）。先读 plugin.json 与入口代码并说明它现在做什么、有哪些路由与权限，然后问我要改什么。先不要改文件，等我确认。',
+                                { v1: plugin.name, v2: plugin.id, v3: plugin.dir },
+                              ),
+                            )
+                          }
+                        >
+                          {t("交给对话优化")}
+                        </button>
                         <button
                           type="button"
                           className={`button ${plugin.enabled ? 'ghost' : 'primary'}`}
@@ -866,7 +1020,7 @@ export function PluginsPanel({ workspace }: { workspace: WorkspaceSummary | null
           <div className="plugins-chat-intro">
             <strong>{t("和 Pilot 对话做插件")}</strong>
             <p>
-              {t("说清插件处理哪些路由、需要什么权限、数据存在哪里；Pilot 给出清单和入口代码，校验通过后你点确认才会写入工作区。")}
+              {t("说清插件处理哪些路由、需要什么权限、数据存在哪里；Pilot 给出清单和入口代码，校验通过后你点确认才会写入插件库。")}
             </p>
           </div>
 
@@ -997,7 +1151,7 @@ export function PluginsPanel({ workspace }: { workspace: WorkspaceSummary | null
               <span>3</span>
               <div>
                 <strong>{t("签名与导入")}</strong>
-                <p>{t("可选地生成自己的密钥并签名，然后一键导入当前工作区。")}</p>
+                <p>{t("可选地生成自己的密钥并签名，然后一键导入插件库。")}</p>
               </div>
             </div>
           </div>
@@ -1152,7 +1306,7 @@ export function PluginsPanel({ workspace }: { workspace: WorkspaceSummary | null
                   disabled={busy === 'install-created'}
                   onClick={() => void installCreated()}
                 >
-                  {t("导入当前工作区")}
+                  {t("导入插件库")}
                 </button>
                 <button
                   type="button"
@@ -1273,7 +1427,7 @@ function DraftCard({
             disabled={busy || forcedSign}
             onChange={(event) => onSign(event.target.checked)}
           />
-          {t("用工作区密钥签名")}
+          {t("用本机密钥签名")}
         </label>
         {forcedSign ? (
           <span className="plugins-form-hint">{t("签名策略是 required，写入时必须签名。")}</span>
@@ -1282,7 +1436,7 @@ function DraftCard({
 
       <div className="plugins-actions">
         <button type="button" className="button primary" disabled={busy} onClick={onInstall}>
-          {t("写入工作区")}
+          {t("写入插件库")}
         </button>
         <button type="button" className="button ghost" disabled={busy} onClick={onReuse}>
           {t("把需求填回输入框")}

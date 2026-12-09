@@ -87,12 +87,12 @@ export function PromptLibraryPanel({ refreshKey }: { refreshKey?: number }) {
 
   return (
     <div className="prompt-library">
-      <div className="prompt-library-head">
-        <div className="settings-subhead">
-          <strong>{t('提示词')}</strong>
-          <span>
+      <div className="settings-section-head prompt-library-head">
+        <div>
+          <h3>{t('提示词')}</h3>
+          <p>
             {t('所有节点与功能发给模型的提示词都在这里：当前文本、触发条件、源码位置和变更历史。')}
-          </span>
+          </p>
         </div>
         <div className="prompt-library-tools">
           <input

@@ -38,7 +38,7 @@
 .todo-chevron {
   flex: none;
   color: var(--faint);
-  transition: transform 0.16s ease;
+  transition: transform var(--t-feedback) var(--ease-out);
 }
 
 .todo-panel[open] .todo-chevron {
@@ -92,10 +92,15 @@
   width: 128px;
 }
 
+/* 监听路径是相对路径，往往比数字长（src/renderer/src/components），给一条更宽的输入框。 */
+.schedule-param-wide .todo-add-input {
+  width: 200px;
+}
+
 .schedule-save {
   height: 28px;
   padding: 0 10px;
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   flex: none;
 }
 
@@ -123,7 +128,7 @@
   gap: 8px;
   min-height: 16px;
   color: var(--faint);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .schedule-cron-row.is-error {
@@ -136,7 +141,7 @@
   background: var(--panel-3);
   color: var(--muted);
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   white-space: nowrap;
 }
 
@@ -160,7 +165,7 @@
 .schedule-meta {
   margin-left: 6px;
   color: var(--faint);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-variant-numeric: tabular-nums;
 }
 
@@ -202,7 +207,7 @@
   border-radius: 4px;
   background: var(--panel);
   color: var(--muted);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 600;
   line-height: 1;
 }
@@ -272,7 +277,7 @@
   align-items: center;
   gap: 7px;
   padding: 3px 2px;
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   color: var(--text-soft);
 }
 
@@ -323,7 +328,7 @@
   border-radius: 4px;
   background: var(--panel);
   color: var(--text);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   outline: none;
 }
 
@@ -351,7 +356,7 @@
 .todo-sent {
   flex: none;
   color: var(--faint);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .todo-foot {
@@ -359,7 +364,7 @@
   align-items: center;
   gap: 12px;
   padding-top: 4px;
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 /* ── All todos page ────────────────────────────────────────────────────── */
@@ -400,7 +405,7 @@
 
 .all-todos-session {
   min-width: 0;
-  font-size: calc(12.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   font-weight: 600;
 }
 
@@ -410,13 +415,13 @@
   border-radius: 999px;
   background: var(--surface);
   color: var(--muted);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .all-todos-meta {
   margin-left: auto;
   color: var(--faint);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-variant-numeric: tabular-nums;
 }
 
@@ -444,7 +449,7 @@
   background: var(--panel);
   color: var(--muted);
   text-align: center;
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.6;
 }
 
@@ -464,7 +469,7 @@
 .all-todos-foot {
   margin-top: 18px;
   color: var(--faint);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 1.6;
 }
 
@@ -518,12 +523,12 @@
 }
 
 .continue-text strong {
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   color: var(--text);
 }
 
 .continue-text span {
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -536,7 +541,7 @@
   align-items: center;
   gap: 5px;
   padding: 6px 12px;
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
 }
 
 .control-message {
@@ -546,7 +551,7 @@
   gap: 6px;
   margin: 4px 0;
   color: var(--faint);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .control-time {
@@ -577,7 +582,7 @@
   border-radius: 4px;
   background: transparent;
   color: var(--muted);
-  transition: color 0.12s ease, background 0.12s ease;
+  transition: color var(--t-feedback) var(--ease-out), background var(--t-feedback) var(--ease-out);
 }
 
 .user-copy:hover,
@@ -628,7 +633,7 @@
   border-radius: 6px;
   background: transparent;
   color: var(--faint);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 /* The expand hint lives outside the scroll area so it stays reachable while the
@@ -656,7 +661,7 @@
   border-radius: 8px;
   background: var(--sidebar-field);
   color: var(--sidebar-muted);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   white-space: nowrap;
 }
 
@@ -689,7 +694,7 @@
   flex: none;
   padding: 0 4px;
   border-radius: 4px;
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -704,13 +709,26 @@
   color: var(--review);
 }
 
+/* 「已完成待查看」/「失败待查看」：与手机端行的 unread 徽标同一套颜色语义。
+   完成用侧栏强调色，失败用红色，不要两个都染成红色——一次正常跑完被标成
+   异常，用户下次就不信这个徽标了。 */
+.session-badge.unread {
+  background: var(--sidebar-accent-soft);
+  color: var(--sidebar-accent);
+}
+
+.session-badge.unread.failed {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
 .session-instruction {
   display: block;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--sidebar-muted);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 1.35;
 }
 
@@ -742,22 +760,26 @@
   overflow: hidden;
 }
 
+/* 序号用行盒居中，不用 flex 居中：数字没有下伸部，flex 按行盒（11px）居中时
+   墨迹会整体偏上，实测圆心落在数字上方 1.3px；改成 line-height = 盒高后
+   偏差降到 0.6px（1.25 dpr 上不足 1 物理像素）。字号收到 10px 是为了两位数
+   也留边：14px 圆里 11px 的「10」实测宽 13.03px，几乎贴满圆边。
+   尺寸随 --font-scale 缩放：大字号档下固定 14px 的圆装不下缩放后的数字。 */
 .session-plan-dot {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-block;
   box-sizing: border-box;
   flex: none;
-  width: 14px;
-  height: 14px;
+  width: calc(14px * var(--font-scale));
+  height: calc(14px * var(--font-scale));
   border-radius: 50%;
   background: var(--panel-3);
   color: var(--sidebar-muted);
   font-family: var(--mono);
-  font-size: calc(9px * var(--font-scale));
+  font-size: calc(10px * var(--font-scale));
   font-style: normal;
   font-weight: 600;
-  line-height: 1;
+  line-height: calc(14px * var(--font-scale));
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
@@ -775,7 +797,7 @@
 /* 步骤多的计划只画当前步附近的几个点，当前步用一圈内描边加强，
    一眼能看出「跑到第几步」，不必依赖呼吸动画（贴边圆点也不会被裁）。 */
 .session-plan-dot.is-current {
-  box-shadow: inset 0 0 0 1.5px var(--sidebar-bg);
+  box-shadow: inset 0 0 0 calc(1.5px * var(--font-scale)) var(--sidebar-bg);
 }
 
 .session-plan-count {
@@ -783,7 +805,7 @@
   margin-left: 2px;
   color: var(--sidebar-muted);
   font-family: var(--mono);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -797,7 +819,7 @@
   white-space: nowrap;
   color: var(--faint);
   font-family: var(--mono);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-style: normal;
   opacity: 0.8;
 }
@@ -812,14 +834,14 @@
   text-align: left;
   color: var(--faint);
   font-family: var(--mono);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .artifact-action {
   flex: none;
   padding: 0 4px;
   border-radius: 4px;
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 600;
 }
 
@@ -869,7 +891,7 @@
   border-radius: 999px;
   background: var(--panel-3);
   color: var(--muted);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -959,7 +981,7 @@
 .schedule-row-main p {
   margin: 0 0 3px;
   color: var(--text);
-  font-size: calc(12.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.5;
   word-break: break-word;
 }
@@ -967,7 +989,7 @@
 .schedule-row-main small {
   display: block;
   color: var(--faint);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 1.6;
   font-variant-numeric: tabular-nums;
 }
@@ -1018,7 +1040,7 @@
   border: 1px dashed var(--line);
   border-radius: 12px;
   color: var(--faint);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   text-align: center;
 }
 
@@ -1069,7 +1091,7 @@
   border-radius: 4px;
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 650;
 }
 
@@ -1085,20 +1107,20 @@
 
 .schedule-failed {
   color: var(--red);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .schedule-item-main p {
   margin: 5px 0 3px;
   color: var(--text);
-  font-size: calc(12.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
 .schedule-item-main small {
   color: var(--faint);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .schedule-item-actions {
@@ -1159,7 +1181,7 @@
   width: auto;
   min-width: 92px;
   padding: 4px 7px;
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
 }
 
 .schedule-edit-row .select-menu {
@@ -1170,7 +1192,7 @@
   width: auto;
   height: 24px;
   padding: 0 7px;
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
 }
 
 /* ── Reference picker ──────────────────────────────────────────────────── */
@@ -1206,7 +1228,7 @@
   border-radius: 6px;
   background: transparent;
   color: var(--text-soft);
-  font-size: calc(12.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   text-align: left;
 }
 
@@ -1230,7 +1252,7 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--muted);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .reference-item.is-picked {
@@ -1243,7 +1265,7 @@
   border-radius: 4px;
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 650;
 }
 
@@ -1271,7 +1293,7 @@
 .settings-hint {
   margin: 0;
   color: var(--muted);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
 }
 
 /* 快照范围的对比数字跟在两列字段后面，读起来是一行注释，所以占满整行。 */
@@ -1306,14 +1328,14 @@
 }
 
 .web-grant-main strong {
-  font-size: calc(12.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
 .web-grant-main span {
   color: var(--muted);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
 }
 
 .trusted-commands {
@@ -1347,7 +1369,7 @@
   border-radius: 8px;
   background: var(--panel-2);
   color: var(--muted);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 1.5;
 }
 
@@ -1367,7 +1389,7 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel-2);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   color: var(--muted);
 }
 
@@ -1461,7 +1483,7 @@
   border-radius: 4px;
   background: var(--panel-3);
   font-family: var(--mono);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .checkpoint-empty {
@@ -1473,7 +1495,7 @@
   border: 1px dashed var(--line-strong);
   border-radius: 8px;
   color: var(--faint);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   text-align: center;
 }
 
@@ -1524,7 +1546,7 @@
   border-radius: 4px;
   background: var(--panel-3);
   color: var(--muted);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 600;
 }
 
@@ -1553,7 +1575,7 @@
   flex-wrap: wrap;
   gap: 4px 10px;
   color: var(--faint);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .checkpoint-warning {
@@ -1566,7 +1588,7 @@
   border-radius: 4px;
   background: var(--green-soft);
   color: var(--green);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 600;
 }
 
@@ -1576,7 +1598,7 @@
   border-radius: 4px;
   background: var(--panel-3);
   color: var(--muted);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 600;
 }
 
@@ -1595,7 +1617,7 @@
 
 .checkpoint-omitted-note {
   color: var(--amber);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 1.5;
 }
 
@@ -1605,7 +1627,7 @@
   gap: 8px;
   flex-wrap: wrap;
   color: var(--muted);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .checkpoint-omitted-row code {
@@ -1614,7 +1636,7 @@
   background: var(--panel-2);
   color: var(--text);
   font-family: var(--mono);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .checkpoint-omitted-row button {
@@ -1645,6 +1667,188 @@
 
   .checkpoint-actions {
     justify-content: flex-end;
+  }
+}
+
+/* ── Batches: 分批计划的进度与手动控制 ───────────────────────────────── */
+/* 面板本身沿用 .todo-panel 的外框与 summary 布局，这里只加它自己的部分：
+   进度条、开始/自动推进一排按钮、每批一行的状态色。 */
+
+.batches-body {
+  padding: 0 9px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+/* 进度条只表示「已完成的批数」，不把失败算成进度：失败要人决定重试还是跳过。 */
+.batches-bar {
+  position: relative;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--panel-3, rgba(127, 127, 127, 0.18));
+  overflow: hidden;
+}
+
+.batches-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  transition: width 240ms ease;
+}
+
+.batches-ratio {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-soft);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.batches-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* 面板里的按钮要带文字，不能复用 .todo-action：那是 22×22 的图标按钮，
+   文字进去会被压成竖排（"开始第 1 批" 变成一列字）。 */
+.batches-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-soft);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.batches-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.batches-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.batches-btn.is-active {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+/* 每行里的重试/跳过：比上面一排矮一点，不抢标题的宽度。 */
+.batches-btn.is-tiny {
+  height: 20px;
+  padding: 0 6px;
+  gap: 4px;
+}
+
+.batches-hint {
+  color: var(--text-soft);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.batches-item {
+  align-items: flex-start;
+  gap: 7px;
+}
+
+/* 圆里的数字要几何居中，行盒对齐圆心之后还会差一点点，差在字体度量本身：
+   JetBrains Sans / Inter 在 11px 下 ascent 12.76 / descent 3.19、数字 cap 高 8.14
+   （100px 实测 116 / 29 / 74 折算），墨迹中心比行盒中心低
+   (ascent - descent) / 2 - cap / 2 ≈ 0.065em。这个偏移只由字体度量决定，改
+   line-height 无效——11px / 16.5px / 18px 三种行高在像素实测里偏移完全相同。
+   办法只能是补偿：border-box 下 flex 的内容区中心 = padding 上沿 + 内容高/2，
+   加 padding-bottom 就会把内容上移 padding/2，且 em 计量随字号缩放。
+   实测扫描（18px 圆、250% dpr）：0.05em 仍偏下 0.8px，0.08em 与 0.10em 在
+   1 / 1.12 / 1.25 / 1.5 四个字号档上墨迹上下留白差都 ≤0.4px（1 物理像素），
+   0.13em 反而偏上 0.8px，故取 0.08em。数字在圆里上下各留 ~4.8px，这点位移
+   不影响圆的外观（背景覆盖 padding box）。
+   尺寸同样随 --font-scale 缩放：固定 18px 的圆在 1.25 档装不下 13.75px 的
+   「10」（墨迹宽 14.7px）。 */
+.batches-index {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: calc(18px * var(--font-scale));
+  height: calc(18px * var(--font-scale));
+  padding-bottom: 0.08em;
+  border-radius: 50%;
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  background: var(--panel-3, rgba(127, 127, 127, 0.18));
+  color: var(--text-soft);
+}
+
+.batches-item.is-running .batches-index {
+  background: var(--accent);
+  color: var(--panel);
+}
+
+.batches-item.is-done .batches-index {
+  background: var(--ok);
+  color: var(--panel);
+}
+
+.batches-item.is-failed .batches-index {
+  background: var(--bad);
+  color: var(--panel);
+}
+
+.batches-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.batches-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.batches-pages,
+.batches-note {
+  color: var(--text-soft);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.batches-status {
+  flex: none;
+  font-size: calc(11px * var(--font-scale));
+  color: var(--text-soft);
+}
+
+.batches-status.is-running {
+  color: var(--accent);
+}
+
+.batches-status.is-done {
+  color: var(--ok);
+}
+
+.batches-status.is-failed {
+  color: var(--bad);
+}
+
+@media (max-width: 640px) {
+  .batches-actions {
+    flex-direction: column;
+    align-items: stretch;
   }
 }
 

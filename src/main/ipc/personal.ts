@@ -4,20 +4,29 @@ import type { IpcContext } from '../ipc-context'
 import { app, dialog, session, shell } from 'electron'
 import { assertActivatable } from '../../core/profile-gate'
 import { localizeMain, localizeUpdateState } from '../localize'
+import { evolutionEnabled } from '../evolution-gate'
 import { normalizeSelfSourceSettings, syncSelfSource } from '../self-source-git'
 import { openLink } from '../preview'
-import { prepareSelfSource } from '../self-source'
+import { previewRootFor } from '../preview-root'
+import { isUsableSource, prepareSelfSource } from '../self-source'
 import { resolve } from 'node:path'
 import { resolveExisting } from '../workspace'
 import { exportDiagnosticsBundle } from './diagnostics-export'
+import { globalMemoryService } from '../global-memory-service'
 import type { DiagnosticsExportResult } from '../../shared/diagnostics-bundle'
 import type { ContributionEvidence, PersonalVersionInput } from '../../shared/types'
 
 export function registerPersonalIpc(ctx: IpcContext): void {
+  // 产品版没有源码树：源码来源、个人分支与自进化档案的通道一律不登记。
+  // 前端入口本就随构建通道隐藏，这里再断掉一层——否则一个残留调用就能让产品版
+  // 去解析/复制「自身源码」，并让设置里出现一个并不存在的源码路径。
+  const evolution = evolutionEnabled()
 
 
-  ctx.handle('pilot:workspace-open', async (path: string) => {
-    const workspace = await ctx.store.addWorkspace(path)
+  ctx.handle('pilot:workspace-open', async (path: string, displayName?: unknown) => {
+    const workspace = await ctx.store.addWorkspace(path, {
+      name: typeof displayName === 'string' ? displayName : undefined,
+    })
     ctx.store.setActiveWorkspace(workspace.path)
     const sessions = ctx.store.sessions(workspace.path)
     ctx.store.setActiveSession(sessions[0]?.id ?? null)
@@ -25,6 +34,15 @@ export function registerPersonalIpc(ctx: IpcContext): void {
     return { workspace, sessions }
   })
 
+
+  /**
+   * 换默认工作区位置。主进程只负责复制与校验，返回真正生效的新路径；
+   * 失败时抛出的人话原因直接给到设置面板，不应静默把设置改一半。
+   */
+  ctx.handle('pilot:migrate-default-workspace', async (target: string) => {
+    if (typeof target !== 'string' || !target.trim()) throw new Error('没有选择目标文件夹')
+    return ctx.store.migrateDefaultWorkspace(target.trim())
+  })
 
   ctx.handle('pilot:workspace-remove', async (path: string) => {
     for (const session of ctx.store.sessions(path)) {
@@ -48,12 +66,19 @@ export function registerPersonalIpc(ctx: IpcContext): void {
   })
 
 
+  if (evolution) {
   ctx.handle('pilot:self-source-prepare', async () => {
+    const resolved = await ctx.resolveSelfSourceCached()
+    const seedFrom =
+      resolved.provenance.baseKind === 'official-git' && (await isUsableSource(resolved.basePath))
+        ? resolved.basePath
+        : undefined
     const prepared = await prepareSelfSource({
       packaged: app.isPackaged,
       appPath: app.getAppPath(),
       resourcesPath: process.resourcesPath,
       userDataPath: app.getPath('userData'),
+      ...(seedFrom ? { seedFrom } : {}),
     })
     ctx.forgetPersonalService()
     return prepared
@@ -129,11 +154,24 @@ export function registerPersonalIpc(ctx: IpcContext): void {
   ctx.handle('pilot:personal-upgrade-validate', async () => (await ctx.personalService()).validateUpgrade())
 
   ctx.handle('pilot:personal-upgrade-rollback', async () => (await ctx.personalService()).rollbackUpgrade())
+  }
 
 
-  ctx.handle('pilot:workspace-detail', (path: string) => ctx.store.workspaceDetail(path))
+  ctx.handle('pilot:workspace-detail', async (path: string) => {
+    const detail = ctx.store.workspaceDetail(path)
+    // 全局记忆不进 store（它是跟着人走的独立文件），在这里挂上去，桌面端与
+    // 服务端模式拿到的 WorkspaceDetail 形状保持一致。
+    const globalMemory = await globalMemoryService(ctx.userRootDir)
+      .list()
+      .catch(() => [])
+    return {
+      ...detail,
+      globalMemory: globalMemory.map((entry) => ({ ...entry, scope: 'global' as const })),
+    }
+  })
 
 
+  if (evolution) {
   ctx.handle('pilot:evolution-propose', async (path: string) => {
     const profile = await ctx.runner.evolution.propose(path)
     ctx.broadcast({ type: 'profile.changed', workspacePath: path })
@@ -295,7 +333,10 @@ export function registerPersonalIpc(ctx: IpcContext): void {
   })
 
 
-  ctx.handle('pilot:self-check-run', () => ctx.collectSelfCheck())
+  }
+
+  // 内视会扫描源码树，同样只在开发版登记。
+  if (evolution) ctx.handle('pilot:self-check-run', () => ctx.collectSelfCheck())
 
   // 导出诊断包：只写本地 zip，不调用任何网络接口。服务器模式下系统保存对话框不可用，
   // 由 electron-shim 抛出，这里转成 ok:false 让界面显示原因，而不是崩在 IPC 层。
@@ -317,7 +358,10 @@ export function registerPersonalIpc(ctx: IpcContext): void {
   })
 
   ctx.handle('pilot:open-link', async (url: string, external?: boolean) => {
-    await openLink(url, { external, activeRoot: () => ctx.store.activeWorkspace() })
+    await openLink(url, {
+      external,
+      resolveRoot: (workspace) => previewRootFor(ctx.store, workspace),
+    })
   })
 
 
@@ -338,4 +382,16 @@ export function registerPersonalIpc(ctx: IpcContext): void {
       throw new Error(localizeMain(error instanceof Error ? error.message : String(error), ctx.store.uiLocale()))
     }
   })
+
+  ctx.handle('pilot:update-install-when-idle', () => {
+    try {
+      return localizeUpdateState(ctx.updater.installWhenIdle(), ctx.store.uiLocale())
+    } catch (error) {
+      throw new Error(localizeMain(error instanceof Error ? error.message : String(error), ctx.store.uiLocale()))
+    }
+  })
+
+  ctx.handle('pilot:update-cancel-install', () =>
+    localizeUpdateState(ctx.updater.cancelInstallWhenIdle(), ctx.store.uiLocale()),
+  )
 }

@@ -8,7 +8,7 @@
  *   1. 磁盘上的 JSON 里必须能 grep 到刚写的值（真的写进去了）；
  *   2. 新 Store（模拟重启）必须原样读回来（真的能回显）。
  */
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -36,6 +36,7 @@ vi.mock('electron', () => ({
 }))
 
 import { Store } from '../src/main/store'
+import { runsFileName } from '../src/main/runs-store'
 
 const cleanups: string[] = []
 let root = ''
@@ -212,6 +213,37 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
     expect(after.todo(session.id, todo.id)?.sentAt).toBeTruthy()
   })
 
+  it('行级评论：锚点与正文落片，重启后仍挂在同一行', async () => {
+    const { store, sessionId } = await open()
+    const comment = await store.addChangeComment(sessionId, {
+      path: 'src/main/changes.ts',
+      line: '  const diff = createUnifiedDiff(before, after)',
+      side: 'add',
+      occurrence: 1,
+      text: '这里要判空：before 可能是 undefined',
+    })
+    await store.flush()
+
+    // 真的写进了分片，而不是只改了内存
+    expect(await readDisk(join('sessions', `${sessionId}.json`))).toContain('这里要判空')
+
+    const after = await restart()
+    expect(after.changeComments(sessionId)).toHaveLength(1)
+    expect(after.changeComments(sessionId)[0]).toMatchObject({
+      id: comment.id,
+      path: 'src/main/changes.ts',
+      line: '  const diff = createUnifiedDiff(before, after)',
+      side: 'add',
+      occurrence: 1,
+      text: '这里要判空：before 可能是 undefined',
+    })
+
+    // 删掉也要真的落盘：重启后不能又冒出来
+    await after.removeChangeComment(sessionId, comment.id)
+    await after.flush()
+    expect((await restart()).changeComments(sessionId)).toEqual([])
+  })
+
   it('定时任务：cron 与 nextRunAt 落在 core，重启后调度器仍能看到它', async () => {
     const { store, sessionId } = await open()
     const task = await store.addScheduledTask(sessionId, {
@@ -249,6 +281,47 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
     ])
   })
 
+  it('收藏的会话：落盘、重启后 favoriteSessions 仍列出它，取消后消失', async () => {
+    const { store, sessionId } = await open()
+    await store.updateSession(sessionId, { favorite: true })
+    await store.flush()
+
+    expect(await coreText()).toContain('favorite')
+
+    const after = await restart()
+    // 收藏是跨工作区汇总：列表、以及 summary 上的 favorite（星标读它）
+    expect(after.favoriteSessions().map((entry) => entry.id)).toEqual([sessionId])
+    expect(after.favoriteSessions()[0]?.favorite).toBe(true)
+
+    await after.updateSession(sessionId, { favorite: false })
+    await after.flush()
+    const cleared = await restart()
+    expect(cleared.favoriteSessions()).toEqual([])
+  })
+
+  it('收藏的文件：落 core，重启后收藏页还列出同一条（含去重与移除）', async () => {
+    const { store } = await open()
+    await store.addFavoriteFile({ workspace: workspacePath, path: 'src/app.ts' })
+    await store.addFavoriteFile({ workspace: workspacePath, path: 'src/other.ts' })
+    // 同一个文件再收藏一次：只刷新时间并置顶，不应多出一条。
+    await store.addFavoriteFile({ workspace: workspacePath, path: 'src/app.ts' })
+    await store.flush()
+
+    const disk = await coreText()
+    expect(disk).toContain('src/app.ts')
+    expect(disk).toContain('favoriteFiles')
+
+    const after = await restart()
+    const list = after.favoriteFiles()
+    expect(list.map((entry) => entry.path).sort()).toEqual(['src/app.ts', 'src/other.ts'])
+    expect(list[0]?.path).toBe('src/app.ts')
+
+    await after.removeFavoriteFile(list[0]!.id)
+    await after.flush()
+    const trimmed = await restart()
+    expect(trimmed.favoriteFiles().map((entry) => entry.path)).toEqual(['src/other.ts'])
+  })
+
   it('设置：改过的每一项都进 core，重启后 settingsView 原样回显', async () => {
     const { store } = await open()
     await store.updateSettings({
@@ -256,20 +329,104 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
       maxSteps: 87,
       defaultApprovalMode: 'auto',
       testTargets: ['https://api.example.test/'],
+      uiMode: 'daily',
     })
     await store.flush()
 
     const disk = await coreText()
     expect(disk).toContain('"maxSteps":87')
     expect(disk).toContain('https://api.example.test')
+    expect(disk).toContain('"uiMode":"daily"')
 
     const after = await restart()
     const view = after.settingsView()
     expect(view.autoEvolve).toBe(true)
     expect(view.maxSteps).toBe(87)
     expect(view.defaultApprovalMode).toBe('auto')
+    // 界面模式也是真落盘再读回：漏了读侧白名单就会退回默认值而界面看着正常。
+    expect(view.uiMode).toBe('daily')
     // 读侧会把结尾斜杠去掉，所以断言按规范化后的形式比
     expect(view.testTargets).toContain('https://api.example.test')
+  })
+
+  it('界面模式：旧存档没有这个字段时读成「专业」，不会突然收起半页设置', async () => {
+    const { store } = await open()
+    await store.updateSettings({ maxSteps: 42 })
+    await store.flush()
+
+    // 模拟升级前的存档：把 settings.uiMode 整个删掉，再重启读回。
+    const text = await coreText()
+    expect(text).toContain('"uiMode"')
+    const withoutMode = text.replace(/,\s*"uiMode":\s*"(?:daily|pro)"/, '')
+    expect(withoutMode).not.toContain('"uiMode"')
+    await writeFile(join(userDataDir, 'pilot-core.json'), withoutMode, 'utf8')
+
+    const after = await restart()
+    expect(after.settingsView().maxSteps).toBe(42)
+    expect(after.settingsView().uiMode).toBe('pro')
+  })
+
+  it('自动快照配置：开关/粒度/间隔落 core，重启后原样回显', async () => {
+    const { store } = await open()
+    await store.updateSettings({
+      checkpointEnabled: false,
+      checkpointGranularity: 'interval',
+      checkpointIntervalMinutes: 45,
+    })
+    await store.flush()
+
+    // 先看磁盘：只改内存时这里会找不到这三个键。
+    const disk = await coreText()
+    expect(disk).toContain('"checkpointEnabled":false')
+    expect(disk).toContain('"checkpointGranularity":"interval"')
+    expect(disk).toContain('"checkpointIntervalMinutes":45')
+
+    // 再模拟重启：读侧白名单漏了任一项，这里就会退回默认值。
+    const after = await restart()
+    const view = after.settingsView()
+    expect(view.checkpointEnabled).toBe(false)
+    expect(view.checkpointGranularity).toBe('interval')
+    expect(view.checkpointIntervalMinutes).toBe(45)
+  })
+
+  it('自动快照配置：旧存档没有这三个字段时读成「开启 / 每次写操作前 / 10 分钟」', async () => {
+    const { store } = await open()
+    await store.updateSettings({ maxSteps: 55 })
+    await store.flush()
+
+    // 模拟升级前的存档：三个键整个删掉，再重启读回。
+    const text = await coreText()
+    const stripped = text
+      .replace(/,\s*"checkpointEnabled":\s*(?:true|false)/, '')
+      .replace(/,\s*"checkpointGranularity":\s*"[^"]*"/, '')
+      .replace(/,\s*"checkpointIntervalMinutes":\s*\d+/, '')
+    expect(stripped).not.toContain('"checkpointGranularity"')
+    await writeFile(join(userDataDir, 'pilot-core.json'), stripped, 'utf8')
+
+    const after = await restart()
+    const view = after.settingsView()
+    expect(view.maxSteps).toBe(55)
+    expect(view.checkpointEnabled).toBe(true)
+    expect(view.checkpointGranularity).toBe('every-write')
+    expect(view.checkpointIntervalMinutes).toBe(10)
+  })
+
+  it('自动快照配置：非法粒度与越界间隔在读侧被归一化', async () => {
+    const { store } = await open()
+    await store.updateSettings({ maxSteps: 56 })
+    await store.flush()
+
+    // 直接改盘上的值，模拟手改配置文件或旧版本写进来的脏数据。
+    const text = await coreText()
+    const dirty = text
+      .replace(/"checkpointGranularity":\s*"[^"]*"/, '"checkpointGranularity": "never"')
+      .replace(/"checkpointIntervalMinutes":\s*\d+/, '"checkpointIntervalMinutes": 9999')
+    await writeFile(join(userDataDir, 'pilot-core.json'), dirty, 'utf8')
+
+    const after = await restart()
+    const view = after.settingsView()
+    expect(view.checkpointGranularity).toBe('every-write')
+    expect(view.checkpointIntervalMinutes).toBe(240)
   })
 
   it('工作区记忆：内容进 core 的工作区记录，重启后仍能被检索注入', async () => {
@@ -393,7 +550,37 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
     expect(list[0]?.plan).toEqual(['读失败的测试输出', '修正期望值'])
   })
 
-  it('运行记录与用户反馈：落 core，重启后进化证据（evidence）算得出来', async () => {
+  it('待查看标记：落进分片与索引，重启后侧栏徽标与顶部提示还挂得住', async () => {
+    const { store, sessionId } = await open()
+    await store.markSessionUnread(sessionId, true)
+    await store.flush()
+
+    // 两处都必须写：分片是会话本体，索引是侧栏列表的唯一来源，缺一处就是重启即丢。
+    expect(await readDisk(join('sessions', `${sessionId}.json`))).toContain('unreadAt')
+    expect(await readDisk(join('sessions', 'sessions.index.json'))).toContain('unreadAt')
+
+    const after = await restart()
+    const listed = after.sessions(workspacePath).find((entry) => entry.id === sessionId)
+    expect(listed?.unreadAt).toBeTruthy()
+    expect(listed?.unreadFailed).toBe(true)
+
+    // 点开即清：重启后不能又冒出来（清标记也必须真的落盘）。
+    // 清理后分片可以不重写——侧栏与冷启动都只读索引，分片里的副本不会被
+    // 水合回内存（`lazySession().hydrate()` 只取消息/队列/待办）；索引才是真理。
+    await after.clearSessionUnread(sessionId)
+    await after.flush()
+    expect(await readDisk(join('sessions', 'sessions.index.json'))).not.toContain('unreadAt')
+
+    const third = await restart()
+    const gone = third.sessions(workspacePath).find((entry) => entry.id === sessionId)
+    expect(gone?.unreadAt).toBeUndefined()
+    expect(gone?.unreadFailed).toBeUndefined()
+    // 读过正文（水合分片）之后也不能把旧标记捞回来。
+    expect(third.session(sessionId)?.messages.length).toBe(0)
+    expect(third.session(sessionId)?.unreadAt).toBeUndefined()
+  })
+
+  it('运行记录与用户反馈：落 runs 文件（不落 core），重启后进化证据（evidence）算得出来', async () => {
     const { store, sessionId } = await open()
     await store.startRun(workspacePath, {
       id: 'run-1',
@@ -405,11 +592,33 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
       promptTokens: 100,
       completionTokens: 50,
       totalTokens: 150,
+      cacheHitTokens: 60,
+      cacheMissTokens: 20,
+      cacheCreationTokens: 20,
+      usageSteps: [
+        {
+          step: 1,
+          promptTokens: 100,
+          cacheHitTokens: 60,
+          cacheMissTokens: 20,
+          cacheCreationTokens: 20,
+          completionTokens: 50,
+          contextTokens: 120,
+          modelMs: 100,
+          attempts: 1,
+        },
+      ],
       toolCalls: 3,
       toolErrors: 1,
     })
     await store.finishRun(workspacePath, 'run-1', {
       status: 'completed',
+      continuationReason: 'step-limit',
+      continuationAttempt: 1,
+      verification: {
+        attempted: 2, passed: 2, failed: 0, filesChanged: true,
+        checkedAfterLastEdit: true, lastOutcome: 'passed', lastTool: 'run_command', lastStep: 8,
+      },
       finishedAt: new Date().toISOString(),
       filesChanged: 2,
       checked: true,
@@ -421,17 +630,35 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
     })
     await store.flush()
 
-    const disk = await coreText()
-    expect(disk).toContain('修一下失败的测试')
-    expect(disk).toContain('"rating":"up"')
+    // 运行记录已外置（`src/main/runs-store.ts`）：要写进 runs 文件，而
+    // core 里只留设置和工作区元数据，否则一次任务又要重写几 MB。
+    const runsDisk = await readDisk(join('runs', runsFileName(workspacePath)))
+    expect(runsDisk).toContain('修一下失败的测试')
+    expect(runsDisk).toContain('"cacheCreationTokens":20')
+    expect(runsDisk).toContain('"usageSteps"')
+    expect(runsDisk).toContain('"continuationReason":"step-limit"')
+    expect(runsDisk).toContain('"checkedAfterLastEdit":true')
+    expect(runsDisk).toContain('"rating":"up"')
+    expect(await coreText()).not.toContain('修一下失败的测试')
 
     const after = await restart()
     const run = after.run(workspacePath, 'run-1')
     expect(run).toMatchObject({ status: 'completed', filesChanged: 2, checked: true })
+    expect(run).toMatchObject({ cacheHitTokens: 60, cacheMissTokens: 20, cacheCreationTokens: 20 })
+    expect(run?.usageSteps?.[0]?.cacheCreationTokens).toBe(20)
+    expect(run).toMatchObject({
+      continuationReason: 'step-limit', continuationAttempt: 1,
+      verification: { attempted: 2, passed: 2, failed: 0, checkedAfterLastEdit: true, lastStep: 8 },
+    })
     expect(run?.feedback?.rating).toBe('up')
     const evidence = after.evidence(workspacePath)
     expect(evidence).toMatchObject({ runs: 1, positive: 1, verified: 1, failures: 0 })
     expect(evidence.avgTokens).toBe(150)
+    expect(evidence.candidates).toEqual([
+      { field: 'continuationReason', count: 1, values: [{ key: 'step-limit', count: 1 }] },
+      { field: 'verification.outcome', count: 1, values: [{ key: 'passed', count: 1 }] },
+      { field: 'verification.afterLastEdit', count: 1, values: [{ key: 'passed', count: 1 }] },
+    ])
   })
 
   it('派生搜索索引：重启后不靠重建也能搜到历史消息', async () => {
@@ -551,6 +778,13 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
       },
     ])
     await store.updateSession(sessionId, { title: '白名单守卫', approvalMode: 'auto' })
+    await store.addChangeComment(sessionId, {
+      path: 'src/main/store-schema.ts',
+      line: '  const bodyAbsent =',
+      side: 'ctx',
+      occurrence: 0,
+      text: '行级评论也要守',
+    })
     await store.setPlan(sessionId, {
       goal: '守住读侧白名单',
       // 故意不留 in_progress：读盘时 `settleStalePlans` 会把它结算成 pending，

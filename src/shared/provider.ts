@@ -54,10 +54,29 @@ export function providerInfo(baseUrl: string, model?: string): ProviderInfo {
   if (name.startsWith('deepseek')) return { id: 'deepseek', label: 'DeepSeek' }
   if (name.startsWith('qwen')) return { id: 'qwen', label: 'Qwen' }
   if (name.startsWith('glm')) return { id: 'glm', label: 'GLM' }
+  if (name.startsWith('kimi') || name.startsWith('moonshot')) {
+    return { id: 'moonshot', label: 'Moonshot' }
+  }
   return { id: 'custom', label: NEUTRAL_LABEL }
 }
 
 /** Convenience wrapper for message templates. */
 export function providerLabel(baseUrl: string, model?: string): string {
   return providerInfo(baseUrl, model).label
+}
+
+/**
+ * Kimi (Moonshot) accepts only `temperature: 1`.
+ *
+ * The provider answers `400 invalid temperature: only 1 is allowed for this
+ * model` for every other value, which fails the whole run instead of one step.
+ * Such a request has to omit the field and let the provider default (1) apply.
+ *
+ * Matched on the official host *or* the model name: a relay in front of the
+ * same models has a different URL, but rejects the parameter the same way.
+ */
+export function rejectsCustomTemperature(baseUrl: string, model?: string): boolean {
+  if (providerHost(baseUrl).includes('moonshot')) return true
+  const name = (model ?? '').trim().toLowerCase()
+  return name.startsWith('kimi') || name.startsWith('moonshot')
 }

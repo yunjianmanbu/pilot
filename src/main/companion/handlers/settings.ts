@@ -1,7 +1,6 @@
 // 设置与桌面能力：设备信息、模块自检、学习、记忆、快捷命令、系统、工具、更新、进化、模型、计费、配对。
 // 由 server.ts 的 handleRequest switch 按域拆出；协议文案与错误提示保持原样。
 import type { MemoryEntry, ModuleCheckSettings, QuickCommand, QuickCommandInput, SystemInfo } from '../../../shared/types'
-import { accessLevelOf, isLocalOnlyMethod } from '../access-level'
 import { normalizeLearningHostsInput } from '../../agent/learning'
 import type { AccessLevel } from '../access-level'
 import { sessionMemories } from '../../../shared/memory'
@@ -270,11 +269,31 @@ export async function handleSettingsRequest(
         typeof host.options.runner.activeRunCount === 'function'
           ? host.options.runner.activeRunCount()
           : 0
+      // 有任务时手机看不到电脑上还剩多少，直接报错只会让它反复试探；
+      // 新版电脑转成「排到空闲」。旧版电脑没这个能力，只能继续拦住。
       if (running > 0) {
-        throw new Error('电脑上还有任务正在执行，请等任务结束后再安装更新。')
+        if (typeof update.installWhenIdle !== 'function') {
+          throw new Error('电脑上还有任务正在执行，请等任务结束后再安装更新。')
+        }
+        return { ok: false, state: update.installWhenIdle() }
       }
       await update.install()
-      return { ok: true }
+      return { ok: true, state: update.state() }
+    }
+    // 空闲重启：有任务时只置标记，任务全部结束后电脑自己退出并安装。
+    case 'update.installIdle': {
+      const update = host.requireUpdate()
+      if (typeof update.installWhenIdle !== 'function') {
+        throw new Error('这台电脑的 Pilot 版本较旧，不支持空闲重启，请先手动安装新版。')
+      }
+      return { state: update.installWhenIdle() }
+    }
+    case 'update.cancelIdle': {
+      const update = host.requireUpdate()
+      if (typeof update.cancelInstallWhenIdle !== 'function') {
+        throw new Error('这台电脑的 Pilot 版本较旧，不支持空闲重启。')
+      }
+      return { state: update.cancelInstallWhenIdle() }
     }
     case 'evolution.state': {
       const workspacePath = requireString(params['workspacePath'], '工作区', 2_000)

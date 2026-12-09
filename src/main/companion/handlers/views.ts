@@ -20,7 +20,7 @@ import { filterLearningTools, pilotTools, RUN_SHELL } from '../../agent/tools'
 import { loadMcpConfig } from '../../agent/mcp'
 import { buildToolCatalog } from '../../../shared/tools-catalog'
 import { collectSessionLinks } from '../../../shared/session-links'
-import { dialoguePage } from '../../session-page'
+import { dialoguePage, sessionPage } from '../../session-page'
 import type { AgentRunner } from '../../agent/runner'
 import { buildKnowledgePairs, clipKnowledgePair } from '../../search'
 import { assertInside } from '../../workspace'
@@ -85,30 +85,31 @@ export function getSession(
   let hasNewer = false
   if (conversation) {
     const page = dialoguePage(session, before || undefined, limit)
-    slice = page.session.messages
+    const rows = page.session.messages
     hasMore = page.hasMore
     hasNewer = Boolean(before)
-  } else {
+    // 首屏（没有 before）除了这一页正文，还要把最后一条正文之后的原始消息带上：
+    // 手机端靠它们显示最新一轮的执行过程，否则打开会话只看得到文字，看不到还在跑的步骤。
+    // 「加载更早」只给正文，避免一页把中间几十条工具消息一起拖回来。
+    slice = before ? rows : withTailSteps(session.messages, rows, limit)
+  } else if (around) {
+    // 知识库检索命中较旧的消息时，返回以命中项为中心的窗口。
     let start = Math.max(0, session.messages.length - limit)
     let end = session.messages.length
-    if (around) {
-      // 知识库检索命中较旧的消息时，返回以命中项为中心的窗口。
-      const index = session.messages.findIndex((message) => message.id === around)
-      if (index >= 0) {
-        start = Math.max(
-          0,
-          Math.min(index - Math.floor(limit / 2), session.messages.length - limit),
-        )
-        end = Math.min(session.messages.length, start + limit)
-        hasNewer = end < session.messages.length
-      }
-    } else if (before) {
-      const index = session.messages.findIndex((message) => message.id === before)
-      if (index >= 0) end = index
-      start = Math.max(0, end - limit)
+    const index = session.messages.findIndex((message) => message.id === around)
+    if (index >= 0) {
+      start = Math.max(0, Math.min(index - Math.floor(limit / 2), session.messages.length - limit))
+      end = Math.min(session.messages.length, start + limit)
+      hasNewer = end < session.messages.length
     }
     slice = session.messages.slice(start, end)
     hasMore = start > 0
+  } else {
+    // 尾部页按整轮执行过程切，别让手机打开一个长会话时从一个 run 的中间开始。
+    const page = sessionPage(session, before || undefined, limit)
+    slice = page.session.messages
+    hasMore = page.hasMore
+    hasNewer = Boolean(before)
   }
   const messages = host.phoneSafeMessages(slice)
   const workspace = host.options.store
@@ -128,6 +129,39 @@ export function getSession(
     activeRun: host.options.runner.activeRun(session.id),
     workspaceName: workspace?.name ?? session.workspacePath,
   }
+}
+
+/**
+ * 首屏一侧最多带多少条最新执行步骤。
+ *
+ * 正在跑的一轮可能有几百步（每步一条工具调用 + 一条工具结果），全塞进首屏会让手机
+ * 一次收到上 MB。手机端一轮只展示最近 5 项步骤，所以超过这个数就只留最后一段：
+ * 预算按 240 条原始消息算，足够覆盖最近几轮工具调用，又不至于把长会话拖慢。
+ */
+const FIRST_PAGE_TAIL_LIMIT = 240
+
+/**
+ * 正文页后面接着最新一轮的原始步骤（工具调用与工具结果）。
+ *
+ * 手机端首屏既要有足够多的问答，又要在最新一轮还在执行时看到步骤，所以两种情况
+ * 共用一次请求：一页正文 + 尾部的原始消息。正文页和尾部之间的更早执行过程仍然
+ * 留在「加载更早」后面，不在这里展开，避免一页拖回整段工具历史。
+ */
+export function withTailSteps(
+  all: StoredMessage[],
+  rows: StoredMessage[],
+  fallback = 25,
+): StoredMessage[] {
+  // 整段会话只剩工具消息（没有正文）时退回尾部原始窗口：手机端宁可看到执行过程，
+  // 也不要拿到空页——空页在手机上画的是欢迎页，看起来像会话丢了。
+  if (rows.length === 0) return all.slice(-Math.max(1, fallback))
+  const last = rows[rows.length - 1]!
+  const index = all.findIndex((message) => message.id === last.id)
+  if (index < 0) return rows
+  const tail = all.slice(index + 1)
+  if (tail.length === 0) return rows
+  const capped = tail.length > FIRST_PAGE_TAIL_LIMIT ? tail.slice(-FIRST_PAGE_TAIL_LIMIT) : tail
+  return [...rows, ...capped]
 }
 
 export function phoneSafeMessages(
@@ -542,9 +576,14 @@ export async function createSession(
   const workspaces = host.options.store.workspaces()
   if (workspaces.length === 0) throw new Error('电脑上还没有打开工作区')
   const requested =
-    typeof params['workspacePath'] === 'string' ? params['workspacePath'] : ''
+    typeof params['workspacePath'] === 'string' ? params['workspacePath'].trim() : ''
+  // 手机端点「新建任务」直接发第一条消息时不会带目录：落点是电脑端的默认工作区，
+  // 与桌面端「新建任务」同一口径，而不是列表里最近打开的那个（那只是按打开时间
+  // 排序，用户可能刚点开看过）。默认工作区失效才退回当前工作区。
+  const preferred = host.options.store.defaultWorkspacePath()
   const workspace =
-    workspaces.find((entry) => entry.path === requested) ??
+    (requested ? workspaces.find((entry) => entry.path === requested) : undefined) ??
+    (preferred ? workspaces.find((entry) => entry.path === preferred) : undefined) ??
     workspaces.find((entry) => entry.path === host.options.store.activeWorkspace()) ??
     workspaces[0]
   if (!workspace) throw new Error('电脑上还没有打开工作区')

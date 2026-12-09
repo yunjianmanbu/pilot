@@ -15,10 +15,12 @@ import { Readable } from 'node:stream'
 import { BrowserWindow, session, shell, protocol } from 'electron'
 import {
   contentTypeFor,
+  joinMediaPath,
   MEDIA_SCHEME,
   linkLabel,
   mediaUrlFromHttpPath,
   parseByteRange,
+  parseMediaUrl,
   parseOpenLink,
 } from '../shared/media'
 import { windowIconOption } from './app-icon'
@@ -67,33 +69,54 @@ export function registerMediaScheme(): void {
 }
 
 /**
- * Which workspace path a media request asks for.
+ * Which file a media request asks for, and which root it names (if any).
  *
  * The desktop window asks with `pilot-media://local/...`; `pilot serve` has no
  * custom scheme, so its browser side asks with `/media/...` and the same
  * security check applies after one conversion. Without this the browser would
  * 404 on every image and preview while the desktop kept working.
  */
-function requestMediaPath(request: Request): string | null {
-  const direct = mediaPathFromUrl(request.url)
+function requestMediaTarget(request: Request): { relativePath: string; workspace?: string } | null {
+  const ask = (path: string): { relativePath: string; workspace?: string } | null => {
+    const target = parseMediaUrl(path)
+    if (!target) return null
+    const relativePath = joinMediaPath(target.base, target.tail)
+    if (!relativePath) return null
+    return target.workspace === undefined
+      ? { relativePath }
+      : { relativePath, workspace: target.workspace }
+  }
+  const direct = ask(request.url)
   if (direct) return direct
   try {
     const converted = mediaUrlFromHttpPath(new URL(request.url).pathname)
-    return converted ? mediaPathFromUrl(converted) : null
+    return converted ? ask(converted) : null
   } catch {
     return null
   }
 }
 
+/**
+ * Resolve the root a request may be served from: the one it names, or the
+ * active workspace when it names none.
+ *
+ * The callback is where the permission lives — `previewRootFor` in the app
+ * checks that a named root really is a workspace the user opened (or a
+ * favourite's) before it returns a path. A scoped URL is therefore a routing
+ * hint a caller cannot turn into arbitrary disk access.
+ */
+export type MediaRootResolver = (workspace: string | null) => string | null | Promise<string | null>
+
 /** Answer one `pilot-media://` request; anything outside the workspace is a 404. */
 export async function serveMediaRequest(
   request: Request,
-  activeRoot: () => string | null,
+  resolveRoot: MediaRootResolver,
 ): Promise<Response> {
-  const relativePath = requestMediaPath(request)
-  const root = activeRoot()
-  if (!relativePath || !root) return new Response('Not found', { status: 404 })
-  const target = await resolveMediaTarget(root, relativePath)
+  const asked = requestMediaTarget(request)
+  if (!asked) return new Response('Not found', { status: 404 })
+  const root = await resolveRoot(asked.workspace ?? null)
+  if (!root) return new Response('Not found', { status: 404 })
+  const target = await resolveMediaTarget(root, asked.relativePath)
   if (!target) return new Response('Not found', { status: 404 })
   let size: number
   try {
@@ -133,11 +156,11 @@ export async function serveMediaRequest(
  * session, so a local HTML page and its images/video resolve inside the
  * preview window too.
  */
-export function installMediaProtocol(activeRoot: () => string | null): void {
-  protocol.handle(MEDIA_SCHEME, (request) => serveMediaRequest(request, activeRoot))
+export function installMediaProtocol(resolveRoot: MediaRootResolver): void {
+  protocol.handle(MEDIA_SCHEME, (request) => serveMediaRequest(request, resolveRoot))
   session
     .fromPartition(PREVIEW_PARTITION)
-    .protocol.handle(MEDIA_SCHEME, (request) => serveMediaRequest(request, activeRoot))
+    .protocol.handle(MEDIA_SCHEME, (request) => serveMediaRequest(request, resolveRoot))
 }
 
 function previewSession(): Electron.Session {
@@ -232,8 +255,8 @@ export function openPreviewWindow(url: string): void {
 export interface OpenLinkOptions {
   /** Hand the link to the system browser instead of the in-app window. */
   external?: boolean
-  /** Root of the open workspace, used as the jail for `pilot-media` links. */
-  activeRoot: () => string | null
+  /** Resolves the root a `pilot-media` link names, or the active workspace. */
+  resolveRoot: MediaRootResolver
 }
 
 /**
@@ -249,8 +272,9 @@ export async function openLink(raw: unknown, options: OpenLinkOptions): Promise<
     return
   }
   if (target.kind === 'media') {
-    const relativePath = mediaPathFromUrl(target.url)
-    const root = options.activeRoot()
+    const parsed = parseMediaUrl(target.url)
+    const relativePath = parsed ? joinMediaPath(parsed.base, parsed.tail) : null
+    const root = await options.resolveRoot(parsed?.workspace ?? null)
     if (!relativePath || !root || !(await resolveMediaTarget(root, relativePath))) {
       throw new Error('This file is outside the open workspace')
     }

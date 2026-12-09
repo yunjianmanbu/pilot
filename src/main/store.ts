@@ -1,13 +1,16 @@
 import { app, safeStorage } from 'electron'
-import { realpath, stat } from 'node:fs/promises'
+import { mkdir, cp, readdir, realpath, stat } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { normalizeModelTag } from '../shared/model-label'
+import { evidenceCandidates } from './agent/evolution/evidence'
 import { nextCronRun, replaceCronTime, requireCron } from '../shared/cron'
 import type { BillingAccount } from './billing'
 import { resolveLocale, AppLocale } from '../shared/i18n'
-import type { ApprovalMode, EvolutionCycle, EvolutionPolicy, EvolutionPolicyVersion, EvolutionState, JudgeProvider, JudgeProviderInput, MemoryCategory, MemoryEntry, ModelResource, ModelResourceInput, ModelSettingsView, MessageSearchFilter, MessageSearchHit, ProfileEvidence, ProfileExplanation, ProfileReview, ProfileStrategy, ProfileVersion, QualityCandidate, QualityState, QuickCommand, QuickCommandInput, ReviewReport, ReviewScope, RunFeedback, RunRecord, ScheduleKind, ScheduledTask, ScheduledTaskGroup, ScheduledTaskInput, Session, SessionKind, SessionSummary, SettingsUpdate, SettingsView, StoredMessage, TodoGroup, TodoItem, TodoPriority, WorkspaceDetail, WorkspaceSummary } from '../shared/types'
+import type { ApiKeyState, ApprovalMode, BatchItem, BatchPlan, BatchPlanInput, ChangeComment, ChangeCommentSide, EvolutionCycle, EvolutionPolicy, EvolutionPolicyVersion, EvolutionState, JudgeProvider, JudgeProviderInput, MemoryCategory, MemoryEntry, ModelResource, ModelResourceInput, ModelSettingsView, MessageSearchFilter, MessageSearchHit, ProfileEvidence, ProfileExplanation, ProfileReview, ProfileStrategy, ProfileVersion, QualityCandidate, QualityState, QuickCommand, QuickCommandInput, ReviewReport, ReviewScope, RunFeedback, RunRecord, ScheduleKind, ScheduledTask, ScheduledTaskGroup, ScheduledTaskInput, Session, SessionKind, SessionSummary, SettingsUpdate, SettingsView, StoredMessage, TodoGroup, TodoItem, TodoPriority, WorkspaceDetail, WorkspaceSummary } from '../shared/types'
 import { normalizeTodoPriority } from '../shared/todos'
+import { buildBatchPlan } from '../shared/batches'
+import type { FavoriteFile, FavoriteFileInput } from '../shared/types'
 import { evolutionPolicyKey } from '../shared/evolution'
 import { sanitizeCandidate, sanitizeQualityState } from '../shared/quality'
 import {
@@ -24,6 +27,7 @@ import { localizeMain, localizeSessionTitle } from './localize'
 import { applySettingsUpdate } from './settings-update'
 import { searchSessionMessages } from './search'
 import { SHARD_VERSION, SessionStorage, emptySearchIndex, indexEntryFor, searchRecordsFor, searchRecordsForMessages, sessionFromSearchRecords, SearchIndexFile, SessionIndexEntry } from './session-store'
+import { MAX_RUNS_PER_WORKSPACE, RunsStorage, type RunsEvent } from './runs-store'
 
 import {
   JudgeTarget,
@@ -52,6 +56,11 @@ import {
   sanitizeEvolutionCycle,
   sanitizeReviewScope,
   sanitizeReviewReport,
+  sanitizeChangeComments,
+  normalizeChangePath,
+  CHANGE_COMMENT_LIMIT,
+  CHANGE_COMMENT_LINE_LIMIT,
+  CHANGE_COMMENT_TEXT_LIMIT,
   sanitizeSession,
   cleanTimeOfDay,
   cleanStartDate,
@@ -73,9 +82,11 @@ import {
   MAX_SCHEDULED_RUNS,
   SessionBodyRef,
   sanitizeScheduledTask,
+  cleanWatchPath,
   sanitizeBenchmarkAdaptState,
 } from './store-schema'
 import type { BenchmarkAdaptState } from './store-schema'
+import { MAX_FAVORITE_FILES } from './store-schema'
 
 // 导出/导入包的接线。类型走 `import type`，避免把 jszip 拖进 store 的运行时依赖。
 import { emptyWorkspaceSecrets } from '../shared/workspace-pack'
@@ -102,6 +113,7 @@ export type { JudgeTarget } from './store-schema'
 export {
   MAX_QUICK_COMMANDS,
   MAX_QUICK_COMMAND_CHARS,
+  MAX_FAVORITE_FILES,
   MAX_PHONE_ROOTS,
   MAX_TEST_TARGETS,
   normalizeTestTarget,
@@ -111,6 +123,24 @@ export {
   MAX_MODEL_RESOURCES,
   MAX_EVALUATION_MODELS,
 } from './store-schema'
+
+/**
+ * core 里不再写 runs：它们在 `runs/<hash>.jsonl` 里（见 `runs-store.ts`）。
+ * 写 core 时剥掉这个字段，别的地方（内存里）仍然保留完整的数组。
+ */
+function withoutRuns(workspace: PersistedWorkspace): Omit<PersistedWorkspace, 'runs'> {
+  const copy: Record<string, unknown> = { ...workspace }
+  delete copy['runs']
+  return copy as unknown as Omit<PersistedWorkspace, 'runs'>
+}
+
+/**
+ * 工作区路径的比较键：Windows 存进来的可能是 `E:\\a` / `e:/a/`，
+ * 同一个目录不能因为写法不同就当成两个。仅用于「是不是同一个目录」的判断。
+ */
+function workspacePathKey(path: string): string {
+  return path.trim().replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase()
+}
 
 export class Store {
   /**
@@ -123,29 +153,49 @@ export class Store {
    * 会话从库里消失时的旁路通知。
    *
    * 有几样东西是**会话资源**：检查点、定时任务、待办，都由 store 自己清；浏览器
-   * 账号绑定存在另一份文件里（全局账号库），所以由装配方挂一个回调把它一起
-   * 摘掉。删除会话、移除工作区、单工作区超过上限时的敦古裁剪都会走这里：
-   * 漏了哪条路，账号页就会显示指向不存在会话的幽灵绑定。
+   * 账号绑定存在另一份文件里（全局账号库），会话启动的长驻进程由 runner 持有，
+   * 两者都不在 core 里，所以各挂一个回调把它们一起摘掉。删除会话、移除工作区、
+   * 单工作区超过上限时的敦古裁剪都会走这里：漏了哪条路，账号页就会显示指向
+   * 不存在会话的幽灵绑定，进程条里也会挂着再也关不掉的进程。
+   *
+   * 多个宿主（账号库、进程管理器）各订一份，所以这里是列表不是单槽。
    */
-  private sessionsDropped: ((ids: string[]) => void) | null = null
+  private readonly sessionsDropped: Array<(ids: string[]) => void> = []
 
-  /** 由宿主在装配时挂上（账号库不在 core 里，store 不知道它的存在）。 */
+  /** 由宿主在装配时挂上（账号库与进程不在 core 里，store 不知道它们的存不存在）。 */
   onSessionsDropped(handler: (ids: string[]) => void): void {
-    this.sessionsDropped = handler
+    this.sessionsDropped.push(handler)
   }
 
   private notifySessionsDropped(ids: Iterable<string>): void {
     const list = Array.from(ids)
-    if (list.length === 0 || !this.sessionsDropped) return
-    try {
-      this.sessionsDropped(list)
-    } catch {
-      // 旁路清理失败不能把删会话本身搞成失败。
+    if (list.length === 0) return
+    for (const handler of this.sessionsDropped) {
+      try {
+        handler(list)
+      } catch {
+        // 旁路清理失败不能把删会话本身搞成失败，也不能拦住下一个订阅者。
+      }
     }
   }
 
   private state: PersistedState = defaults()
+  /**
+   * 跟着「人」走的目录（`~/.pilot`）。与 `root` 分开：会话、回退点、缓存属于
+   * 这台机器与这个安装，留在 userData；全局指令这种「换机也带走」的放这里。
+   * 未设置时退回 `root`，行为与迁移前一致。
+   */
+  private userHome: string | null = null
   private loaded = false
+  /**
+   * 运行记录外置（见 `runs-store.ts`）。
+   *
+   * `runsLoaded` 里的工作区表示「`runs/<hash>.jsonl` 已经是真相」，只有这些
+   * 才会在写 core 时把 runs 剥掉。迁移失败的工作区留在外面，runs 继续随 core
+   * 落盘——宁可 core 胖，也不能把记录丢了。
+   */
+  private runsStoreRef: RunsStorage | null = null
+  private readonly runsLoaded = new Set<string>()
   private saving: Promise<void> = Promise.resolve()
   private dirty = false
   private storageRef: SessionStorage | null = null
@@ -165,6 +215,12 @@ export class Store {
   constructor(root?: string) {
     const value = (root ?? '').trim()
     this.root = value ? value : null
+  }
+
+  /** 宿主启动时告知 `~/.pilot` 的位置（拿不到就不调，所有读取退回旧位置）。 */
+  useUserHome(dir: string): void {
+    const value = (dir ?? '').trim()
+    this.userHome = value ? value : null
   }
 
   async load(): Promise<void> {
@@ -224,12 +280,41 @@ export class Store {
       this.state.activeSession =
         this.sessions(this.state.activeWorkspace ?? '')[0]?.id ?? null
     }
+    // 旧版本把 runs 和设置写在同一个 core 里：启动时一次性搬出去，随后的
+    // `save()` 才会把 core 写瘦（剥 runs 只对已搬到文件的工作区生效）。
+    await this.prepareRuns()
     await this.save()
   }
 
   private storage(): SessionStorage {
     if (!this.storageRef) this.storageRef = new SessionStorage(this.root ?? app.getPath('userData'))
     return this.storageRef
+  }
+
+  private runsStorage(): RunsStorage {
+    if (!this.runsStoreRef) {
+      this.runsStoreRef = new RunsStorage(this.root ?? app.getPath('userData'))
+    }
+    return this.runsStoreRef
+  }
+
+  /**
+   * 首次把 core 里的 runs 迁到 `runs/<hash>.jsonl`。
+   *
+   * 只负责迁移，不往内存里填：真正的内容由 `ensureRuns()` 在第一次访问时读回
+   * （懒加载，启动时不必解析所有工作区的文件）。写文件失败就保持原样，下一次
+   * 启动再试——宁 core 胖，也不能把记录丢了。
+   */
+  private async prepareRuns(): Promise<void> {
+    const storage = this.runsStorage()
+    for (const workspace of this.state.workspaces) {
+      if (workspace.runs.length === 0 || storage.existsSync(workspace.path)) continue
+      try {
+        await storage.writeAll(workspace.path, workspace.runs)
+      } catch {
+        // 迁移失败：文件仍然不存在，`writeSnapshot()` 继续把 runs 写进 core。
+      }
+    }
   }
 
   /** 数据目录（root 或 userData）：反思写证据全文、统计存储体积都要它。 */
@@ -330,9 +415,12 @@ export class Store {
     const state = sanitize(record, sessions)
     const previousVersion = Number(record['version'])
     if ((Number.isFinite(previousVersion) ? previousVersion : 1) < STATE_VERSION) {
-      // v2 switches Shell mode on by default. Flip the old default once;
-      // users can still turn it off afterwards without being overridden.
-      state.settings.shellMode = true
+      const from = Number.isFinite(previousVersion) ? previousVersion : 1
+      // v2 switches Shell mode on by default, v3 turns the login item on.
+      // Both flip the old default exactly once; users can still turn them off
+      // afterwards without being overridden on the next launch.
+      if (from < 2) state.settings.shellMode = true
+      if (from < 3) state.settings.openAtLogin = true
     }
     this.state = state
   }
@@ -344,7 +432,7 @@ export class Store {
     let body: Pick<Session, (typeof BODY_KEYS)[number]> | null = null
     const hydrate = (): Pick<Session, (typeof BODY_KEYS)[number]> => {
       if (body) return body
-      body = { messages: [], queue: [], todos: [] }
+      body = { messages: [], queue: [], todos: [], changeComments: [] }
       ref.loaded = true
       try {
         const parsed = sanitizeSession(this.storage().readSessionSync(entry.id))
@@ -353,6 +441,10 @@ export class Store {
             messages: parsed.messages,
             queue: parsed.queue,
             todos: parsed.todos,
+            // 分批计划是分片正文键：漏在这里就等于「只写不读」，重启后
+            // 界面上的「第 3/8 批」会退回「还没有分批计划」，自动推进也接不上。
+            ...(parsed.batches ? { batches: parsed.batches } : {}),
+            ...(parsed.changeComments ? { changeComments: parsed.changeComments } : {}),
             ...(parsed.memoryIds ? { memoryIds: parsed.memoryIds } : {}),
           }
           ref.messagesOnDisk = parsed.messages.length
@@ -532,7 +624,12 @@ export class Store {
     await storage.writeCore({
       version: STATE_VERSION,
       settings: this.state.settings,
-      workspaces: this.state.workspaces,
+      // runs 已在独立文件里：core 只写一份轻量副本，不再让每次保存都重写
+      // 那几 MB 的 usageSteps。判断按**磁盘上有没有文件**而不是「内存里读过」：
+      // 懒加载可能还没碰过某个工作区，但它的文件早就是真相了。
+      workspaces: this.state.workspaces.map((workspace) =>
+        this.runsStorage().existsSync(workspace.path) ? withoutRuns(workspace) : workspace,
+      ),
       globalProfiles: this.state.globalProfiles,
       evolutionPolicy: this.state.evolutionPolicy,
       evolutionPolicyVersions: this.state.evolutionPolicyVersions,
@@ -548,6 +645,9 @@ export class Store {
       reflectLastScheduledAt: this.state.reflectLastScheduledAt,
       scheduled: this.state.scheduled,
       quickCommands: this.state.quickCommands,
+      // 收藏的文件同样是用户数据：writeCore 收 Record<string, unknown>，
+      // 漏一个键不报错，只是重启后收藏页变空。
+      favoriteFiles: this.state.favoriteFiles.slice(0, MAX_FAVORITE_FILES),
       activeWorkspace: this.state.activeWorkspace,
       activeSession: this.state.activeSession,
     })
@@ -594,6 +694,42 @@ export class Store {
     return this.state.workspaces.find((workspace) => workspace.path === path)
   }
 
+  /**
+   * 记忆的归属记录。
+   *
+   * 任务目录（「每个任务一个文件夹」产生的子目录）不是项目：它的记忆要写在父工作区上，
+   * 否则每个任务都从头学一遍，用户换了一个任务就发现助手忘了他的偏好。
+   */
+  private memoryRecord(path: string): PersistedWorkspace | undefined {
+    const record = this.workspaceRecord(path)
+    if (!record) return undefined
+    if (record.parentPath) return this.workspaceRecord(record.parentPath) ?? record
+    return record
+  }
+
+  /**
+   * 工作区记住的会话模型（新建任务用）。
+   *
+   * 用户在一个工作区里选过模型后，同工作区的下一个任务应当沿用它，而不是每建一个
+   * 任务都退回系统默认。记忆只写在主工作区记录上（任务目录不单独记），资源被删除
+   * 或禁用时当作没记住，回退到全局设置。
+   */
+  private workspaceDefaultModelId(parentPath: string): string {
+    const remembered = this.memoryRecord(parentPath)?.sessionModelId ?? ''
+    if (!remembered) return ''
+    const resource = this.resourceById(remembered)
+    return resource && resource.enabled ? remembered : ''
+  }
+
+  /** 一个主工作区连同它下面的全部任务目录。 */
+  private workspacePathsOf(path: string): Set<string> {
+    const paths = new Set([path])
+    for (const workspace of this.state.workspaces) {
+      if (workspace.parentPath === path) paths.add(workspace.path)
+    }
+    return paths
+  }
+
   private keyOf(holder: { keyCipher: string | null; keyPlain: boolean }): string | null {
     if (!holder.keyCipher) return null
     try {
@@ -602,6 +738,24 @@ export class Store {
     } catch {
       return null
     }
+  }
+
+  /**
+   * 密文在盘上却解不开时 `keyOf` 只能静默返回 null，界面就退化成「没配置密钥」。
+   * 换机器、重装、系统凭据被重置都会命中，这里把「没配过」与「配过但本机解不开」
+   * 分开，让设置页能说清为什么要重填。
+   */
+  private keyStateOf(holder: { keyCipher: string | null; keyPlain: boolean }): ApiKeyState {
+    if (!holder.keyCipher) return 'none'
+    return this.keyOf(holder) ? 'ok' : 'unreadable'
+  }
+
+  /** 当前会话所用资源的密钥状态；与 `getApiKey()` 同一来源。 */
+  keyState(): ApiKeyState {
+    const resource = this.sessionResource()
+    if (resource) return this.keyStateOf(resource)
+    const { apiKeyCipher, apiKeyPlain } = this.state.settings
+    return this.keyStateOf({ keyCipher: apiKeyCipher, keyPlain: apiKeyPlain })
   }
 
   private setKeyOf(holder: { keyCipher: string | null; keyPlain: boolean }, key: string | null): void {
@@ -641,6 +795,8 @@ export class Store {
   /**
    * 给单个任务指定会话模型（空串清除，回到全局设置）。
    * 只影响下一次请求；任务运行中切换也不会改掉当前这一轮。
+   * 选择同时记到该任务所属的主工作区：同工作区的下一个任务沿用它，
+   * 不然每建一个任务都要重选一次模型。
    */
   async setSessionModel(sessionId: string, modelId: string): Promise<SessionSummary> {
     const session = this.state.sessions.find((entry) => entry.id === sessionId)
@@ -649,6 +805,13 @@ export class Store {
     if (next && !this.resourceById(next)) throw new Error('指定的模型不存在')
     session.sessionModelId = next
     session.updatedAt = now()
+    // 复盘会话是只读的且不参与工作区的日常编码，不把它的选择写成工作区默认，
+    // 否则用户在复盘里换一次模型，下一个编码任务会莫名其妙地被带着走。
+    const owner = session.kind === 'coding' ? this.memoryRecord(session.workspacePath) : undefined
+    if (owner) {
+      if (next) owner.sessionModelId = next
+      else delete owner.sessionModelId
+    }
     await this.save()
     return this.summary(session)
   }
@@ -755,6 +918,8 @@ export class Store {
         enabled: resource.enabled,
         hasKey: Boolean(key),
         keyHint: key ? `••••${key.slice(-4)}` : '',
+        // 只报「有密文但读不出」，没配过的行不必多说一句。
+        ...(key || !resource.keyCipher ? {} : { keyUnreadable: true }),
       }
     })
   }
@@ -1095,6 +1260,7 @@ export class Store {
         ask: [...this.state.settings.permissionRules.ask],
         deny: [...this.state.settings.permissionRules.deny],
       },
+      allowFileWrites: this.state.settings.allowFileWrites,
       trustedCommands: [...this.state.settings.trustedCommands],
       classifierModel: this.state.settings.classifierModel,
       reviewModel: this.state.settings.reviewModel,
@@ -1119,10 +1285,14 @@ export class Store {
       checkpointRetention: this.state.settings.checkpointRetention,
       checkpointMaxBytes: this.state.settings.checkpointMaxBytes,
       checkpointShell: this.state.settings.checkpointShell,
+      checkpointEnabled: this.state.settings.checkpointEnabled,
+      checkpointGranularity: this.state.settings.checkpointGranularity,
+      checkpointIntervalMinutes: this.state.settings.checkpointIntervalMinutes,
       checkpointIgnore: [...this.state.settings.checkpointIgnore],
       checkpointScope: this.state.settings.checkpointScope,
       notifyDesktop: this.state.settings.notifyDesktop,
       openAtLogin: this.state.settings.openAtLogin,
+      reapSessionProcesses: this.state.settings.reapSessionProcesses,
       reflectEnabled: this.state.settings.reflectEnabled,
       reflectModelId: this.state.settings.reflectModelId,
       reflectTriggers: { ...this.state.settings.reflectTriggers },
@@ -1143,18 +1313,25 @@ export class Store {
       hooksEnabled: this.state.settings.hooksEnabled,
       mcpEnabled: this.state.settings.mcpEnabled,
       relayUrl: this.state.settings.relayUrl,
-      globalInstructionsPath: join(this.root ?? app.getPath('userData'), 'PILOT.md'),
+      globalInstructionsPath: join(
+        this.userHome ?? this.root ?? app.getPath('userData'),
+        'PILOT.md',
+      ),
       theme: this.state.settings.theme,
+      uiMode: this.state.settings.uiMode,
       fontSize: this.state.settings.fontSize,
       locale: this.state.settings.locale,
       systemLocale: app.getLocale(),
       hasKey: Boolean(key),
+      keyState: this.keyState(),
       keyHint: key ? `••••${key.slice(-4)}` : '',
       modelResources: this.modelResources(),
       sessionModelId: this.state.settings.sessionModelId,
       evaluationModelIds: [...this.state.settings.evaluationModelIds],
       reviewModelId: this.state.settings.reviewModelId,
       judgeProviders: this.judgeProviders(),
+      defaultWorkspacePath: this.state.settings.defaultWorkspacePath,
+      taskFolderMode: this.state.settings.taskFolderMode,
     }
   }
 
@@ -1165,6 +1342,16 @@ export class Store {
   /** Effective UI language for main-process messages, resolved against the OS. */
   uiLocale(): AppLocale {
     return resolveLocale(this.state.settings.locale, app.getLocale())
+  }
+
+  /**
+   * True when the user pinned the app language in Settings instead of letting it
+   * follow the OS. A pinned value is an explicit instruction, so the answer
+   * language follows it; in auto mode the answer follows the request language.
+   */
+  localePinned(): boolean {
+    const setting = this.state.settings.locale
+    return setting === 'zh-CN' || setting === 'en'
   }
 
   async updateSettings(input: SettingsUpdate): Promise<SettingsView> {
@@ -1238,16 +1425,19 @@ export class Store {
 
   workspaces(): WorkspaceSummary[] {
     return this.state.workspaces
-      .map((workspace) => ({
-        path: workspace.path,
-        name: workspace.name,
-        addedAt: workspace.addedAt,
-        lastOpenedAt: workspace.lastOpenedAt,
-        sessionCount: this.state.sessions.filter(
-          (session) => session.workspacePath === workspace.path,
-        ).length,
-        hasMemory: workspace.memory.length > 0,
-      }))
+      .map((workspace) => {
+        const paths = this.workspacePathsOf(workspace.path)
+        return {
+          path: workspace.path,
+          name: workspace.name,
+          addedAt: workspace.addedAt,
+          lastOpenedAt: workspace.lastOpenedAt,
+          sessionCount: this.state.sessions.filter((session) => paths.has(session.workspacePath))
+            .length,
+          hasMemory: workspace.memory.length > 0,
+          ...(workspace.parentPath ? { parentPath: workspace.parentPath } : {}),
+        }
+      })
       .sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt))
   }
 
@@ -1326,21 +1516,24 @@ export class Store {
 
   async addWorkspace(
     pathInput: string,
-    options: { activate?: boolean } = {},
+    options: { activate?: boolean; name?: string } = {},
   ): Promise<WorkspaceSummary> {
     const info = await stat(pathInput)
     if (!info.isDirectory()) throw new Error('Selected path is not a directory')
     const path = await realpath(resolve(pathInput))
+    // 应用目录的 basename 只是 id（`ledger`），调用方能用应用名（「储值台账」）时优先用它。
+    const displayName = String(options.name ?? '').trim()
     const existing = this.workspaceRecord(path)
     if (existing) {
       existing.lastOpenedAt = now()
+      if (displayName) existing.name = displayName
     } else {
-      if (this.state.workspaces.length >= MAX_WORKSPACES) {
+      if (this.state.workspaces.filter((entry) => !entry.parentPath).length >= MAX_WORKSPACES) {
         throw new Error(`工作区数量已达上限（${MAX_WORKSPACES}）`)
       }
       this.state.workspaces.push({
         path,
-        name: basename(path) || path,
+        name: displayName || basename(path) || path,
         addedAt: now(),
         lastOpenedAt: now(),
         memory: [],
@@ -1354,17 +1547,287 @@ export class Store {
     return this.workspaces().find((workspace) => workspace.path === path)!
   }
 
+  /**
+   * 默认工作区：点「新建任务」不必先选文件夹的那个位置。
+   *
+   * 设置里为空时返回 null——启动时 `ensureDefaultWorkspace()` 已经保证
+   * 这个字段会被填成系统默认目录，所以运行期读到的永远是确定的路径。
+   */
+  defaultWorkspacePath(): string | null {
+    const configured = this.state.settings.defaultWorkspacePath.trim()
+    if (!configured) return null
+    const record = this.workspaceRecord(configured)
+    if (!record || record.parentPath) return null
+    return record.path
+  }
+
+  /**
+   * 准备一个系统默认工作区。
+   *
+   * 默认工作区是 Pilot 自己的目录（调用方给成「文档 / Pilot」），不是用户在
+   * 侧栏里添加的任何一个项目：那些目录各自属于某件事，拿最早添加的那个当默认，
+   * 等于替用户决定「下次开工还写这个项目」，而这个决定只取决于他当初先添加了谁。
+   *
+   * 只有用户在设置里指定过的位置（`defaultWorkspacePinned`）才照用；其余情况
+   * （新装机、字段为空、老版本自动挑出来的值）一律落到 Pilot 目录，目录不存在
+   * 就建出来。目录建不出来（文档目录只读等）返回 null，调用方照常启动。
+   */
+  async ensureDefaultWorkspace(rootDir: string): Promise<string | null> {
+    const settings = this.state.settings
+    const configured = settings.defaultWorkspacePath.trim()
+    if (configured && settings.defaultWorkspacePinned) {
+      const record = this.workspaceRecord(configured)
+      if (record && !record.parentPath) {
+        // 登记过也要看磁盘：目录可能在两次启动之间被删掉。
+        const info = await stat(record.path).catch(() => null)
+        if (info?.isDirectory()) return record.path
+      }
+      const info = await stat(configured).catch(() => null)
+      if (!record && info?.isDirectory()) {
+        await this.addWorkspace(configured, { activate: !this.state.activeWorkspace })
+        return configured
+      }
+      // 用户指定的目录已不在（换了机器、手动删了）：清掉记录，退回 Pilot 目录，
+      // 不能让一个失效路径把每次启动都变成报错。清完立即落盘，否则后面任何一个
+      // 提前 return 都会把这个失效值留到下次启动。
+      settings.defaultWorkspacePath = ''
+      settings.defaultWorkspacePinned = false
+      await this.save()
+    }
+    if (!rootDir) return null
+    // 用户亲手删掉了上一次系统准备的目录：不重建，把落点交回「当前工作区」。
+    // 他重新在设置里指定默认位置时，这个标记会被清掉。
+    if (settings.autoWorkspaceDeclined) return null
+    try {
+      await mkdir(rootDir, { recursive: true })
+    } catch {
+      return null
+    }
+    const path = await realpath(resolve(rootDir)).catch(() => resolve(rootDir))
+    const existing = this.workspaceRecord(path)
+    if (existing) {
+      // 已经登记过（重启、或用户手动加过同一个目录）：只把设置指回它，不重复添加。
+      settings.defaultWorkspacePath = existing.path
+      settings.defaultWorkspacePinned = false
+      await this.save()
+      return existing.path
+    }
+    try {
+      // 先写设置：`addWorkspace()` 内部的 save() 会把这份设置一起落盘。
+      settings.defaultWorkspacePath = path
+      settings.defaultWorkspacePinned = false
+      await this.addWorkspace(path, { activate: !this.state.activeWorkspace })
+      return path
+    } catch {
+      // 工作区数量到上限、或目录在这一瞬间消失：不能留下一份指向未登记目录的
+      // 设置，否则设置页会显示一个点「新建任务」就报「工作区没打开」的路径。
+      settings.defaultWorkspacePath = ''
+      settings.defaultWorkspacePinned = false
+      return null
+    }
+  }
+
+  /**
+   * 启动时把「当前打开的工作区」对齐到默认工作区。
+   *
+   * 用户对「默认工作区」的理解是「每次开应用都从这里开始」，而 store 记住的
+   * `activeWorkspace` 是他上次浏览到的目录。两者不一致时，界面一开就停在别处，
+   * 于是他点「新建任务」看到的落点和设置页承诺的不一样——渲染层在设置还没到手
+   * 的那一刻会退回「当前工作区」，正好就是那个别处。启动时统一对齐一次，
+   * 界面看到的当前工作区与新建任务的落点从此是同一个地方。
+   *
+   * **只有用户自己指定过的**默认工作区才拿来做这件事（`defaultWorkspacePinned`）。
+   * 系统准备的 «文档 / Pilot» 只是一个空落点，开机就把人从正在做的项目里拉走
+   * 更烦，而且它首次创建时已经由 `addWorkspace()` 设成了当前工作区。
+   *
+   * 只在默认工作区真的可用时动手：设置里没有、或它已经不登记/是任务子目录时
+   * 返回 null，把当前工作区留在原处，免得把用户推进一个不存在的目录。
+   */
+  async alignStartupWorkspace(): Promise<string | null> {
+    if (!this.state.settings.defaultWorkspacePinned) return null
+    const preferred = this.defaultWorkspacePath()
+    if (!preferred) return null
+    if (this.state.activeWorkspace === preferred) return preferred
+    this.state.activeWorkspace = preferred
+    // 和 load() 同一条规则：当前会话不属于这个工作区就换成本工作区第一个会话，
+    // 否则侧栏高亮一个分组、主区显示的却是另一个分组的会话。
+    const activeSession = this.state.activeSession
+      ? this.state.sessions.find((session) => session.id === this.state.activeSession)
+      : null
+    if (!activeSession || activeSession.workspacePath !== preferred) {
+      this.state.activeSession = this.sessions(preferred)[0]?.id ?? null
+    }
+    await this.save()
+    return preferred
+  }
+
+  /**
+   * 换默认工作区位置：先复制、再校验、最后才切设置。
+   *
+   * 用复制而不是移动：中途失败时旧目录仍然完整可用，用户不会两头落空；
+   * 旧目录留在磁盘上，只是不再登记，免得侧栏里多出一个同名重复条目。
+   */
+  async migrateDefaultWorkspace(targetInput: string): Promise<string> {
+    const source = this.defaultWorkspacePath()
+    if (!source) throw new Error('还没有默认工作区可以迁移')
+    const target = resolve(targetInput)
+    const sourceReal = await realpath(source).catch(() => source)
+    if (sourceReal === target) throw new Error('新旧目录相同，无需迁移')
+    // 运行中的任务带着旧目录的 cwd 与回退点，搬完会读到一半旧一半新的文件。
+    // 判据必须用 `this.running`：会话分片里的 running 只是上次落盘的快照，
+    // 真正“正在执行”只记在内存集合里，读分片会永远放过正在跑的任务。
+    if (this.anyRunning()) {
+      throw new Error('有任务正在运行，等它结束后再迁移')
+    }
+    const info = await stat(target).catch(() => null)
+    if (info && !info.isDirectory()) throw new Error('目标位置不是文件夹')
+    if (info) {
+      const entries = await readdir(target).catch(() => [] as string[])
+      // 已存在且非空：两批同名文件混在一起分不清归属，先让用户换个空目录。
+      if (entries.length > 0) throw new Error('目标文件夹不是空的，请选一个空目录')
+    }
+    await mkdir(target, { recursive: true })
+    const before = await countTree(sourceReal)
+    await cp(sourceReal, target, {
+      recursive: true,
+      force: true,
+      preserveTimestamps: true,
+    })
+    const after = await countTree(target)
+    if (before !== after) {
+      throw new Error(`复制不完整（源 ${before} 个文件，新目录 ${after} 个），设置未改动`)
+    }
+    const targetReal = await realpath(target).catch(() => target)
+    // 旧记录带着记忆、画像与运行统计，换位置时要跟着走；它的任务目录也一并换。
+    const moved = this.state.workspaces.filter(
+      (workspace) =>
+        workspace.path === source ||
+        workspace.path.startsWith(`${source}\\`) ||
+        workspace.path.startsWith(`${source}/`),
+    )
+    const remap = new Map<string, string>()
+    for (const record of moved) remap.set(record.path, targetReal + record.path.slice(source.length))
+    this.state.workspaces = this.state.workspaces.filter((workspace) => !remap.has(workspace.path))
+    for (const record of moved) {
+      const nextPath = remap.get(record.path)!
+      this.state.workspaces.push({
+        ...record,
+        path: nextPath,
+        ...(record.parentPath ? { parentPath: remap.get(record.parentPath) ?? record.parentPath } : {}),
+      })
+    }
+    for (const session of this.state.sessions) {
+      const nextPath = remap.get(session.workspacePath)
+      if (nextPath) session.workspacePath = nextPath
+    }
+    if (this.state.activeWorkspace) {
+      this.state.activeWorkspace = remap.get(this.state.activeWorkspace) ?? this.state.activeWorkspace
+    }
+    this.state.settings.defaultWorkspacePath = targetReal
+    this.state.settings.defaultWorkspacePinned = true
+    this.state.activeWorkspace = targetReal
+    await this.save()
+    return targetReal
+  }
+
+  /**
+   * 「每个任务一个文件夹」：在主工作区下建一个真实目录，并把它登记成带
+   * `parentPath` 的子工作区。会话的 `workspacePath` 直接指向这个目录，
+   * 于是沙箱、回退点、写账本、变更审阅都天然按任务目录工作，引擎里
+   * 一行都不用改。
+   */
+  private async taskDirectoryFor(parentPath: string, title?: string): Promise<string> {
+    if (!this.state.settings.taskFolderMode) return parentPath
+    const parent = this.workspaceRecord(parentPath)
+    // 任务目录里的任务不再往下套一层子目录。
+    if (!parent || parent.parentPath) return parentPath
+    const label = taskFolderLabel(title)
+    const folder = label
+      ? `TASK-${taskFolderStamp(new Date())}-${label}`
+      : `TASK-${taskFolderStamp(new Date())}`
+    const target = join(parentPath, folder)
+    try {
+      await mkdir(target, { recursive: true })
+    } catch {
+      // 建不出来就退回主工作区：一个目录失败不应该让用户创不了任务。
+      return parentPath
+    }
+    const path = await realpath(target).catch(() => target)
+    if (!this.workspaceRecord(path)) {
+      this.state.workspaces.push({
+        path,
+        name: folder,
+        addedAt: now(),
+        lastOpenedAt: now(),
+        memory: [],
+        profiles: [],
+        runs: [],
+        parentPath,
+      })
+    }
+    return path
+  }
+
   async removeWorkspace(path: string): Promise<void> {
-    this.state.workspaces = this.state.workspaces.filter((workspace) => workspace.path !== path)
+    // 默认工作区不能移除。它是「新建任务」与每次启动的落点：删掉之后用户下次
+    // 开工只会落回 Pilot 自己的目录，而他并没有要求换地方。要换位置就去设置 →
+    // 工作区里改「默认工作区位置」，那条路径不会动磁盘上的任何文件。
+    //
+    // 判定放在最前面，任何入口（工作区弹窗、侧栏右键、手机端）都过这里：
+    // 只在界面上把按钮藏起来，换一台旧手机端照样能把默认工作区删掉。
+    const configuredDefault = workspacePathKey(this.state.settings.defaultWorkspacePath)
+    if (configuredDefault && configuredDefault === workspacePathKey(path)) {
+      throw new Error(
+        "默认工作区不能移除。请先在设置 → 工作区里把「默认工作区位置」换成别的工作区，再移除这一个。",
+      )
+    }
+    // 移除一个主工作区时，它下面的任务目录一并移除：它们是这次实现的内部产物，
+    // 不是用户自己添加的工作区，留着就会变成一串没人认领的条目。
+    const removedPaths = this.workspacePathsOf(path)
+    // 运行记录不在 core 里，删工作区要顺手清掉它的文件，否则 `runs/` 只会
+    // 越积越多（没有反向索引，找孤儿文件成本高，这里顺手删最省事）。
+    for (const removed of removedPaths) {
+      this.runsLoaded.delete(removed)
+      await this.runsStorage().remove(removed)
+    }
+    this.state.workspaces = this.state.workspaces.filter(
+      (workspace) => !removedPaths.has(workspace.path),
+    )
     const removedIds = new Set(
       this.state.sessions
-        .filter((session) => session.workspacePath === path)
+        .filter((session) => removedPaths.has(session.workspacePath))
         .map((session) => session.id),
     )
-    this.state.sessions = this.state.sessions.filter((session) => session.workspacePath !== path)
+    this.state.sessions = this.state.sessions.filter(
+      (session) => !removedPaths.has(session.workspacePath),
+    )
     this.state.scheduled = this.state.scheduled.filter((task) => !removedIds.has(task.sessionId))
-    if (this.state.activeWorkspace === path) {
+    // 默认值指向刚被移除的目录时要跟着换：文件夹还在磁盘上，下次启动
+    // `ensureDefaultWorkspace()` 看见它存在就会重新登记，用户的感受是「删了又自己回来」。
+    // 留空并发开「用户指定」标记：启动流程回到 Pilot 目录，不接管剩下的某个项目。
+    //
+    // 正常入口已经在上面直接拒绝了「默认工作区」，这里兜住的是历史数据：老版本
+    // 存下来的默认值可能指向某个任务目录，或一份路径写法与登记路径不一致。
+    const defaultKey = workspacePathKey(this.state.settings.defaultWorkspacePath)
+    if (
+      defaultKey &&
+      [...removedPaths].some((removed) => workspacePathKey(removed) === defaultKey)
+    ) {
+      this.state.settings.defaultWorkspacePath = ''
+      this.state.settings.defaultWorkspacePinned = false
+      // 用户亲手删的，下次启动不要再造一个回来（“删了又自己回来”会让人以为没删）。
+      this.state.settings.autoWorkspaceDeclined = true
+    }
+    if (removedPaths.has(this.state.activeWorkspace ?? '')) {
       this.state.activeWorkspace = this.state.workspaces[0]?.path ?? null
+    }
+    // 当前会话属于被移除的那一组时，落到剩下工作区的第一条。留在已删除的 id 上
+    // 主区只会显示空白，而且这个 id 会随 save() 一直写回磁盘。
+    if (
+      this.state.activeSession &&
+      !this.state.sessions.some((session) => session.id === this.state.activeSession)
+    ) {
+      this.state.activeSession = this.sessions(this.state.activeWorkspace ?? '')[0]?.id ?? null
     }
     await this.save()
     this.notifySessionsDropped(removedIds)
@@ -1401,31 +1864,52 @@ export class Store {
   }
 
   sessions(workspacePath: string): SessionSummary[] {
+    // 任务目录的会话也属于主工作区：否则开了「每个任务一个文件夹」之后，
+    // 新建的任务在自己的工作区里看不到，看上去就像没建成功。
+    const paths = this.workspacePathsOf(workspacePath)
     return this.state.sessions
-      .filter((session) => session.workspacePath === workspacePath)
+      .filter((session) => paths.has(session.workspacePath))
       .map((session) => this.summary(session))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
 
-  private latestRun(sessionId: string): RunRecord | null {
+  /**
+   * 收藏的会话，跨工作区，最近更新在前。
+   *
+   * 不按工作区过滤：收藏的意义就是「不管现在打开哪个项目都能回去」，
+   * 任务资源里的「会话收藏」与侧栏星标读的都是这一份。收藏态本身存在
+   * 会话记录上（`favorite: true`），被删掉的会话自然不在这里。
+   */
+  favoriteSessions(): SessionSummary[] {
+    return this.state.sessions
+      .filter((session) => session.favorite === true)
+      .map((session) => this.summary(session))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  }
+
+  /**
+   * 会话最近一次运行记录。只查会话所属工作区（含任务目录的父级），而不是遍历
+   * 全部工作区：运行记录改成懒加载后，遍历意味着给每条会话行都要读一遍所有
+   * 工作区的 JSONL。
+   */
+  private latestRun(session: Session): RunRecord | null {
     let latest: RunRecord | null = null
-    for (const workspace of this.state.workspaces) {
+    for (const path of this.workspacePathsOf(session.workspacePath)) {
+      const workspace = this.workspaceRecord(path)
+      if (!workspace) continue
+      this.ensureRuns(workspace)
       for (const run of workspace.runs) {
-        if (run.sessionId !== sessionId) continue
+        if (run.sessionId !== session.id) continue
         if (!latest || run.startedAt > latest.startedAt) latest = run
       }
     }
     return latest
   }
 
-  private latestRunStatus(sessionId: string): RunRecord['status'] | null {
-    return this.latestRun(sessionId)?.status ?? null
-  }
-
   private summary(session: Session): SessionSummary {
     const running = this.running.has(session.id)
     const info = this.runInfo.get(session.id)
-    const lastRun = this.latestRun(session.id)
+    const lastRun = this.latestRun(session)
     const lastStatus = lastRun?.status ?? null
     const canContinue =
       !running &&
@@ -1437,6 +1921,9 @@ export class Store {
       id: session.id,
       title: localizeSessionTitle(session.title, this.uiLocale()),
       workspacePath: session.workspacePath,
+      ...(this.workspaceRecord(session.workspacePath)?.parentPath
+        ? { parentWorkspacePath: this.workspaceRecord(session.workspacePath)!.parentPath! }
+        : {}),
       createdAt: session.createdAt,
       updatedAt: session.updatedAt,
       running,
@@ -1444,6 +1931,11 @@ export class Store {
       ...(session.pausedAt ? { pausedAt: session.pausedAt } : {}),
       ...(session.pauseInstruction ? { pauseInstruction: session.pauseInstruction } : {}),
       canContinue,
+      ...(session.unreadAt ? { unreadAt: session.unreadAt } : {}),
+      ...(session.unreadAt && session.unreadFailed ? { unreadFailed: true } : {}),
+      // 收藏态存在会话记录上，这里必须透出来：侧栏星标与「任务资源 → 会话收藏」
+      // 都只读 SessionSummary，漏了这一行界面上就是永远没收藏。
+      ...(session.favorite ? { favorite: true } : {}),
       // Only while the user can act on it: the recovery bar turns this into a
       // concrete cause, and a stale error next to a completed run would be
       // misleading. 300 chars is enough for the provider's own wording.
@@ -1460,6 +1952,8 @@ export class Store {
       kind: session.kind,
       review: session.review,
       reviewReport: session.reviewReport,
+      // 收藏是用户手动标的书签：只透传 true，未收藏时不下发字段。
+      ...(session.favorite ? { favorite: true } : {}),
     }
   }
 
@@ -1471,7 +1965,11 @@ export class Store {
       messages: session.messages,
       queue: session.queue,
       todos: session.todos,
+      batches: session.batches ?? null,
       plan: session.plan,
+      // 行级评论是分片正文键之一：这里不带上，`session()` 的调用方重启后
+      // 就看不到评论（`changeComments()` 是另一条读路径，只有面板在用）。
+      changeComments: [...(session.changeComments ?? [])],
       ...(session.memoryIds?.length ? { memoryIds: [...session.memoryIds] } : {}),
       ...(session.summary ? { summary: session.summary } : {}),
     }
@@ -1507,18 +2005,58 @@ export class Store {
   }
 
   setRunning(id: string, running: boolean): void {
+    const before = this.running.size
     if (running) this.running.add(id)
     else this.running.delete(id)
+    // 同一个会话重复置 true 不算变化。更新的面板与手机靠这个回调刷新
+    // 「空闲时重启」的可用性，否则会一直显示点击那一刻的忙数。
+    if (this.running.size !== before) this.onRunningChange?.(this.running.size)
   }
+
+  /**
+   * 正在执行的任务数发生变化时的通知（宿主接给更新器）。
+   * 不存盘、不参与快照：它只是内存里的当前忙闲。
+   */
+  onRunningChange?: (running: number) => void
 
   isRunning(id: string): boolean {
     return this.running.has(id)
+  }
+
+  /**
+   * 一轮跑完但用户还没看过：侧栏留一枚「已完成待查看」/「失败待查看」。
+   *
+   * 与手机端 `unreadSessions` 同一个语义，只存在会话分片里（不发系统通知、
+   * 不弹框）。同一会话连续跑完只保留最近一次，所以时间戳直接覆盖。
+   */
+  async markSessionUnread(sessionId: string, failed: boolean): Promise<void> {
+    const session = this.state.sessions.find((entry) => entry.id === sessionId)
+    if (!session) return
+    session.unreadAt = now()
+    if (failed) session.unreadFailed = true
+    else delete session.unreadFailed
+    await this.save()
+  }
+
+  /** 用户打开了这个会话：清掉待查看标记（已经是空的就不写盘）。 */
+  async clearSessionUnread(sessionId: string): Promise<void> {
+    const session = this.state.sessions.find((entry) => entry.id === sessionId)
+    if (!session) return
+    if (!session.unreadAt && !session.unreadFailed) return
+    delete session.unreadAt
+    delete session.unreadFailed
+    await this.save()
   }
 
   /** True while any session is executing; used to keep heavy upkeep off the
    * critical path of a run. */
   anyRunning(): boolean {
     return this.running.size > 0
+  }
+
+  /** 正在执行的会话数。更新器用它判断能否「空闲重启」，也用于界面显示。 */
+  runningCount(): number {
+    return this.running.size
   }
 
   setRunInfo(
@@ -1566,16 +2104,24 @@ export class Store {
     workspacePath: string,
     options: { kind?: SessionKind; review?: ReviewScope; title?: string } = {},
   ): Promise<Session> {
-    if (!this.workspaceRecord(workspacePath)) throw new Error('Workspace is not open')
+    // 没给路径就落到默认工作区：顶栏「新建任务」在刚装好的机器上不该先弹一个
+    // 选文件夹的框，普通用户并不知道「工作区」是什么。仍然没得落才报错。
+    const parentPath = workspacePath.trim() || this.defaultWorkspacePath() || ''
+    if (!this.workspaceRecord(parentPath)) throw new Error('Workspace is not open')
     const review = options.kind === 'review' ? sanitizeReviewScope(options.review) : null
     if (options.kind === 'review' && !review) {
       throw new Error('A review session needs at least one allowed root')
     }
     const kind: SessionKind = review ? 'review' : 'coding'
+    // 「每个任务一个文件夹」：任务目录真建在磁盘上并登记成父工作区的子目录，
+    // 会话的 workspacePath 直接指向它，于是沙箱、回退点、写账本、变更审阅都
+    // 天然按这个目录工作，不需要改引擎。复盘会话是只读的，不单独开目录。
+    const sessionPath =
+      kind === 'coding' ? await this.taskDirectoryFor(parentPath, options.title) : parentPath
     const session: Session = {
       id: randomUUID(),
       title: (options.title ?? '').trim().slice(0, 120) || (kind === 'review' ? '复盘评估' : '新任务'),
-      workspacePath,
+      workspacePath: sessionPath,
       createdAt: now(),
       updatedAt: now(),
       running: false,
@@ -1587,8 +2133,9 @@ export class Store {
       // A review session is read-only; the execution mode only affects its
       // read tools, so start in read-only-auto to avoid approval noise.
       approvalMode: kind === 'review' ? 'manual' : this.state.settings.defaultApprovalMode,
-      // 空串表示跟随全局会话模型；具体模型在任务会话里选择。
-      sessionModelId: '',
+      // 空串表示跟随全局会话模型；有值时是工作区记住的上一次选择（见
+      // workspaceDefaultModelId）。复盘会话是只读的，一样跟随全局。
+      sessionModelId: kind === 'coding' ? this.workspaceDefaultModelId(parentPath) : '',
       kind,
       review,
       reviewReport: null,
@@ -1600,7 +2147,7 @@ export class Store {
     this.state.sessions.push(this.track(session))
     this.state.activeSession = session.id
     const workspaceSessions = this.state.sessions
-      .filter((entry) => entry.workspacePath === workspacePath)
+      .filter((entry) => entry.workspacePath === sessionPath)
       .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))
     if (workspaceSessions.length > 200) {
       const removable = workspaceSessions
@@ -1614,12 +2161,14 @@ export class Store {
       this.notifySessionsDropped(removeIds)
     }
     await this.save()
-    return this.session(session.id)!
+    // 任务目录会话要把主工作区一并交给调用方：渲染层拿它做侧栏分组、刷新列表、
+    // 切工作区，缺了这层就会把 TASK-* 当成一个新项目。
+    return this.withParentWorkspace(this.session(session.id)!)
   }
 
   async updateSession(
     id: string,
-    input: { title?: string; approvalMode?: ApprovalMode },
+    input: { title?: string; approvalMode?: ApprovalMode; favorite?: boolean },
   ): Promise<SessionSummary> {
     const session = this.state.sessions.find((entry) => entry.id === id)
     if (!session) throw new Error('Session not found')
@@ -1631,6 +2180,11 @@ export class Store {
         session.kind === 'review'
           ? 'manual'
           : validApprovalMode(input.approvalMode) ?? session.approvalMode
+    }
+    if (input.favorite !== undefined) {
+      // 收藏只是书签：取消时删掉字段，旧数据的形态保持「没有就是没收藏」。
+      if (input.favorite) session.favorite = true
+      else delete session.favorite
     }
     session.updatedAt = now()
     await this.save()
@@ -1752,6 +2306,78 @@ export class Store {
     await this.save()
   }
 
+  /**
+   * 一条行级评论。
+   *
+   * 写入端在这里再校验一次：渲染层算错一个路径（绝对路径、`..`）或提交空正文，
+   * 都不应该变成一个重启后还在的脏数据。锚点（path/line/side/occurrence）原样
+   * 保留，重新定位交给 `src/shared/change-comments.ts`。
+   */
+  async addChangeComment(
+    sessionId: string,
+    input: {
+      path: string
+      line: string
+      side: ChangeCommentSide
+      occurrence: number
+      text: string
+    },
+  ): Promise<ChangeComment> {
+    const session = this.state.sessions.find((entry) => entry.id === sessionId)
+    if (!session) throw new Error('Session not found')
+    const path = normalizeChangePath(input.path)
+    if (!path) throw new Error('只能在当前工作区内的文件上留评论')
+    const text = input.text.trim().slice(0, CHANGE_COMMENT_TEXT_LIMIT)
+    if (!text) throw new Error('评论内容不能为空')
+    const side: ChangeCommentSide =
+      input.side === 'add' || input.side === 'del' ? input.side : 'ctx'
+    const comment: ChangeComment = {
+      id: randomUUID(),
+      path,
+      line: (input.line ?? '').split('\r\n').join('\n').slice(0, CHANGE_COMMENT_LINE_LIMIT),
+      side,
+      occurrence:
+        typeof input.occurrence === 'number' && Number.isFinite(input.occurrence)
+          ? Math.min(999, Math.max(0, Math.trunc(input.occurrence)))
+          : 0,
+      text,
+      createdAt: now(),
+    }
+    // 最近的在前，与待办面板一致；超出上限丢最早的，免得分片无限长大。
+    session.changeComments = [comment, ...(session.changeComments ?? [])].slice(0, CHANGE_COMMENT_LIMIT)
+    session.updatedAt = now()
+    await this.save()
+    return comment
+  }
+
+  /** 删一条评论；找不到就当作已删（重试、双击都安全）。 */
+  async removeChangeComment(sessionId: string, commentId: string): Promise<void> {
+    const session = this.state.sessions.find((entry) => entry.id === sessionId)
+    if (!session) throw new Error('Session not found')
+    const next = (session.changeComments ?? []).filter((comment) => comment.id !== commentId)
+    if (next.length === (session.changeComments ?? []).length) return
+    session.changeComments = next
+    session.updatedAt = now()
+    await this.save()
+  }
+
+  /** 清空一个会话的全部评论（撤销整份审阅意见时用）。 */
+  async clearChangeComments(sessionId: string): Promise<void> {
+    const session = this.state.sessions.find((entry) => entry.id === sessionId)
+    if (!session) throw new Error('Session not found')
+    if (!(session.changeComments ?? []).length) return
+    session.changeComments = []
+    session.updatedAt = now()
+    await this.save()
+  }
+
+  /** 本会话已有的行级评论，最近的在前。 */
+  changeComments(sessionId: string): ChangeComment[] {
+    const session = this.state.sessions.find((entry) => entry.id === sessionId)
+    if (!session) throw new Error('Session not found')
+    return session.changeComments ?? []
+  }
+
   async setReviewReport(sessionId: string, report: ReviewReport): Promise<void> {
     const session = this.state.sessions.find((entry) => entry.id === sessionId)
     if (!session) throw new Error('Session not found')
@@ -1776,6 +2402,93 @@ export class Store {
       session.pausedAt = now()
       session.pauseInstruction = instruction.replace(/\s+/g, ' ').trim().slice(0, 4_000)
     }
+    session.updatedAt = now()
+    await this.save()
+  }
+
+  batches(sessionId: string): BatchPlan | null {
+    return this.state.sessions.find((entry) => entry.id === sessionId)?.batches ?? null
+  }
+
+  /**
+   * 整份替换分批计划。旧进度一律作废，新计划从第一批重新开始，
+   * 所以它是「重排」而不是「编辑」：换掉一批内容要重跑整条链。
+   */
+  async setBatches(sessionId: string, input: BatchPlanInput): Promise<BatchPlan | null> {
+    const session = this.state.sessions.find((entry) => entry.id === sessionId)
+    if (!session) throw new Error('Session not found')
+    const items = Array.isArray(input.items) ? input.items : []
+    const plan = buildBatchPlan(
+      input,
+      items.map(() => randomUUID()),
+      randomUUID(),
+      now(),
+    )
+    session.batches = plan
+    session.updatedAt = now()
+    await this.save()
+    return plan
+  }
+
+  /** 写回结算后的整份计划：控制器一次落盘，不逐条改出中间态。 */
+  async replaceBatches(sessionId: string, plan: BatchPlan | null): Promise<BatchPlan | null> {
+    const session = this.state.sessions.find((entry) => entry.id === sessionId)
+    if (!session) throw new Error('Session not found')
+    session.batches = plan
+    session.updatedAt = now()
+    await this.save()
+    return plan
+  }
+
+  /**
+   * 改单条批次的状态字段。
+   *
+   * `id` / `index` / `content` 不允许从这里改：它们决定「这一批是什么」与
+   * 「批次之间怎么对应」，改了会让已经跑过的进度对不上号。
+   */
+  async updateBatch(
+    sessionId: string,
+    batchId: string,
+    patch: Partial<Pick<BatchItem, 'status' | 'runId' | 'startedAt' | 'finishedAt' | 'note'>>,
+  ): Promise<BatchPlan | null> {
+    const session = this.state.sessions.find((entry) => entry.id === sessionId)
+    if (!session) throw new Error('Session not found')
+    const plan = session.batches
+    const item = plan?.items.find((entry) => entry.id === batchId)
+    if (!plan || !item) return null
+    if (patch.status !== undefined) item.status = patch.status
+    if (patch.runId !== undefined) item.runId = patch.runId
+    if (patch.startedAt !== undefined) item.startedAt = patch.startedAt
+    if (patch.finishedAt !== undefined) item.finishedAt = patch.finishedAt
+    if (patch.note !== undefined) item.note = patch.note
+    session.updatedAt = now()
+    await this.save()
+    return plan
+  }
+
+  /** 只改计划级开关（自动推进、待起飞）。 */
+  async patchBatchPlan(
+    sessionId: string,
+    patch: { autoAdvance?: boolean; startOnSettle?: boolean },
+  ): Promise<BatchPlan | null> {
+    const session = this.state.sessions.find((entry) => entry.id === sessionId)
+    const plan = session?.batches
+    if (!session || !plan) return null
+    if (patch.autoAdvance !== undefined) plan.autoAdvance = patch.autoAdvance
+    if (patch.startOnSettle !== undefined) {
+      // 起飞一次就清掉，否则同一份计划会在每一轮结束时都被推一次。
+      if (patch.startOnSettle) plan.startOnSettle = true
+      else delete plan.startOnSettle
+    }
+    session.updatedAt = now()
+    await this.save()
+    return plan
+  }
+
+  async clearBatches(sessionId: string): Promise<void> {
+    const session = this.state.sessions.find((entry) => entry.id === sessionId)
+    if (!session) return
+    session.batches = null
     session.updatedAt = now()
     await this.save()
   }
@@ -1961,7 +2674,20 @@ export class Store {
     this.state.sessions.push(this.track(fork))
     this.state.activeSession = fork.id
     await this.save()
-    return this.session(fork.id)!
+    // 副本与源会话在同一个目录（可能是任务目录），同样要把主工作区带回去。
+    return this.withParentWorkspace(this.session(fork.id)!)
+  }
+
+  /**
+   * 给返回给调用方的 Session 附上主工作区。
+   *
+   * 任务目录会话的 `workspacePath` 是 TASK-* 子目录，渲染层还需要知道它属于哪个
+   * 主工作区（侧栏分组、刷新列表、切工作区都靠这个）。只加在返回值上，
+   * 不写进会话分片，保证落盘格式不变。
+   */
+  private withParentWorkspace(session: Session): Session {
+    const parentPath = this.workspaceRecord(session.workspacePath)?.parentPath
+    return parentPath ? { ...session, parentWorkspacePath: parentPath } : session
   }
 
   /** null until the user saves their own list for the first time. */
@@ -1989,6 +2715,48 @@ export class Store {
     this.state.quickCommands = next
     await this.save()
     return next.map((command) => ({ ...command }))
+  }
+
+  /**
+   * 收藏的文件：最近收藏的在前面。返回拷贝——调用方排序或改写它，不能反过来
+   * 改动内存里的状态，否则「磁盘上是什么」与「界面看到的是什么」会对不上。
+   */
+  favoriteFiles(): FavoriteFile[] {
+    return [...(this.state.favoriteFiles ?? [])]
+      .map((entry) => ({ ...entry }))
+      .sort((a, b) => (a.addedAt < b.addedAt ? 1 : a.addedAt > b.addedAt ? -1 : 0))
+  }
+
+  /**
+   * 新增一条收藏。同一「工作区 + 相对路径」重复收藏只刷新时间并置顶，不产生
+   * 第二条：同一文件被收藏两次在界面上只是两行一模一样的名字。
+   */
+  async addFavoriteFile(input: FavoriteFileInput): Promise<FavoriteFile[]> {
+    const workspace = typeof input?.workspace === 'string' ? input.workspace.trim() : ''
+    const path = typeof input?.path === 'string' ? input.path.trim() : ''
+    if (!workspace || !path) return this.favoriteFiles()
+    const provided = typeof input?.name === 'string' ? input.name.trim() : ''
+    const entry: FavoriteFile = {
+      id: randomUUID(),
+      workspace,
+      path,
+      name: (provided || basename(path) || path).slice(0, 260),
+      addedAt: new Date().toISOString(),
+    }
+    const rest = (this.state.favoriteFiles ?? []).filter(
+      (item) => !(item.workspace === workspace && item.path === path),
+    )
+    this.state.favoriteFiles = [entry, ...rest].slice(0, MAX_FAVORITE_FILES)
+    await this.save()
+    return this.favoriteFiles()
+  }
+
+  /** 取消收藏；id 不存在时是幂等空操作（多端同时点取消不该报错）。 */
+  async removeFavoriteFile(id: string): Promise<FavoriteFile[]> {
+    const rest = (this.state.favoriteFiles ?? []).filter((entry) => entry.id !== id)
+    this.state.favoriteFiles = rest
+    await this.save()
+    return this.favoriteFiles()
   }
 
   /**
@@ -2091,6 +2859,12 @@ export class Store {
         nextRunAt: nextDailyRun(timeOfDay, from, startDate ?? undefined),
       }
     }
+    // watch 没有「下一次」：它由文件监听器触发。面板要排序就得有个时间，
+    // 给一个远未来哨兵值（又不是 Infinity，JSON 存不住），且 dueScheduledTasks
+    // 显式排除 watch，两者合起来才不会误触发。
+    if (kind === 'watch') {
+      return { nextRunAt: new Date(from.getTime() + 366 * 24 * 3_600_000).toISOString() }
+    }
     const minutes =
       kind === 'interval'
         ? Math.round(clampNumber(input.intervalMinutes, 60, 1, 10_080))
@@ -2118,9 +2892,16 @@ export class Store {
     const content = input.content.replace(/\s+/g, ' ').trim().slice(0, 4_000)
     if (!content) throw new Error('定时任务内容不能为空')
     const kind: ScheduleKind =
-      input.kind === 'interval' || input.kind === 'daily' || input.kind === 'cron'
+      input.kind === 'interval' ||
+      input.kind === 'daily' ||
+      input.kind === 'cron' ||
+      input.kind === 'watch'
         ? input.kind
         : 'once'
+    const watchPath = kind === 'watch' ? cleanWatchPath(input.watchPath) : null
+    if (kind === 'watch' && !watchPath) {
+      throw new Error('文件变化触发需要填一个工作区内的相对路径，例如 src/index.ts 或 src')
+    }
     const schedule = this.scheduleNext(kind, input)
     const task: ScheduledTask = {
       id: randomUUID(),
@@ -2133,6 +2914,10 @@ export class Store {
         : {}),
       ...(schedule.timeOfDay ? { timeOfDay: schedule.timeOfDay } : {}),
       ...(schedule.startDate ? { startDate: schedule.startDate } : {}),
+      ...(watchPath ? { watchPath } : {}),
+      ...(kind === 'watch'
+        ? { watchDebounceMs: Math.round(clampNumber(input.watchDebounceMs, 2_000, 300, 600_000)) }
+        : {}),
       nextRunAt: schedule.nextRunAt,
       enabled: true,
       createdAt: now(),
@@ -2156,17 +2941,23 @@ export class Store {
       task.content = content
     }
     const nextKind: ScheduleKind =
-      input.kind === 'interval' || input.kind === 'daily' || input.kind === 'cron'
+      input.kind === 'interval' ||
+      input.kind === 'daily' ||
+      input.kind === 'cron' ||
+      input.kind === 'watch'
         ? input.kind
         : input.kind === 'once'
           ? 'once'
-          : // 给「具体几点执行」就是一次性任务，kind 靠推断而不是要求调用方同时传。
-            typeof input.runAt === 'string' && input.runAt.trim()
-            ? 'once'
-            : // 只给表达式不给 kind：意图就是换成这个 cron 节奏，攒成旧 kind 会被静默忽略。
-              typeof input.cron === 'string' && input.cron.trim()
-              ? 'cron'
-              : task.kind
+          : // 只给监听路径：意图就是从定时改成文件变化触发。
+            typeof input.watchPath === 'string' && input.watchPath.trim()
+            ? 'watch'
+            : // 给「具体几点执行」就是一次性任务，kind 靠推断而不是要求调用方同时传。
+              typeof input.runAt === 'string' && input.runAt.trim()
+              ? 'once'
+              : // 只给表达式不给 kind：意图就是换成这个 cron 节奏，攒成旧 kind 会被静默忽略。
+                typeof input.cron === 'string' && input.cron.trim()
+                ? 'cron'
+                : task.kind
     // 「把工作日 9 点改成 10 点」通常只给 timeOfDay、不给完整表达式：
     // 这时改的是分/时两段，日/月/周必须留着，否则会从「工作日」变成「每天」。
     let cronArg = input.cron !== undefined ? input.cron : task.cron
@@ -2183,7 +2974,9 @@ export class Store {
       input.runAt !== undefined ||
       input.intervalMinutes !== undefined ||
       input.timeOfDay !== undefined ||
-      input.startDate !== undefined
+      input.startDate !== undefined ||
+      input.watchPath !== undefined ||
+      input.watchDebounceMs !== undefined
     if (scheduleChanged) {
       // 改动时间时要按目标 kind 重新算；没给的字段从现有任务里继承，否则
       // 「只把起始日期往后挪一天」会因为缺 timeOfDay 被当成非法输入。
@@ -2205,10 +2998,30 @@ export class Store {
       })
       task.kind = nextKind
       task.nextRunAt = schedule.nextRunAt
+      // watch 字段要在删除前先取旧值，否则「只改去抖时长」会因为缺路径而被拒。
+      const previousWatchPath = task.watchPath
+      const previousWatchDebounce = task.watchDebounceMs
       delete task.cron
       delete task.intervalMinutes
       delete task.timeOfDay
       delete task.startDate
+      delete task.watchPath
+      delete task.watchDebounceMs
+      if (nextKind === 'watch') {
+        const watchPath = cleanWatchPath(
+          input.watchPath !== undefined ? input.watchPath : previousWatchPath,
+        )
+        if (!watchPath) throw new Error('文件变化触发需要填一个工作区内的相对路径')
+        task.watchPath = watchPath
+        task.watchDebounceMs = Math.round(
+          clampNumber(
+            input.watchDebounceMs !== undefined ? input.watchDebounceMs : previousWatchDebounce,
+            2_000,
+            300,
+            600_000,
+          ),
+        )
+      }
       if (schedule.cron) task.cron = schedule.cron
       if (schedule.intervalMinutes !== undefined) task.intervalMinutes = schedule.intervalMinutes
       if (schedule.timeOfDay) task.timeOfDay = schedule.timeOfDay
@@ -2245,8 +3058,17 @@ export class Store {
   dueScheduledTasks(at = Date.now()): ScheduledTask[] {
     return this.state.scheduled
       .filter(
-        (task) => task.enabled && Date.parse(task.nextRunAt) <= at,
+        // watch 任务由文件监听器触发，没有「到期」概念：混进来会在一年后的某次
+        // tick 上被当成到期任务跑一次，用户看到的是莫名其妙的重复执行。
+        (task) => task.enabled && task.kind !== 'watch' && Date.parse(task.nextRunAt) <= at,
       )
+      .map((task) => ({ ...task }))
+  }
+
+  /** 当前启用的、按文件变化触发的任务；调度器用它重建监听。 */
+  watchScheduledTasks(): ScheduledTask[] {
+    return this.state.scheduled
+      .filter((task) => task.enabled && task.kind === 'watch' && Boolean(task.watchPath))
       .map((task) => ({ ...task }))
   }
 
@@ -2381,7 +3203,7 @@ export class Store {
     category?: MemoryCategory,
     sessionId?: string,
   ): Promise<MemoryEntry> {
-    const workspace = this.workspaceRecord(workspacePath)
+    const workspace = this.memoryRecord(workspacePath)
     if (!workspace) throw new Error('Workspace not found')
     const cleaned = content.replace(/\s+/g, ' ').trim().slice(0, MEMORY_ENTRY_MAX_CHARS)
     if (!cleaned) throw new Error('Memory entry is empty')
@@ -2430,7 +3252,7 @@ export class Store {
     sessionId?: string,
   ): Promise<void> {
     if (memoryIds.length === 0) return
-    const workspace = this.workspaceRecord(workspacePath)
+    const workspace = this.memoryRecord(workspacePath)
     if (!workspace) return
     const wanted = new Set(memoryIds)
     const stamp = now()
@@ -2460,22 +3282,23 @@ export class Store {
   }
 
   async deleteMemory(workspacePath: string, memoryId: string): Promise<void> {
-    const workspace = this.workspaceRecord(workspacePath)
+    const workspace = this.memoryRecord(workspacePath)
     if (!workspace) throw new Error('Workspace not found')
     workspace.memory = workspace.memory.filter((entry) => entry.id !== memoryId)
     await this.save()
   }
 
   memory(workspacePath: string): MemoryEntry[] {
-    return this.workspaceRecord(workspacePath)?.memory ?? []
+    return this.memoryRecord(workspacePath)?.memory ?? []
   }
 
   workspaceDetail(path: string): WorkspaceDetail {
     const workspace = this.workspaceRecord(path)
     if (!workspace) throw new Error('Workspace not found')
+    this.ensureRuns(workspace)
     return {
       workspace: this.workspaces().find((entry) => entry.path === path)!,
-      memory: [...workspace.memory],
+      memory: [...(this.memoryRecord(path)?.memory ?? [])],
       profiles: [...workspace.profiles].sort((a, b) => b.version - a.version),
       activeProfile: workspace.profiles.find((profile) => profile.status === 'active') ?? null,
       globalProfiles: this.globalProfiles(),
@@ -2498,6 +3321,8 @@ export class Store {
    */
   workspacePackSnapshot(workspacePath: string, scope: WorkspacePackScope): WorkspacePackSnapshot {
     const record = this.workspaceRecord(workspacePath)
+    // 运行记录是懒加载的：不先读一遍，导出的包里 runs 会是空的。
+    if (record) this.ensureRuns(record)
     const sessions = this.state.sessions
       .filter((session) => session.workspacePath === workspacePath)
       .map((session) => {
@@ -2596,9 +3421,16 @@ export class Store {
       }
       return merged
     }
+    this.ensureRuns(record)
     record.memory = mergeList(record.memory, workspaceCore['memory'])
     record.profiles = mergeList(record.profiles, workspaceCore['profiles'])
-    record.runs = mergeList(record.runs, workspaceCore['runs'])
+    const mergedRuns = mergeList(record.runs, workspaceCore['runs'])
+    if (mergedRuns.length !== record.runs.length) {
+      record.runs = mergedRuns
+      // 导入的记录也必须落进独立文件，否则下一次写 core 剥 runs 时会把它们丢掉。
+      await this.runsStorage().writeAll(path, record.runs)
+      this.runsLoaded.add(path)
+    }
 
     // ---- 2. 设置与密钥 ----
     let settingsApplied = false
@@ -2915,28 +3747,54 @@ export class Store {
   }
 
   runs(workspacePath: string): RunRecord[] {
-    return this.workspaceRecord(workspacePath)?.runs ?? []
+    const workspace = this.workspaceRecord(workspacePath)
+    if (!workspace) return []
+    this.ensureRuns(workspace)
+    return workspace.runs
   }
 
   run(workspacePath: string, runId: string): RunRecord | undefined {
-    return this.workspaceRecord(workspacePath)?.runs.find((run) => run.id === runId)
+    return this.runs(workspacePath).find((run) => run.id === runId)
+  }
+
+  /**
+   * 首次访问某个工作区的运行记录时从 JSONL 读入内存，之后走缓存。
+   *
+   * 文件不存在时保留内存里的内容（迁移前的旧 core），并且**不能**标记成
+   * 「以文件为准」：否则 `writeSnapshot()` 会把唯一的副本剥掉。
+   */
+  private ensureRuns(workspace: PersistedWorkspace): void {
+    if (this.runsLoaded.has(workspace.path)) return
+    const loaded = this.runsStorage().readSync(workspace.path)
+    if (!loaded) {
+      if (workspace.runs.length === 0) this.runsLoaded.add(workspace.path)
+      return
+    }
+    this.runsLoaded.add(workspace.path)
+    workspace.runs = loaded
   }
 
   async startRun(workspacePath: string, run: RunRecord): Promise<void> {
     const workspace = this.workspaceRecord(workspacePath)
     if (!workspace) throw new Error('Workspace not found')
+    // 先读回已有记录：否则 `appendRun` 会把一个未加载的空列表写进文件，
+    // 把该工作区之前的运行记录整批抹掉。
+    this.ensureRuns(workspace)
+    await this.appendRun(workspace, { t: 'run', run })
     workspace.runs.unshift(run)
-    workspace.runs = workspace.runs.slice(0, 200)
-    await this.save()
+    workspace.runs = workspace.runs.slice(0, MAX_RUNS_PER_WORKSPACE)
+    this.maybeCompactRuns(workspace)
   }
 
   async finishRun(workspacePath: string, runId: string, patch: Partial<RunRecord>): Promise<void> {
     const workspace = this.workspaceRecord(workspacePath)
     if (!workspace) return
+    this.ensureRuns(workspace)
     const run = workspace.runs.find((entry) => entry.id === runId)
     if (!run) return
+    await this.appendRun(workspace, { t: 'patch', id: runId, patch })
     Object.assign(run, patch)
-    await this.save()
+    this.maybeCompactRuns(workspace)
   }
 
   async setFeedback(
@@ -2944,14 +3802,43 @@ export class Store {
     runId: string,
     feedback: RunFeedback,
   ): Promise<RunRecord | null> {
-    const run = this.workspaceRecord(workspacePath)?.runs.find((entry) => entry.id === runId)
+    const workspace = this.workspaceRecord(workspacePath)
+    if (!workspace) return null
+    this.ensureRuns(workspace)
+    const run = workspace.runs.find((entry) => entry.id === runId)
     if (!run) return null
+    await this.appendRun(workspace, { t: 'patch', id: runId, patch: { feedback } })
     run.feedback = feedback
-    await this.save()
+    this.maybeCompactRuns(workspace)
     return run
   }
 
+  /**
+   * 追加一条运行记录事件。这里**不再 `save()`**：core 里已经没有 runs，
+   * 一次 append 就是全部落盘成本；旧路径要重写整份 core（实测 7 MB）。
+   */
+  private async appendRun(workspace: PersistedWorkspace, event: RunsEvent): Promise<void> {
+    const storage = this.runsStorage()
+    if (!this.runsLoaded.has(workspace.path)) {
+      // 第一次写之前先把内存里的历史（可能来自老 core）整体写成文件，否则
+      // 新记录会成为文件里的唯一一条，旧记录只留在 core 里等着被剥掉。
+      await storage.writeAll(workspace.path, workspace.runs)
+      this.runsLoaded.add(workspace.path)
+    }
+    await storage.append(workspace.path, event)
+    storage.noteAppend(workspace.path)
+  }
+
+  /** 内存更新完之后再判断压缩，否则会把刚追加的那条丢掉。 */
+  private maybeCompactRuns(workspace: PersistedWorkspace): void {
+    const storage = this.runsStorage()
+    if (!storage.shouldCompact(workspace.path)) return
+    // 后台压缩：原文件始终完整可读，失败只是这次没瘦身。
+    void storage.writeAll(workspace.path, [...workspace.runs]).catch(() => undefined)
+  }
+
   evidence(workspacePath: string, limit = 30): ProfileEvidence {
+    // Pure, bounded aggregation: this cannot run tools or select a strategy.
     const runs = this.runs(workspacePath).slice(0, limit)
     const failures = runs.filter(
       (run) => run.status === 'failed' || run.status === 'interrupted' || run.status === 'max_steps',
@@ -2973,6 +3860,7 @@ export class Store {
       positive,
       negative,
       verified,
+      candidates: evidenceCandidates(runs),
     }
   }
 
@@ -3398,4 +4286,32 @@ export class Store {
       verified,
     }
   }
+}
+
+/** 递归数文件个数：符号链接算一个（`cp` 默认也不跟随它）。 */
+async function countTree(root: string): Promise<number> {
+  let total = 0
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
+  for (const entry of entries) {
+    if (entry.isDirectory()) total += await countTree(join(root, entry.name))
+    else total += 1
+  }
+  return total
+}
+
+/** 任务目录的时间戳：精确到秒，同一分钟内连续新建也不会撞名。 */
+function taskFolderStamp(at: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`
+}
+
+/** 任务标题进目录名：只留文件系统安全字符；默认标题「新任务」不占目录名。 */
+function taskFolderLabel(title?: string): string {
+  const raw = (title ?? '').trim()
+  if (!raw || raw === '新任务') return ''
+  return raw
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ')
+    .replace(/\s+/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, 24)
 }

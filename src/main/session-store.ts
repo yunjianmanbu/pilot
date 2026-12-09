@@ -33,7 +33,7 @@ const SHARD_EXT = '.json'
 const MESSAGES_EXT = '.messages.jsonl'
 
 /** Everything a session list needs, minus the bulky transcript. */
-export type SessionIndexEntry = Omit<Session, 'messages' | 'queue' | 'todos'>
+export type SessionIndexEntry = Omit<Session, 'messages' | 'queue' | 'todos' | 'changeComments'>
 
 export interface SessionIndexFile {
   version: number
@@ -100,6 +100,11 @@ export function indexEntryFor(session: Session, counts: SessionCounts): SessionI
   if (session.lastRunStatus) entry.lastRunStatus = session.lastRunStatus
   if (session.lastRunError) entry.lastRunError = session.lastRunError
   if (session.lastRunSteps) entry.lastRunSteps = session.lastRunSteps
+  // 侧栏的「待查看」标记只从索引读，不进索引就等于重启即丢。
+  if (session.unreadAt) entry.unreadAt = session.unreadAt
+  if (session.unreadAt && session.unreadFailed) entry.unreadFailed = true
+  // 收藏同样只从索引读：列表页不加载分片，不进索引就只有打开过的会话才有星标。
+  if (session.favorite) entry.favorite = true
   if (session.runInstruction) entry.runInstruction = session.runInstruction
   if (session.runStartedAt) entry.runStartedAt = session.runStartedAt
   // Carried in the index so a lazily loaded session knows what was already
@@ -148,6 +153,8 @@ export function sessionFromSearchRecords(session: Session, records: SearchRecord
     ...(session.lastRunStatus ? { lastRunStatus: session.lastRunStatus } : {}),
     ...(session.lastRunError ? { lastRunError: session.lastRunError } : {}),
     ...(session.lastRunSteps ? { lastRunSteps: session.lastRunSteps } : {}),
+    ...(session.unreadAt ? { unreadAt: session.unreadAt } : {}),
+    ...(session.unreadAt && session.unreadFailed ? { unreadFailed: true } : {}),
     messageCount: records.length,
     instructionCount: records.filter((record) => record.role === 'user').length,
     queueCount: session.queueCount,

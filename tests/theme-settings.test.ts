@@ -63,6 +63,24 @@ describe('appearance settings', () => {
     expect(reloaded.settingsView().theme).toBe('light')
   })
 
+  it('persists font size and interface language alongside the theme', async () => {
+    // 这三项原先由「偏好」页单独保存，现在跟着设置弹窗的整表提交。
+    // 一次写三项、用全新 Store 重读，证明都不是只改内存。
+    const { store } = await setup()
+    await store.updateSettings({
+      theme: 'light',
+      fontSize: 'xlarge',
+      locale: 'en',
+    })
+
+    const reloaded = new Store()
+    await reloaded.load()
+    const view = reloaded.settingsView()
+    expect(view.theme).toBe('light')
+    expect(view.fontSize).toBe('xlarge')
+    expect(view.locale).toBe('en')
+  })
+
   it('drops a stale accent value written by an older build', async () => {
     const { root } = await setup()
     await writeFile(

@@ -124,7 +124,9 @@ export function memoryAgeLabel(entry: MemoryEntry, at = Date.now()): string {
 export function memoryPromptLine(entry: MemoryEntry, at = Date.now()): string {
   const age = memoryAgeLabel(entry, at)
   const stamp = age ? ` · ${age}` : ''
-  return `- [${memoryCategoryOf(entry)}/${entry.source}${stamp}] ${shortenMemory(entry.content)}`
+  // 全局层的条目跨仓库都成立，标出来模型才知道不必在当前仓库里验证它。
+  const layer = entry.scope === 'global' ? 'global/' : ''
+  return `- [${layer}${memoryCategoryOf(entry)}/${entry.source}${stamp}] ${shortenMemory(entry.content)}`
 }
 
 const CORRECTION_PATTERNS: RegExp[] = [

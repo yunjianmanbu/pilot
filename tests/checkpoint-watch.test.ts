@@ -204,8 +204,46 @@ describe('checkpoint watcher self-heal', () => {
     }
   })
 
-  it('does not attach a watcher when watching is disabled', async () => {
-    const { store, service, session, workspacePath } = await setup()
+  /**
+   * A burst of events used to be treated like a dead watcher: the handle was
+   * closed and the workspace fell back to a full walk before *every* command for
+   * the rest of the session (measured: 17 s per shell snapshot on a 59k-file
+   * workspace). The dirty list is merely incomplete, not wrong, so one full walk
+   * is enough to catch up and the watcher keeps its job.
+   */
+  it('walks once after a dirty overflow instead of discarding the watcher', async () => {
+    const { service, workspacePath, snapshot } = await setup()
+    try {
+      await snapshot()
+      expect(watchers).toHaveLength(1)
+
+      // More events than the dirty set is allowed to hold.
+      for (let index = 0; index < 5_100; index += 1) {
+        watchers[0]!.fire('change', 'src/a.txt')
+      }
+      expect(watchers[0]!.closed).toBe(false)
+
+      // A file appears that no event announced: only a walk can see it, and the
+      // overflow is exactly the signal that the dirty set cannot be trusted.
+      await writeFile(join(workspacePath, 'c.txt'), 'third\n', 'utf8')
+      const afterOverflow = await snapshot()
+      expect(afterOverflow.files).toBe(3)
+      expect(afterOverflow.complete).toBe(true)
+
+      // The same watcher is still in charge: no re-attach, no second walk.
+      expect(watchers).toHaveLength(1)
+      expect(watchers[0]!.closed).toBe(false)
+      await writeFile(join(workspacePath, 'd.txt'), 'fourth\n', 'utf8')
+      // …and it is trusted again, so this write is picked up through its event.
+      watchers[0]!.fire('change', 'd.txt')
+      const after = await snapshot()
+      expect(after.files).toBe(4)
+    } finally {
+      service.dispose()
+    }
+  })
+
+  it('does not attach a watcher when watching is disabled', async () => {    const { store, service, session, workspacePath } = await setup()
     const disabled = new CheckpointService(userDataDir, store, { watch: false })
     try {
       const checkpoint = await disabled.create({

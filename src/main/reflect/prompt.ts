@@ -111,6 +111,47 @@ export interface ReflectionOutput {
   findings: ReflectionFinding[]
 }
 
+/**
+ * 拿不到可读结论时的兑底句。之前这条路径返回空字符串，报告在列表里就是
+ * 一个空白条目（本机 30 份里有 7 份）；返回一句说明，人至少知道该重跑。
+ */
+export const REFLECTION_EMPTY_SUMMARY = '模型未返回结构化结论（输出解析失败），本轮没有可执行的发现。'
+
+/**
+ * 从残缺 JSON 里捣可读摘要。模型常在 `summary` 之后被截断，直接把原文当
+ * 摘要等于让人读一段带引号和花括号的 JSON（本机 47% 的报告就是这样）。
+ */
+export function salvageReflectionSummary(raw: string): string {
+  const quoted = /"summary"\s*:\s*"((?:[^"\\]|\\.)*)"/i.exec(raw)
+  if (quoted?.[1]) {
+    const text = quoted[1]
+      .replace(/\\n/g, ' ')
+      .replace(/\\"/g, '"')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (text.length >= 8) return text.slice(0, 800)
+  }
+  const cleaned = raw
+    .replace(/```[a-z]*/gi, ' ')
+    .split(/[\n\r]/)
+    .map((line) => line.trim())
+    .filter((line) => {
+      if (!line) return false
+      // 丢掉 JSON 语法行，只留人写的那几句
+      if (/^[[\]{}]/.test(line)) return false
+      if (/^"(summary|findings|items|title|severity|theme|file|path|evidence)"\s*:/i.test(line)) {
+        return false
+      }
+      return true
+    })
+    .join(' ')
+    .replace(/[{}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (cleaned.length >= 20) return cleaned.slice(0, 800)
+  return REFLECTION_EMPTY_SUMMARY
+}
+
 /** 从模型回复里抠出 JSON：优先 ```json 代码块，其次首尾花括号之间。 */
 function extractJson(text: string): string | null {
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text)
@@ -127,16 +168,23 @@ function extractJson(text: string): string | null {
  */
 export function parseReflectionOutput(text: string): ReflectionOutput {
   const raw = typeof text === 'string' ? text.trim() : ''
+  // 空输入表示「模型什么都没回」，保持既有的空摘要契约（调用方据此判断无结论）。
   if (!raw) return { summary: '', findings: [] }
   const json = extractJson(raw)
-  if (!json) return { summary: raw.slice(0, 800), findings: [] }
+  // 没有 JSON 但也不是花括号开头：模型直接写了中文，保留原文。
+  if (!json) {
+    const looksLikeJson = raw.startsWith('{') || raw.startsWith('```')
+    return { summary: looksLikeJson ? salvageReflectionSummary(raw) : raw.slice(0, 800), findings: [] }
+  }
   let parsed: unknown
   try {
     parsed = JSON.parse(json)
   } catch {
-    return { summary: raw.slice(0, 800), findings: [] }
+    return { summary: salvageReflectionSummary(json), findings: [] }
   }
-  if (!parsed || typeof parsed !== 'object') return { summary: raw.slice(0, 800), findings: [] }
+  if (!parsed || typeof parsed !== 'object') {
+    return { summary: salvageReflectionSummary(raw), findings: [] }
+  }
   const record = parsed as Record<string, unknown>
   const summary =
     typeof record['summary'] === 'string'
@@ -151,7 +199,11 @@ export function parseReflectionOutput(text: string): ReflectionOutput {
     .map(sanitizeReflectionFinding)
     .filter((item): item is ReflectionFinding => Boolean(item))
     .slice(0, MAX_REFLECTION_FINDINGS)
-  return { summary: summary || (findings.length === 0 ? raw.slice(0, 800) : ''), findings }
+  // 没摘要也没条目时，原文往往还带着可捣的 summary 字段。
+  return {
+    summary: summary || (findings.length === 0 ? salvageReflectionSummary(raw) : ''),
+    findings,
+  }
 }
 
 /** 邮件里的时间用本地时区：报告是给人看的，「09:00」比 ISO 串更直接。 */

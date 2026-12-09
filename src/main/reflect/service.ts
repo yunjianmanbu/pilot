@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { NoticeTopic, RunEvent } from '../../shared/types'
 import {
   REFLECTION_ERROR_COOLDOWN_MS,
+  dedupeReflectionFindings,
   reflectionScheduleDue,
   reflectionTopicsWithEvidence,
   sanitizeReflectionReport,
@@ -276,6 +277,9 @@ export class ReflectService {
       // 引用必须能在证据里找到：模型写的路径常常“看上去对、其实不存在”，
       // 这种引用比没有引用更糟——用户点进去对不上，就再也不信这份报告了。
       findings = withEvidenceRefs(parsed.findings, evidenceText)
+      // 同一份报告里同一条线索只留一条：模型会把同一个文件上的同一类问题
+      // 拆成「现象」和「后果」两条写，白占结论额度。
+      findings = dedupeReflectionFindings(findings)
     }
 
     const createdAt = new Date().toISOString()
@@ -293,7 +297,11 @@ export class ReflectService {
       topics: gated.usable.map((topic) => topic.id),
       skipped: gated.skipped,
       summary,
-      findings,
+      // 模型通常不写 id，落库时补一个和读侧派生规则一致的稳定 id（`报告id#序号`）：
+      // 少了它，同一份报告里每条结论的 id 都是空串，「已处理/不打算做」会全标到第一条上。
+      findings: findings.map((finding, index) =>
+        finding.id ? finding : { ...finding, id: `${id}#${index + 1}` },
+      ),
       evidence: scrub(evidenceText, EVIDENCE_PREVIEW_CHARS),
       evidenceChars: saved.chars,
       ...(saved.file ? { evidenceFile: saved.file } : {}),

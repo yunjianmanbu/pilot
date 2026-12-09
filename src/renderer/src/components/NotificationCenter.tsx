@@ -86,6 +86,8 @@ export function noticeTargetLabel(target: NoticeTarget): string {
       return t('打开产出质量')
     case 'settings':
       return t('打开设置')
+    case 'self-heal':
+      return t('打开自愈记录')
     case 'update':
       return t('打开更新')
   }

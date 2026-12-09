@@ -62,7 +62,7 @@ export type { WorkspaceUploadPlan, FinishedWorkspaceUpload } from './workspace/u
 export { projectMap } from './workspace/project-map'
 export { patchFailureSnippet, applyPatch } from './workspace/patch'
 export { withPathLock } from './workspace/lock'
-export { planCommand, runCommand, runShell, runGit, gitStatus, gitDiff, gitLog } from './workspace/commands'
+export { planCommand, runCommand, runShell, runGit, gitStatus, gitDiff, gitLog, resolveCommandCwd, spawnFailureHint } from './workspace/commands'
 export type { CommandOutput, PlannedCommand, CommandScope } from './workspace/commands'
 
 export async function listDirectory(root: string, path = '.'): Promise<FileNode[]> {
@@ -195,39 +195,8 @@ export async function readFileSlice(
   }
 }
 
-function looksSecretPath(path: string): boolean {
-  const name = basename(path).toLowerCase()
-  return (
-    name === '.env' ||
-    name.startsWith('.env.') ||
-    name.endsWith('.pem') ||
-    name.endsWith('.key') ||
-    name.endsWith('.p12') ||
-    name.includes('credential') ||
-    name.includes('secret') ||
-    name === 'id_rsa' ||
-    name === 'id_ed25519'
-  )
-}
-
-/** Never echo credential values into model context or the UI. */
-export function redactSecretLine(line: string, path: string): string {
-  let output = line
-  // In known secret-bearing files, hide whole assignment values as well.
-  if (looksSecretPath(path)) {
-    output = output
-      .replace(/^(\s*[A-Za-z_][A-Za-z0-9_.-]*\s*=\s*).+$/u, '$1<redacted>')
-      .replace(/^(\s*["']?[A-Za-z_][A-Za-z0-9_.-]*["']?\s*:\s*).+$/u, '$1"<redacted>"')
-  }
-  // Always redact recognizable credential tokens, wherever they appear.
-  return output
-    .replace(/(sk-[A-Za-z0-9_-]{10,})/g, '<redacted>')
-    .replace(/(ghp_[A-Za-z0-9]{10,})/g, '<redacted>')
-    .replace(/(xox[baprs]-[A-Za-z0-9-]{10,})/g, '<redacted>')
-    .replace(/(AKIA[0-9A-Z]{12,})/g, '<redacted>')
-    .replace(/(-----BEGIN [A-Z ]*PRIVATE KEY-----)/g, '<redacted>')
-}
-
+import { redactSecretLine } from './workspace/redact'
+export { redactSecretLine }
 export { mediaPathFromUrl, mediaUrlFor } from '../shared/media'
 
 /**
@@ -262,9 +231,9 @@ export async function previewFile(root: string, path: string): Promise<FilePrevi
       language: formatLabel(rel),
       truncated: false,
       kind,
-      url: kind === 'html' ? mediaFileUrlFor(rel) : mediaUrlFor(rel),
+      url: kind === 'html' ? mediaFileUrlFor(rel, base) : mediaUrlFor(rel, base),
       // Same-folder assets of an HTML page or a markdown body.
-      baseUrl: mediaDirUrlFor(dirOf(rel)),
+      baseUrl: mediaDirUrlFor(dirOf(rel), base),
     }
   }
   if (info.size > MAX_READ_BYTES) throw new Error('File is too large to preview')
@@ -281,7 +250,7 @@ export async function previewFile(root: string, path: string): Promise<FilePrevi
     // `markdown` is still read as text; the renderer only formats it differently.
     kind: kind === 'markdown' ? 'markdown' : 'text',
     // Relative images inside a markdown file resolve against its folder.
-    baseUrl: mediaDirUrlFor(dirOf(rel)),
+    baseUrl: mediaDirUrlFor(dirOf(rel), base),
   }
 }
 
@@ -392,6 +361,8 @@ export async function writeTextFile(
     const newDir = (await pathExists(parent)) ? '' : toPosix(relative(base, parent))
     await mkdir(parent, { recursive: true })
     await writeFile(target, content, 'utf8')
+    // 搜索结果缓存 15 秒；写盘后主动失效，别让刚落盘的文件藏在旧列表里。
+    invalidateSearchCache()
     const rel = toPosix(relative(base, target))
     const bytes = Buffer.byteLength(content, 'utf8')
     return {
@@ -407,201 +378,15 @@ export async function writeTextFile(
   })
 }
 
-function globToRegExp(glob: string): RegExp {
-  const expanded: string[] = []
-  const queue = [glob]
-  while (queue.length > 0 && expanded.length < 64) {
-    const current = queue.shift()!
-    const open = current.indexOf('{')
-    const close = open === -1 ? -1 : current.indexOf('}', open + 1)
-    if (open !== -1 && close !== -1) {
-      const before = current.slice(0, open)
-      const options = current.slice(open + 1, close).split(',')
-      const after = current.slice(close + 1)
-      for (const option of options) queue.push(before + option + after)
-    } else {
-      expanded.push(current)
-    }
-  }
-  const patterns = expanded.map((raw) => {
-    // A pattern with no slash is a bare filename pattern. Models pass it the
-    // way ripgrep reads it — "*.ts" means "every *.ts below the search root"
-    // — so match it at any depth instead of only at the root, where it would
-    // silently select zero files.
-    const trimmed = raw.replace(/^\.\//, '')
-    const pattern = trimmed.includes('/') ? trimmed : `**/${trimmed}`
-    let out = ''
-    for (let index = 0; index < pattern.length; index += 1) {
-      const char = pattern[index]!
-      if (char === '*') {
-        if (pattern[index + 1] === '*') {
-          index += 1
-          if (pattern[index + 1] === '/') index += 1
-          out += '(?:.*/)?'
-        } else {
-          out += '[^/]*'
-        }
-      } else if (char === '?') {
-        out += '[^/]'
-      } else if ('\\^$+.|()[]{}'.includes(char)) {
-        out += `\\${char}`
-      } else {
-        out += char
-      }
-    }
-    return out
-  })
-  return new RegExp(`^(?:${patterns.join('|')})$`, process.platform === 'win32' ? 'i' : '')
-}
-
-export interface SearchMatch {
-  path: string
-  line: number
-  text: string
-}
-
-export async function searchFiles(
-  root: string,
-  options: {
-    query: string
-    path?: string
-    glob?: string
-    regex?: boolean
-    caseSensitive?: boolean
-    maxResults?: number
-    context?: number
-  },
-): Promise<{ output: string; metadata: Record<string, unknown> }> {
-  const query = options.query
-  if (!query) throw new Error('query must be a non-empty string')
-  const start = await resolveExisting(root, options.path ?? '.')
-  const startInfo = await stat(start)
-  // Treat a file path as "search exactly this file" instead of failing with
-  // ENOTDIR. Models routinely pass the file they just read.
-  const singleFile = startInfo.isFile() ? start : null
-  const startDirectory = singleFile ? dirname(start) : start
-  const base = await workspaceRoot(root)
-  const maxResults = Math.min(200, Math.max(1, Number(options.maxResults ?? 80) || 80))
-  const matcher = options.regex
-    ? new RegExp(query, options.caseSensitive ? '' : 'i')
-    : null
-  const literal = options.caseSensitive ? query : query.toLowerCase()
-  const glob = options.glob ? globToRegExp(options.glob) : null
-  const matches: SearchMatch[] = []
-  let filesSearched = 0
-  let truncated = false
-  let visited = 0
-
-  const visit = async (dir: string): Promise<void> => {
-    if (truncated) return
-    const entries = await readdir(dir, { withFileTypes: true })
-    for (const entry of entries) {
-      if (truncated) return
-      if (entry.isSymbolicLink() || entry.name === '.DS_Store') continue
-      if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name)) continue
-        await visit(join(dir, entry.name))
-        continue
-      }
-      if (!entry.isFile()) continue
-      const absolute = join(dir, entry.name)
-      if (singleFile && absolute !== singleFile) continue
-      const rel = toPosix(relative(base, absolute))
-      if (glob && !glob.test(rel)) continue
-      visited += 1
-      if (visited > 20_000) {
-        truncated = true
-        return
-      }
-      let info
-      try {
-        info = await stat(absolute)
-      } catch {
-        continue
-      }
-      if (info.size > MAX_SEARCH_FILE_BYTES) continue
-      let buffer: Buffer
-      try {
-        buffer = await readFile(absolute)
-      } catch {
-        continue
-      }
-      if (isBinary(buffer)) continue
-      filesSearched += 1
-      const lines = buffer.toString('utf8').split(/\r?\n/)
-      for (let index = 0; index < lines.length; index += 1) {
-        const line = lines[index] ?? ''
-        const hit = matcher
-          ? matcher.test(line)
-          : (options.caseSensitive ? line : line.toLowerCase()).includes(literal)
-        if (!hit) continue
-        matches.push({ path: rel, line: index + 1, text: redactSecretLine(line.trim().slice(0, 300), rel) })
-        if (matches.length >= maxResults) {
-          truncated = true
-          return
-        }
-      }
-    }
-  }
-
-  await visit(startDirectory)
-  if (matches.length === 0) {
-    const scope = options.path && options.path !== '.' ? ` in ${options.path}` : ''
-    const baseRel = toPosix(relative(base, startDirectory)) || '.'
-    const reason =
-      glob && visited === 0
-        ? ` The glob "${options.glob}" selected no file paths under ${baseRel}; use a recursive pattern such as "**/*.ts" or drop the glob.`
-        : filesSearched === 0
-          ? ` No readable text file was found under ${baseRel}; check the path or use list_directory first.`
-          : ''
-    return {
-      output: `No matches${scope} (searched ${filesSearched} files).${reason}`,
-      metadata: { matches: 0, filesSearched, globMatched: visited, truncated: false },
-    }
-  }
-  const context = Math.min(5, Math.max(0, Number(options.context ?? 0) || 0))
-  if (context === 0) {
-    const output = matches.map((match) => `${match.path}:${match.line}: ${match.text}`).join('\n')
-    return {
-      output: `${output}${truncated ? '\n…（reached result limit; narrow the glob or query）' : ''}`,
-      metadata: { matches: matches.length, filesSearched, truncated },
-    }
-  }
-
-  const grouped = new Map<string, number[]>()
-  for (const match of matches) {
-    const bucket = grouped.get(match.path) ?? []
-    bucket.push(match.line)
-    grouped.set(match.path, bucket)
-  }
-  const out: string[] = []
-  for (const [file, numbers] of grouped) {
-    let lines: string[]
-    try {
-      lines = (await readTextFile(root, file)).text.split(/\r?\n/)
-    } catch {
-      out.push(...numbers.map((line) => `${file}:${line}: (context unavailable)`))
-      continue
-    }
-    let lastPrinted = 0
-    for (const number of numbers) {
-      const from = Math.max(1, number - context)
-      const to = Math.min(lines.length, number + context)
-      if (lastPrinted > 0 && from > lastPrinted + 1) out.push('--')
-      for (let line = Math.max(from, lastPrinted + 1); line <= to; line += 1) {
-        const text = redactSecretLine((lines[line - 1] ?? '').slice(0, 300), file)
-        out.push(line === number ? `${file}:${line}: ${text}` : `${file}-${line}- ${text}`)
-        lastPrinted = line
-      }
-      if (out.length >= 500) break
-    }
-    if (out.length >= 500) break
-  }
-  return {
-    output: `${out.join('\n')}${truncated ? '\n…（reached result limit）' : ''}`,
-    metadata: { matches: matches.length, filesSearched, truncated },
-  }
-}
+export { globToRegExp, searchFiles } from './workspace/search'
+export type { SearchMatch, SearchOptions } from './workspace/search'
+import {
+  invalidateSearchCache,
+  MAX_SEARCH_FILES,
+  SEARCH_CONCURRENCY,
+} from './workspace/search-collect'
+export { invalidateSearchCache, MAX_SEARCH_FILES, SEARCH_CONCURRENCY }
+export { SEARCH_IGNORE_FILE } from './workspace/search-ignore'
 
 export async function getFileInfo(
   root: string,

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type {
   ApprovalMode,
   ReviewReport,
+  RemoteHostSnapshot,
   Session,
   SessionSummary,
   UpdateState,
@@ -60,18 +61,17 @@ export function errorMessage(error: unknown): string {
 }
 
 /**
- * `sessions.list` 的回包只保证是中继转过来的一段 JSON（`Promise<unknown>`）。
- * 这里按行做最小限度的形状检查：缺 `id` 的行丢掉，避免一个旧版本的对端
- * 把整个侧栏渲染成一片 `undefined`。
+ * `sessions.list` 的收窄已经在主进程做完了（`main/remote/remote-shape.ts`），
+ * 这里只保留「回包残缺时不让侧栏崩掉」的一道兑底：字段不在就按空列表处理。
+ * 以前在渲染层按形状过滤会顺手丢掉 `workspaceName`，远程会话因此看上去
+ * 没有工作区——那正是这段兑底不该再自己挑字段的原因。
  */
-export function pickRemoteSessionList(raw: unknown): SessionSummary[] {
-  const payload = (raw ?? {}) as { sessions?: unknown }
-  if (!Array.isArray(payload.sessions)) return []
-  return payload.sessions.filter((item): item is SessionSummary => {
-    if (!item || typeof item !== 'object') return false
-    const row = item as { id?: unknown; title?: unknown }
-    return typeof row.id === 'string' && typeof row.title === 'string'
-  })
+export function pickRemoteSnapshot(raw: RemoteHostSnapshot | null | undefined): RemoteHostSnapshot {
+  return {
+    sessions: Array.isArray(raw?.sessions) ? raw.sessions : [],
+    workspaces: Array.isArray(raw?.workspaces) ? raw.workspaces : [],
+    roots: Array.isArray(raw?.roots) ? raw.roots : [],
+  }
 }
 
 export function summaryOf(session: Session): SessionSummary {
@@ -79,6 +79,9 @@ export function summaryOf(session: Session): SessionSummary {
     id: session.id,
     title: session.title,
     workspacePath: session.workspacePath,
+    ...(session.parentWorkspacePath
+      ? { parentWorkspacePath: session.parentWorkspacePath }
+      : {}),
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
     running: session.running,
@@ -103,6 +106,20 @@ export function summaryOf(session: Session): SessionSummary {
     review: session.review ?? null,
     reviewReport: session.reviewReport ?? null,
   }
+}
+
+/**
+ * 会话所在的「主工作区」。
+ *
+ * 开启「每个任务一个文件夹」后，`workspacePath` 是主工作区下的 TASK-* 目录；
+ * 侧栏分组、工作区筛选、切工作区、打开工作区详情都应该回到主工作区，
+ * 否则一个任务就等于一个新项目，回来切一次就多一行分组。
+ */
+export function workspaceRootOf(session: {
+  workspacePath: string
+  parentWorkspacePath?: string
+}): string {
+  return session.parentWorkspacePath || session.workspacePath
 }
 
 export function omit<T>(record: Record<string, T>, key: string): Record<string, T> {

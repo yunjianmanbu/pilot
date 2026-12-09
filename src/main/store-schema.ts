@@ -9,12 +9,15 @@
 import { basename, isAbsolute, relative, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { normalizeCheckpointIgnore, normalizeCheckpointScope } from '../shared/checkpoint-ignore'
+import { clampIntervalMinutes, normalizeCheckpointGranularity } from './checkpoint-policy'
 import { cleanCron } from '../shared/cron'
 import { MODEL_TAG_MAX_LENGTH, modelTagLength, normalizeModelTag } from '../shared/model-label'
 import { isLocaleSetting, LocaleSetting } from '../shared/i18n'
-import { isFontSizePreference, isThemeMode } from '../shared/theme'
+import { isFontSizePreference, isThemeMode, isUiMode } from '../shared/theme'
 import { normalizeTodoPriority } from '../shared/todos'
-import type { ApprovalMode, CheckpointScope, EvolutionCycle, EvolutionPolicy, EvolutionPolicyVersion, EvolutionStage, JudgeProviderInput, MemoryCategory, MemoryEntry, ModelResourceInput, PermissionRules, Plan, ProfileEvidence, ProfileExplanation, ProfileReview, ProfileVersion, QualityPublishTarget, QualityState, QuickCommand, ReviewEvidenceRef, ReviewFinding, ReviewReport, ReviewScope, ReviewScores, ReviewSessionScope, RunRecord, SandboxMode, ScheduleKind, ScheduledRunEntry, ScheduledTask, SelfSourceMode, Session, SessionKind, ShellInterpreter, StoredMessage, TestCaptchaMode, ThemeMode, FontSizePreference } from '../shared/types'
+import { sanitizeBatchPlan } from '../shared/batches'
+import type { ApprovalMode, ChangeComment, CheckpointGranularity, CheckpointScope, EvolutionCycle, EvolutionPolicy, EvolutionPolicyVersion, EvolutionStage, JudgeProviderInput, MemoryCategory, MemoryEntry, ModelResourceInput, PermissionRules, Plan, ProfileEvidence, ProfileExplanation, ProfileReview, ProfileVersion, QualityPublishTarget, QualityState, QuickCommand, ReviewEvidenceRef, ReviewFinding, ReviewReport, ReviewScope, ReviewScores, ReviewSessionScope, RunRecord, SandboxMode, ScheduleKind, ScheduledRunEntry, ScheduledTask, SelfSourceMode, Session, SessionKind, ShellInterpreter, StoredMessage, TestCaptchaMode, ThemeMode, FontSizePreference, UiMode } from '../shared/types'
+import type { FavoriteFile } from '../shared/types'
 import { DEFAULT_CONTEXT_TOKENS, DEFAULT_OUTPUT_TOKENS, SETTING_CONTEXT_MAX, SETTING_CONTEXT_MIN, SETTING_OUTPUT_MAX, SETTING_OUTPUT_MIN } from '../shared/modelLimits'
 import { normalizeRelayUrl } from '../shared/relay'
 import {
@@ -133,6 +136,33 @@ export interface PersistedSettings {
   shellInterpreter: ShellInterpreter
   defaultApprovalMode: ApprovalMode
   permissionRules: PermissionRules
+  /**
+   * 允许智能体写文件、打补丁。默认开。
+   *
+   * 它是能力开关而不是审批偏好：关掉之后，全部自动模式与显式 allow 规则也
+   * 不能把写文件放行（见 main/agent/permissions.ts 的 source: 'setting'）。
+   * 默认开是为了不改变现有行为，也让「能改文件」这件事对新用户无需配置即可用。
+   */
+  allowFileWrites: boolean
+  /** 默认工作区位置；空表示由启动流程自动创建。 */
+  defaultWorkspacePath: string
+  /**
+   * 这个默认工作区是用户自己指定的，还是系统准备的。
+   *
+   * 系统只会准备 Pilot 自己的目录（文档 / Pilot）；false 表示这个值不该被当成
+   * 用户的选择——老版本曾拿「工作区列表里最早的那个」自动填这个字段，升级后
+   * 就靠它认出那些自动值并换回 Pilot 目录。
+   */
+  defaultWorkspacePinned: boolean
+  /**
+   * 用户亲手删掉了默认工作区，系统不要再自动造一个。
+   *
+   * 删了又自己回来的目录会让人以为删除没生效。只有用户在设置里重新指定了
+   * 默认位置，这个标记才清掉。
+   */
+  autoWorkspaceDeclined: boolean
+  /** 每个任务单独一个文件夹。默认关：多数人只想让模型在当前项目里干活。 */
+  taskFolderMode: boolean
   /** Exact shell command lines the user approved with “always allow”. */
   trustedCommands: string[]
   classifierModel: string
@@ -193,6 +223,12 @@ export interface PersistedSettings {
   /** Total disk budget for all checkpoint snapshots (blob store + legacy copies). */
   checkpointMaxBytes: number
   checkpointShell: boolean
+  /** 自动快照总开关；关闭后 runner 不再自动创建回退点（手动创建仍可用）。 */
+  checkpointEnabled: boolean
+  /** 自动快照的生成粒度：每次写操作前 / 每轮一次 / 按间隔。 */
+  checkpointGranularity: CheckpointGranularity
+  /** `interval` 粒度下的最小间隔（分钟）。 */
+  checkpointIntervalMinutes: number
   /** Paths a snapshot skips beyond the built-in list (snapshot-only). */
   checkpointIgnore: string[]
   /** How much of the workspace each snapshot captures. */
@@ -245,6 +281,11 @@ export interface PersistedSettings {
   reflectMailboxRestored: boolean
   /** 开机自启：登录系统后自动拉起 Pilot，手机随时能连上。 */
   openAtLogin: boolean
+  /**
+   * 会话结束（会话被删除、所属工作区被移除）时回收它启动的长驻进程。默认开：
+   * 会话没了就该把端口还回来；关掉则进程活到 Pilot 退出（旧行为）。
+   */
+  reapSessionProcesses: boolean
   hooksEnabled: boolean
   mcpEnabled: boolean
   relayUrl: string
@@ -255,6 +296,13 @@ export interface PersistedSettings {
    * 令牌与两把方向密钥经 `seal()` 加密后存储。
    */
   remoteHosts: PersistedRemoteHost[]
+  /**
+   * 界面模式：日常只露出常用设置项，专业保持全量。
+   *
+   * 新安装默认「日常」；旧存档整个缺这个字段时读成「专业」——老用户升级后
+   * 界面不该突然少掉半页，要收起来得由他自己选。
+   */
+  uiMode: UiMode
   /** Painted theme; only `dark` and `light` exist, so it is stored as-is. */
   theme: ThemeMode
   fontSize: FontSizePreference
@@ -271,6 +319,16 @@ export interface PersistedWorkspace {
   memory: MemoryEntry[]
   profiles: ProfileVersion[]
   runs: RunRecord[]
+  /**
+   * 任务目录（「每个任务一个文件夹」产生的子目录）所归属的主工作区。有值时
+   * 这一条不占工作区上限、不在工作区列表里单列，记忆与画像读写都落到父级。
+   */
+  parentPath?: string
+  /**
+   * 这个工作区最近一次手动选定的会话模型资源 id。在该工作区新建任务时沿用它，
+   * 免去每个任务重选一次；没有值时跟随全局设置（`settings.sessionModelId`）。
+   */
+  sessionModelId?: string
 }
 
 export interface PersistedState {
@@ -302,17 +360,28 @@ export interface PersistedState {
   benchmarkAdapt: BenchmarkAdaptState
   /** null = built-in quick prompts; an explicit array (including []) is customized. */
   quickCommands: QuickCommand[] | null
+  /**
+   * 用户收藏的文件。空数组 = 还没收藏过（与新装一致），所以不需要 null 语义：
+   * 收藏列表没有任何内置默认值。
+   */
+  favoriteFiles: FavoriteFile[]
   activeWorkspace: string | null
   activeSession: string | null
 }
 
-// Persisted-state schema version. v2 turns Shell mode on by default and
-// migrates stores written with the old "off" default exactly once.
-export const STATE_VERSION = 2
+// Persisted-state schema version. Each bump flips exactly one old default for
+// stores written before it, once: v2 turned Shell mode on, v3 turns the login
+// item (开机自启) on. Users can switch either off afterwards and keep it off.
+export const STATE_VERSION = 3
 
 /** 欢迎页常用指令的上限；再多会挤占首屏并增加维护成本。 */
 export const MAX_QUICK_COMMANDS = 8
 export const MAX_QUICK_COMMAND_CHARS = 4_000
+
+/** 收藏文件的上限：再多收藏页就不再是「近期关注」而是一个猜不到的垃圾桶。 */
+export const MAX_FAVORITE_FILES = 200
+/** 收藏路径的字符上限：Windows 长路径上限 32767，但预览与展示都不该长过这个数。 */
+export const MAX_FAVORITE_PATH_CHARS = 1_024
 
 /** 手机端最多能授权的根目录数量；再多没有意义，也会让手机选择器难以使用。 */
 export const MAX_PHONE_ROOTS = 12
@@ -330,7 +399,7 @@ export function now(): string {
 
 export function defaults(): PersistedState {
   const primaryBaseUrl = process.env['PILOT_BASE_URL'] ?? 'https://api.deepseek.com'
-  const primaryModel = process.env['PILOT_MODEL'] ?? 'deepseek-chat'
+  const primaryModel = process.env['PILOT_MODEL'] ?? 'deepseek-flash'
   const primaryKey = process.env['PILOT_API_KEY']
   const primaryResource: PersistedModelResource = {
     id: 'primary',
@@ -376,8 +445,13 @@ export function defaults(): PersistedState {
       shellInterpreter: 'auto',
       defaultApprovalMode: 'auto',
       permissionRules: { allow: [], ask: [], deny: [] },
+      allowFileWrites: true,
+      defaultWorkspacePath: '',
+      defaultWorkspacePinned: false,
+      autoWorkspaceDeclined: false,
+      taskFolderMode: false,
       trustedCommands: [],
-      classifierModel: 'deepseek-chat',
+      classifierModel: 'deepseek-flash',
       reviewModel: '',
       modelResources: [primaryResource],
       sessionModelId: 'primary',
@@ -405,6 +479,9 @@ export function defaults(): PersistedState {
       checkpointRetention: 20,
       checkpointMaxBytes: 2 * 1024 * 1024 * 1024,
       checkpointShell: true,
+      checkpointEnabled: true,
+      checkpointGranularity: 'every-write',
+      checkpointIntervalMinutes: 10,
       checkpointIgnore: [],
       checkpointScope: 'all',
       notifyDesktop: true,
@@ -432,16 +509,22 @@ export function defaults(): PersistedState {
       reflectSmtpPasswordCipher: null,
       reflectSmtpPasswordPlain: false,
       reflectMailboxRestored: false,
-      openAtLogin: false,
+      // 出厂即注册开机自启：这是桌面 agent 的默认形态（开机后待命，手机重连
+      // 不用先开电脑）。用户可以随时在设置里关掉，关掉后不会被再打开。
+      openAtLogin: true,
+      // 会话启动的长驻进程默认跟会话同寿：会话一删就回收，不把端口留在后台。
+      reapSessionProcesses: true,
       hooksEnabled: false,
       mcpEnabled: false,
-      // 官方不提供公共中继；默认只走局域网，用户自行部署后填写地址。
+      // 默认只走局域网；设置页可一键切到官方共享中继（资源有限、不承诺稳定性），
+      // 也可填自建地址或由 PILOT_RELAY_URL 注入。
       relayUrl:
         process.env['PILOT_RELAY_URL'] !== undefined
           ? (normalizeRelayUrl(process.env['PILOT_RELAY_URL']) ?? '')
           : '',
       phoneRoots: [],
       remoteHosts: [],
+      uiMode: 'daily',
       theme: 'dark',
       fontSize: 'standard',
       locale: 'auto',
@@ -461,6 +544,7 @@ export function defaults(): PersistedState {
     reflectLastScheduledAt: null,
     benchmarkAdapt: { version: BENCHMARK_SUITE_VERSION, specs: [] },
     quickCommands: null,
+    favoriteFiles: [],
     activeWorkspace: null,
     activeSession: null,
   }
@@ -647,6 +731,11 @@ export interface PersistedRemoteHost {
   tokenSealed: string
   keysSealed: string
   addedAt: string
+  /**
+   * 被控端类型。`cli` 是 `pilot remote enroll` 登记过来的无界面节点；
+   * 早于这个字段的记录一律当 `desktop`：那时只有客户端能当被控端。
+   */
+  kind: 'desktop' | 'cli'
 }
 
 export const MAX_REMOTE_HOSTS = 8
@@ -670,8 +759,12 @@ export function normalizeRemoteHosts(value: unknown): PersistedRemoteHost[] {
     const phoneId = text('phoneId', 64)
     const tokenSealed = text('tokenSealed', 2_000)
     const keysSealed = text('keysSealed', 2_000)
-    // 七样少一样都连不上，没有必要留半条记录让人在界面上点出一个必然失败的连接。
-    if (!id || !deviceId || !relayUrl || !room || !roomKey || !phoneId) continue
+    // 连得上所必需的三样：本机 id、对方 deviceId、以及能拨过去的地址；令牌与两把
+    // 方向密钥在下面单独判。
+    if (!id || !deviceId || !relayUrl || !phoneId) continue
+    // 纯局域网的记录没有中继房间（room/roomKey 本来就空），带房间号的才必须连 roomKey
+    // 一起齐——缺了它是半条中继记录，留着也会连出 `auth_failed`。
+    if (room && !roomKey) continue
     if (!tokenSealed || !keysSealed) continue
     if (out.some((host) => host.id === id)) continue
     out.push({
@@ -686,6 +779,7 @@ export function normalizeRemoteHosts(value: unknown): PersistedRemoteHost[] {
       tokenSealed,
       keysSealed,
       addedAt: text('addedAt', 40) || new Date().toISOString(),
+      kind: text('kind', 16) === 'cli' ? 'cli' : 'desktop',
     })
     if (out.length >= MAX_REMOTE_HOSTS) break
   }
@@ -1109,8 +1203,20 @@ export function sanitizeWorkspace(value: unknown): PersistedWorkspace | null {
   const rawMemory = Array.isArray(record['memory']) ? record['memory'] : []
   const rawProfiles = Array.isArray(record['profiles']) ? record['profiles'] : []
   const rawRuns = Array.isArray(record['runs']) ? record['runs'] : []
+  // 任务目录的父工作区：只认真正位于父目录之下的路径，读回时再验一次，
+  // 避免被改过的库文件把任务目录指到工作区之外。
+  const rawParent = typeof record['parentPath'] === 'string' ? record['parentPath'].trim() : ''
+  const parentPath =
+    rawParent && rawParent !== record['path'] && isWithin(rawParent, record['path'])
+      ? rawParent
+      : undefined
+  const rawModel = typeof record['sessionModelId'] === 'string' ? record['sessionModelId'].trim() : ''
   return {
     path: record['path'],
+    ...(parentPath ? { parentPath } : {}),
+    // 工作区记住的会话模型。只认非空字符串，长度按资源 id 的上限截断；
+    // 漏掉这一行就会「只写不读」：重启后记忆消失，新任务又退回系统默认。
+    ...(rawModel ? { sessionModelId: rawModel.slice(0, 80) } : {}),
     name: typeof record['name'] === 'string' ? record['name'] : basename(record['path']),
     addedAt: typeof record['addedAt'] === 'string' ? record['addedAt'] : now(),
     lastOpenedAt: typeof record['lastOpenedAt'] === 'string' ? record['lastOpenedAt'] : now(),
@@ -1292,6 +1398,70 @@ export function sanitizeReviewReport(value: unknown): ReviewReport | null {
   }
 }
 
+/** 一条行级评论最多存多少字：写清「这里少个判空」够用，又不至于撑大分片。 */
+export const CHANGE_COMMENT_TEXT_LIMIT = 2_000
+/** 一个会话最多保留多少条评论；超出时丢最早的。 */
+export const CHANGE_COMMENT_LIMIT = 200
+/** 被评论那一行的原文长度上限（用于重新定位，不做截断式匹配）。 */
+export const CHANGE_COMMENT_LINE_LIMIT = 2_000
+
+/**
+ * 归一评论指向的文件路径。
+ *
+ * 与 `changes.ts` 的 `normalizeRel` 同一套写法（正斜杠、工作区相对），并在这里
+ * 就拒掉绝对路径与 `..`：评论来自渲染层，不能因为界面算错一个路径就把工作区
+ * 之外的字符串写进会话分片。
+ */
+export function normalizeChangePath(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const trimmed = value.trim().split('\\').join('/')
+  if (!trimmed || trimmed.startsWith('/') || trimmed.startsWith('..')) return ''
+  if (/^[a-z]:/i.test(trimmed)) return ''
+  return trimmed.slice(0, 1_024)
+}
+
+/**
+ * 读侧白名单：行级评论必须与写入端同样严格，否则一条手改过的分片就能把任意
+ * 结构塞进界面（路径越界、任意 side、超长正文）。
+ */
+export function sanitizeChangeComments(value: unknown): ChangeComment[] {
+  if (!Array.isArray(value)) return []
+  const out: ChangeComment[] = []
+  const seen = new Set<string>()
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object') continue
+    const record = entry as Record<string, unknown>
+    const text = typeof record['text'] === 'string' ? record['text'].trim() : ''
+    const path = normalizeChangePath(record['path'])
+    const side = record['side']
+    if (!text || !path) continue
+    if (side !== 'add' && side !== 'del' && side !== 'ctx') continue
+    const id =
+      typeof record['id'] === 'string' && record['id'].trim()
+        ? record['id'].trim().slice(0, 120)
+        : randomUUID()
+    if (seen.has(id)) continue
+    seen.add(id)
+    const rawOccurrence = record['occurrence']
+    const occurrence =
+      typeof rawOccurrence === 'number' && Number.isFinite(rawOccurrence)
+        ? Math.min(999, Math.max(0, Math.trunc(rawOccurrence)))
+        : 0
+    out.push({
+      id,
+      path,
+      // 空行是合法锚点（靠 side + occurrence 区分第几个空行），所以只限长不丢弃。
+      line: typeof record['line'] === 'string' ? record['line'].slice(0, CHANGE_COMMENT_LINE_LIMIT) : '',
+      side,
+      occurrence,
+      text: text.slice(0, CHANGE_COMMENT_TEXT_LIMIT),
+      createdAt: typeof record['createdAt'] === 'string' ? record['createdAt'] : now(),
+    })
+    if (out.length >= CHANGE_COMMENT_LIMIT) break
+  }
+  return out
+}
+
 /** Validate an inline plan snapshot (session-level or attached to a message). */
 export function sanitizePlan(value: unknown): Plan | null {
   if (!value || typeof value !== 'object') return null
@@ -1375,6 +1545,7 @@ export function sanitizeSession(value: unknown): Session | null {
     }))
   const rawQueue = Array.isArray(record['queue']) ? record['queue'] : []
   const rawTodos = Array.isArray(record['todos']) ? record['todos'] : []
+  const changeComments = sanitizeChangeComments(record['changeComments'])
   const bodyAbsent =
     !Array.isArray(record['messages']) &&
     !Array.isArray(record['queue']) &&
@@ -1397,6 +1568,15 @@ export function sanitizeSession(value: unknown): Session | null {
       ? { pauseInstruction: record['pauseInstruction'].slice(0, 4_000) }
       : {}),
     canContinue: false,
+    // 应用内「待查看」标记：只写不读等于重启后提醒全没了，所以这两项必须进
+    // 读侧白名单。失败标记只在未读存在时才有意义，避免留下一条过期的 red dot。
+    ...(typeof record['unreadAt'] === 'string' ? { unreadAt: record['unreadAt'] } : {}),
+    ...(typeof record['unreadAt'] === 'string' && record['unreadFailed'] === true
+      ? { unreadFailed: true }
+      : {}),
+    // 收藏只存 true：旧数据没有这个字段就是没收藏。它同样必须进读侧白名单，
+    // 否则重启后侧栏星标与「会话收藏」一起变空。
+    ...(record['favorite'] === true ? { favorite: true } : {}),
     // Index entries carry the counts and no body, so prefer the stored numbers
     // there; a shard (or a legacy record) recomputes them from the transcript.
     messageCount: bodyAbsent ? storedCount(record['messageCount'], messages.length) : messages.length,
@@ -1459,6 +1639,9 @@ export function sanitizeSession(value: unknown): Session | null {
       }))
       .filter((item) => item.content || (item.images?.length ?? 0) > 0)
       .slice(0, 20),
+    // 分批计划同样是分片正文键：只写不读就等于重启后进度全丢，
+    // 面板会把「第 3/8 批」重新显示成「第 1/8 批」。
+    batches: sanitizeBatchPlan(record['batches']),
     todos: rawTodos
       .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
       .map((item) => ({
@@ -1483,6 +1666,8 @@ export function sanitizeSession(value: unknown): Session | null {
       .filter((item) => item.text)
       .slice(0, 200),
     plan: sanitizePlan(planRaw),
+    // 行级评论与 todos 同样是分片里的正文，只写不读等于重启后评论全丢。
+    ...(changeComments.length > 0 ? { changeComments } : {}),
     ...(Array.isArray(record['memoryIds'])
       ? {
           memoryIds: record['memoryIds']
@@ -1573,6 +1758,22 @@ export function cleanStartDate(value: unknown): string | null {
   return value
 }
 
+export const WATCH_PATH_LIMIT = 400
+
+/**
+ * 监听路径必须是工作区内的相对路径：绝对路径与 `..` 既能越过工作区
+ * 边界，也会在搬家后指向另一台机器上的另一个目录。统一存成正斜杠形式。
+ */
+export function cleanWatchPath(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const text = value.trim().replace(/\\/g, '/')
+  if (!text || text.length > WATCH_PATH_LIMIT) return null
+  if (text.startsWith('/') || /^[a-zA-Z]:/.test(text)) return null
+  const parts = text.split('/').filter((part) => part && part !== '.')
+  if (parts.some((part) => part === '..')) return null
+  return parts.length === 0 ? '.' : parts.join('/')
+}
+
 /** 起始日当天的那个时间点（本地时间）；没给起始日或格式不对时返回 null。 */
 function startDateFirstRun(timeOfDay: string, startDate: string | undefined): Date | null {
   const clean = cleanStartDate(startDate)
@@ -1592,6 +1793,35 @@ export function sanitizeQuickCommand(value: unknown): QuickCommand | null {
       ? record['id'].trim().slice(0, 80)
       : randomUUID()
   return { id, content: content.slice(0, MAX_QUICK_COMMAND_CHARS) }
+}
+
+/**
+ * 收藏条目：`workspace` 与 `path` 缺一不可（只存相对路径会在切换工作区后指错文件）。
+ * `addedAt` 不是合法时间时用当前时间兜底，避免列表排序把它排到末尾看不见。
+ */
+export function sanitizeFavoriteFile(value: unknown): FavoriteFile | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  const workspace = typeof record['workspace'] === 'string' ? record['workspace'].trim() : ''
+  const path = typeof record['path'] === 'string' ? record['path'].trim() : ''
+  if (!workspace || !path) return null
+  const id =
+    typeof record['id'] === 'string' && record['id'].trim()
+      ? record['id'].trim().slice(0, 80)
+      : randomUUID()
+  const name =
+    typeof record['name'] === 'string' && record['name'].trim()
+      ? record['name'].trim().slice(0, 260)
+      : basename(path)
+  const raw = typeof record['addedAt'] === 'string' ? record['addedAt'].trim() : ''
+  const addedAt = raw && Number.isFinite(Date.parse(raw)) ? raw : new Date().toISOString()
+  return {
+    id,
+    workspace: workspace.slice(0, MAX_FAVORITE_PATH_CHARS),
+    path: path.slice(0, MAX_FAVORITE_PATH_CHARS),
+    name,
+    addedAt,
+  }
 }
 
 function sanitizeScheduledRuns(value: unknown): ScheduledRunEntry[] | undefined {
@@ -1631,7 +1861,10 @@ export function sanitizeScheduledTask(value: unknown): ScheduledTask | null {
     typeof record['content'] === 'string' ? record['content'].trim().slice(0, 4_000) : ''
   if (!content) return null
   const kind: ScheduleKind =
-    record['kind'] === 'interval' || record['kind'] === 'daily' || record['kind'] === 'cron'
+    record['kind'] === 'interval' ||
+    record['kind'] === 'daily' ||
+    record['kind'] === 'cron' ||
+    record['kind'] === 'watch'
       ? record['kind']
       : 'once'
   const nextRunAt =
@@ -1649,6 +1882,11 @@ export function sanitizeScheduledTask(value: unknown): ScheduledTask | null {
   // cron 任务没有合法表达式就无法推算下一次，宁可丢掉这条记录也不用错的时间去触发。
   const cron = kind === 'cron' ? cleanCron(record['cron']) : null
   if (kind === 'cron' && !cron) return null
+  // watch 任务没有监听路径就永远不会触发，比丢掉它更糟：用户以为挂着却一动不动。
+  const watchPath = kind === 'watch' ? cleanWatchPath(record['watchPath']) : null
+  if (kind === 'watch' && !watchPath) return null
+  const watchDebounceMs =
+    kind === 'watch' ? Math.round(clampNumber(record['watchDebounceMs'], 2_000, 300, 600_000)) : undefined
   const runs = sanitizeScheduledRuns(record['runs'])
   return {
     id: record['id'],
@@ -1659,6 +1897,8 @@ export function sanitizeScheduledTask(value: unknown): ScheduledTask | null {
     ...(intervalMinutes !== undefined ? { intervalMinutes } : {}),
     ...(timeOfDay ? { timeOfDay } : {}),
     ...(startDate ? { startDate } : {}),
+    ...(watchPath ? { watchPath } : {}),
+    ...(watchDebounceMs !== undefined ? { watchDebounceMs } : {}),
     nextRunAt,
     enabled: record['enabled'] !== false,
     createdAt:
@@ -2015,6 +2255,17 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
     shellInterpreter: validShellInterpreter(settingsRaw['shellInterpreter']) ?? 'auto',
     defaultApprovalMode: normalizeApprovalMode(settingsRaw['defaultApprovalMode']),
     permissionRules: sanitizePermissionRules(settingsRaw['permissionRules']),
+    // 缺省即开：写文件是主力能力，缺省关掉会让升级后的老状态突然写不了文件。
+    allowFileWrites: settingsRaw['allowFileWrites'] !== false,
+    defaultWorkspacePath:
+      typeof settingsRaw['defaultWorkspacePath'] === 'string'
+        ? settingsRaw['defaultWorkspacePath']
+        : '',
+    // 缺省即 false：老状态里没有这个键，说明那个路径是旧版本自动挑的，
+    // 启动流程会把它换回 Pilot 目录（用户自己选的会在这里被读回来）。
+    defaultWorkspacePinned: settingsRaw['defaultWorkspacePinned'] === true,
+    autoWorkspaceDeclined: settingsRaw['autoWorkspaceDeclined'] === true,
+    taskFolderMode: settingsRaw['taskFolderMode'] === true,
     trustedCommands: sanitizeCommandList(settingsRaw['trustedCommands']),
     // Classification runs on the session endpoint, so its model follows that
     // resource instead of preserving a name from the single-endpoint era.
@@ -2085,15 +2336,39 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
       ),
     ),
     checkpointShell: settingsRaw['checkpointShell'] !== false,
+    // 缺字段按「开 + 每次写操作前」处理：升级到这一版的老配置行为不变。
+    checkpointEnabled: settingsRaw['checkpointEnabled'] !== false,
+    checkpointGranularity: normalizeCheckpointGranularity(settingsRaw['checkpointGranularity']),
+    checkpointIntervalMinutes: clampIntervalMinutes(
+      clampNumber(settingsRaw['checkpointIntervalMinutes'], 10, 1, 240),
+    ),
     checkpointIgnore: normalizeCheckpointIgnore(settingsRaw['checkpointIgnore']),
     checkpointScope: normalizeCheckpointScope(settingsRaw['checkpointScope']),
     notifyDesktop: settingsRaw['notifyDesktop'] !== false,
-    openAtLogin: settingsRaw['openAtLogin'] === true,
+    // 默认值改成「开」以后，只有显式写 false 才算关闭；缺字段按新默认处理，
+    // 手改配置写进 "yes"/1 这类非布尔值仍按关闭处理（系统注册只认布尔语义）。
+    openAtLogin:
+      settingsRaw['openAtLogin'] === false
+        ? false
+        : settingsRaw['openAtLogin'] === undefined
+          ? fallback.settings.openAtLogin
+          : settingsRaw['openAtLogin'] === true,
+    // 与开机自启同款语义：缺字段沿用默认值，只有显式 true 才打开；
+    // 手改配置写进 "no"/0 这类非布尔值时按关闭处理（值是布尔语义，宁可少杀）。
+    reapSessionProcesses:
+      settingsRaw['reapSessionProcesses'] === undefined
+        ? fallback.settings.reapSessionProcesses
+        : settingsRaw['reapSessionProcesses'] === true,
     hooksEnabled: settingsRaw['hooksEnabled'] === true,
     mcpEnabled: settingsRaw['mcpEnabled'] === true,
     relayUrl: normalizeRelayUrl(settingsRaw['relayUrl']) ?? '',
     phoneRoots: normalizePhoneRoots(settingsRaw['phoneRoots']),
     remoteHosts: normalizeRemoteHosts(settingsRaw['remoteHosts']),
+    /**
+     * 旧存档没有这个字段：读成 `pro`（保持原来的全量界面），
+     * 只有显式存过 `daily` 才收起来。新装的默认值在 `defaults()` 里是日常。
+     */
+    uiMode: settingsRaw['uiMode'] === 'daily' ? 'daily' : 'pro',
     /** Only `dark` and `light` are stored; anything else falls back to `dark`. */
     theme: isThemeMode(settingsRaw['theme']) ? settingsRaw['theme'] : 'dark',
     fontSize: isFontSizePreference(settingsRaw['fontSize']) ? settingsRaw['fontSize'] : 'standard',
@@ -2180,6 +2455,21 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
         })
         .slice(0, MAX_QUICK_COMMANDS)
     : null
+  // 收藏按「工作区 + 相对路径」去重：同一文件被收藏两次只留最近的一条。
+  const favoriteKeys = new Set<string>()
+  const favoriteIds = new Set<string>()
+  const favoriteFiles = (Array.isArray(record['favoriteFiles']) ? record['favoriteFiles'] : [])
+    .map(sanitizeFavoriteFile)
+    .filter((entry): entry is FavoriteFile => {
+      if (!entry) return false
+      const key = `${entry.workspace}\u0000${entry.path}`
+      if (favoriteKeys.has(key)) return false
+      favoriteKeys.add(key)
+      if (favoriteIds.has(entry.id)) entry.id = randomUUID()
+      favoriteIds.add(entry.id)
+      return true
+    })
+    .slice(0, MAX_FAVORITE_FILES)
 
   return {
     version: STATE_VERSION,
@@ -2200,6 +2490,7 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
     sessions,
     scheduled,
     quickCommands,
+    favoriteFiles,
     activeWorkspace,
     activeSession,
   }
@@ -2227,6 +2518,10 @@ export function validFontSize(value: unknown): FontSizePreference | null {
   return value === 'standard' || value === 'large' || value === 'xlarge' ? value : null
 }
 
+export function validUiMode(value: unknown): UiMode | null {
+  return isUiMode(value) ? value : null
+}
+
 export function validShellInterpreter(value: unknown): ShellInterpreter | null {
   return value === 'auto' || value === 'cmd' || value === 'bash' || value === 'wsl'
     ? value
@@ -2243,7 +2538,7 @@ export function validShellInterpreter(value: unknown): ShellInterpreter | null {
 export const CONTEXT_SUMMARY_MAX_CHARS = 4_000
 
 /** Fields kept in the per-session shard and hydrated on demand (never in the index). */
-export const BODY_KEYS = ['messages', 'queue', 'todos', 'memoryIds'] as const
+export const BODY_KEYS = ['messages', 'queue', 'todos', 'batches', 'changeComments', 'memoryIds'] as const
 export const SEARCH_INDEX_MIN_INTERVAL_MS = 5_000
 
 export interface SessionBodyRef {

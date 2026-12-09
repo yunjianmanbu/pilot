@@ -256,4 +256,24 @@ export const STATIC_ROUTES: Record<string, string> = {
   '/icons/icon.svg': 'icons/icon.svg',
   '/icons/icon.png': 'icons/icon.png',
   '/icons/maskable.svg': 'icons/maskable.svg',
+  // 开发版绿点版本，只由下面 withChannelIcons 改写后的引用命中。
+  '/icons/icon-dev.svg': 'icons/icon-dev.svg',
+  '/icons/icon-dev.png': 'icons/icon-dev.png',
+  '/icons/maskable-dev.svg': 'icons/maskable-dev.svg',
+}
+
+/**
+ * 面板图标按构建通道换一份：产品版白点，开发版绿点。
+ *
+ * `index.html` 的 favicon / apple-touch-icon 与 `manifest.webmanifest` 的
+ * PWA 图标都写死了 `./icons/icon.svg` 这类相对路径；同一份资源目录被产品版
+ * 与开发版共用，所以只能在响应时按通道改写引用，而不是拷两套 HTML。
+ * 只命中 `./icons/`，其它路径原样返回。
+ */
+export function withChannelIcons(text: string, dev: boolean): string {
+  if (!dev) return text
+  return text
+    .replace(/(\.?\/?)icons\/icon\.svg/g, '$1icons/icon-dev.svg')
+    .replace(/(\.?\/?)icons\/icon\.png/g, '$1icons/icon-dev.png')
+    .replace(/(\.?\/?)icons\/maskable\.svg/g, '$1icons/maskable-dev.svg')
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { createPortal } from 'react-dom'
 import type { FilePreview } from '../../../shared/types'
 import type { DocExportFormat } from '../../../shared/doc-export'
 import {
@@ -22,6 +23,12 @@ function documentFolder(preview: FilePreview): string {
   return parseMediaUrl(preview.baseUrl)?.base ?? ''
 }
 
+/** 这份文件所属工作区（URL 自带根时才有）：收藏的文件常不在当前工作区里。 */
+function documentWorkspace(preview: FilePreview): string | undefined {
+  if (!preview.baseUrl) return undefined
+  return parseMediaUrl(preview.baseUrl)?.workspace
+}
+
 /**
  * Shared body of the file preview: the drawer inside the main window and the
  * standalone document window both render this, so a zoom control or a new
@@ -38,6 +45,7 @@ export function FilePreviewBody({
   onOpenWindow,
   onOpenExternal,
   onNotice,
+  toolsTarget,
 }: {
   preview: FilePreview
   /**
@@ -56,6 +64,15 @@ export function FilePreviewBody({
   onOpenExternal?: () => void
   /** Where "exported to …" goes. Failures stay inline, right above the file. */
   onNotice?: (message: string) => void
+  /**
+   * Element to render the tool row into, instead of above the file.
+   *
+   * The standalone document window already has a header carrying the file name
+   * and 「刷新」, so a second row of bar right under it only costs height. The row
+   * keeps its state here and is portaled into that header; every other host
+   * (the drawer, favourites) leaves this unset and keeps the inline row.
+   */
+  toolsTarget?: HTMLElement | null
 }) {
   const url = preview.url ?? ''
   const [zoom, setZoom] = useState(1)
@@ -108,6 +125,10 @@ export function FilePreviewBody({
   }, [zoomable])
 
   const folder = preview.baseUrl ? documentFolder(preview) : undefined
+  const scope = documentWorkspace(preview)
+  // 打开 HTML 用的根：优先文件 URL 自带的那个（收藏的文件常不在当前工作区），
+  // 其次才是调用方给的当前工作区。
+  const browserRoot = scope ?? workspacePath
 
   // Export only exists for markdown: it is the one format the app itself writes
   // (reports, plans, notes), and the one where the preview really is the paper.
@@ -147,93 +168,116 @@ export function FilePreviewBody({
     }
   }
 
-  return (
-    <div className="preview-body">
-      <div className="preview-tools">
-        {zoomable ? (
-          <>
-            <button
-              type="button"
-              className="preview-zoom-step"
-              title={t('缩小（Ctrl + -）')}
-              aria-label={t('缩小')}
-              disabled={zoom <= 0.5}
-              onClick={() => applyZoom(stepZoom(zoom, -1))}
-            >
-              −
-            </button>
-            <button
-              type="button"
-              className="preview-zoom-value"
-              title={t('重置为 100%（Ctrl + 0）')}
-              onClick={() => applyZoom(1)}
-            >
-              {zoomLabel(zoom)}
-            </button>
-            <button
-              type="button"
-              className="preview-zoom-step"
-              title={t('放大（Ctrl + =）')}
-              aria-label={t('放大')}
-              disabled={zoom >= 3}
-              onClick={() => applyZoom(stepZoom(zoom, 1))}
-            >
-              +
-            </button>
-          </>
-        ) : (
-          <span className="preview-tools-hint">{preview.language}</span>
-        )}
-        <span className="preview-tools-gap" />
-        {/*
+  const previewTools = (
+    <div className="preview-tools">
+      {zoomable ? (
+        <>
+          <button
+            type="button"
+            className="preview-zoom-step"
+            title={t('缩小（Ctrl + -）')}
+            aria-label={t('缩小')}
+            disabled={zoom <= 0.5}
+            onClick={() => applyZoom(stepZoom(zoom, -1))}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            className="preview-zoom-value"
+            title={t('重置为 100%（Ctrl + 0）')}
+            onClick={() => applyZoom(1)}
+          >
+            {zoomLabel(zoom)}
+          </button>
+          <button
+            type="button"
+            className="preview-zoom-step"
+            title={t('放大（Ctrl + =）')}
+            aria-label={t('放大')}
+            disabled={zoom >= 3}
+            onClick={() => applyZoom(stepZoom(zoom, 1))}
+          >
+            +
+          </button>
+        </>
+      ) : (
+        <span className="preview-tools-hint">{preview.language}</span>
+      )}
+      <span className="preview-tools-gap" />
+      {/*
           Always reachable, whatever the in-app renderer managed to draw: the
           layout a document will really have is sometimes only visible in the
           application that authored it.
         */}
-        {isDocumentKind(preview.kind) && onOpenExternal ? (
+      {isDocumentKind(preview.kind) && onOpenExternal ? (
+        <button
+          type="button"
+          className="preview-window-button"
+          title={t('用本机的 Word / Excel / PowerPoint 等软件打开')}
+          onClick={onOpenExternal}
+        >
+          {t('本地软件打开')}
+        </button>
+      ) : null}
+      {preview.kind === 'html' && browserRoot ? (
+        <button
+          type="button"
+          className="preview-window-button"
+          title={t('用系统默认浏览器打开这个文件：脚本、外部接口和模块在这层沙箱里不工作')}
+          onClick={() => {
+            setExportError('')
+            void window.pilot
+              .openFileInBrowser(browserRoot, preview.path)
+              .catch((reason: unknown) => {
+                const message =
+                  reason instanceof Error ? stripIpcWrapper(reason.message) : String(reason)
+                setExportError(t('打不开这个文件：{v1}', { v1: message }))
+              })
+          }}
+        >
+          {t('浏览器打开')}
+        </button>
+      ) : null}
+      {onOpenWindow ? (
+        <button
+          type="button"
+          className="preview-window-button"
+          title={t('在独立窗口打开，不影响正在执行的任务')}
+          onClick={onOpenWindow}
+        >
+          <PopoutIcon width={12} height={12} />
+          {t('新窗口')}
+        </button>
+      ) : null}
+      {preview.kind === 'markdown' ? (
+        <>
           <button
             type="button"
             className="preview-window-button"
-            title={t('用本机的 Word / Excel / PowerPoint 等软件打开')}
-            onClick={onOpenExternal}
+            title={t('导出为 PDF，版面与当前预览一致')}
+            disabled={exporting !== null}
+            onClick={() => void runExport('pdf')}
           >
-            {t('本地软件打开')}
+            {exporting === 'pdf' ? t('导出中…') : t('导出 PDF')}
           </button>
-        ) : null}
-        {onOpenWindow ? (
           <button
             type="button"
             className="preview-window-button"
-            title={t('在独立窗口打开，不影响正在执行的任务')}
-            onClick={onOpenWindow}
+            title={t('导出为 Word（.docx），可在 Word / WPS 里继续编辑')}
+            disabled={exporting !== null}
+            onClick={() => void runExport('docx')}
           >
-            <PopoutIcon width={12} height={12} />
-            {t('新窗口')}
+            {exporting === 'docx' ? t('导出中…') : t('导出 Word')}
           </button>
-        ) : null}
-        {preview.kind === 'markdown' ? (
-          <>
-            <button
-              type="button"
-              className="preview-window-button"
-              title={t('导出为 PDF，版面与当前预览一致')}
-              disabled={exporting !== null}
-              onClick={() => void runExport('pdf')}
-            >
-              {exporting === 'pdf' ? t('导出中…') : t('导出 PDF')}
-            </button>
-            <button
-              type="button"
-              className="preview-window-button"
-              title={t('导出为 Word（.docx），可在 Word / WPS 里继续编辑')}
-              disabled={exporting !== null}
-              onClick={() => void runExport('docx')}
-            >
-              {exporting === 'docx' ? t('导出中…') : t('导出 Word')}
-            </button>
-          </>
-        ) : null}
-      </div>
+        </>
+      ) : null}
+    </div>
+  )
+
+  return (
+    <div className="preview-body">
+      {toolsTarget ? createPortal(previewTools, toolsTarget) : previewTools}
 
       {exportError ? (
         <div className="preview-export-error" role="status">
@@ -295,7 +339,7 @@ export function FilePreviewBody({
 
         {preview.kind === 'markdown' ? (
           <div className="preview-doc" ref={docRef}>
-            <Markdown content={preview.content} baseDir={folder} />
+            <Markdown content={preview.content} baseDir={folder} {...(scope ? { workspace: scope } : {})} />
           </div>
         ) : null}
 

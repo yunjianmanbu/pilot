@@ -9,8 +9,9 @@ import {
   signPluginDir,
   writePluginSignature,
 } from '../src/main/plugins/integrity'
-import { PLUGIN_MANIFEST_FILE, PLUGINS_DIR, parsePluginManifest } from '../src/main/plugins/manifest'
+import { PLUGIN_MANIFEST_FILE, parsePluginManifest } from '../src/main/plugins/manifest'
 import { PluginHost } from '../src/main/plugins/runtime'
+import { pluginHostOptions } from '../src/main/plugins/shared'
 import {
   createPlugin,
   installMarketPlugin,
@@ -29,10 +30,21 @@ import { PLUGIN_TEMPLATES } from '../src/main/plugins/templates'
 
 const cleanups: string[] = []
 const hosts: PluginHost[] = []
+const originalHome = process.env['PILOT_HOME']
+let homeDir = ''
 
+/**
+ * 应用跟人走：应用目录与信任库都在 `~/.pilot` 下。这里把「人」重定向到第一个
+ * 临时目录里，否则签名、信任与安装会碰这台机器上真实的 `~/.pilot`。
+ */
 async function tempDir(label: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), `pilot-studio-${label}-`))
   cleanups.push(dir)
+  if (!homeDir) {
+    homeDir = join(dir, 'home', '.pilot')
+    process.env['PILOT_HOME'] = homeDir
+    await mkdir(homeDir, { recursive: true })
+  }
   return dir
 }
 
@@ -47,6 +59,9 @@ afterEach(async () => {
   for (const dir of cleanups.splice(0)) {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
+  if (originalHome === undefined) delete process.env['PILOT_HOME']
+  else process.env['PILOT_HOME'] = originalHome
+  homeDir = ''
 })
 
 describe('plugin assistant scaffolding', () => {
@@ -172,7 +187,30 @@ describe('plugin assistant scaffolding', () => {
   })
 
   it('exposes every template with a matching entry file', () => {
-    expect(PLUGIN_TEMPLATES.map((template) => template.id)).toEqual(['http', 'session', 'webhook'])
+    // 插件模板在前的顺序是约定：插件面板只列 kind=plugin 的那几条。分成两组断言，
+    // 新增一套应用模板时只需动第二组，不会把「插件页混进应用」这种真问题盖掉。
+    const byKind = (kind: string): string[] =>
+      PLUGIN_TEMPLATES.filter((template) => template.kind === kind).map((template) => template.id)
+    expect(byKind('plugin')).toEqual(['http', 'session', 'webhook'])
+    expect(byKind('app')).toEqual([
+      'app',
+      'app-directory',
+      'app-checklist',
+      'app-stock',
+      'app-checkin',
+      'app-booking',
+      'app-lend',
+      'app-followup',
+      'app-expense',
+      'app-shift',
+      'app-ticket',
+      'app-expiry',
+      'app-debt',
+      'app-visitor',
+      'app-meter',
+      'app-queue',
+      'app-attendance',
+    ])
     for (const template of PLUGIN_TEMPLATES) {
       expect(template.entry).toContain('plugin.activate')
       expect(template.entry).toContain('process.stdin')
@@ -206,7 +244,7 @@ describe('plugin market and install', () => {
   it('refuses a second install of the same market entry', async () => {
     const ws = await workspace()
     await installMarketPlugin(ws, 'staff-login')
-    await expect(installMarketPlugin(ws, 'staff-login')).rejects.toThrow(/已安装/)
+    await expect(installMarketPlugin(ws, 'staff-login')).rejects.toThrow(/已经安装过/)
   })
 
   it('imports a vendor plugin and trusts the pasted public key', async () => {
@@ -394,8 +432,8 @@ describe('plugin lifecycle', () => {
 
   it('reports an invalid manifest instead of dropping it silently', async () => {
     const ws = await workspace()
-    await mkdir(join(ws, PLUGINS_DIR, 'broken'), { recursive: true })
-    await writeFile(join(ws, PLUGINS_DIR, 'broken', PLUGIN_MANIFEST_FILE), '{ not json', 'utf8')
+    await mkdir(join(pluginsRoot(ws), 'broken'), { recursive: true })
+    await writeFile(join(pluginsRoot(ws), 'broken', PLUGIN_MANIFEST_FILE), '{ not json', 'utf8')
     const overview = await pluginOverview(ws)
     expect(overview.plugins).toHaveLength(0)
     expect(overview.invalid).toEqual([{ id: 'broken', error: 'plugin.json is not valid JSON' }])
@@ -460,7 +498,7 @@ describe('plugin lifecycle', () => {
     const installed = await installMarketPlugin(ws, 'member-points')
     await setPluginEnabled(ws, 'member-points', true)
 
-    const host = new PluginHost({ root: ws })
+    const host = new PluginHost(pluginHostOptions(ws))
     hosts.push(host)
     const status = await host.activate('member-points')
     expect(status.state).toBe('ready')

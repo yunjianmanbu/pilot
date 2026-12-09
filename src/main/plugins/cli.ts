@@ -80,9 +80,18 @@ function parseCommandLine(argv: string[], spec: FlagSpec, aliases: Record<string
   return { positionals, flags, errors }
 }
 
+import { pilotHomeDir } from '../pilot-home'
+import { pluginScopeRoot } from './studio'
+
+/**
+ * `pilot plugin …` 的作用域根：`~/.pilot` 的父目录（用户主目录）。
+ *
+ * 插件已经跟人走，不再属于某个工作区；`--workspace` 只为旧脚本兼容保留，
+ * 拿不到用户主目录时才当作兜底根。
+ */
 function workspaceOf(flags: Record<string, string | boolean>): string {
   const value = flags['workspace']
-  return value ? resolve(String(value)) : process.cwd()
+  return pluginScopeRoot(value ? resolve(String(value)) : '')
 }
 
 async function readManifest(dir: string): Promise<PluginManifest> {
@@ -157,7 +166,7 @@ async function signOne(
   io.out(`已签名 ${manifest.id}`)
   io.out(`  digest: ${signature.digest}`)
   io.out(`  keyId:  ${signature.keyId}`)
-  io.out(`  当前工作区状态: ${state.state}${state.state === 'untrusted' ? '（本地还没 trust 这把公钥）' : ''}`)
+  io.out(`  当前状态: ${state.state}${state.state === 'untrusted' ? '（本地还没 trust 这把公钥）' : ''}`)
   return state
 }
 
@@ -253,7 +262,7 @@ async function pluginList(argv: string[], io: PluginCliIo): Promise<number> {
   const policy = await readSignaturePolicy(workspace)
   const trust = await readTrustStore(workspace)
   const discovered = await loadPluginManifests(workspace)
-  io.out(`工作区: ${workspace}`)
+  io.out(`插件目录: ${join(workspace, PLUGINS_DIR)}`)
   io.out(`签名策略: ${policy}    信任密钥: ${trust.keys.length}`)
   for (const entry of discovered) {
     if (!entry.manifest) {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DeepSeekClient } from '../src/main/agent/model'
+import { DeepSeekClient, ModelError } from '../src/main/agent/model'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -126,5 +126,106 @@ describe('model streaming', () => {
     expect(response.metrics?.firstTokenMs).toBeUndefined()
     expect(response.metrics?.reasoningChars).toBe(0)
     expect(response.metrics?.attempts).toBe(1)
+  })
+
+  it('records how much had arrived when the stream breaks mid-answer', async () => {
+    // Real shape from this machine: `DeepSeek stream failed: terminated` after the
+    // answer had already started. The partial counts are the only evidence for
+    // deciding whether keeping partial results would pay off, so assert them here.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        const encoder = new TextEncoder()
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode('data: {"choices":[{"delta":{"reasoning_content":"think"}}]}\n\n'),
+              )
+              controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"half"}}]}\n\n'))
+              controller.enqueue(
+                encoder.encode(
+                  'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_file"}}]}}]}\n\n',
+                ),
+              )
+              // Break after the data is already queued so the reader consumes it first.
+              setTimeout(() => controller.error(new Error('terminated')), 0)
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        )
+      }),
+    )
+    const failure = await client()
+      .complete({ messages: [{ role: 'user', content: 'hi' }], tools: [] })
+      .then(
+        () => null,
+        (error: unknown) => error,
+      )
+    expect(failure).toBeInstanceOf(ModelError)
+    const modelError = failure as ModelError
+    expect(modelError.message).toContain('stream failed: terminated')
+    expect(modelError.partial).toEqual({
+      textChars: 4,
+      reasoningChars: 5,
+      toolCalls: 1,
+      finishReason: null,
+      attempts: 1,
+    })
+  })
+
+  it('omits temperature for a Kimi model, which accepts only 1', async () => {
+    const bodies: Record<string, unknown>[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>)
+        return sseResponse(['data: {"choices":[{"delta":{"content":"ok"}}]}\n\n', 'data: [DONE]\n\n'])
+      }),
+    )
+    const kimi = new DeepSeekClient({
+      apiKey: 'test-key',
+      baseUrl: 'https://api.moonshot.cn/v1',
+      model: 'kimi-3.1-pro',
+      maxOutputTokens: 8_192,
+      temperature: 0.2,
+    })
+    await kimi.complete({
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      temperature: 0,
+    })
+    expect(bodies).toHaveLength(1)
+    // Absent, not 1: the provider default is what a Kimi request must rely on.
+    expect('temperature' in (bodies[0] ?? {})).toBe(false)
+  })
+
+  it('retries without temperature when the provider rejects the value', async () => {
+    const bodies: Record<string, unknown>[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        bodies.push(body)
+        if (bodies.length === 1) {
+          return new Response(
+            JSON.stringify({
+              error: { message: 'invalid temperature: only 1 is allowed for this model' },
+            }),
+            { status: 400 },
+          )
+        }
+        return sseResponse(['data: {"choices":[{"delta":{"content":"ok"}}]}\n\n', 'data: [DONE]\n\n'])
+      }),
+    )
+    // A model the client cannot identify up front: the retry is what saves it.
+    const response = await client('proxy-model-v2').complete({
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+    })
+    expect(bodies).toHaveLength(2)
+    expect(bodies[0]?.['temperature']).toBe(0.1)
+    expect('temperature' in (bodies[1] ?? {})).toBe(false)
+    expect(response.content).toBe('ok')
   })
 })

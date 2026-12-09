@@ -18,6 +18,7 @@ import {
 import { formatNumber, formatTime, type UIMessage } from '../../ui'
 import { t } from '../../i18n'
 import { Markdown } from '../Markdown'
+import { ImageLightbox } from '../ImageLightbox'
 import { FileChangeBar } from '../FileChangeBar'
 import { ReasoningSection } from '../ReasoningBlock'
 import { TurnPlan } from './plan'
@@ -108,7 +109,7 @@ function AssistantMessage({
         ) : null}
 
         {message.content.trim() ? (
-          <Markdown content={message.content} />
+          <Markdown content={message.content} sections />
         ) : (
           <p className="empty-answer">{t("模型没有返回可见内容。")}</p>
         )}
@@ -226,6 +227,7 @@ function UserMessage({
   focused,
   busy,
   canDelete,
+  readOnly,
   onEdit,
   onDelete,
 }: {
@@ -233,11 +235,15 @@ function UserMessage({
   focused?: boolean
   busy: boolean
   canDelete?: boolean
+  /** 远程会话里这一行只是对方的记录：不给编辑按钮，只保留复制与时间。 */
+  readOnly?: boolean
   onEdit: (messageId: string, content: string) => Promise<void>
   onDelete: (messageId: string) => Promise<void>
 }) {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const [editing, setEditing] = useState(false)
+  /** 点开的是哪一张：null = 没在看图。 */
+  const [zoomAt, setZoomAt] = useState<number | null>(null)
   const [draft, setDraft] = useState(message.content)
   const [saving, setSaving] = useState(false)
 
@@ -340,14 +346,25 @@ function UserMessage({
             {message.images && message.images.length > 0 ? (
               <div className="user-images">
                 {message.images.map((url, index) => (
-                  <img
+                  <button
+                    type="button"
                     key={`${message.id}-image-${index}`}
-                    src={url}
-                    alt={t("用户发送的图片")}
-                    className="user-image"
-                  />
+                    className="user-image-button"
+                    title={t("点击放大")}
+                    aria-label={t("放大查看图片")}
+                    onClick={() => setZoomAt(index)}
+                  >
+                    <img src={url} alt={t("用户发送的图片")} className="user-image" />
+                  </button>
                 ))}
               </div>
+            ) : null}
+            {zoomAt !== null && message.images?.length ? (
+              <ImageLightbox
+                images={message.images}
+                index={zoomAt}
+                onClose={() => setZoomAt(null)}
+              />
             ) : null}
           </>
         )}
@@ -355,15 +372,17 @@ function UserMessage({
           <span className="user-time">{formatTime(message.createdAt)}</span>
           {!editing ? (
             <>
-              <button
-                type="button"
-                className="user-copy user-edit-start"
-                onClick={() => setEditing(true)}
-                disabled={busy}
-                title={busy ? t("任务执行中，结束后可编辑") : t("编辑并重新生成")}
-                aria-label={t("编辑这条消息")}
-              >
-                {t("编辑")}</button>
+              {readOnly ? null : (
+                <button
+                  type="button"
+                  className="user-copy user-edit-start"
+                  onClick={() => setEditing(true)}
+                  disabled={busy}
+                  title={busy ? t("任务执行中，结束后可编辑") : t("编辑并重新生成")}
+                  aria-label={t("编辑这条消息")}
+                >
+                  {t("编辑")}</button>
+              )}
               <button
                 type="button"
                 className="user-copy"

@@ -66,14 +66,14 @@
       "title": "PowerPoint 演示文稿（.pptx）",
       "description": "用 python-pptx 生成 .pptx 演示文稿：16:9 画布、封面/目录/内容页版式、表格图片、备注页，并用网格估算文字溢出。",
       "when_to_use": "用户要做 PPT 课件、汇报材料、路演稿，或把大纲/文档变成可交付的 .pptx 时。",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "tags": [
         "office",
         "ppt",
         "pptx",
         "slide"
       ],
-      "sha256": "917841ea7540ddce24c91a8205689805de9b523274bfe4b6a8ec71f96f1e54e2",
+      "sha256": "4ca4f534a14f2a391d2f8ebb6830c6dabf9f57e72a8c372cc3ec77575e885e96",
       "bodyUrl": "./powerpoint-decks/SKILL.md"
     },
     {

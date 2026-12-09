@@ -46,6 +46,13 @@ export async function createTransferPairing(
 export async function buildPairingOffer(
   server: CompanionServer,
   autoApprove: boolean,
+  enrollOnly = false,
+  /**
+   * 覆盖默认有效期。默认按「换机码 2 分钟 / 扫码码 5 分钟」取，而 CLI 被控端
+   * 的接入码要熬过「被控端提交 → 控制端的人批准 → 控制端反连」这一段，
+   * 所以由调用方传 `ENROLL_NODE_LINK_TTL_MS`。
+   */
+  ttlOverrideMs?: number,
 ): Promise<CompanionPairing> {
   if (!server.state.enabled) {
     server.state.enabled = true
@@ -55,7 +62,7 @@ export async function buildPairingOffer(
   const port = server.listeningPort()
   if (!port) throw new Error('手机连接服务启动失败')
   server.clearOffer()
-  const ttl = autoApprove ? TRANSFER_PAIRING_TTL_MS : PAIRING_TTL_MS
+  const ttl = ttlOverrideMs && ttlOverrideMs > 0 ? ttlOverrideMs : autoApprove ? TRANSFER_PAIRING_TTL_MS : PAIRING_TTL_MS
   const keyPair = createKeyPair()
   const offer: PairingOffer = {
     lookup: randomLookup(),
@@ -65,6 +72,7 @@ export async function buildPairingOffer(
     room: randomId(24),
     roomKey: randomSecret(24),
     autoApprove,
+    ...(enrollOnly ? { enrollOnly: true } : {}),
   }
   server.offer = offer
   server.offerTimer = setTimeout(() => {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type {
   ReflectionReport,
   ReflectionScheduleMode,
@@ -10,7 +10,9 @@ import {
   REFLECTION_INTERVAL_MAX_MINUTES,
   REFLECTION_INTERVAL_MIN_MINUTES,
   REFLECTION_TOPICS,
+  groupReflectionFindings,
   reflectionEvidenceLabel,
+  reflectionFindingClusterKey,
   reflectionRefLabel,
   reflectionTopicLabel,
   reflectionTriggerLabel,
@@ -61,6 +63,25 @@ export function ReflectionPanel({
   const [notice, setNotice] = useState('')
   // 动作的反馈就地显示在按钮下方：用户点完「立即反思」不能只看到顶部提示。
   const [error, setError] = useState('')
+
+  /**
+   * 跨报告的重复次数：同一处问题换种说法再报时，界面要能看出「这是第三次了」。
+   * 只用于展示，不影响处理状态；键与证据层完全同源，两边不会各算一套。
+   */
+  const repeats = useMemo(() => {
+    const flat = reports.flatMap((report) =>
+      report.findings.map((finding) => ({
+        reportId: report.id,
+        createdAt: report.createdAt,
+        finding,
+      })),
+    )
+    const map = new Map<string, { count: number; firstSeen: string }>()
+    for (const cluster of groupReflectionFindings(flat)) {
+      map.set(cluster.key, { count: cluster.count, firstSeen: cluster.firstSeen })
+    }
+    return map
+  }, [reports])
 
   useEffect(() => {
     void window.pilot
@@ -438,6 +459,7 @@ export function ReflectionPanel({
                     {report.findings.map((finding) => {
                       const status = finding.status ?? 'open'
                       const refs = finding.refs ?? []
+                      const repeat = repeats.get(reflectionFindingClusterKey(finding))
                       return (
                         <li className={`reflect-finding is-${status}`} key={finding.id}>
                           <div className="reflect-finding-head">
@@ -447,6 +469,16 @@ export function ReflectionPanel({
                             <span className="reflect-finding-topic">
                               {reflectionTopicLabel(finding.topic, getLocale() === 'en')}
                             </span>
+                            {repeat && repeat.count > 1 ? (
+                              <span
+                                className="reflect-finding-repeat"
+                                title={t("首见 {v1}", {
+                                  v1: new Date(repeat.firstSeen).toLocaleDateString(),
+                                })}
+                              >
+                                {t("已提过 {v1} 次", { v1: repeat.count })}
+                              </span>
+                            ) : null}
                             <div
                               className="reflect-finding-status"
                               role="group"

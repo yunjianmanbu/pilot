@@ -159,8 +159,10 @@ describe('create_skill tool', () => {
     await mkdir(join(root, '.pilot', 'skills', 'lint'), { recursive: true })
     await writeFile(join(root, '.pilot', 'skills', 'lint', 'SKILL.md'), text, 'utf8')
     const list = await new SkillsService(root).load()
-    expect(list).toEqual([
-      { name: 'lint', description: 'Run the linter' },
+    // scope 现在每个技能都有：`workspace` 表示来自 .pilot/skills，
+    // 全局目录里的技能是 `global`，界面与 @ 候选靠它标注来源。
+    expect(list.map(({ name, description, scope }) => ({ name, description, scope }))).toEqual([
+      { name: 'lint', description: 'Run the linter', scope: 'workspace' },
     ])
   })
 })

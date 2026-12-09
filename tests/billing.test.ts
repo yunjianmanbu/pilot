@@ -91,12 +91,14 @@ describe('usage summary', () => {
         startedAt: peak.toISOString(),
         promptTokens: 1_000_000,
         completionTokens: 0,
+        cacheCreationTokens: 10,
       },
       {
         model: 'deepseek-chat',
         startedAt: offPeak.toISOString(),
         promptTokens: 1_000_000,
         completionTokens: 0,
+        cacheCreationTokens: 20,
       },
       { startedAt: peak.toISOString(), promptTokens: 10, completionTokens: 5 },
       {
@@ -108,6 +110,8 @@ describe('usage summary', () => {
     ])
     expect(summary.runs).toBe(4)
     expect(summary.promptTokens).toBe(2_000_020)
+    expect(summary.cacheCreationTokens).toBe(30)
+    expect(summary.rows.find((row) => row.model === 'deepseek-chat')?.cacheCreationTokens).toBe(30)
     expect(summary.rows).toHaveLength(3)
     expect(summary.unpricedModels).toEqual(['', 'private-model'])
     // 0.3 (peak) + 0.15 (off-peak); the two unpriced rows add nothing.
@@ -271,6 +275,10 @@ describe('provider-specific balance lookup', () => {
       balanceFlavor('https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen3.8-max'),
     ).toBe('qwen')
     expect(balanceFlavor('https://api.deepseek.com', 'deepseek-chat')).toBe('deepseek')
+    expect(balanceFlavor('https://api.moonshot.cn/v1', 'kimi-k2-0905-preview')).toBe(
+      'moonshot',
+    )
+    expect(balanceFlavor('https://api.moonshot.ai/v1', 'moonshot-v1-128k')).toBe('moonshot')
     // An unknown relay keeps the DeepSeek-style endpoint even for a Qwen or
     // GLM model name; that is the convention relays actually implement.
     expect(balanceFlavor('https://example.com/v1', 'glm-5.3')).toBe('deepseek')
@@ -367,6 +375,73 @@ describe('provider-specific balance lookup', () => {
     })
     expect(state.ok).toBe(true)
     expect(state.entries[0]?.totalBalance).toBe('8.00')
+  })
+
+  it('reads the Moonshot (Kimi) balance route with a bearer key', async () => {
+    let seenUrl = ''
+    let seenAuth = ''
+    const state = await fetchBalance({
+      apiKey: 'sk-moonshot-secret',
+      baseUrl: 'https://api.moonshot.cn/v1',
+      model: 'kimi-k2-0905-preview',
+      fetchImpl: (async (url: string, init: RequestInit) => {
+        seenUrl = url
+        seenAuth = String((init.headers as Record<string, string>).Authorization)
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            status: true,
+            scode: '0x0',
+            data: {
+              available_balance: 12.34,
+              voucher_balance: 2.34,
+              cash_balance: 10,
+            },
+          }),
+          { status: 200 },
+        )
+      }) as unknown as typeof fetch,
+    })
+    expect(seenUrl).toBe('https://api.moonshot.cn/v1/users/me/balance')
+    expect(seenAuth).toBe('Bearer sk-moonshot-secret')
+    expect(state.ok).toBe(true)
+    expect(state.available).toBe(true)
+    expect(state.source).toBe('https://api.moonshot.cn/v1/users/me/balance')
+    expect(state.entries[0]).toEqual({
+      currency: 'CNY',
+      totalBalance: '12.34',
+      grantedBalance: '2.34',
+      toppedUpBalance: '10',
+    })
+  })
+
+  it('keeps the /v1 prefix when the Moonshot base URL was typed without it', async () => {
+    const calls: string[] = []
+    await fetchBalance({
+      apiKey: 'sk-moonshot-secret',
+      baseUrl: 'https://api.moonshot.cn',
+      model: 'kimi-k2-0905-preview',
+      fetchImpl: (async (url: string) => {
+        calls.push(url)
+        return new Response('', { status: 404 })
+      }) as unknown as typeof fetch,
+    })
+    expect(calls[0]).toBe('https://api.moonshot.cn/v1/users/me/balance')
+  })
+
+  it('reports a rejected Moonshot key as unauthorized without echoing it', async () => {
+    const state = await fetchBalance({
+      apiKey: 'sk-moonshot-secret',
+      baseUrl: 'https://api.moonshot.cn/v1',
+      model: 'kimi-k2-0905-preview',
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ code: 401, scode: '0x0', data: null }), {
+          status: 200,
+        })) as unknown as typeof fetch,
+    })
+    expect(state.ok).toBe(false)
+    expect(state.error).toBe('unauthorized')
+    expect(state.errorDetail ?? '').not.toContain('sk-moonshot-secret')
   })
 
   it('never repeats the key in an error detail', async () => {

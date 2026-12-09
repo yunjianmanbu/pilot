@@ -128,9 +128,13 @@ export function formatScheduleList(tasks: ScheduledTask[]): string {
   return tasks.map((task, index) => `${index + 1}. ${formatScheduleLine(task)}`).join('\n')
 }
 
-/** 只认四个合法 kind；没传或写错（如 "weekly"）时返回 null，交给调用方按字段推断。 */
+/** 只认五个合法 kind；没传或写错（如 "weekly"）时返回 null，交给调用方按字段推断。 */
 export function explicitKindArg(value: unknown): ScheduledTaskInput['kind'] | null {
-  return value === 'once' || value === 'interval' || value === 'daily' || value === 'cron'
+  return value === 'once' ||
+    value === 'interval' ||
+    value === 'daily' ||
+    value === 'cron' ||
+    value === 'watch'
     ? value
     : null
 }
@@ -147,6 +151,9 @@ export function scheduleKindArg(value: unknown): ScheduledTaskInput['kind'] {
 export function inferScheduleKind(args: Record<string, unknown>): ScheduledTaskInput['kind'] {
   const explicit = explicitKindArg(args['kind'])
   if (explicit) return explicit
+  // 只给监听路径：意图就是「文件变了就跑」，不能再拿「10 分钟后一次」兜底。
+  const watchPath = typeof args['watchPath'] === 'string' ? args['watchPath'].trim() : ''
+  if (watchPath) return 'watch'
   const cron = typeof args['cron'] === 'string' ? args['cron'].trim() : ''
   if (cron) return 'cron'
   const runAt = typeof args['runAt'] === 'string' ? args['runAt'].trim() : ''

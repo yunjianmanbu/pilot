@@ -98,12 +98,20 @@ export function parseRemotePairingText(text: unknown): RemotePairingTarget {
   const access = typeof payload['a'] === 'string' ? payload['a'] : ''
   const deviceName = typeof payload['n'] === 'string' && payload['n'].trim() ? payload['n'] : '远程电脑'
 
-  // 走中继才需要房间号与房间密钥；局域网直连（`r` 是这台机器的局域网地址）
-  // 不在本模块的职责里——那种情况用户本来就在同一台机器前，直接开本机窗口。
+  // 房间号与房间密钥只有「走中继」的接入码才有：`pairing.ts:109` 在没有
+  // relayUrl 时只写局域网地址 `r`，不写 `x`/`h`。两台桌面端在同一局域网里
+  // 互相接入走的就是这条路（`/ws` 上直接 `pair.join`，没有 relay.hello 那一层），
+  // 所以这里不能把它当成坏码——否则「让对方控制本机」在没有中继时永远失败。
   const room = typeof payload['x'] === 'string' ? payload['x'] : ''
   const roomKey = typeof payload['h'] === 'string' ? payload['h'] : ''
-  if (!room || !ROOM_RE.test(room)) throw new Error('接入码缺少中继房间信息')
-  if (!roomKey || !SECRET_RE.test(roomKey)) throw new Error('接入码缺少中继房间密钥')
+  // `l`（局域网回退地址）只在「对方配了中继」时才会写，和 `x`/`h` 是同一分支
+  // （`pairing.ts:109-114`）。所以「有 l 却没房间」才是真坏码；两者都没有
+  // 就是纯局域网接入码，`r` 直接就是被控端自己的 `/ws`。
+  const lanHint = typeof payload['l'] === 'string' ? payload['l'] : ''
+  if (lanHint && (!room || !roomKey)) throw new Error('接入码缺少中继房间信息')
+  if (room && !ROOM_RE.test(room)) throw new Error('接入码的中继房间号不正确')
+  if (roomKey && !SECRET_RE.test(roomKey)) throw new Error('接入码的中继房间密钥不正确')
+  if (room && !roomKey) throw new Error('接入码缺少中继房间密钥')
 
   return {
     relayUrl,

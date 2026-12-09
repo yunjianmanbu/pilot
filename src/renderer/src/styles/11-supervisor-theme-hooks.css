@@ -74,7 +74,7 @@
 
 .supervisor-guard strong {
   color: var(--text);
-  font-size: calc(12.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   font-weight: 620;
 }
 
@@ -119,7 +119,7 @@
 
 .supervisor-signal span {
   color: var(--faint);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .supervisor-signal strong {
@@ -170,12 +170,12 @@
 
 .supervisor-finding-source {
   color: var(--faint);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .supervisor-finding-manual {
   color: var(--red);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .supervisor-finding-detail {
@@ -195,7 +195,7 @@
 .supervisor-finding-fix strong {
   margin-right: 7px;
   color: var(--accent);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 700;
 }
 
@@ -222,7 +222,7 @@
   border-radius: 999px;
   background: var(--panel-3);
   color: var(--muted);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 650;
 }
 
@@ -361,7 +361,7 @@
   border-radius: 999px;
   border: 1px solid var(--line);
   color: var(--muted);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .self-check-badge.is-ok {
@@ -387,14 +387,14 @@
   margin: 8px 0 0;
   padding-left: 16px;
   color: var(--muted);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.7;
 }
 
 .self-check-hint {
   margin: 6px 0 0;
   color: var(--warn);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
 }
 
 /* ── Text size ─────────────────────────────────────────────────────────── */
@@ -513,6 +513,36 @@
 .evolution-hub-tab {
   flex: 0 0 auto;
   margin-bottom: 10px;
+}
+
+/*
+ * 弹窗里每个页签背后都是原来的独立页（`page-head` + 27px h1 + 右侧打分卡）。
+ * 收进设置后，那个 h1 比左侧索引的分组标题（10px）与分节标题（14px）都大，
+ * 「用户画像」那种已经改成 `settings-section-head` 的分节就会显得矮一头。
+ * 这里把这层页头压到同一档：14px 标题 + 12px 说明，打分卡照旧在右侧。
+ */
+.settings-section-evolution .page-head {
+  align-items: flex-start;
+  gap: 22px;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+}
+
+.settings-section-evolution .page-head .page-eyebrow {
+  display: none;
+}
+
+.settings-section-evolution .page-head h1 {
+  margin: 0 0 3px;
+  font-size: calc(14px * var(--font-scale));
+  font-weight: 650;
+  letter-spacing: 0;
+}
+
+.settings-section-evolution .page-head p {
+  max-width: none;
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.55;
 }
 
 .evolution-hub-body {
@@ -647,7 +677,7 @@
   flex: 0 0 auto;
   padding: 0 6px;
   border-radius: 999px;
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 16px;
   text-transform: uppercase;
   letter-spacing: 0.02em;
@@ -980,7 +1010,7 @@
   border-radius: 999px;
   background: var(--panel-3, var(--panel-2));
   color: var(--muted);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 1.5;
 }
 
@@ -994,7 +1024,7 @@
   overflow: hidden;
   color: var(--faint);
   font-family: var(--mono);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1008,14 +1038,14 @@
 .hook-rule-message {
   margin: 0;
   color: var(--text);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.5;
 }
 
 .hook-rule-source {
   color: var(--faint);
   font-family: var(--mono);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .hook-rule-form {
@@ -1051,13 +1081,13 @@
 
 .browser-account-group-head h2 {
   margin: 0;
-  font-size: calc(13.5px * var(--font-scale));
+  font-size: calc(14px * var(--font-scale));
   font-weight: 600;
 }
 
 .browser-account-group-head span {
   color: var(--faint);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
 }
 
 .browser-account-list {
@@ -1112,7 +1142,7 @@
 .browser-account-id {
   color: var(--faint);
   font-family: var(--mono);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   overflow-wrap: anywhere;
 }
 
@@ -1121,7 +1151,7 @@
   display: block;
   margin: 0;
   color: var(--text);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -1214,13 +1244,13 @@
   flex-wrap: wrap;
   gap: 4px 12px;
   color: var(--muted);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
 }
 
 .browser-account-notes {
   margin: 0;
   color: var(--muted);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
 }
 
 .browser-account-actions {
@@ -1265,7 +1295,7 @@
 
 .browser-account-field > label {
   color: var(--muted);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
 }
 
 .browser-account-presets {
@@ -1284,7 +1314,7 @@
 .browser-account-hint {
   color: var(--faint);
   font-family: var(--mono);
-  font-size: calc(10.5px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .browser-account-state.is-warn {
@@ -1536,12 +1566,12 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--faint);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
 }
 
 .prompt-library-item > em {
   color: var(--faint);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-style: normal;
 }
 
@@ -1571,7 +1601,7 @@
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--faint);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   line-height: 17px;
 }
 
@@ -1639,7 +1669,7 @@
   background: var(--panel-2);
   color: var(--text-soft);
   font-family: var(--mono);
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
@@ -1662,7 +1692,7 @@
   background: var(--panel-2);
   color: var(--text-soft);
   font: inherit;
-  font-size: calc(11.5px * var(--font-scale));
+  font-size: calc(12px * var(--font-scale));
   text-align: left;
   cursor: pointer;
 }
@@ -1685,7 +1715,7 @@
 .prompt-library-revision > b {
   margin-left: auto;
   color: var(--text);
-  font-size: calc(10px * var(--font-scale));
+  font-size: calc(11px * var(--font-scale));
   font-weight: 600;
 }
 

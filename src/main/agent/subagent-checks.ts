@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { access, readFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
 import type { AgentToolDefinition } from '../../shared/types'
-import { resolveExisting } from '../workspace'
+import { resolveCommandCwd } from '../workspace'
 import { killWindowsTree } from '../workspace/process-tree'
 import { isVerificationCommand } from './checks'
 import { truncateMiddle } from './context'
@@ -653,7 +653,8 @@ export async function runCheck(
 
   let cwd: string
   try {
-    cwd = await resolveExisting(root, plan.cwd)
+    // 与被校验命令本身同一执行范围：位置不限，隐私目录与不存在的目录仍拒。
+    cwd = await resolveCommandCwd(root, plan.cwd)
   } catch (error) {
     return {
       ok: false,

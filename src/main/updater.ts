@@ -40,6 +40,8 @@ const MANIFEST_LIMIT_BYTES = 64 * 1024
 const MANIFEST_TIMEOUT_MS = 20_000
 const DOWNLOAD_IDLE_TIMEOUT_MS = 45_000
 const PROGRESS_INTERVAL_MS = 150
+/** 「空闲重启」排队时的检查间隔：任务结束后最多 2 秒就开始安装。 */
+const IDLE_RESTART_POLL_MS = 2_000
 const MAX_BLOCKMAP_BYTES = 8 * 1024 * 1024
 const MAX_BLOCKMAP_UNCOMPRESSED_BYTES = 32 * 1024 * 1024
 
@@ -89,6 +91,12 @@ export interface UpdaterOptions {
   log?: (entry: AppLogEntry) => void
   /** 进程表来源，默认读本机；测试注入假进程表来覆盖跨通道命中。 */
   processes?: () => Promise<ProcessEntry[]>
+  /**
+   * 正在执行的任务数（跨工作区，含超级 Pilot）。「空闲重启」用它判断能不能
+   * 装：非 0 只排队等待，归 0 才真正退出并安装。默认恒为空闲（测试与无
+   * runner 的宿主）。
+   */
+  busyCount?: () => number
 }
 
 /** Install files the updater can keep as a delta base and later apply. */
@@ -218,10 +226,13 @@ export class UpdaterService {
   private readonly localUpdateDir: string | null
   private readonly log?: (entry: AppLogEntry) => void
   private readonly processes?: () => Promise<ProcessEntry[]>
+  private readonly busyCount: () => number
   private state: UpdateState
   private checkPromise: Promise<UpdateState> | null = null
   private downloadPromise: Promise<UpdateState> | null = null
   private installerPath: string | null = null
+  /** 「空闲重启」的轮询器；非 null 表示已排定安装。 */
+  private idleInstallTimer: NodeJS.Timeout | null = null
 
   constructor(options: UpdaterOptions) {
     this.currentVersion = options.currentVersion
@@ -232,6 +243,7 @@ export class UpdaterService {
     this.supported = options.supported ?? supportsInAppUpdate()
     this.log = options.log
     this.processes = options.processes
+    this.busyCount = options.busyCount ?? (() => 0)
     this.manifestUrl = process.env['PILOT_UPDATE_MANIFEST']?.trim() || DEFAULT_MANIFEST_URL
 
     const hosts = new Set(TRUSTED_HOSTS)
@@ -291,6 +303,7 @@ export class UpdaterService {
       canInstall: this.supported && this.isPackaged && !devDisabled,
       elevationRequired,
       relocatingToUserDir: this.relocatingToUserDir,
+      installWhenIdle: false,
     }
   }
 
@@ -298,11 +311,26 @@ export class UpdaterService {
     return {
       ...this.state,
       release: this.state.release ? { ...this.state.release } : null,
+      // 忙碌数每次现算：它是「现在能不能装」的判断依据，不能是某次 publish 的快照。
+      activeRuns: this.busyCount(),
     }
   }
 
   private publish(patch: Partial<UpdateState>): void {
     this.state = { ...this.state, ...patch }
+    // 已排定的空闲重启只在「待安装」下有意义：检查出更新版本、安装包作废或
+    // 出错离开 ready 之后，再留着排队只会让人以为它还会自动装。`checking`
+    // 和 `downloading` 是过程态，检查完若仍没有更新会还回 ready，队列要继续等。
+    if (
+      this.idleInstallTimer &&
+      patch.status &&
+      patch.status !== 'ready' &&
+      patch.status !== 'checking' &&
+      patch.status !== 'downloading'
+    ) {
+      this.clearIdleInstallTimer()
+      this.state = { ...this.state, installWhenIdle: false }
+    }
     try {
       this.onState(this.stateSnapshot())
     } catch {
@@ -1213,6 +1241,91 @@ export class UpdaterService {
         foreignDirs,
         includesSelf: scope.includesSelf,
       },
+    })
+  }
+
+  /**
+   * 重发一次当前状态。更新本身的字段没变、只是「现在忙不忙」变了时用它：
+   * 状态快照里的 `activeRuns` 是现算的，重发就能把新忙数送到桌面与手机。
+   */
+  refresh(): void {
+    this.publish({})
+  }
+
+  /**
+   * 排定「空闲重启」：当前有任务在跑时不打扰它，等所有任务结束后自动安装。
+   * 使用场景是用户看到「待安装」却不想中断当前这轮，也不希望一直守着面板。
+   * 忙的时候就只置标记并起一个轮询器；立即空闲则马上安装。
+   */
+  installWhenIdle(): UpdateState {
+    if (!this.canInstall()) throw new Error('当前环境不支持自动安装更新。')
+    if (this.state.status !== 'ready' || !this.installerPath) {
+      throw new Error('没有已下载的更新。')
+    }
+    if (!this.idleInstallTimer) {
+      const timer = setInterval(() => this.runIdleInstall(), IDLE_RESTART_POLL_MS)
+      // 不阻止进程退出：卸载/关窗口时不能被一个排队器拖着不退出。
+      timer.unref?.()
+      this.idleInstallTimer = timer
+    }
+    const waiting = this.busyCount()
+    this.publish({
+      installWhenIdle: true,
+      message:
+        waiting > 0
+          ? `已排定空闲重启：${waiting} 个任务全部结束后自动安装并重启。`
+          : '已排定空闲重启：正在安装更新并重启…',
+    })
+    // 现在就空闲时不用等下一次轮询；有任务时这一步什么也不做。
+    this.runIdleInstall()
+    return this.stateSnapshot()
+  }
+
+  /** 取消已排定的空闲重启；安装包继续留在「待安装」状态，可随时手动装。 */
+  cancelInstallWhenIdle(): UpdateState {
+    const queued = this.idleInstallTimer !== null || this.state.installWhenIdle === true
+    this.clearIdleInstallTimer()
+    if (queued && this.state.status === 'ready') {
+      this.publish({
+        installWhenIdle: false,
+        message: '已取消空闲重启，更新仍在等待安装。',
+      })
+    } else if (queued) {
+      this.publish({ installWhenIdle: false })
+    }
+    return this.stateSnapshot()
+  }
+
+  private clearIdleInstallTimer(): void {
+    if (!this.idleInstallTimer) return
+    clearInterval(this.idleInstallTimer)
+    this.idleInstallTimer = null
+  }
+
+  /**
+   * 轮询器的每一步：仍是待安装且任务已全部结束，才真正调用 install。
+   * 安装失败（如 UAC 被拒）只清除排队并保留 ready，不自动重试——反复弹授权框
+   * 比让用户自己再点一次更糟。
+   */
+  private runIdleInstall(): void {
+    if (!this.state.installWhenIdle) {
+      this.clearIdleInstallTimer()
+      return
+    }
+    if (this.state.status !== 'ready' || !this.installerPath) {
+      this.clearIdleInstallTimer()
+      this.publish({ installWhenIdle: false })
+      return
+    }
+    if (this.busyCount() > 0) return
+    this.clearIdleInstallTimer()
+    this.publish({
+      installWhenIdle: false,
+      message: '任务已全部结束，正在安装更新并重启…',
+    })
+    void this.install().catch((error) => {
+      // install 内部已经发布过 error/ready；这里只补一条可读原因，不改状态。
+      this.publish({ message: `安装更新失败：${errorMessage(error)}` })
     })
   }
 

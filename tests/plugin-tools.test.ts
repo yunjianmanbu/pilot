@@ -5,7 +5,12 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { PluginToolBridge } from '../src/main/agent/plugin-tools'
 import { installBuiltinPlugin } from '../src/main/plugins/studio'
-import { resetSharedPluginHosts, sharedPluginHost } from '../src/main/plugins/shared'
+import {
+  pluginHostOptions,
+  resetSharedPluginHosts,
+  sharedPluginHost,
+} from '../src/main/plugins/shared'
+import { pilotPluginsRoot } from '../src/main/pilot-home'
 
 /**
  * The bridge is what turns `plugin.json` `tools` into model-callable tools. The
@@ -18,9 +23,16 @@ const bundleRoot = join(__dirname, '..', 'builtin-plugins')
 const cleanups: string[] = []
 
 afterEach(async () => {
-  // The host is process-wide on purpose (one child per plugin per workspace),
-  // so every test has to release it before the temp directory is removed.
+  // The host is process-wide on purpose (one child per plugin per user), so
+  // every test has to release it before the temp directory is removed.
   await resetSharedPluginHosts()
+  // 插件是全局的：每个用例从空的 `~/.pilot/plugins` 开始（该目录已指向临时 home）。
+  const installed = pilotPluginsRoot()
+  if (installed) {
+    await rm(installed, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }).catch(
+      () => undefined,
+    )
+  }
   while (cleanups.length) {
     const dir = cleanups.pop()
     if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
@@ -34,7 +46,12 @@ async function tempWorkspace(): Promise<string> {
 }
 
 async function enable(workspace: string, id: string, permissions: string[]): Promise<void> {
-  await sharedPluginHost({ root: workspace }).setGrant(id, { enabled: true, permissions })
+  await hostFor(workspace).setGrant(id, { enabled: true, permissions })
+}
+
+/** 插件宿主是全局的，`workspace` 只在拿不到用户主目录时兜底。 */
+function hostFor(workspace: string) {
+  return sharedPluginHost(pluginHostOptions(workspace))
 }
 
 describe('plugin tools join the run', () => {
@@ -92,7 +109,7 @@ describe('plugin tools join the run', () => {
     expect(enabled.has('plugin__snippet__save')).toBe(true)
     await enabled.dispose()
 
-    await sharedPluginHost({ root: workspace }).setGrant('snippet', { enabled: false, permissions: [] })
+    await hostFor(workspace).setGrant('snippet', { enabled: false, permissions: [] })
     const disabled = await PluginToolBridge.create({ workspacePath: workspace })
     try {
       expect(disabled.tools()).toEqual([])
@@ -114,7 +131,7 @@ describe('plugin tools join the run', () => {
         workspacePath: workspace,
         notify: (message) => notes.push(message),
       })
-      const host = sharedPluginHost({ root: workspace })
+      const host = hostFor(workspace)
       // Start the process once so the timing below measures the host.call round
       // trip, not a cold Node start.
       await host.runSchedule('worklog')
@@ -149,7 +166,7 @@ describe('plugin tools join the run', () => {
     const bridge = await PluginToolBridge.create({ workspacePath: workspace })
     try {
       // `emit` never starts a stopped plugin, so the probe has to be running.
-      await sharedPluginHost({ root: workspace }).activate('eventprobe')
+      await hostFor(workspace).activate('eventprobe')
       await bridge.emit('run.completed', { sessionId: 's1', status: 'completed', steps: 2 })
     } finally {
       await bridge.dispose()
@@ -168,7 +185,7 @@ describe('plugin tools join the run', () => {
  * subscriber that writes what it received.
  */
 async function writeEventProbe(workspace: string): Promise<{ stateDir: string }> {
-  const dir = join(workspace, '.pilot', 'plugins', 'eventprobe')
+  const dir = join(pilotPluginsRoot(), 'eventprobe')
   await mkdir(dir, { recursive: true })
   const manifest = {
     id: 'eventprobe',
@@ -230,5 +247,5 @@ process.stdin.on('data', (chunk) => {
 `,
     'utf8',
   )
-  return { stateDir: join(workspace, '.pilot', 'plugins', '.state', 'eventprobe') }
+  return { stateDir: join(pilotPluginsRoot(), '.state', 'eventprobe') }
 }

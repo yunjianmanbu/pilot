@@ -18,6 +18,7 @@ import {
 import { PLUGINS_DIR, parsePluginManifest, type PluginManifest } from '../src/main/plugins/manifest'
 import { PluginError, PluginHost } from '../src/main/plugins/runtime'
 import { installSolution, planSolution, verifySolutionLock } from '../src/main/plugins/solution'
+import { pluginDirFor, pluginScopeRoot } from '../src/main/plugins/studio'
 import { runPluginCommand } from '../src/main/plugins/cli'
 
 const ENTRY = `let buffer = ''
@@ -49,17 +50,29 @@ function handle(line) {
 
 const cleanups: string[] = []
 const hosts: PluginHost[] = []
+const originalHome = process.env['PILOT_HOME']
+let isolatedHome = ''
 
 afterEach(async () => {
   for (const host of hosts.splice(0)) await host.stopAll().catch(() => undefined)
   for (const dir of cleanups.splice(0)) {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
+  if (originalHome === undefined) delete process.env['PILOT_HOME']
+  else process.env['PILOT_HOME'] = originalHome
+  isolatedHome = ''
 })
 
 async function tmp(label: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), `pilot-${label}-`))
   cleanups.push(dir)
+  // 插件、签名信任库与授权都落在 `~/.pilot`（与工作区无关）。把「人」重定向进
+  // 临时目录，否则这些用例会读写这台机器上真实的 `~/.pilot`。
+  if (!isolatedHome) {
+    isolatedHome = join(dir, 'home', '.pilot')
+    await mkdir(isolatedHome, { recursive: true })
+    process.env['PILOT_HOME'] = isolatedHome
+  }
   return dir
 }
 
@@ -297,9 +310,11 @@ describe('vertical solution packs', () => {
     expect(lock.plugins[0]?.id).toBe('demo')
     expect(lock.plugins[0]?.keyId).toBe(pair.keyId)
 
-    const trust = await readTrustStore(workspace)
+    const trust = await readTrustStore(pluginScopeRoot(workspace))
     expect(trust.keys.map((key) => key.keyId)).toContain(pair.keyId)
-    const grants = JSON.parse(await readFile(join(workspace, PLUGINS_DIR, 'grants.json'), 'utf8'))
+    const grants = JSON.parse(
+      await readFile(join(pluginScopeRoot(workspace), PLUGINS_DIR, 'grants.json'), 'utf8'),
+    )
     expect(grants['demo']).toEqual({ enabled: true, permissions: ['users:read'] })
 
     const clean = await verifySolutionLock(workspace)
@@ -308,7 +323,7 @@ describe('vertical solution packs', () => {
 
     // Source-level tuning of the installed copy: drift, and the signature is stale.
     await writeFile(
-      join(workspace, PLUGINS_DIR, 'demo', 'index.mjs'),
+      join(pluginDirFor(workspace, 'demo'), 'index.mjs'),
       `${ENTRY}\n// customer hotfix\n`,
       'utf8',
     )
@@ -387,7 +402,8 @@ describe('pilot plugin / solution commands', () => {
 
     // 4. policy + list
     expect(await runPluginCommand('plugin', ['policy', 'required', '--workspace', workspace], io)).toBe(0)
-    expect(await readSignaturePolicy(workspace)).toBe('required')
+    // 签名策略是全局的（`~/.pilot/plugins`）：CLI 与断言读同一个根。
+    expect(await readSignaturePolicy(pluginScopeRoot(workspace))).toBe('required')
     expect(await runPluginCommand('solution', ['plan', packDir, '--workspace', workspace], io)).toBe(0)
 
     // 5. install refuses to accept permissions implicitly
@@ -403,7 +419,7 @@ describe('pilot plugin / solution commands', () => {
 
     // 6. a local edit is reported as drift and a failed verify
     await writeFile(
-      join(workspace, PLUGINS_DIR, 'demo', 'index.mjs'),
+      join(pluginDirFor(workspace, 'demo'), 'index.mjs'),
       `${ENTRY}\n// tuned in place\n`,
       'utf8',
     )

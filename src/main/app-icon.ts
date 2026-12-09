@@ -17,10 +17,11 @@ import { processBuildChannel } from './build-info'
  * cannot read an icon out of an asar archive.
  *
  * Two builds of this app can share one machine, so the dev build paints a
- * different icon: same glyph, the status dot in the bottom-right corner is
- * white instead of green. `scripts/gen-brand-icons.mjs` writes those bytes as
- * `icon-dev.ico` / `icon-dev.png`; a dev build without them falls back to the
- * product icon instead of showing nothing.
+ * different icon: same glyph and same white P, the status dot in the
+ * bottom-right corner is green instead of white (the product build uses a white
+ * dot). `scripts/gen-brand-icons.mjs` writes those bytes as `icon-dev.ico` /
+ * `icon-dev.png`; a dev build without them falls back to the product icon
+ * instead of showing nothing.
  */
 export interface IconLookupOptions {
   channel?: BuildChannel

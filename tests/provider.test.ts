@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { providerHost, providerInfo, providerLabel } from '../src/shared/provider'
+import { rejectsCustomTemperature, providerHost, providerInfo, providerLabel } from '../src/shared/provider'
 
 describe('provider identity', () => {
   it('names the vendor behind a known endpoint', () => {
@@ -35,6 +35,21 @@ describe('provider identity', () => {
     expect(providerLabel('', 'gpt-4o-mini')).toBe('The model service')
     expect(providerLabel('   ')).toBe('The model service')
     expect(providerHost('not a url')).toBe('')
+  })
+
+  it('names Moonshot from a Kimi model name behind an unknown relay', () => {
+    expect(providerInfo('', 'kimi-3.1-pro')).toEqual({ id: 'moonshot', label: 'Moonshot' })
+    expect(providerLabel('', 'moonshot-v1-128k')).toBe('Moonshot')
+  })
+
+  it('knows which endpoints accept only temperature 1', () => {
+    expect(rejectsCustomTemperature('https://api.moonshot.cn/v1', 'kimi-3.1-pro')).toBe(true)
+    expect(rejectsCustomTemperature('https://api.moonshot.ai/v1')).toBe(true)
+    // A relay has its own host, so the model name is what identifies Kimi there.
+    expect(rejectsCustomTemperature('https://example.test', 'kimi-k2-0905-preview')).toBe(true)
+    expect(rejectsCustomTemperature('', 'moonshot-v1-8k')).toBe(true)
+    expect(rejectsCustomTemperature('https://api.deepseek.com', 'deepseek-chat')).toBe(false)
+    expect(rejectsCustomTemperature('https://example.test', 'glm-5.3')).toBe(false)
   })
 
   it('classifies well-known vendors', () => {

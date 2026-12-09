@@ -16,22 +16,27 @@ import {
 } from './session-view'
 import { applyTheme } from './window-tray'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { ipcMain, session, IpcMainInvokeEvent } from 'electron'
+import { ipcMain, session, IpcMainInvokeEvent, app } from 'electron'
 
 /**
- * Channels a standalone document window may call: read one file, export that
- * file to PDF / Word, read the palette it should paint with, close itself, and
- * open a link. Everything else stays reserved for the main window, so the
- * preview bundle can never start a run or change a setting. The check is the
- * sender identity, not a filename.
+ * Channels a standalone document window may call: read one file, hand it to the
+ * system browser or its own application, export it to PDF / Word, read the
+ * palette it should paint with, list / switch / close its tabs, and open a link.
+ * Everything else stays reserved for the main window, so the preview bundle can
+ * never start a run or change a setting. The check is the sender identity, not a
+ * filename; each handler still re-applies the workspace jail on every call.
  */
 const DOCUMENT_CHANNELS = new Set([
   'pilot:file-preview',
   'pilot:file-open',
+  'pilot:file-open-browser',
   'pilot:file-render',
   'pilot:doc-export',
   'pilot:doc-state',
   'pilot:doc-close',
+  'pilot:doc-tabs',
+  'pilot:doc-tab-activate',
+  'pilot:doc-tab-close',
   'pilot:open-link',
 ])
 
@@ -149,6 +154,9 @@ function normalizeReviewSessions(input: unknown): ReviewSessionScope {
     const event: RunEvent = { type: 'scheduled.changed', sessionId }
     broadcast(event)
     appState.companion?.publish(event)
+    // 增删改任务后立即重建文件监听，不等下一跳 tick：面板上刚保存的监听路径
+    // 要马上生效，否则改完路径的那半分钟里还在盯老文件。
+    appState.scheduler?.refreshWatchers()
   }
 
   const emitTodos = (sessionId: string): void => {
@@ -165,6 +173,10 @@ export function createIpcContext() {
   return {
     get appLog() {
       return appState.appLog
+    },
+    /** 分批计划驱动器；未装配时 IPC 会报「还没就绪」，不假装成空计划。 */
+    get batches() {
+      return appState.batches
     },
     get applyTheme() {
       return applyTheme
@@ -241,6 +253,17 @@ export function createIpcContext() {
     },
     get normalizeReviewSessions() {
       return normalizeReviewSessions
+    },
+    /** 用户主目录（`~/.pilot`）：技能、全局记忆、画像、全局指令都在这一层。 */
+    get homeDir() {
+      return appState.userHome
+    },
+    /**
+     * 用户级数据的实际根：`~/.pilot`，拿不到 home 时退回 userData。
+     * 所有「跟着人走」的读写都走这个，不在各子模块里重复判空。
+     */
+    get userRootDir() {
+      return appState.userHome || app.getPath('userData')
     },
     get pathKey() {
       return pathKey

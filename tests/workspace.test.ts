@@ -142,6 +142,22 @@ describe('applyPatch', () => {
     expect(await readFile(join(root, 'a.ts'), 'utf8')).toContain('run(task)')
   })
 
+  it('does not point at a guessed line when the anchor starts with a short token', async () => {
+    // oldText 首行是 `}` 时，去空白后的包含匹配会把文件里每个右花括号所在行都
+    // 当成「附近行」；模型按那些行重发 oldText 仍会失败。宁可只说没找到。
+    const root = await makeRoot({
+      'a.ts': 'function a() {\n  one()\n}\nfunction b() {\n  two()\n}\n',
+    })
+    const failure = (await applyPatch(root, {
+      path: 'a.ts',
+      oldText: '}\nfunction c() {',
+      newText: '}',
+    }).catch((error: unknown) => ({ message: (error as Error).message }))) as { message: string }
+    const message = failure.message
+    expect(message).toContain('no line matches even ignoring whitespace')
+    expect(message).not.toContain('appears at line(s)')
+  })
+
   it('reports a no-op edit as success when the file already matches', async () => {
     const root = await makeRoot({ 'a.ts': 'hello\n' })
     const result = await applyPatch(root, {
@@ -156,9 +172,15 @@ describe('applyPatch', () => {
 
   it('rejects a path that escapes the workspace', async () => {
     const root = await makeRoot({ 'a.ts': 'hello\n' })
-    await expect(
-      applyPatch(root, { path: '../outside.ts', oldText: 'hello', newText: 'bye' }),
-    ).rejects.toThrow()
+    const failure = (await applyPatch(root, {
+      path: '../outside.ts',
+      oldText: 'hello',
+      newText: 'bye',
+    }).catch((error: unknown) => ({ message: (error as Error).message }))) as { message: string }
+    // 只说一句 “escapes” 时模型分不清是传了绝对路径还是拼错根目录，只能原样重试。
+    expect(failure.message).toContain('escapes the selected workspace')
+    expect(failure.message).toContain('workspace-relative')
+    expect(failure.message).toContain('outside.ts')
   })
 })
 
@@ -189,12 +211,25 @@ describe('resolveExisting', () => {
 })
 
 describe('runCommand', () => {
-  it('blocks executable paths that traverse outside the workspace', async () => {
+  it('reports a missing executable path instead of a jail violation', async () => {
     const root = await makeRoot()
     const controller = new AbortController()
+    // 越界不再因位置被拒；路径不存在才拒。
     await expect(
       runCommand(root, { command: `..${sep}outside-program`, args: [] }, controller.signal),
-    ).rejects.toThrow()
+    ).rejects.toThrow(/not found/)
+  })
+
+  it('runs a program that lives outside the workspace', async () => {
+    const root = await makeRoot()
+    const controller = new AbortController()
+    const result = await runCommand(
+      root,
+      { command: process.execPath, args: ['-e', 'process.stdout.write("outside-ok")'] },
+      controller.signal,
+    )
+    expect(result.ok).toBe(true)
+    expect(result.output.trim()).toBe('outside-ok')
   })
 
   it('reports a non-zero exit code along with the command output', async () => {
@@ -255,15 +290,16 @@ describe('runShell', () => {
     expect(result.output).toContain('shell-broke')
   })
 
-  it('rejects empty commands and working directories outside the workspace', async () => {
+  // 工作区外的 cwd 不再被拒；被拒的只有不存在的目录与隐私目录。
+  it('rejects empty commands and working directories that do not exist', async () => {
     const root = await makeRoot()
     const controller = new AbortController()
     await expect(runShell(root, { command: '   ' }, controller.signal)).rejects.toThrow(
       'non-empty',
     )
     await expect(
-      runShell(root, { command: 'echo ok', cwd: '..' }, controller.signal),
-    ).rejects.toThrow()
+      runShell(root, { command: 'echo ok', cwd: 'no-such-dir' }, controller.signal),
+    ).rejects.toThrow(/does not exist/)
   })
 
   it('settles when the shell exits even if a background child holds the pipes open', async () => {

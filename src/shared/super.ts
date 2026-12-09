@@ -11,8 +11,10 @@ export interface SuperPilotStatus {
   state: 'booting' | 'ready' | 'running' | 'failed'
   /** 数据面目录（页面显示出来，出问题好让人直接去翻）。 */
   dataDir: string
-  /** 工作区：默认为自身源码，方便直接修自己。 */
+  /** 工作区：开发版默认自身源码，方便直接修自己；产品版是数据面里的应急目录。 */
   workspace: string
+  /** 上面的工作区是不是自身源码。产品版恒为 false，界面据此换文案。 */
+  selfSource: boolean
   model: string
   /** 空串表示模型通道还没继承到（主 store 不可用且自身也没存过）。 */
   baseUrl: string

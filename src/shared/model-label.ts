@@ -22,9 +22,11 @@ export function normalizeModelTag(value: unknown): string {
 
 /**
  * 预置状态里写死的占位模型名。它只是默认值，不是用户选过的模型，
- * 所以界面上不能把它当成「已连接 deepseek-chat」展示。
+ * 所以界面上不能把它当成「已连接 deepseek-flash」展示。
+ *
+ * 必须与 `store-schema.ts` 的 `defaults()` 保持一致。
  */
-export const PLACEHOLDER_MODEL_NAME = 'deepseek-chat'
+export const PLACEHOLDER_MODEL_NAME = 'deepseek-flash'
 
 /**
  * 模型资源在界面上的名字：优先用户起的 label，其次真实的 model 名。

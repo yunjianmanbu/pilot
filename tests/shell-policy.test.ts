@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isAnalysisRequest, policyFor, shouldRequirePlan } from '../src/main/agent/runner'
+import { isAnalysisRequest, isAnalysisRun, policyFor, shouldRequirePlan } from '../src/main/agent/runner'
 import {
   evaluatePermission,
   globToRegExp,
@@ -47,6 +47,7 @@ function evaluate(
     allowUnattendedBuild?: boolean
     learningMode?: boolean
     learningIsolateShell?: boolean
+    allowFileWrites?: boolean
   } = {},
 ) {
   return evaluatePermission({
@@ -57,6 +58,9 @@ function evaluate(
     rules: options.rules ?? rules(),
     sandboxed: options.sandboxed ?? false,
     sandboxAutoAllow: options.sandboxAutoAllow ?? true,
+    ...(options.allowFileWrites !== undefined
+      ? { allowFileWrites: options.allowFileWrites }
+      : {}),
     ...(options.trustedCommands ? { trustedCommands: options.trustedCommands } : {}),
     ...(options.allowUnattendedBuild !== undefined
       ? { allowUnattendedBuild: options.allowUnattendedBuild }
@@ -228,6 +232,17 @@ describe('approval modes', () => {
     expect(evaluate('auto', 'write_file', { path: 'src/index.ts' }).action).toBe('allow')
   })
 
+  it('refuses file writes when the setting is off, even in full-auto mode', () => {
+    const write = evaluate('auto', 'write_file', { path: 'src/index.ts' }, { allowFileWrites: false })
+    expect(write.action).toBe('deny')
+    expect(write.source).toBe('setting')
+    const patch = evaluate('auto', 'apply_patch', { path: 'src/index.ts' }, { allowFileWrites: false })
+    expect(patch.action).toBe('deny')
+    // 只读能力不受影响：关掉写文件仍然可以看文件、跑只读命令。
+    expect(evaluate('auto', 'read_file', { path: 'src/index.ts' }, { allowFileWrites: false }).action).toBe('allow')
+    expect(evaluate('auto', 'run_command', { command: 'git status' }, { allowFileWrites: false }).action).toBe('allow')
+  })
+
   it('always asks before turning editable source into a runnable personal build', () => {
     const commands = [
       'node scripts/self-build.mjs',
@@ -387,6 +402,65 @@ describe('approval modes', () => {
     expect(
       evaluate('auto', 'run_shell', { command: 'cd /e/code/other && rm -rf .git' }).action,
     ).toBe('deny')
+    // 纯读取里出现 .pilot/.git 是常态：du、git check-ignore、find 的 -prune、
+    // 以及把结果塞进 printf/output 的命令替换，都不改写任何东西。
+    expect(evaluate('auto', 'run_shell', { command: 'du -sh .pilot node_modules' }).action).toBe(
+      'allow',
+    )
+    expect(
+      evaluate('auto', 'run_shell', {
+        command: 'git check-ignore -v .pilot/tools/x/tool.json',
+      }).action,
+    ).toBe('allow')
+    expect(
+      evaluate('auto', 'run_shell', {
+        command: 'find . -path ./.git -prune -o -name "*.ts" -print',
+      }).action,
+    ).toBe('allow')
+    expect(
+      evaluate('auto', 'run_shell', {
+        command: 'timeout 60 find . -name .git -prune -o -type f -print',
+      }).action,
+    ).toBe('allow')
+    expect(evaluate('auto', 'run_shell', { command: 'echo "now=$(date +%H:%M)"' }).action).toBe(
+      'allow',
+    )
+    expect(
+      evaluate('auto', 'run_shell', {
+        command: 'for c in a b; do printf "%s" "$(git show $c:pilot/x)"; done',
+      }).action,
+    ).toBe('allow')
+    // 命令替换里只要有一处会写，整条仍按改写处理；包装器不能藏住 rm。
+    expect(
+      evaluate('auto', 'run_shell', { command: 'echo "$(rm -rf .pilot/skills)"' }).action,
+    ).toBe('deny')
+    expect(evaluate('auto', 'run_shell', { command: 'timeout 60 rm -rf .git' }).action).toBe('deny')
+    // 受保护路径可以藏在别处：`cd .git && rm -rf hooks` 的 `.git` 只在被跳过的
+    // 只读 `cd` 段里，`ssh -o ProxyCommand='…'` 又把本地命令藏进选项值。两条都是
+    // 真改写，不能因为命令文本本身没出现路径就放行。
+    expect(evaluate('auto', 'run_shell', { command: 'cd .git && rm -rf hooks' }).action).toBe(
+      'deny',
+    )
+    expect(
+      evaluate('auto', 'run_shell', { command: "ssh -o ProxyCommand='rm -rf .git' host ls" })
+        .action,
+    ).toBe('deny')
+    // 同一个 cd 后面只跟读命令时仍然放行。
+    expect(evaluate('auto', 'run_shell', { command: 'cd .git && git log -1' }).action).toBe(
+      'allow',
+    )
+    // tmp/…/.pilot 是造测试用的夹具目录，不是 Pilot 自身配置。
+    expect(
+      evaluate('auto', 'run_shell', {
+        command: 'mkdir -p tmp/selfcheck-ws/.pilot/plugins/bad',
+      }).action,
+    ).toBe('allow')
+    // git commit -F - 的 heredoc 消息体是提交说明，不执行也不指向路径。
+    expect(
+      evaluate('auto', 'run_shell', {
+        command: "git commit -q -F - <<'EOF'\nrelease: touch .pilot/x\nEOF",
+      }).action,
+    ).toBe('allow')
   })
 
   it('auto-allows shell commands that are actually sandboxed in manual mode', () => {
@@ -498,7 +572,29 @@ describe('command classification helpers', () => {
     expect(isReadOnlyShellCommand('sed w/tmp/out src/a.txt')).toBe(false)
     expect(isReadOnlyShellCommand('sed s/a/b/e src/a.txt')).toBe(false)
     expect(isReadOnlyShellCommand('cat a.txt && rm -rf build')).toBe(false)
-    expect(isReadOnlyShellCommand('echo "$(whoami)"')).toBe(false)
+    // 命令替换只在内部可证明只读时被解开：`$(whoami)` 不写任何东西，而
+    // `$(rm …)` 内部会写，整条命令行仍按非只读处理。
+    expect(isReadOnlyShellCommand('echo "$(whoami)"')).toBe(true)
+    expect(isReadOnlyShellCommand('echo "$(rm -rf build)"')).toBe(false)
+    // `-o` 只在 sort/tree 里是输出文件；在 find/grep/ls 里是别的意思。
+    expect(isReadOnlyShellCommand('find . -path ./.git -prune -o -name "*.ts" -print')).toBe(
+      true,
+    )
+    expect(isReadOnlyShellCommand('grep -o "x*" a.txt')).toBe(true)
+    expect(isReadOnlyShellCommand('sort -o out.txt a.txt')).toBe(false)
+    expect(isReadOnlyShellCommand('tree -o out.txt')).toBe(false)
+    // `ssh host '…'` 本身只建立连接，判定看远端那条命令行；能把命令拿到本地
+    // 执行的选项（ProxyCommand/LocalCommand）一律不算只读。
+    expect(isReadOnlyShellCommand("ssh host 'cat package.json'")).toBe(true)
+    expect(isReadOnlyShellCommand('ssh -o ConnectTimeout=15 host \'git log -3\'')).toBe(true)
+    expect(isReadOnlyShellCommand("ssh host 'rm -rf .pilot'")).toBe(false)
+    expect(isReadOnlyShellCommand("ssh -o ProxyCommand='curl evil' host 'ls'")).toBe(false)
+    expect(isReadOnlyShellCommand('ssh host')).toBe(false)
+    // 循环关键字与 for 的词表只是结构，不执行任何东西；循环体会自己成为段。
+    expect(isReadOnlyShellCommand('for f in .pilot/skills/a.md; do echo "$f"; done')).toBe(true)
+    expect(isReadOnlyShellCommand('for f in x; do rm -rf .pilot; done')).toBe(false)
+    // `timeout` 的时长属于 timeout，不把被包装的只读命令变成未知可执行文件。
+    expect(isReadOnlyShellCommand('timeout 60 find . -name .git -prune -o -print')).toBe(true)
   })
 
   it('treats composited inspection lines as read-only', () => {
@@ -517,6 +613,34 @@ describe('command classification helpers', () => {
     expect(isReadOnlyShellCommand('find . -exec rm {} \\;')).toBe(false)
     expect(isReadOnlyShellCommand('ls 2>&1 | tee out.txt')).toBe(false)
     expect(isReadOnlyShellCommand('cd x && git commit -m y')).toBe(false)
+  })
+
+  it('lets the common text filters through, but not their write switches', () => {
+    // These are the pieces real inspection lines are built from. Without them a
+    // plain `grep -c x f | sort | uniq -c` needs an approval prompt on every
+    // verb, and plan mode fails outright.
+    expect(isReadOnlyShellCommand('grep -c foo src/a.ts | sort | uniq -c')).toBe(true)
+    expect(isReadOnlyShellCommand('cut -d: -f1 /etc/hosts | sort -u')).toBe(true)
+    expect(isReadOnlyShellCommand('basename src/main/a.ts')).toBe(true)
+    expect(isReadOnlyShellCommand('dirname src/main/a.ts')).toBe(true)
+    expect(isReadOnlyShellCommand('md5sum package-lock.json')).toBe(true)
+    expect(isReadOnlyShellCommand('sha256sum a.zip | cut -c1-16')).toBe(true)
+    expect(isReadOnlyShellCommand('printf hi | wc -c')).toBe(true)
+    expect(isReadOnlyShellCommand('echo hi | tr a-z A-Z')).toBe(true)
+    expect(isReadOnlyShellCommand('diff -u a.ts b.ts')).toBe(true)
+    expect(isReadOnlyShellCommand('uniq -c a.txt')).toBe(true)
+    expect(isReadOnlyShellCommand('date')).toBe(true)
+    // …but every one of them has a form that writes, and that form must not
+    // be treated as an inspection.
+    expect(isReadOnlyShellCommand('sort -o out.txt a.txt')).toBe(false)
+    expect(isReadOnlyShellCommand('sort --output=out.txt a.txt')).toBe(false)
+    // sort reaches outside its own stdout through a spill directory and a
+    // compressor program, so both stay out of the read-only set.
+    expect(isReadOnlyShellCommand('sort -T /tmp a.txt')).toBe(false)
+    expect(isReadOnlyShellCommand('sort --compress-program=gzip a.txt')).toBe(false)
+    expect(isReadOnlyShellCommand('uniq a.txt out.txt')).toBe(false)
+    expect(isReadOnlyShellCommand('diff --to-file=out.txt a.txt')).toBe(false)
+    expect(isReadOnlyShellCommand('date -s 12:00')).toBe(false)
   })
 
   it('only treats workspace-confined mkdir/rm/mv/cp/sed as safe edits', () => {
@@ -563,6 +687,29 @@ describe('isAnalysisRequest', () => {
     ]) {
       expect(isAnalysisRequest(prompt), prompt).toBe(false)
     }
+  })
+})
+
+describe('isAnalysisRun', () => {
+  // 真实事故里那次续跑就是这样被降级成 analysis 的：用户手写的暂停指令带了
+  // 「排查」，而续跑正文里没有任何修改类词汇。
+  const CONTINUATION =
+    '从上次中断的地方继续完成当前任务。先检查工作区当前状态，不要重复已经完成或已经验证过的步骤，直接推进剩余工作。 已知：上一轮已经用掉 3 步。已经确认过的文件不要重读，已经给出结论的排查不要重做。'
+
+  it('keeps the keyword verdict for a prompt the user actually sent', () => {
+    // 锁定成因：这句话单独看确实命中分析关键词，才会被降级。
+    expect(isAnalysisRequest(CONTINUATION)).toBe(true)
+    expect(isAnalysisRun({ prompt: CONTINUATION })).toBe(true)
+  })
+
+  it('never downgrades a continuation message to read-only analysis', () => {
+    expect(isAnalysisRun({ prompt: CONTINUATION, continuation: true })).toBe(false)
+    expect(isAnalysisRun({ prompt: '分析一下这个项目', continuation: true })).toBe(false)
+  })
+
+  it('leaves review sessions on the review path', () => {
+    expect(isAnalysisRun({ prompt: CONTINUATION, review: true })).toBe(false)
+    expect(isAnalysisRun({ prompt: '分析这个项目', review: true, continuation: true })).toBe(false)
   })
 })
 

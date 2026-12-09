@@ -233,4 +233,38 @@ describe('the phone\u2019s all-schedules overview', () => {
     expect(all.groups[0]?.sessionTitle).toBe('')
     expect(all.groups[0]?.tasks).toHaveLength(1)
   })
+
+  it('passes a watch task\u2019s path and debounce through to the store', async () => {
+    const { server, store, sessionId } = await setup()
+    const created = (await request(server, 'schedules.add', {
+      sessionId,
+      content: '改了文档就重新生成',
+      kind: 'watch',
+      watchPath: 'docs\\guide.md',
+      watchDebounceMs: 4000,
+    })) as { task: ScheduledTask }
+
+    // 反斜杠归一成 /，去抖值原样透传（范围校验在 store 里）。
+    expect(created.task.watchPath).toBe('docs/guide.md')
+    expect(created.task.watchDebounceMs).toBe(4000)
+    expect(created.task.kind).toBe('watch')
+    const stored = store.scheduledTasks(sessionId)[0]
+    expect(stored?.watchPath).toBe('docs/guide.md')
+
+    // 只给路径就能建 watch 任务，不需要手机再传 kind。
+    const inferred = (await request(server, 'schedules.add', {
+      sessionId,
+      content: '入口文件变了就检查',
+      watchPath: 'src/index.ts',
+    })) as { task: ScheduledTask }
+    expect(inferred.task.kind).toBe('watch')
+    expect(inferred.task.watchPath).toBe('src/index.ts')
+  })
+
+  it('refuses a watch task without a workspace path', async () => {
+    const { server, sessionId } = await setup()
+    await expect(
+      request(server, 'schedules.add', { sessionId, content: '盯着点什么', kind: 'watch' }),
+    ).rejects.toThrow()
+  })
 })

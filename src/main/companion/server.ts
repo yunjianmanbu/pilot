@@ -20,6 +20,7 @@ import type {
   StoredMessage,
   ToolCatalogEntry,
   WorkspaceSummary,
+  RemoteEnrollAsk,
 } from '../../shared/types'
 import type { HostCapabilities } from '../../shared/capabilities'
 import type { ModuleCheckSummary } from '../../shared/module-check'
@@ -108,6 +109,7 @@ import {
 } from './handlers/runtime'
 import {
   pluginHost,
+  appPluginHost,
   listenHost,
   addressHost,
   appBaseUrl,
@@ -137,6 +139,14 @@ import {
   relaySource,
   localUrl,
 } from './handlers/pairing'
+import {
+  createEnrollInvite,
+  pendingEnrollAsk,
+  pendingEnrollEntry,
+  settleEnroll,
+  type PendingEnrollState,
+  type PendingEnrollEntry,
+} from './handlers/enroll'
 import {
   handleHttp,
   handlePluginHttp as runHandlePluginHttp,
@@ -228,6 +238,9 @@ export class CompanionServer {
   /** 网页服务的访问凭据申请（`POST /bridge/ticket`），按 ticket id 存放。 */
   readonly pageTickets = new Map<string, PageTicket>()
   pendingPair: PendingPairing | null = null
+  /** 待批准的被控节点登记（`remote.enroll`）；同时只保留一条。 */
+  pendingEnroll: PendingEnrollState | null = null
+  enrollTimer: NodeJS.Timeout | null = null
   pairApprovalTimer: NodeJS.Timeout | null = null
   connections = new Set<ClientConnection>()
   byPhone = new Map<string, ClientConnection>()
@@ -286,8 +299,16 @@ export class CompanionServer {
   /** 本服务挂在共享宿主上的通知出口，停服时只摘自己这一份。 */
   pluginHostDetach: (() => void) | null = null
 
+  /** 手机端应用域（`~/.pilot/apps`）的宿主；跟人走，与工作区无关。 */
+  appPluginHostInstance: PluginHost | null = null
+  appPluginHostDetach: (() => void) | null = null
+
   pluginHost(): PluginHost | null {
     return pluginHost(this)
+  }
+
+  appPluginHost(): PluginHost | null {
+    return appPluginHost(this)
   }
 
   blankState(): CompanionState {
@@ -377,12 +398,33 @@ export class CompanionServer {
     return createPairing(this)
   }
 
+  /** 登记码：给没有界面的被控端（`pilot serve`）用，用途只限提交登记。 */
+  async createEnrollInvite(): Promise<CompanionPairing> {
+    return createEnrollInvite(this)
+  }
+
+  pendingEnrollAsk(): RemoteEnrollAsk | null {
+    return pendingEnrollAsk(this)
+  }
+
+  enrollEntry(): PendingEnrollEntry | null {
+    return pendingEnrollEntry(this)
+  }
+
+  settleEnroll(requestId: string, approved: boolean, reason?: string): boolean {
+    return settleEnroll(this, requestId, approved, reason)
+  }
+
   async createTransferPairing(): Promise<CompanionPairing> {
     return createTransferPairing(this)
   }
 
-  async buildPairingOffer(autoApprove: boolean): Promise<CompanionPairing> {
-    return buildPairingOffer(this, autoApprove)
+  async buildPairingOffer(
+    autoApprove: boolean,
+    enrollOnly = false,
+    ttlMs?: number,
+  ): Promise<CompanionPairing> {
+    return buildPairingOffer(this, autoApprove, enrollOnly, ttlMs)
   }
 
   resolvePairing(requestId: string, approved: boolean, role?: 'host' | 'client'): boolean {
@@ -593,6 +635,9 @@ export class CompanionServer {
     this.pluginHostDetach?.()
     this.pluginHostDetach = null
     this.pluginHostInstance = null
+    this.appPluginHostDetach?.()
+    this.appPluginHostDetach = null
+    this.appPluginHostInstance = null
     const uploads = [...this.pendingUploads.values()]
     this.pendingUploads.clear()
     await Promise.all(

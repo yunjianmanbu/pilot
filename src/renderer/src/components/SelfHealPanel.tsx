@@ -1,5 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
-import { SELF_HEAL_STATUS_TEXT, type SelfHealRecord } from '../../../shared/self-heal'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  SELF_HEAL_STATUS_TEXT,
+  healOutcomeStats,
+  type SelfHealRecord,
+} from '../../../shared/self-heal'
 import { t } from '../i18n'
 
 /**
@@ -8,10 +12,11 @@ import { t } from '../i18n'
  * 一次运行失败后，主进程会先做规则诊断并**等用户确认**；确认后才开一个普通的
  * 修复会话来改代码、重跑验证。这个页签做两件事：
  *
- * 1. 让人随时回看「哪一轮失败、当时怎么判、修没修好」——它同时是自动优化
+ * 1. 让人随时回看「哪一轮失败、当时怎么判、修没修好」。它同时是自动优化
  *    的素材来源（见 `healSignalText`）。
- * 2. 在弹框被关掉之后仍然留一个入口：待确认的提案可以在这里补确认或忽略，
- *    修好的可以直接跳去那个修复会话看结论。
+ * 2. 它是唯一的确认入口。失败那一刻不弹模态框（只往铃铛里投一条可跳转的
+ *    通知），提案在这里等：待确认的可以确认或忽略，修好的可以直接跳去那个
+ *    修复会话看结论。
  *
  * 面板只读记录、只调确认/忽略两个动作，自己不碰源码。
  */
@@ -73,6 +78,10 @@ export function SelfHealPanel({
   }
 
   const pending = records.filter((record) => record.status === 'pending').length
+  // 闭环指标只算已收卷的（healed + failed）：没有收卷时 successRate 是 null，
+  // 面板就不写成功率，不用 0% 冒充「一条都没修好」。
+  const stats = useMemo(() => healOutcomeStats(records), [records])
+  const repeat = stats.repeats[0]
 
   return (
     <div className="page panel-page self-heal-page">
@@ -113,6 +122,23 @@ export function SelfHealPanel({
                 ? t("有 {v1} 条提案在等你确认。", { v1: pending })
                 : t("最多保留 30 条；同一句错误 10 分钟内不重复打扰。")}
             </p>
+            {records.length > 0 ? (
+              <p className="settings-note self-heal-stats">
+                {t("共 {v1} 条：待确认 {v2}、已修好 {v3}、没修好 {v4}、已忽略 {v5}。", {
+                  v1: stats.total,
+                  v2: stats.pending,
+                  v3: stats.healed,
+                  v4: stats.failed,
+                  v5: stats.declined,
+                })}
+                {stats.successRate === null
+                  ? null
+                  : ` ${t("修复成功率 {v1}%。", { v1: stats.successRate })}`}
+                {repeat
+                  ? ` ${t("同一个失败出现了 {v1} 次：{v2}", { v1: repeat.count, v2: repeat.error })}`
+                  : null}
+              </p>
+            ) : null}
           </div>
         </div>
 

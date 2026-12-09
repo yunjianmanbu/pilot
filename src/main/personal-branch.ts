@@ -8,7 +8,7 @@ import {
   prepareGitBase,
   PersonalEvolutionService,
 } from './personal'
-import { prepareSelfSource } from './self-source'
+import { isUsableSource, prepareSelfSource } from './self-source'
 import { resolveSelfSource, SelfSourceContext, SelfSourceSettings } from './self-source-git'
 import { app, session } from 'electron'
 import { join } from 'node:path'
@@ -112,20 +112,48 @@ async function createPersonalService(options: {
     resourcesPath: process.resourcesPath,
     userDataPath: userData,
   }
-  if (options.ensureSource) await prepareSelfSource(sourceOptions)
   // Which copy is editable, and which tree is "official", depends on the
   // user's source settings: built-in (official git baseline) or a custom
   // checkout. Falls back to the installer snapshot when nothing is configured.
+  //
+  // 先解析再播种：产品版安装包里没有源码，可编辑副本得从已同步的官方基线
+  // 拷一份出来（与开发版把安装包里的快照拷到 userData 是同一个动作）。
   const resolved = await resolveSelfSourceCached()
+  const seedFrom =
+    app.isPackaged &&
+    resolved.provenance.baseKind === 'official-git' &&
+    (await isUsableSource(resolved.basePath))
+      ? resolved.basePath
+      : undefined
+  if (options.ensureSource) {
+    await prepareSelfSource({ ...sourceOptions, ...(seedFrom ? { seedFrom } : {}) })
+  }
   let sourcePath = resolved.sourcePath
   let basePath = resolved.basePath
   if (!basePath) {
     // No traceable baseline: development runs still diff against git HEAD so a
     // fork can be upgraded after `git pull`; installed builds have none.
     sourcePath = app.isPackaged ? join(userData, 'self-src') : app.getAppPath()
-    basePath = app.isPackaged
-      ? join(process.resourcesPath, 'source')
-      : await prepareGitBase(sourcePath, join(userData, 'self-src-base'))
+    if (app.isPackaged) {
+      // 产品版不带源码：resources/source 只有一份说明，拿它当基线会把整棵
+      // 源码树算成「用户改动」。宁可报错也不给一个错基线。
+      const prepared = await prepareSelfSource({
+        ...sourceOptions,
+        ...(seedFrom ? { seedFrom } : {}),
+      })
+      sourcePath = prepared.path
+      const embedded = join(process.resourcesPath, 'source')
+      const syncedBase = join(userData, 'self-src-base')
+      if (await isUsableSource(embedded)) basePath = embedded
+      else if (await isUsableSource(syncedBase)) basePath = syncedBase
+      else {
+        throw new Error(
+          '这个安装包不内置源码，也没有可用的官方基线。请先在「自身源码」里同步官方源码，再保存个人版本。',
+        )
+      }
+    } else {
+      basePath = await prepareGitBase(sourcePath, join(userData, 'self-src-base'))
+    }
   }
   const endpoint = process.env['PILOT_CONTRIBUTION_URL']?.trim()
   return new PersonalEvolutionService({

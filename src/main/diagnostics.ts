@@ -179,7 +179,13 @@ export async function collectSelfCheck() {
     workspaces: () => appState.store.workspaces(),
     modelResources: () => appState.store.modelResources(),
     scheduled: () => appState.store.allScheduledTasks(),
-    moduleCheck: () => appState.moduleCheck.snapshot(),
+    // 产品版不建模块自检服务（没有源码树）：这里给一句明确原因，而不是让同步
+    // 采样抛一个 undefined 的 TypeError 在报告里。
+    moduleCheck: () => {
+      const service = appState.moduleCheck
+      if (!service) throw new Error('当前版本没有模块自检服务（产品版不带源码）')
+      return service.snapshot()
+    },
     sandbox: sandboxStatus,
     update: () => appState.updater.stateSnapshot(),
     systemInfo: () => systemInfo(app.getPath('userData')),

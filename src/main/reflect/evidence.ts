@@ -3,7 +3,12 @@ import { join } from 'node:path'
 import type { Dirent } from 'node:fs'
 import type { Store } from '../store'
 import type { RunRecord } from '../../shared/types'
-import { type ReflectionEvidenceKind, type ReflectionFindingStatus } from '../../shared/reflect'
+import {
+  groupReflectionFindings,
+  type ReflectionDatedFinding,
+  type ReflectionEvidenceKind,
+  type ReflectionFindingStatus,
+} from '../../shared/reflect'
 import { scrub } from '../agent/evolution/evidence'
 import {
   SPLIT_DECISIONS,
@@ -230,6 +235,10 @@ export interface ReflectionHistoryEntry {
   status: ReflectionFindingStatus
   /** 结论指向的代码位置：已修的条目靠它告诉模型「这个文件已经改过了」。 */
   refs: string[]
+  /** 这条线索在最近几份报告里一共被提过几次（含本次归并进去的那些）。 */
+  repeats: number
+  /** 第一次提到的时间；只提过一次时省略，避免重复字段。 */
+  firstSeen?: string
 }
 
 export interface ReflectionEvidence {
@@ -426,28 +435,56 @@ function collectOutcomes(runs: RunRecord[]): ReflectionOutcomes | undefined {
   }
 }
 
-/** 上一份报告的发现：让模型知道哪些结论已经提过，避免换种说法再提一遍。 */
+/**
+ * 已经提过的结论：让模型知道哪些线索报过了，避免换种说法再报一遍。
+ *
+ * 跨报告归并按「问题域 + 代码位置」打包：同一个文件上的同类问题常常换着角度
+ * 写好几遍，如果照原样罗列，有限的条数会被同一处反复占掉，其他线索反而挤不进来。
+ * 归并后一条就是一个线索，里边的次数告诉模型「这条已经说过 N 遍了」。
+ */
 function collectHistory(store: Store): ReflectionHistoryEntry[] {
   const reports = store.reflectionReports().slice(0, 3)
-  const entries: ReflectionHistoryEntry[] = []
+  const dated: (ReflectionDatedFinding & {
+    severity: string
+    status: ReflectionFindingStatus
+    refs: string[]
+  })[] = []
   for (const report of reports) {
     for (const finding of report.findings.slice(0, 6)) {
       const status = finding.status ?? 'open'
       // 用户标了「不打算做」的结论再提一遍只会消耗信任；done 仍然带出去，
       // 但会明确写「已处理」——否则代码改了、模型还在照旧报同一条。
       if (status === 'dismissed') continue
-      entries.push({
+      dated.push({
         reportId: report.id,
         createdAt: report.createdAt,
-        topic: finding.topic,
+        finding,
         severity: finding.severity,
-        observation: scrub(finding.observation, 160),
         status,
         refs: (finding.refs ?? []).map((ref) => (ref.line ? `${ref.path}:${ref.line}` : ref.path)),
       })
     }
   }
-  return entries.slice(0, 18)
+  return groupReflectionFindings(dated)
+    .slice(0, 18)
+    .map((cluster) => {
+      // 展示与提示词都用最新一条：它最贴近当前状态（修复后模型会换新说法）。
+      const latest = cluster.latest
+      const entry: ReflectionHistoryEntry = {
+        reportId: latest.reportId ?? '',
+        createdAt: latest.createdAt,
+        topic: latest.finding.topic,
+        severity: latest.severity,
+        observation: scrub(latest.finding.observation, 160),
+        // 簇里只要有一条被标过已处理，就当这条线索修过了：代码改过之后，
+        // 模型再报同一个位置大概率是在读旧账单。
+        status: cluster.items.some((item) => item.status === 'done') ? 'done' : latest.status,
+        refs: latest.refs,
+        repeats: cluster.count,
+      }
+      if (cluster.count > 1) entry.firstSeen = cluster.firstSeen
+      return entry
+    })
 }
 
 function collectStorage(store: Store): ReflectionStorageFacts | undefined {
@@ -611,8 +648,15 @@ export function renderEvidence(evidence: ReflectionEvidence, english: boolean): 
     for (const entry of history) {
       const where = entry.refs.length > 0 ? ` @ ${entry.refs.join(', ')}` : ''
       const state = entry.status === 'done' ? (english ? 'done' : '已处理') : english ? 'open' : '待处理'
+      // 「已提过 N 次」比罗列 N 条同义重复有用：它直接告诉模型这条一直没解决。
+      const repeat =
+        entry.repeats > 1
+          ? english
+            ? ` [reported ${entry.repeats}x since ${(entry.firstSeen ?? entry.createdAt).slice(0, 10)}]`
+            : ` [已提过 ${entry.repeats} 次，首见 ${(entry.firstSeen ?? entry.createdAt).slice(0, 10)}]`
+          : ''
       lines.push(
-        `  · [${entry.createdAt.slice(0, 10)}][${entry.topic}/${entry.severity}/${state}] ${entry.observation}${where}`,
+        `  · [${entry.createdAt.slice(0, 10)}][${entry.topic}/${entry.severity}/${state}]${repeat} ${entry.observation}${where}`,
       )
     }
   }

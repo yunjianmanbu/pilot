@@ -1,6 +1,6 @@
 // 工具名常量、共享 JSON schema、宿主与请求类型，以及复盘会话的工具白名单。
 // 这里不含执行逻辑：域文件从本文件取常量与类型，主 barrel 负责组装。
-import type { DynamicToolInfo, PlanItem, ProfileExplanation, ReviewRoot, ScheduledTask, ScheduledTaskInput, ShellInterpreter, ToolResult } from '../../../shared/types'
+import type { BatchPlan, BatchPlanInput, DynamicToolInfo, PlanItem, ProfileExplanation, ReviewRoot, ScheduledTask, ScheduledTaskInput, ShellInterpreter, ToolResult } from '../../../shared/types'
 import type { RegisterToolResult } from '../toolsmith'
 import type { ProcessManager } from '../processes'
 import type { LearningPolicy, LearningSourceRecord, LearningSummary } from '../learning'
@@ -47,13 +47,14 @@ export const REMEMBER = 'remember'
 export const REMEMBER_PREFERENCE = 'remember_preference'
 export const UPDATE_PLAN = 'update_plan'
 export const ADD_TODO = 'add_todo'
+export const PLAN_BATCHES = 'plan_batches'
 export const SCHEDULE_TASK = 'schedule_task'
 export const PROPOSE_SELF_UPDATE = 'propose_self_update'
 export const LEARNING_RESEARCH = 'learning_research'
 export const LEARNING_LOG = 'learning_log'
 
 export const RUN_SHELL_DESCRIPTION =
-  'Run one non-interactive shell command line inside the workspace. Supports pipes, redirects, chaining and environment variables, unlike run_command. Because an unsandboxed shell can reach outside the workspace, every unsandboxed call requires explicit approval even in auto mode. When the user has enabled the OS sandbox and it is available, the command runs with the workspace writable, the rest of the filesystem read-only, and network controlled by settings. Prefer run_command for simple program invocations. Never start long-lived or interactive processes (servers, REPLs, watch modes, headless browsers, app previews) here, with or without a trailing `&`: a background child can hold the output pipe open and stall the run until the timeout. Use start_process for those. Every call has a 120000 ms default timeout (max 600000 ms); give network probes their own deadline, such as `curl --max-time 5`.'
+  'Run one non-interactive shell command line, starting in the workspace. Supports pipes, redirects, chaining and environment variables, unlike run_command. Because an unsandboxed shell can reach outside the workspace, every unsandboxed call requires explicit approval even in auto mode. When the user has enabled the OS sandbox and it is available, the command runs with the workspace writable, the rest of the filesystem read-only, and network controlled by settings. Prefer run_command for simple program invocations. Never start long-lived or interactive processes (servers, REPLs, watch modes, headless browsers, app previews) here, with or without a trailing `&`: a background child can hold the output pipe open and stall the run until the timeout. Use start_process for those. Every call has a 120000 ms default timeout (max 600000 ms); give network probes their own deadline, such as `curl --max-time 5`.'
 
 export const DRIVE_STEP_SCHEMA: Record<string, unknown> = {
   type: 'object',
@@ -388,7 +389,11 @@ export interface ToolHost {
   >
   /** Directory for screenshots taken through app_control. */
   screenshotDir?: string
-  remember(content: string, reason?: string): Promise<{ id: string }>
+  remember(
+    content: string,
+    reason?: string,
+    scope?: 'global' | 'project',
+  ): Promise<{ id: string }>
   /**
    * 记一条跟随「人」而不是跟随工作区的长期偏好（用户画像）。与 remember 分开：
    * 后者写的是项目事实，这个写的是「这个人习惯怎么被回应」，换仓库也成立。
@@ -401,6 +406,11 @@ export interface ToolHost {
   updatePlan(update: PlanUpdate): void
   /** Append texts to this session's todo list; returns the items actually added. */
   addTodos?(items: string[]): Promise<Array<{ id: string; text: string }>>
+  /**
+   * 建一份分批计划。跑第一批的时机由宿主决定：会话正忙时先记下「本轮结束就起飞」，
+   * 否则直接发起。
+   */
+  planBatches?(input: BatchPlanInput): Promise<{ plan: BatchPlan | null; started: boolean }>
   /** Manage this session's scheduled tasks; absent outside a normal session run. */
   scheduleTasks?(request: ScheduleTaskRequest): Promise<ScheduleTaskResult>
   proposeSelfUpdate(input: {

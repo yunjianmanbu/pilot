@@ -1,4 +1,5 @@
 import type { SessionSummary } from '../../shared/types'
+import { belongsToWorkspace } from './session-merge'
 
 /**
  * 切换工作区时如何更新侧栏的会话清单。
@@ -12,6 +13,10 @@ import type { SessionSummary } from '../../shared/types'
  * - 目标工作区原有的行被新清单替换，但落点沿用旧位置，列表高度与顺序稳定；
  * - 新工作区（列表里还没有它）追加到末尾。
  *
+ * 「目标工作区的行」包括它下面 TASK-* 任务目录的会话（`parentWorkspacePath`）：
+ * `listSessions` 会把它们一起返回，只按 `workspacePath` 全等过滤的话，旧行留不下来、
+ * 新行又加进来，同一会话就在侧栏出现两行。
+ *
  * 顺序稳定是「不回顶」的前提：DOM 行顺序不变时浏览器不会把 scrollTop 夹小。
  */
 export function mergeWorkspaceSessions(
@@ -19,14 +24,17 @@ export function mergeWorkspaceSessions(
   workspacePath: string,
   next: SessionSummary[],
 ): SessionSummary[] {
-  const existing = previous.filter((entry) => entry.workspacePath === workspacePath)
-  if (existing.length === 0) {
+  const belongs = (entry: SessionSummary): boolean =>
+    belongsToWorkspace(entry, workspacePath)
+  const firstIndex = previous.findIndex(belongs)
+  if (firstIndex === -1) {
     // 这个工作区之前没有会话：不重排已有分组，直接接在后面。
     return [...previous, ...next]
   }
-  const firstIndex = previous.findIndex((entry) => entry.workspacePath === workspacePath)
-  const kept = previous.filter((entry) => entry.workspacePath !== workspacePath)
-  return [...kept.slice(0, firstIndex), ...next, ...kept.slice(firstIndex)]
+  const kept = previous.filter((entry) => !belongs(entry))
+  // 落点要按「删完之后」的下标算：原来前面的行里可能也有属于这个工作区的。
+  const before = previous.slice(0, firstIndex).filter((entry) => !belongs(entry)).length
+  return [...kept.slice(0, before), ...next, ...kept.slice(before)]
 }
 
 /**

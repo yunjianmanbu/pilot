@@ -16,6 +16,7 @@ import {
   providerFor,
   type ModelCatalog,
 } from '../shared/model-catalog'
+import { ANTHROPIC_VERSION, anthropicModelsUrl, isAnthropicEndpoint } from './agent/anthropic'
 
 /** 同一次 live 结果在 6 小时内视为新鲜，打开设置页不再重复打厂商接口。 */
 export const MODEL_CATALOG_TTL_MS = 6 * 60 * 60 * 1000
@@ -106,6 +107,10 @@ async function writeCacheFile(file: string | null, data: CacheFile): Promise<voi
 function modelEndpoints(baseUrl: string): string[] {
   const base = normalizeModelBaseUrl(baseUrl)
   if (!base) return []
+  // Anthropic 协议：“/api/anthropic/models” 不存在，网关对它回
+  // “200 {"code":500,"msg":"404 NOT_FOUND"}”，而 parseModelList 看到的是一个
+  // 没有 data 的对象，会当成“厂商返回空列表”直接放弃，于是一个模型也拉不到。
+  if (isAnthropicEndpoint(base)) return [anthropicModelsUrl(base)]
   const list = [`${base}/models`]
   if (!/\/v\d+[a-z]*$/i.test(base)) list.push(`${base}/v1/models`)
   return list
@@ -118,9 +123,9 @@ function headersFor(baseUrl: string, apiKey: string): Record<string, string> {
   headers.Authorization = `Bearer ${apiKey}`
   // Anthropic 的原生端点只认 x-api-key，且缺少 anthropic-version 会直接 400；
   // 多带这两个头对其它厂商无副作用。
-  if (normalizeModelBaseUrl(baseUrl).toLowerCase().includes('anthropic')) {
+  if (isAnthropicEndpoint(baseUrl)) {
     headers['x-api-key'] = apiKey
-    headers['anthropic-version'] = '2023-06-01'
+    headers['anthropic-version'] = ANTHROPIC_VERSION
   }
   return headers
 }

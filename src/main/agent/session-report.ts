@@ -10,6 +10,7 @@
 
 import type { RunRecord, ToolCall } from '../../shared/types'
 import type { SessionReport } from '../../shared/session-report'
+import { cacheHitPercent } from '../../shared/usage'
 import { withPilotFooter } from '../../shared/pilot-markdown'
 
 export type { SessionReport }
@@ -167,9 +168,13 @@ export function buildSessionReport(input: {
   if (run.delegations) counts.push(`${run.delegations} 次委派`)
   lines.push(`- 规模：${counts.join(' · ')}`)
   if (run.totalTokens > 0) {
-    const cache = run.cacheHitTokens && run.promptTokens
-      ? `，缓存命中 ${Math.round((run.cacheHitTokens / run.promptTokens) * 100)}%`
-      : ''
+    const cachePercent = cacheHitPercent(run.promptTokens, run.cacheHitTokens ?? 0)
+    const cache =
+      cachePercent !== null
+        ? `，缓存命中 ${cachePercent}%`
+        : (run.cacheHitTokens ?? 0) > 0
+          ? '，缓存统计异常（命中数大于输入数）'
+          : ''
     lines.push(
       `- 用量：${formatTokens(run.totalTokens)} token（prompt ${formatTokens(run.promptTokens)} · 输出 ${formatTokens(run.completionTokens)}${cache}）`,
     )

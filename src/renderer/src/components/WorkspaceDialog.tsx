@@ -11,11 +11,13 @@ import {
 } from '../icons'
 import { formatRelative } from '../ui'
 import { t } from '../i18n'
+import { workspaceKey } from '../session-merge'
 import { useEscapeClose } from './useEscapeClose'
 
 export function WorkspaceDialog({
   workspaces,
   activeWorkspace,
+  defaultWorkspacePath = null,
   onOpen,
   onPick,
   onRemove,
@@ -27,6 +29,8 @@ export function WorkspaceDialog({
 }: {
   workspaces: WorkspaceSummary[]
   activeWorkspace: string | null
+  /** 默认工作区：「新建任务」的落点。它只能换成另一个，不能移除。 */
+  defaultWorkspacePath?: string | null
   onOpen: (path: string) => Promise<void>
   onPick: () => void
   onRemove: (path: string) => Promise<void>
@@ -112,6 +116,9 @@ export function WorkspaceDialog({
             <div className="workspace-list">
               {workspaces.map((workspace) => {
                 const active = workspace.path === activeWorkspace
+                const isDefault =
+                  Boolean(defaultWorkspacePath) &&
+                  workspaceKey(workspace.path) === workspaceKey(defaultWorkspacePath!)
                 return (
                   <div
                     className={`workspace-row${active ? ' is-active' : ''}`}
@@ -137,6 +144,7 @@ export function WorkspaceDialog({
                       <span className="workspace-row-meta">
                         {workspace.sessionCount} {t("个会话 ·")}{' '}
                         {formatRelative(workspace.lastOpenedAt)}{t("打开")}{workspace.hasMemory ? t(" · 有项目记忆") : ''}
+                        {isDefault ? t(" · 默认工作区") : ''}
                       </span>
                     </button>
                     <div className="workspace-row-actions">
@@ -158,8 +166,12 @@ export function WorkspaceDialog({
                       <button
                         type="button"
                         className="icon-button danger"
-                        title={t("移除工作区")}
-                        disabled={busy === workspace.path}
+                        title={
+                          isDefault
+                            ? t("默认工作区不能移除：它是「新建任务」的落点。要更换，请在设置 → 工作区里改默认位置。")
+                            : t("移除工作区")
+                        }
+                        disabled={isDefault || busy === workspace.path}
                         onClick={() => void remove(workspace)}
                       >
                         {busy === workspace.path ? (
@@ -178,7 +190,11 @@ export function WorkspaceDialog({
           <div className="workspace-note">
             <InfoIcon width={14} height={14} />
             <span>
-              {t("每个工作区独立保存会话、项目记忆和运行画像。移除工作区只清除 Pilot 的本地数据，不会删除文件夹。")}</span>
+              {t("每个工作区独立保存会话、项目记忆和运行画像。移除工作区只清除 Pilot 的本地数据，不会删除文件夹。")}
+              {defaultWorkspacePath
+                ? t(" 默认工作区不能移除，可以在设置 → 工作区里换成另一个。")
+                : ''}
+            </span>
           </div>
         </div>
       </div>

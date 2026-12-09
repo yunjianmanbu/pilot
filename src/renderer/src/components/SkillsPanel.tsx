@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type {
   SkillDetail,
+  SkillExportResult,
+  SkillImportResult,
   SkillInstallResult,
   SkillListItem,
   SkillMarketItem,
@@ -37,26 +39,56 @@ export function SkillCard({
   loading,
   onToggle,
   onUse,
+  onEdit,
+  selectable,
+  selected,
+  onSelect,
 }: {
   skill: SkillListItem
   detail?: SkillDetail | null
   loading?: boolean
   onToggle?: () => void
   onUse?: () => void
+  /** 面板里「编辑」：把这条技能的正文读出来后填进表单。 */
+  onEdit?: () => void
+  /** 勾选导出：没有这个回调就不画勾选框（单独静态渲染时保持原样）。 */
+  selectable?: boolean
+  selected?: boolean
+  onSelect?: () => void
 }) {
   return (
-    <article className="tools-card skills-card">
+    <article className={`tools-card skills-card${selected ? ' is-selected' : ''}`}>
       <div className="tools-card-head">
-        <div>
-          <h3>{skill.name}</h3>
-          <div className="tools-meta">
-            <span className="tools-chip source-workspace">{t('工作区技能')}</span>
-            <span className="tools-chip">{t('{v1} 字符', { v1: skill.bodyChars })}</span>
-            {skill.resources.length > 0 ? (
-              <span className="tools-chip">
-                {t('{v1} 个附属文件', { v1: skill.resources.length })}
+        <div className="skills-card-title">
+          {selectable ? (
+            <input
+              type="checkbox"
+              className="skills-select"
+              checked={selected === true}
+              onChange={onSelect}
+              aria-label={t('勾选「{v1}」用于导出', { v1: skill.name })}
+              title={t('勾选后「导出」只带这一条')}
+            />
+          ) : null}
+          <div>
+            <h3>{skill.name}</h3>
+            <div className="tools-meta">
+              <span
+                className={
+                  skill.scope === 'global'
+                    ? 'tools-chip source-global'
+                    : 'tools-chip source-workspace'
+                }
+              >
+                {skill.scope === 'global' ? t('全局技能') : t('工作区技能')}
               </span>
-            ) : null}
+              <span className="tools-chip">{t('{v1} 字符', { v1: skill.bodyChars })}</span>
+              {skill.resources.length > 0 ? (
+                <span className="tools-chip">
+                  {t('{v1} 个附属文件', { v1: skill.resources.length })}
+                </span>
+              ) : null}
+            </div>
           </div>
         </div>
         <div className="tools-actions">
@@ -69,6 +101,17 @@ export function SkillCard({
           >
             {loading ? t('读取中…') : t('看全文')}
           </button>
+          {onEdit ? (
+            <button
+              type="button"
+              className="button ghost"
+              onClick={onEdit}
+              disabled={loading}
+              title={t('直接在面板里改描述、触发条件与正文')}
+            >
+              {t('编辑')}
+            </button>
+          ) : null}
           <button type="button" className="button primary" onClick={onUse} title={t('把这条技能带进输入框')}>
             {t('用这条')}
           </button>
@@ -86,6 +129,139 @@ export function SkillCard({
         <span>{skill.path}</span>
       </div>
     </article>
+  )
+}
+
+/** 面板里新建 / 编辑一条技能时表单里的值；保存前进主进程做校验与落盘。 */
+export interface SkillFormValues {
+  mode: 'create' | 'edit'
+  name: string
+  description: string
+  whenToUse: string
+  body: string
+  scope: 'workspace' | 'global'
+}
+
+/**
+ * 手写技能的表单。
+ *
+ * 以前「新建技能」只能把提示词丢给对话，等模型写完再看结果；这条路径保留（表单
+ * 右下角的入口），但改一行错字不该再开一整轮对话，所以正文、描述、触发条件都能
+ * 直接在这里改。名字在编辑时是只读的：改名等于换一个目录，那应该走「新建」。
+ */
+export function SkillEditor({
+  initial,
+  busy,
+  onCancel,
+  onAskAi,
+  onSave,
+}: {
+  initial: SkillFormValues
+  busy?: boolean
+  onCancel: () => void
+  /** 不想自己写的时候回头找模型：关掉表单并把新建技能的提示词丢进对话。 */
+  onAskAi?: () => void
+  onSave: (values: SkillFormValues) => void
+}) {
+  const [values, setValues] = useState<SkillFormValues>(initial)
+  const set = <K extends keyof SkillFormValues>(key: K, value: SkillFormValues[K]): void =>
+    setValues((previous) => ({ ...previous, [key]: value }))
+  const editing = values.mode === 'edit'
+  const ready =
+    values.name.trim() !== '' &&
+    values.description.trim() !== '' &&
+    values.body.trim() !== ''
+  return (
+    <section className="tools-card skills-editor">
+      <div className="tools-card-head">
+        <div>
+          <h3>{editing ? t('编辑技能「{v1}」', { v1: values.name }) : t('手写一条技能')}</h3>
+          <div className="tools-meta">
+            <span className="tools-chip">{editing ? t('保存后立即生效') : t('直接写成 SKILL.md，不经对话')}</span>
+          </div>
+        </div>
+      </div>
+      <div className="skills-editor-fields">
+        <label className="settings-field">
+          <span className="field-label">{t('名字（目录名）')}</span>
+          <input
+            className="text-input"
+            value={values.name}
+            readOnly={editing}
+            placeholder="weekly-report"
+            onChange={(event) => set('name', event.target.value)}
+          />
+          <em className="field-hint">
+            {editing
+              ? t('编辑时不能改名；换个名字等于另一条技能，请新建。')
+              : t('字母、数字、中文、- 和 _，它会成为 .pilot/skills/<名字>/ 目录。')}
+          </em>
+        </label>
+        <label className="settings-field">
+          <span className="field-label">{t('范围')}</span>
+          <select
+            className="text-input"
+            value={values.scope}
+            disabled={editing}
+            onChange={(event) => set('scope', event.target.value as 'workspace' | 'global')}
+          >
+            <option value="workspace">{t('这个工作区')}</option>
+            <option value="global">{t('全局（所有工作区可用）')}</option>
+          </select>
+        </label>
+        <label className="settings-field wide">
+          <span className="field-label">{t('一句话描述')}</span>
+          <input
+            className="text-input"
+            value={values.description}
+            placeholder={t('例如：把本周提交整理成周报')}
+            onChange={(event) => set('description', event.target.value)}
+          />
+        </label>
+        <label className="settings-field wide">
+          <span className="field-label">{t('什么时候用（可选）')}</span>
+          <input
+            className="text-input"
+            value={values.whenToUse}
+            placeholder={t('例如：用户提到周报、本周进展、汇报')}
+            onChange={(event) => set('whenToUse', event.target.value)}
+          />
+        </label>
+        <label className="settings-field wide">
+          <span className="field-label">{t('正文（Markdown 步骤）')}</span>
+          <textarea
+            className="text-input skills-editor-body"
+            rows={12}
+            value={values.body}
+            placeholder={t('1. 先找出本周的提交…\n2. 按项目分组…\n3. 验证：周报里每个项目都有提交链接')}
+            onChange={(event) => set('body', event.target.value)}
+          />
+          <em className="field-hint">
+            {t('{v1} 字符。写清步骤和「怎么算成功」，别写成一整篇散文。', {
+              v1: values.body.length,
+            })}
+          </em>
+        </label>
+      </div>
+      <div className="tools-actions">
+        {editing ? null : (
+          <button type="button" className="button ghost" onClick={onAskAi} disabled={!onAskAi}>
+            {t('改为交给对话写')}
+          </button>
+        )}
+        <button type="button" className="button ghost" onClick={onCancel}>
+          {t('取消')}
+        </button>
+        <button
+          type="button"
+          className="button primary"
+          disabled={busy || !ready}
+          onClick={() => onSave(values)}
+        >
+          {busy ? t('保存中…') : editing ? t('保存修改') : t('创建技能')}
+        </button>
+      </div>
+    </section>
   )
 }
 
@@ -230,6 +406,13 @@ export function SkillsPanel({
   const [marketLoading, setMarketLoading] = useState(false)
   const [marketError, setMarketError] = useState<string | null>(null)
   const [busyName, setBusyName] = useState<string | null>(null)
+  const [importing, setImporting] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  /** 勾选导出：空表示不挑，导出全部。 */
+  const [selected, setSelected] = useState<string[]>([])
+  /** 非 null 时列表上方出现新建 / 编辑表单。 */
+  const [form, setForm] = useState<SkillFormValues | null>(null)
+  const [saving, setSaving] = useState(false)
 
   const load = useCallback(() => {
     if (!workspace) {
@@ -239,6 +422,7 @@ export function SkillsPanel({
     setLoading(true)
     setDetails({})
     setOpenName(null)
+    setSelected([])
     window.pilot
       .skillsList(workspace.path)
       .then((list) => setSkills(list))
@@ -294,7 +478,7 @@ export function SkillsPanel({
           ask &&
           ask(
             t(
-              '工作区里已经有同名技能「{v1}」，它不是技能库安装的。覆盖会替换 .pilot/skills/{v1}/SKILL.md，确认继续？',
+              '用户级技能目录里已经有同名技能「{v1}」，它不是技能库安装的。覆盖会替换 ~/.pilot/skills/{v1}/SKILL.md，确认继续？',
               { v1: item.name },
             ),
           )
@@ -309,7 +493,7 @@ export function SkillsPanel({
           onNotice?.(
             result.updated
               ? t('技能「{v1}」已更新到 v{v2}', { v1: result.name, v2: result.version })
-              : t('技能「{v1}」已安装到工作区（v{v2}）', { v1: result.name, v2: result.version }),
+              : t('技能「{v1}」已安装（所有工作区可用，v{v2}）', { v1: result.name, v2: result.version }),
           )
           // 装完两边都要重读：已装列表多了这条，技能库里的按钮变成「已安装」。
           loadMarket()
@@ -340,6 +524,180 @@ export function SkillsPanel({
         )
     },
     [workspace, openName, details, onError],
+  )
+
+  /**
+   * 导入：外部技能的兼容改写全在主进程做，这里只负责「问一句要不要覆盖」和把
+   * 结果说清楚。用户不需要知道手里那份文件是不是标准 SKILL.md。
+   *
+   * `paths` 只有冲突重试时才传：上次的源路径由主进程回传，用户不用再选一遍文件。
+   */
+  const runImport = useCallback(
+    async (
+      overwrite: boolean,
+      paths?: string[],
+      scope?: 'workspace' | 'global',
+    ) => {
+      if (!workspace) return
+      setImporting(true)
+      try {
+        const result: SkillImportResult | null = await window.pilot.importSkills(workspace.path, {
+          overwrite,
+          ...(paths ? { paths } : {}),
+          // 默认装到当前工作区；「导入到全局」与插件、应用一致，装一次所有工作区可用。
+          ...(scope ? { scope } : {}),
+        })
+        if (!result) return
+        if (result.conflicts.length > 0) {
+          const ask = typeof window !== 'undefined' ? window.confirm : undefined
+          if (
+            ask &&
+            ask(
+              t('已经有同名技能：{v1}。覆盖它们的 SKILL.md 吗？（目录里的其它文件保持不动）', {
+                v1: result.conflicts.join('、'),
+              }),
+            )
+          ) {
+            await runImport(true, result.sources, scope)
+            return
+          }
+          onNotice?.(t('已跳过 {v1} 条同名技能，没有覆盖', { v1: result.conflicts.length }))
+          return
+        }
+        const adjusted = result.imported.filter((item) => item.notes.length > 0).length
+        const bits: string[] = []
+        if (result.imported.length > 0) {
+          bits.push(t('导入 {v1} 条技能', { v1: result.imported.length }))
+          if (result.scope === 'global') bits.push(t('装到了全局技能目录，所有工作区可用'))
+        }
+        if (adjusted > 0) bits.push(t('其中 {v1} 条做了兼容处理', { v1: adjusted }))
+        if (result.skipped.length > 0) bits.push(t('跳过 {v1} 条', { v1: result.skipped.length }))
+        if (bits.length > 0) onNotice?.(bits.join('，'))
+        if (result.skipped.length > 0) {
+          onError(result.skipped.map((item) => `${item.source}：${item.reason}`).join('\n'))
+        }
+        load()
+      } catch (reason: unknown) {
+        onError(reason instanceof Error ? reason.message : String(reason))
+      } finally {
+        setImporting(false)
+      }
+    },
+    [workspace, onNotice, onError, load],
+  )
+
+  const runExport = useCallback(
+    async (names?: string[]) => {
+      if (!workspace) return
+      setExporting(true)
+      try {
+        const result: SkillExportResult | null = await window.pilot.exportSkills(
+          workspace.path,
+          names,
+        )
+      if (!result) return
+      const size =
+        result.bytes < 1024 * 1024
+          ? `${(result.bytes / 1024).toFixed(1)} KB`
+          : `${(result.bytes / (1024 * 1024)).toFixed(1)} MB`
+      onNotice?.(
+        t('已导出 {v1} 条技能到 {v2}（{v3}）', {
+          v1: result.count,
+          v2: result.path,
+          v3: size,
+        }),
+      )
+      if (result.skipped.length > 0) {
+        onNotice?.(
+          t('有 {v1} 个文件没有导出（超过 5 MB 或读不了）', { v1: result.skipped.length }),
+        )
+      }
+    } catch (reason: unknown) {
+      onError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setExporting(false)
+    }
+    },
+    [workspace, onNotice, onError],
+  )
+
+  const toggleSelect = useCallback((name: string) => {
+    setSelected((previous) =>
+      previous.includes(name) ? previous.filter((item) => item !== name) : [...previous, name],
+    )
+  }, [])
+
+  /** 新建：表单直接写盘，不再绕一轮对话；要模型代写时点「新建技能」。 */
+  const openCreateForm = useCallback((scope: 'workspace' | 'global' = 'workspace') => {
+    setForm({ mode: 'create', name: '', description: '', whenToUse: '', body: '', scope })
+  }, [])
+
+  /**
+   * 编辑：正文不在列表摘要里，得先 readSkill 一遍再填。已展开过的那条直接用缓存。
+   */
+  const openEditForm = useCallback(
+    (skill: SkillListItem) => {
+      if (!workspace) return
+      const fill = (body: string): void => {
+        setForm({
+          mode: 'edit',
+          name: skill.name,
+          description: skill.description,
+          whenToUse: skill.whenToUse ?? '',
+          body,
+          scope: skill.scope === 'global' ? 'global' : 'workspace',
+        })
+      }
+      const cached = details[skill.name]
+      if (cached) {
+        fill(cached.body)
+        return
+      }
+      window.pilot
+        .readSkill(workspace.path, skill.name)
+        .then((detail) => {
+          if (!detail) throw new Error(t('读不到技能「{v1}」的正文', { v1: skill.name }))
+          setDetails((previous) => ({ ...previous, [skill.name]: detail }))
+          fill(detail.body)
+        })
+        .catch((reason: unknown) =>
+          onError(reason instanceof Error ? reason.message : String(reason)),
+        )
+    },
+    [workspace, details, onError],
+  )
+
+  const submitForm = useCallback(
+    async (values: SkillFormValues) => {
+      if (!workspace) return
+      setSaving(true)
+      try {
+        const saved = await window.pilot.saveSkill(workspace.path, {
+          name: values.name.trim(),
+          description: values.description.trim(),
+          ...(values.whenToUse.trim() ? { whenToUse: values.whenToUse.trim() } : {}),
+          body: values.body,
+          scope: values.scope,
+          mode: values.mode,
+        })
+        setForm(null)
+        setDetails({})
+        load()
+        onNotice?.(
+          values.mode === 'edit'
+            ? t('技能「{v1}」已保存', { v1: saved.name })
+            : t('技能「{v1}」已创建（{v2}）', {
+                v1: saved.name,
+                v2: values.scope === 'global' ? t('全局') : t('工作区'),
+              }),
+        )
+      } catch (reason: unknown) {
+        onError(reason instanceof Error ? reason.message : String(reason))
+      } finally {
+        setSaving(false)
+      }
+    },
+    [workspace, load, onNotice, onError],
   )
 
   const counts = useMemo(() => {
@@ -383,7 +741,7 @@ export function SkillsPanel({
           </div>
           <h1>{t('技能')}</h1>
           <p>
-            {t('技能是可复用的多步流程，存在于 {v1} 的 .pilot/skills 里。Pilot 会自己按需加载；你也可以点「用这条」指定这次用哪一条。', {
+            {t('技能是可复用的多步流程：全局的在 ~/.pilot/skills（所有工作区共用一份），这个项目自己的在 {v1} 的 .pilot/skills。Pilot 会自己按需加载；你也可以点「用这条」指定这次用哪一条。', {
               v1: workspace.name,
             })}
           </p>
@@ -429,6 +787,67 @@ export function SkillsPanel({
         </button>
         <button
           type="button"
+          className="page-tab"
+          onClick={() => openCreateForm()}
+          title={t('直接在这里写名字、描述与正文，保存即生效，不用开对话')}
+        >
+          {t('手写一条')}
+        </button>
+        <button
+          type="button"
+          className="page-tab"
+          disabled={importing}
+          onClick={() => void runImport(false)}
+          title={t(
+            '导入外部技能：支持 .md / .mdc / .txt / .zip 或整个技能目录，不是标准格式也能用（会自动补齐名字与描述）',
+          )}
+        >
+          {importing ? t('导入中…') : t('导入技能')}
+        </button>
+        <button
+          type="button"
+          className="page-tab"
+          disabled={importing}
+          onClick={() => void runImport(false, undefined, 'global')}
+          title={t(
+            '导入到全局技能目录：装一次，所有工作区都能用；插件与应用也是全局装一次即可',
+          )}
+        >
+          {importing ? t('导入中…') : t('导入到全局')}
+        </button>
+        <button
+          type="button"
+          className="page-tab"
+          disabled={exporting || (skills ?? []).length === 0}
+          onClick={() => void runExport(selected.length > 0 ? selected : undefined)}
+          title={
+            selected.length > 0
+              ? t('只导出勾选的 {v1} 条技能', { v1: selected.length })
+              : t(
+                  '把全部技能导成一个 zip（每条一个目录、带上附属文件），可直接带到另一台机器或另一个 agent；勾选卡片则只导出勾选的',
+                )
+          }
+        >
+          {exporting
+            ? t('导出中…')
+            : selected.length > 0
+              ? t('导出所选 {v1} 条', { v1: selected.length })
+              : t('导出技能')}
+        </button>
+        <button
+          type="button"
+          className="page-tab"
+          onClick={() => {
+            void window.pilot
+              .openGlobalSkillsDir()
+              .catch((error: unknown) => onError(String(error)))
+          }}
+          title={t('打开全局技能目录：放进去的技能每个工作区都能用')}
+        >
+          {t('全局技能目录')}
+        </button>
+        <button
+          type="button"
           className="page-tabs-refresh"
           title={t('重新读取技能清单')}
           aria-label={t('刷新')}
@@ -445,6 +864,17 @@ export function SkillsPanel({
           )}
         </button>
       </div>
+
+      {form ? (
+        <SkillEditor
+          key={`${form.mode}:${form.name}`}
+          initial={form}
+          busy={saving}
+          onCancel={() => setForm(null)}
+          onAskAi={onCreate}
+          onSave={(values) => void submitForm(values)}
+        />
+      ) : null}
 
       {tab === 'installed' ? (
         skills === null ? (
@@ -476,6 +906,10 @@ export function SkillsPanel({
                 loading={openName === skill.name && details[skill.name] === undefined}
                 onToggle={() => toggle(skill)}
                 onUse={() => onUse(skill)}
+                onEdit={() => openEditForm(skill)}
+                selectable
+                selected={selected.includes(skill.name)}
+                onSelect={() => toggleSelect(skill.name)}
               />
             ))}
           </div>
@@ -522,6 +956,11 @@ export function SkillsPanel({
 
       <div className="tools-note">
         {t('技能是文档，不是可执行代码：它不会越过审批、沙箱与凭据规则。改 .pilot/skills 里的文件后点刷新即可看到。')}
+      </div>
+      <div className="tools-note">
+        {t(
+          '导入会在写盘前把外部技能翻译成 Pilot 认识的标准格式：名字不合规会改成目录名、缺描述会用正文第一段补上、别的工具才用的字段会忽略，改了什么都会在提示里说明。导出的 zip 是「每条一个目录 + SKILL.md」，别的 agent 也能直接用。',
+        )}
       </div>
       {tab === 'market' ? (
         <div className="tools-note">

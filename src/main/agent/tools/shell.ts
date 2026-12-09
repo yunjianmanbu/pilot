@@ -9,13 +9,13 @@ export const shellTools: AgentToolDefinition[] = [
 {
     name: RUN_COMMAND,
     description:
-      'Run a program inside the workspace without a shell. Pass argv separately, for example command "npm", args ["test"]. cwd defaults to the workspace root. Prefer the narrowest check that proves your change (one test file, tsc, a linter) over a full suite.',
+      'Run a program inside the workspace without a shell. Pass argv separately, for example command "npm", args ["test"]. cwd defaults to the workspace root. The executable and the cwd may point outside the workspace (a system node, an EXCEL.EXE, another repository); private credential paths are still refused. Prefer the narrowest check that proves your change (one test file, tsc, a linter) over a full suite.',
     inputSchema: {
       type: 'object',
       properties: {
-        command: { type: 'string', description: 'Executable name or path inside the workspace.' },
+        command: { type: 'string', description: 'Executable name, or an absolute path (inside or outside the workspace).' },
         args: { type: 'array', items: { type: 'string' } },
-        cwd: { type: 'string', description: 'Relative working directory.' },
+        cwd: { type: 'string', description: 'Working directory: relative to the workspace root, or absolute.' },
         timeoutMs: { type: 'number', description: 'Default 120000, max 600000.' },
       },
       required: ['command'],
@@ -34,7 +34,7 @@ export const shellTools: AgentToolDefinition[] = [
           type: 'string',
           description: 'Complete command line, for example "npm test -- --run" or "git diff | head -80".',
         },
-        cwd: { type: 'string', description: 'Relative working directory inside the workspace.' },
+        cwd: { type: 'string', description: 'Working directory: relative to the workspace root, or absolute.' },
         timeoutMs: { type: 'number', description: 'Default 120000, max 600000.' },
       },
       required: ['command'],
@@ -51,9 +51,9 @@ export const shellTools: AgentToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        command: { type: 'string', description: 'Executable name or workspace-relative path.' },
+        command: { type: 'string', description: 'Executable name, or an absolute path (inside or outside the workspace).' },
         args: { type: 'array', items: { type: 'string' } },
-        cwd: { type: 'string', description: 'Relative working directory; defaults to the workspace root.' },
+        cwd: { type: 'string', description: 'Working directory: relative to the workspace root, or absolute; defaults to the workspace root.' },
         label: { type: 'string', description: 'Short human-readable name for this process.' },
         readyPattern: {
           type: 'string',

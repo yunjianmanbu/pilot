@@ -17,7 +17,8 @@ import { Store } from '../main/store'
 import type { RunEvent } from '../shared/types'
 import type { RunOptions } from './args'
 import { applyModelEnv } from './env'
-import { applyDataDir } from './paths'
+import { applyDataDir, defaultUserHomeDir } from './paths'
+import { ensurePilotHome } from '../main/pilot-home'
 
 /** Exit codes are part of the CLI contract; keep them stable. */
 export const RUN_EXIT = {
@@ -88,6 +89,11 @@ export async function runOnce(options: RunOptions): Promise<number> {
   const dataDir = applyDataDir(options.dataDir)
   const store = new Store()
   await store.load()
+  // 「跟着人走」的全局层（技能、记忆、画像、全局指令）：无人值守的 `pilot run`
+  // 也要看到同一个人的全局技能与记忆，否则同一台机器上 CLI 与桌面端会分裂。
+  const userHome = defaultUserHomeDir()
+  store.useUserHome(userHome)
+  await ensurePilotHome({ userDataDir: dataDir, homeDir: userHome }).catch(() => [] as string[])
 
   // Same rule as `pilot serve`: the environment supplies the key, and only when
   // it is actually set, so an existing data directory keeps its own setting.
@@ -172,7 +178,7 @@ export async function runOnce(options: RunOptions): Promise<number> {
     }
   }
 
-  const engine = createEngine({ store, dataDir, publish })
+  const engine = createEngine({ store, dataDir, publish, userHomeDir: userHome })
   runner = engine.runner
 
   let sessionId = ''

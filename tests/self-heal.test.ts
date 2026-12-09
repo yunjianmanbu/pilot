@@ -4,8 +4,10 @@ import {
   classifyHealable,
   extractFiles,
   healFingerprint,
+  healOutcomeStats,
   healSignalText,
   normalizeHealError,
+  pickFailureEvidence,
   ruleDiagnose,
   sanitizeSelfHealRecord,
   type SelfHealRecord,
@@ -107,6 +109,42 @@ describe('ruleDiagnose', () => {
     expect(diagnosis.plan[2]).toContain('重跑')
     expect(diagnosis.plan[3]).toContain('停下')
   })
+
+  it('drops guidance text and keeps the real failure as the evidence', () => {
+    // Real shape from this machine: the guidance line was the first evidence and
+    // ended up quoted as "最近的失败调用" next to a provider error.
+    const diagnosis = ruleDiagnose('DeepSeek stream failed: terminated', 'runtime', [
+      'run_command: Tool call denied by policy（受保护路径）',
+      '计划门：请先调用 update_plan',
+      'run_shell: bash: Unknown tool: bash',
+      'start_process → spawn EINVAL',
+    ])
+    expect(diagnosis.diagnose).toContain('spawn EINVAL')
+    expect(diagnosis.diagnose).not.toContain('denied by policy')
+    expect(diagnosis.diagnose).not.toContain('计划门')
+    expect(diagnosis.diagnose).not.toContain('Unknown tool')
+  })
+
+  it('leaves the evidence clause out when every item is guidance', () => {
+    const diagnosis = ruleDiagnose('tool failed', 'tool', ['计划门：请先调用 update_plan'])
+    expect(diagnosis.diagnose).not.toContain('最近的失败调用')
+  })
+})
+
+describe('pickFailureEvidence', () => {
+  it('keeps real failures in order, drops guidance, and respects the limit', () => {
+    const picked = pickFailureEvidence(
+      [
+        'Tool call denied by policy（受保护路径）',
+        'apply_patch → Could not find oldText',
+        '计划门：请先调用 update_plan',
+        'run_shell → exit code 127',
+        '   ',
+      ],
+      2,
+    )
+    expect(picked).toEqual(['apply_patch → Could not find oldText', 'run_shell → exit code 127'])
+  })
 })
 
 describe('buildHealPrompt', () => {
@@ -182,8 +220,45 @@ describe('healSignalText', () => {
       { ...BASE, status: 'healed', outcome: 'tsc 通过' },
       { ...BASE, id: 'heal_2', status: 'declined' },
     ])
+    // 同一句错误归并成一行，并把每种状态各几次写清楚。
+    expect(text.split('\n')).toHaveLength(1)
+    expect(text).toContain('[已修好×1 / 已忽略×1]')
+    expect(text).toContain('（同一失败 2 次）')
+    expect(text).toContain('结论：tsc 通过')
+  })
+
+  it('keeps different failures on separate lines', () => {
+    const text = healSignalText([
+      { ...BASE, status: 'healed', outcome: 'tsc 通过' },
+      { ...BASE, id: 'heal_2', error: 'spawn EINVAL', status: 'failed' },
+    ])
     expect(text.split('\n')).toHaveLength(2)
-    expect(text).toContain('[已修好] type：按 type 类失败处理（结论：tsc 通过）')
-    expect(text).toContain('[已忽略]')
+    expect(text).not.toContain('同一失败')
+  })
+})
+
+describe('healOutcomeStats', () => {
+  it('counts each status, the success rate and the repeated failures', () => {
+    const stats = healOutcomeStats([
+      { ...BASE, status: 'healed', attempts: 1, outcome: 'tsc 通过' },
+      { ...BASE, id: 'h2', status: 'failed', attempts: 1, outcome: '没修好' },
+      { ...BASE, id: 'h3', status: 'pending', attempts: 0 },
+      { ...BASE, id: 'h4', error: 'spawn EINVAL', status: 'declined', attempts: 0 },
+    ])
+    expect(stats.total).toBe(4)
+    expect(stats.pending).toBe(1)
+    expect(stats.healed).toBe(1)
+    expect(stats.failed).toBe(1)
+    expect(stats.declined).toBe(1)
+    // 已收卷的 2 条里修好 1 条。
+    expect(stats.successRate).toBe(50)
+    expect(stats.averageAttempts).toBe(0.5)
+    expect(stats.repeats).toEqual([{ error: BASE.error, count: 3 }])
+  })
+
+  it('reports an unknown rate instead of inventing one when nothing closed', () => {
+    const stats = healOutcomeStats([{ ...BASE, status: 'pending' }])
+    expect(stats.successRate).toBeNull()
+    expect(healOutcomeStats([]).total).toBe(0)
   })
 })

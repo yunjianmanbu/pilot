@@ -10,6 +10,11 @@ export interface SelfSourceOptions {
   resourcesPath: string
   /** Electron userData directory; writable and outside the install location. */
   userDataPath: string
+  /**
+   * Pristine tree to seed the userData copy from when the bundle carries no
+   * source (product builds sync the official repository instead of shipping it).
+   */
+  seedFrom?: string
 }
 
 export interface SelfSourceResult {
@@ -35,28 +40,44 @@ export function selfSourceRoot(options: Pick<SelfSourceOptions, 'packaged' | 'ap
   return options.packaged ? join(options.resourcesPath, 'source') : options.appPath
 }
 
+/** Both markers must exist: a product install ships only a README under resources/source. */
+export async function isUsableSource(root: string): Promise<boolean> {
+  return (await exists(join(root, 'package.json'))) && (await exists(join(root, 'src')))
+}
+
 /**
  * Resolve a workspace that contains Pilot's own desktop source.
  *
  * Development runs use the live repository so edits are picked up by the next
- * build. Installed builds carry a read-only copy under resources/source; the
- * first call copies it to userData so the agent can edit it without touching
+ * build. Development installers carry a read-only copy under resources/source;
+ * the first call copies it to userData so the agent can edit it without touching
  * Program Files (and so the copy survives reinstalls).
+ *
+ * Product builds ship no source at all: `resources/source` holds only a README.
+ * There the copy the user syncs from the official repository (`seedFrom`) or an
+ * existing `self-src` created by an earlier sync is the editable tree.
  */
 export async function prepareSelfSource(options: SelfSourceOptions): Promise<SelfSourceResult> {
   const root = selfSourceRoot(options)
-  if (!(await exists(join(root, 'package.json'))) || !(await exists(join(root, 'src')))) {
+  const target = join(options.userDataPath, 'self-src')
+  if (options.packaged && !(await isUsableSource(root))) {
+    if (await isUsableSource(target)) return { path: target, copied: false, packaged: true }
+    if (options.seedFrom && (await isUsableSource(options.seedFrom))) {
+      await mkdir(options.userDataPath, { recursive: true })
+      await cp(options.seedFrom, target, { recursive: true, force: true })
+      return { path: target, copied: true, packaged: true }
+    }
     throw new Error(
-      options.packaged
-        ? '当前安装包没有内置源码。请安装包含源码的版本，或在源码仓库中直接运行。'
-        : '找不到当前源码目录，无法打开自身源码工作区。',
+      '这个安装包不内置源码（产品化版只带编译产物）。请先在「自身源码」里同步官方源码或指定本地源码目录，再打开源码工作区。',
     )
   }
   if (!options.packaged) {
+    if (!(await isUsableSource(root))) {
+      throw new Error('找不到当前源码目录，无法打开自身源码工作区。')
+    }
     return { path: root, copied: false, packaged: false }
   }
 
-  const target = join(options.userDataPath, 'self-src')
   if (await exists(join(target, 'package.json'))) {
     return { path: target, copied: false, packaged: true }
   }

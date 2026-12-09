@@ -1,4 +1,4 @@
-import type { FontSizePreference, ThemeMode } from './types'
+import type { FontSizePreference, ThemeMode, UiMode } from './types'
 
 /**
  * Narrow a stored theme; anything else falls back to `dark`.
@@ -14,4 +14,9 @@ export function isThemeMode(value: unknown): value is ThemeMode {
 /** Narrow a stored text-size preference; anything else is the original size. */
 export function isFontSizePreference(value: unknown): value is FontSizePreference {
   return value === 'standard' || value === 'large' || value === 'xlarge'
+}
+
+/** 界面模式只有「日常 / 专业」两档，其余值一律不接受。 */
+export function isUiMode(value: unknown): value is UiMode {
+  return value === 'daily' || value === 'pro'
 }

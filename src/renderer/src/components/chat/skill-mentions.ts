@@ -20,11 +20,24 @@ export const MENTION_LIMIT = 8
 /** `@` 之后允许的最长查询串，超过基本不是在找技能。 */
 const MAX_QUERY = 32
 
-/** 技能名允许的字符（与 SKILL.md 的目录名规则一致）。 */
-const NAME_CHAR = /[A-Za-z0-9_-]/
+/**
+ * 技能名里允许的字符：Unicode 字母与数字（含中文）、`-` 与 `_`。
+ * 与写入侧 `SKILL_NAME_PATTERN` 的读取侧一致——中文目录名是真实存在的，
+ * 只认 ASCII 会让这些技能在 `@` 候选里整条消失。
+ */
+const NAME_CHAR = /[\p{L}\p{N}_-]/u
 
-/** `@名称` 前面允许的分隔符：空白、括号、引号、冒号、顿号与中文标点。 */
-const MENTION_EDGE = /[\s(（[【:：、，,「"']/
+/**
+ * `@` 前面紧贴 ASCII 名字字符时不算提及（`a@b.com`、`foo@bar`）。
+ * 中文不列入：中文用户写「用@禅道」不加空格，若把汉字也算进「粘着的词」就
+ * 永远选不出中文技能；邮箱与路径里的连写则清一色是 ASCII。
+ */
+const GLUED_CHAR = /[A-Za-z0-9_-]/
+
+/** 一次提及后面是否还能接着写：`@名称` 前必须是开头或非名字字符。 */
+function atMentionEdge(text: string, at: number): boolean {
+  return at <= 0 || !GLUED_CHAR.test(text[at - 1] ?? '')
+}
 
 export interface MentionTrigger {
   /** `@` 自己所在的下标。 */
@@ -43,7 +56,7 @@ export function findMentionTrigger(text: string, caret: number): MentionTrigger 
   if (!Number.isFinite(caret) || caret < 1 || caret > text.length) return null
   const start = text.lastIndexOf('@', caret - 1)
   if (start < 0) return null
-  if (start > 0 && NAME_CHAR.test(text[start - 1] ?? '')) return null
+  if (!atMentionEdge(text, start)) return null
   const query = text.slice(start + 1, caret)
   if (query.length > MAX_QUERY || /\s/.test(query)) return null
   return { start, query }
@@ -85,6 +98,10 @@ export function matchSkills(
     else if (name === needle) rank = 5
     else if (name.startsWith(needle)) rank = 4
     else if (name.includes(needle)) rank = 3
+    // 中文名后面常直接接正文（`@禅道功能自动化跑一下`），整串比名字长；
+    // 只做 includes 会把这种写法当成查不到，候选面板当场清空。
+    // 带长度比例：名字占查询串越多越具体，免得「禅道」盖住「禅道功能自动化」。
+    else if (needle.startsWith(name)) rank = 4 + name.length / Math.max(1, needle.length)
     else if (
       `${skill.description} ${skill.whenToUse ?? ''}`.toLowerCase().includes(needle)
     ) {
@@ -116,35 +133,62 @@ export function applyMention(
 }
 
 /**
- * 草稿里已经提到的、且确实存在于当前工作区的技能（按出现顺序去重）。
+ * 草稿里已经提到的、且确实存在于当前技能列表的技能（按出现顺序去重）。
  *
- * 只认 `@` 前是开头或分隔符的写法，所以 `foo@bar` 这类不会被误当成技能；
- * 名字大小写不敏感——用户手打 `@Excel-Workbooks` 也应命中。
+ * 为什么不用一条「名字字符」正则把所有 `@xxx` 切出来再查表：中文名之后常直接接
+ * 正文（`@禅道功能自动化跑一下`），贪婪切出来的 `禅道功能自动化跑一下` 查不到任何
+ * 技能，这条提及就整个丢了。改成「每个已知名字各查一次、长的先占位」，就能只认
+ * 名字本身，剩下的正文留给用户。
+ *
+ * `@` 前必须是开头或非 ASCII 名字字符，所以 `foo@bar` 不算提及；名字大小写不敏感
+ * （手打 `@Excel-Workbooks` 也应命中）。同名长名字优先，避免被短名字前缀抢走。
  */
 export function mentionedSkills(text: string, skills: SkillListItem[]): SkillListItem[] {
   if (!text.includes('@') || skills.length === 0) return []
-  const byName = new Map(skills.map((skill) => [skill.name.toLowerCase(), skill]))
-  const found: SkillListItem[] = []
-  const seen = new Set<string>()
-  for (const match of text.matchAll(/@([A-Za-z0-9][A-Za-z0-9_-]{0,63})/g)) {
-    const at = match.index ?? -1
-    if (at < 0) continue
-    if (at > 0 && !MENTION_EDGE.test(text[at - 1] ?? '')) continue
-    const key = (match[1] ?? '').toLowerCase()
-    const skill = byName.get(key)
-    if (!skill || seen.has(key)) continue
-    seen.add(key)
-    found.push(skill)
+  const ordered = [...skills].sort((left, right) => right.name.length - left.name.length)
+  const spans: Array<[number, number]> = []
+  const found: Array<{ at: number; skill: SkillListItem }> = []
+  for (const skill of ordered) {
+    const escaped = skill.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    let pattern: RegExp
+    try {
+      pattern = new RegExp(`@${escaped}`, 'giu')
+    } catch {
+      continue
+    }
+    for (const match of text.matchAll(pattern)) {
+      const at = match.index ?? -1
+      if (at < 0 || !atMentionEdge(text, at)) continue
+      const end = at + match[0].length
+      if (spans.some(([start, stop]) => at < stop && end > start)) continue
+      spans.push([at, end])
+      found.push({ at, skill })
+    }
   }
-  return found
+  found.sort((left, right) => left.at - right.at)
+  const seen = new Set<string>()
+  const out: SkillListItem[] = []
+  for (const entry of found) {
+    const key = entry.skill.name.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(entry.skill)
+  }
+  return out
 }
 
 /** 去掉草稿里的某一处 `@名称`（附件条上那个 × 用），顺手收掉多余空格。 */
 export function removeMention(text: string, name: string): string {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const pattern = new RegExp(`(^|[\\s(（[【:：、，,「"'])@${escaped}\\b ?`, 'gi')
-  const stripped = text.replace(pattern, (_whole, lead: string) => lead)
-  return stripped.replace(/[ \t]{2,}/g, ' ').replace(/[ \t]+$/gm, '')
+  // `\b` 对中文名不成立（汉字不在 \w 里），所以收尾改成「后面不能再接名字字符」，
+  // 这样 `@禅道功能自动化` 能被整条删掉，而 `@禅道x` 不会被误删。
+  const pattern = new RegExp(`@${escaped}(?![\\p{L}\\p{N}_-]) ?`, 'giu')
+  return text
+    .replace(pattern, (whole, offset: number) =>
+      atMentionEdge(text, offset) ? '' : whole,
+    )
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+$/gm, '')
 }
 
 /**

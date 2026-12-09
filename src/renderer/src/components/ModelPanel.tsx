@@ -3,6 +3,8 @@ import type {
   ConnectionTestResult,
   JudgeProvider,
   ModelBalanceState,
+  ModelResource,
+  ModelResourceInput,
   SettingsUpdate,
   SettingsView,
 } from '../../../shared/types'
@@ -11,7 +13,7 @@ import {
   modelOptionLabel,
   normalizeModelTag,
 } from '../../../shared/model-label'
-import { BrainIcon, CheckIcon, RefreshIcon, XIcon } from '../icons'
+import { BrainIcon, CheckIcon, EyeIcon, EyeOffIcon, RefreshIcon, XIcon } from '../icons'
 import { t } from '../i18n'
 import { BillingPanel, balanceSummary } from './BillingPanel'
 import { Field } from './form-fields'
@@ -30,6 +32,8 @@ interface ResourceDraft extends JudgeProvider {
   tag: string
   apiKey: string
   clearKey: boolean
+  /** 盘上有密文但这台机器解不开（主进程汇报），重填一次即可恢复。 */
+  keyUnreadable?: boolean
 }
 
 const EVALUATION_LABELS = [
@@ -60,6 +64,67 @@ function resourceTitle(resource: ResourceDraft): string {
   return resource.label.trim() || resource.model.trim() || t("未命名模型")
 }
 
+/** 评估槽位至少显示两个空位，和落到设置里的回显保持一致。 */
+function evaluationDraft(ids: string[], resources: { id: string }[]): string[] {
+  const valid = ids.filter((id) => resources.some((resource) => resource.id === id))
+  return valid.length >= 2 ? valid : [...valid, ...Array(2 - valid.length).fill('')]
+}
+
+/**
+ * 已落盘的一条资源，重新提交时原样带上。
+ *
+ * 不带 apiKey 等于「保留已存的密钥」——这是保存单张卡片时，其余条目
+ * 用副本占位而不丢密钥的前提。
+ */
+function savedResourceInput(
+  resource: SettingsView['modelResources'][number],
+): ModelResourceInput {
+  return {
+    id: resource.id,
+    label: resource.label,
+    baseUrl: resource.baseUrl,
+    model: resource.model,
+    tag: resource.tag,
+    enabled: resource.enabled,
+  }
+}
+
+/**
+ * 单张卡片保存时提交的资源列表。
+ *
+ * 主进程的 applyModelResources 是整体替换语义（少传一张就等于删掉它），所以
+ * 没被提交的卡片要按已落盘值补齐；密钥留空即「保留原值」。还没落盘的草稿
+ * （其余新卡）直接跳过，否则会拿空地址去校验整份列表。
+ */
+export function resourceSaveInputs(
+  drafts: ResourceDraft[],
+  draftIds: Set<string>,
+  persisted: ModelResource[],
+): ModelResourceInput[] {
+  const savedById = new Map(persisted.map((item) => [item.id, item]))
+  return drafts.flatMap((resource) => {
+    if (!draftIds.has(resource.id)) {
+      const saved = savedById.get(resource.id)
+      return saved ? [savedResourceInput(saved)] : []
+    }
+    return [
+      {
+        id: resource.id,
+        label: resource.label.trim(),
+        baseUrl: resource.baseUrl.trim(),
+        model: resource.model.trim(),
+        tag: resource.tag.trim(),
+        enabled: resource.enabled,
+        ...(resource.clearKey
+          ? { apiKey: null }
+          : resource.apiKey.trim()
+            ? { apiKey: resource.apiKey.trim() }
+            : {}),
+      },
+    ]
+  })
+}
+
 /**
  * 「模型」页：会话、复盘和评估引用的全部端点。
  *
@@ -69,11 +134,18 @@ function resourceTitle(resource: ResourceDraft): string {
  */
 export function ModelPanel({
   settings,
+  focusMissingKeyAt,
   onSaved,
   onNotice,
   onError,
 }: {
   settings: SettingsView
+  /**
+   * 一次性聚焦信号（时间戳）。点发送被「没有可用密钥」拦下时递增它，
+   * 直接从设置框跳到这里并把光标放到缺密钥那一行的输入框：用户在聊天框
+   * 里点了一次发送，不该再自己找一遍密钥在哪。0/缺省 = 不聚焦。
+   */
+  focusMissingKeyAt?: number
   onSaved: (view: SettingsView) => void
   /** 保存成功后的轻提示：这个页面没有「关闭」动作，不给反馈会像没生效。 */
   onNotice?: (message: string) => void
@@ -87,12 +159,9 @@ settings.modelResources.map((resource) => ({
 })),
   )
   const [sessionModelId, setSessionModelId] = useState(settings.sessionModelId)
-  const [evaluationIds, setEvaluationIds] = useState<string[]>(() => {
-const valid = settings.evaluationModelIds.filter((id) =>
-  settings.modelResources.some((resource) => resource.id === id),
-)
-return valid.length >= 2 ? valid : [...valid, ...Array(2 - valid.length).fill('')]
-  })
+  const [evaluationIds, setEvaluationIds] = useState<string[]>(() =>
+    evaluationDraft(settings.evaluationModelIds, settings.modelResources),
+  )
   const [reviewModelId, setReviewModelId] = useState(settings.reviewModelId)
   const [resourceTesting, setResourceTesting] = useState('')
   const [resourceResults, setResourceResults] = useState<
@@ -104,10 +173,24 @@ Record<string, ModelBalanceState | null>
   >({})
   const [autoReflect, setAutoReflect] = useState(settings.autoReflect)
   const [newResourceId, setNewResourceId] = useState('')
+/**
+ * 哪些卡片的密钥正在以明文显示（按资源 id，一张卡片各自一把钥匙）。
+ *
+ * 只影响 `type`，不改值也不落盘：切换时 React 拿的还是同一份受控字符串，
+ * 所以来回点几次不会丢已敲进去的字符，也不会把明文带进设置视图。
+ */
+const [revealedKeys, setRevealedKeys] = useState<string[]>([])
+const toggleKeyReveal = (id: string) =>
+  setRevealedKeys((list) =>
+    list.includes(id) ? list.filter((item) => item !== id) : [...list, id],
+  )
   const pendingResourceFocus = useRef('')
-  const [saving, setSaving] = useState(false)
+  /** 正在保存的是哪一张卡片 / 哪一个分组，好让只有那一个按钮转圈。 */
+  const [savingTarget, setSavingTarget] = useState('')
   const [error, setError] = useState('')
   const pageRef = useRef<HTMLDivElement>(null)
+  /** 已处理过的一次性聚焦信号，避免 resources 变动时重复回焦。 */
+  const handledFocusAt = useRef(0)
 
   useEffect(() => {
 const id = pendingResourceFocus.current
@@ -122,10 +205,180 @@ row.querySelector('input')?.focus({ preventScroll: true })
 
   const sessionResource =
 resources.find((resource) => resource.id === sessionModelId) ?? resources[0]
+
+  /**
+   * 从「点发送却没密钥」跳过来时，直接站到该填的那一格。
+   * 会话模型缺密钥就聚焦它，否则第一行；都已经有密钥时只停留在这页，不抢焦点。
+   *
+   * `handledFocusAt` 是为了不在用户敲字时反复回焦：resources 每改一个字符就变，
+   * 光看依赖数组的话，刚输入第一个字就会被 scrollIntoView 拉回行中间。
+   */
+  useEffect(() => {
+if (!focusMissingKeyAt || handledFocusAt.current === focusMissingKeyAt) return
+handledFocusAt.current = focusMissingKeyAt
+const body = pageRef.current
+if (!body) return
+const lacking = resources.find(
+  (resource) => !resource.hasKey && !resource.apiKey.trim(),
+)
+if (!lacking) return
+const row = body.querySelector<HTMLElement>(`[data-resource-id="${lacking.id}"]`)
+if (!row) return
+row.scrollIntoView({ block: 'center' })
+row.querySelector<HTMLInputElement>('[data-key-input]')?.focus({ preventScroll: true })
+  }, [focusMissingKeyAt, resources])
   const sessionModel = sessionResource?.model.trim() || ''
   const effectiveHasKey = sessionResource
 ? sessionResource.hasKey || Boolean(sessionResource.apiKey.trim())
 : settings.hasKey
+
+  /** 已落盘的一条资源；卡片级保存时，没被提交的卡片靠它占位。 */
+  const persistedById = new Map(settings.modelResources.map((item) => [item.id, item]))
+
+  /** 单张卡片的输入校验：只要求这一张填齐，别的卡片可能还是没保存的空草稿。 */
+  const draftProblem = (draft: ResourceDraft): string => {
+    const address = draft.baseUrl.trim()
+    if (!address || !draft.model.trim()) {
+      return t("这张卡片要填写接口地址和模型名。")
+    }
+    try {
+      const url = new URL(address)
+      if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) {
+        throw new Error('invalid')
+      }
+    } catch {
+      return t("接口地址必须是 http:// 或 https:// 地址：{v1}", { v1: address })
+    }
+    return ''
+  }
+
+  /** 提交用的资源列表：只带上被保存的那张的草稿，其余按已落盘值占位。 */
+  const resourceInputs = (draftIds: Set<string>): ModelResourceInput[] =>
+    resourceSaveInputs(resources, draftIds, settings.modelResources)
+
+  /** 落盘后主进程会改写指向（停用或删除会自动回落），界面上的选择要跟上。 */
+  const syncSelection = (view: SettingsView) => {
+    const exists = (id: string) => view.modelResources.some((item) => item.id === id)
+    setSessionModelId((current) => (exists(current) ? current : view.sessionModelId))
+    setReviewModelId((current) => (current && !exists(current) ? view.reviewModelId : current))
+    setEvaluationIds((current) =>
+      evaluationDraft(
+        current.filter((id) => !id || exists(id)),
+        view.modelResources,
+      ),
+    )
+  }
+
+  const persist = async (
+    input: SettingsUpdate,
+    target: string,
+  ): Promise<SettingsView | null> => {
+    setError('')
+    setSavingTarget(target)
+    try {
+      const view = await window.pilot.updateSettings(input)
+      onSaved(view)
+      return view
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : String(caught)
+      setError(message)
+      onError(message)
+      return null
+    } finally {
+      setSavingTarget('')
+    }
+  }
+
+  /** 保存一张卡片：只提交这一张的草稿，其余卡片按已落盘值原样带上。 */
+  const saveResource = async (draft: ResourceDraft) => {
+    const problem = draftProblem(draft)
+    if (problem) {
+      setError(problem)
+      return
+    }
+    const inputs = resourceInputs(new Set([draft.id]))
+    if (!inputs.some((entry) => entry.enabled !== false)) {
+      setError(t("至少要有一张卡片处于启用状态。"))
+      return
+    }
+    const view = await persist({ modelResources: inputs }, `resource:${draft.id}`)
+    if (!view) return
+    const stored = view.modelResources.find((item) => item.id === draft.id)
+    if (stored) {
+      // 只回填这一张：其它卡片上还没保存的编辑必须留在界面上，不能被一次保存抹掉。
+      setResources((list) =>
+        list.map((item) =>
+          item.id === draft.id
+            ? {
+                ...item,
+                label: stored.label,
+                baseUrl: stored.baseUrl,
+                model: stored.model,
+                tag: stored.tag,
+                enabled: stored.enabled,
+                hasKey: stored.hasKey,
+                keyHint: stored.keyHint,
+                keyUnreadable: stored.keyUnreadable,
+                apiKey: '',
+                clearKey: false,
+              }
+            : item,
+        ),
+      )
+    } else {
+      setResources(view.modelResources.map((item) => ({ ...item, apiKey: '', clearKey: false })))
+    }
+    setResourceResults((current) => {
+      const next = { ...current }
+      delete next[draft.id]
+      return next
+    })
+    setResourceBalances((current) => {
+      const next = { ...current }
+      delete next[draft.id]
+      return next
+    })
+    if (newResourceId === draft.id) setNewResourceId('')
+    syncSelection(view)
+    onNotice?.(t("这张卡片已保存。"))
+  }
+
+  /** 会话与复盘只是引用关系，单独提交，不重写资源列表。 */
+  const saveSelection = async () => {
+    const missing = [sessionModelId, reviewModelId].find((id) => id && !persistedById.has(id))
+    if (missing) {
+      setError(t("请先保存这张模型卡片，再选择它。"))
+      return
+    }
+    const session = persistedById.get(sessionModelId)
+    const view = await persist(
+      {
+        sessionModelId,
+        reviewModelId,
+        ...(session ? { classifierModel: session.model } : {}),
+      },
+      'selection',
+    )
+    if (!view) return
+    syncSelection(view)
+    onNotice?.(t("会话与复盘已保存。"))
+  }
+
+  const saveEvaluation = async () => {
+    const selected = evaluationIds.map((id) => id.trim()).filter(Boolean)
+    if (new Set(selected).size !== selected.length) {
+      setError(t("同一个模型资源不能重复作为评估模型。"))
+      return
+    }
+    if (selected.some((id) => !persistedById.has(id))) {
+      setError(t("请先保存这张模型卡片，再选择它。"))
+      return
+    }
+    const view = await persist({ evaluationModelIds: selected }, 'evaluation')
+    if (!view) return
+    syncSelection(view)
+    onNotice?.(t("评估模型已保存。"))
+  }
 
   const patchResource = (id: string, patch: Partial<ResourceDraft>) => {
 setResources((list) => list.map((item) => (item.id === id ? { ...item, ...patch } : item)))
@@ -143,26 +396,39 @@ setNewResourceId(draft.id)
 setResources((list) => (list.length >= MAX_MODEL_RESOURCES ? list : [draft, ...list]))
   }
 
-  const removeResource = (id: string) => {
-if (resources.length <= 1) return
-setResources((list) => {
-  const next = list.filter((resource) => resource.id !== id)
-  const fallback = next[0]?.id ?? ''
-  setSessionModelId((current) => (current === id ? fallback : current))
-  setReviewModelId((current) => (current === id ? '' : current))
-  setEvaluationIds((current) => current.map((value) => (value === id ? '' : value)))
-  return next
-})
-setResourceResults((current) => {
-  const next = { ...current }
-  delete next[id]
-  return next
-})
-setResourceBalances((current) => {
-  const next = { ...current }
-  delete next[id]
-  return next
-})
+  /** 删除卡片会立刻落盘：这一页已经没有统一保存按钮，只改界面等于删不掉。 */
+  const removeResource = async (id: string) => {
+    if (resources.length <= 1) return
+    if (persistedById.has(id)) {
+      const remaining = settings.modelResources
+        .filter((item) => item.id !== id)
+        .map(savedResourceInput)
+      if (remaining.length === 0) {
+        setError(t("至少要保留一张已保存的模型卡片。"))
+        return
+      }
+      const view = await persist({ modelResources: remaining }, `resource:${id}`)
+      if (!view) return
+      syncSelection(view)
+      onNotice?.(t("模型卡片已删除。"))
+    }
+    const rest = resources.filter((resource) => resource.id !== id)
+    setResources(rest)
+    setResourceResults((current) => {
+      const next = { ...current }
+      delete next[id]
+      return next
+    })
+    setResourceBalances((current) => {
+      const next = { ...current }
+      delete next[id]
+      return next
+    })
+    if (newResourceId === id) setNewResourceId('')
+    const fallback = rest[0]?.id ?? ''
+    setSessionModelId((current) => (current === id ? fallback : current))
+    setReviewModelId((current) => (current === id ? '' : current))
+    setEvaluationIds((current) => current.map((value) => (value === id ? '' : value)))
   }
 
   const testResource = async (resource: ResourceDraft) => {
@@ -238,87 +504,6 @@ label: modelOptionLabel(
 disabled: !resource.enabled,
   }))
 
-  const save = async () => {
-    setError('')
-    if (resources.length === 0) {
-      setError(t("至少保留一个模型资源。"))
-      return
-    }
-    for (const resource of resources) {
-      const address = resource.baseUrl.trim()
-      if (!address || !resource.model.trim()) {
-        setError(t("每个模型资源都要填写接口地址和模型名。"))
-        return
-      }
-      try {
-        const url = new URL(address)
-        if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) {
-          throw new Error('invalid')
-        }
-      } catch {
-        setError(t("模型资源的接口地址必须是 http:// 或 https:// 地址：{v1}", { v1: address }))
-        return
-      }
-    }
-    if (resources.filter((resource) => resource.enabled).length === 0) {
-      setError(t("至少启用一个模型资源。"))
-      return
-    }
-    if (!sessionResource?.enabled) {
-      setError(t("会话模型不能使用已停用的模型资源。"))
-      return
-    }
-    const selectedEvaluation = evaluationIds.map((id) => id.trim()).filter(Boolean)
-    if (new Set(selectedEvaluation).size !== selectedEvaluation.length) {
-      setError(t("同一个模型资源不能重复作为评估模型。"))
-      return
-    }
-    const input: SettingsUpdate = {
-      modelResources: resources.map((resource) => ({
-        id: resource.id,
-        label: resource.label.trim(),
-        baseUrl: resource.baseUrl.trim(),
-        model: resource.model.trim(),
-        tag: resource.tag.trim(),
-        enabled: resource.enabled,
-        ...(resource.clearKey
-          ? { apiKey: null }
-          : resource.apiKey.trim()
-            ? { apiKey: resource.apiKey.trim() }
-            : {}),
-      })),
-      sessionModelId,
-      evaluationModelIds: selectedEvaluation,
-      reviewModelId,
-      ...(sessionModel ? { classifierModel: sessionModel } : {}),
-    }
-    setSaving(true)
-    try {
-      const view = await window.pilot.updateSettings(input)
-      onSaved(view)
-      setResources(
-        view.modelResources.map((resource) => ({ ...resource, apiKey: '', clearKey: false })),
-      )
-      setSessionModelId(view.sessionModelId)
-      setReviewModelId(view.reviewModelId)
-      setEvaluationIds(() => {
-        const valid = view.evaluationModelIds.filter((id) =>
-          view.modelResources.some((resource) => resource.id === id),
-        )
-        return valid.length >= 2 ? valid : [...valid, ...Array(2 - valid.length).fill('')]
-      })
-      setResourceResults({})
-      setResourceBalances({})
-      onNotice?.(t("模型设置已保存。"))
-    } catch (caught) {
-      const message = caught instanceof Error ? caught.message : String(caught)
-      setError(message)
-      onError(message)
-    } finally {
-      setSaving(false)
-    }
-  }
-
   return (
     <div className="page panel-page model-page" ref={pageRef}>
       <div className="page-head">
@@ -331,12 +516,6 @@ disabled: !resource.enabled,
           <p>
             {t("所有模型都从这里配置。会话、复盘和评估只引用资源；密钥仅保存在本机并加密。")}
           </p>
-        </div>
-        <div className="page-head-actions">
-          <button type="button" className="button primary" onClick={() => void save()} disabled={saving}>
-            {saving ? <i className="spinner" /> : null}
-            {t("保存")}
-          </button>
         </div>
       </div>
       {error ? <div className="settings-error">{error}</div> : null}
@@ -370,7 +549,11 @@ disabled: !resource.enabled,
                 <strong>{resourceTitle(resource)}</strong>
                 <span className={`key-state${resource.hasKey || resource.apiKey ? ' ok' : ''}`}>
                   <i className="key-dot" />
-                  {resource.hasKey || resource.apiKey ? t("已配置密钥") : t("缺少密钥")}
+                  {resource.hasKey || resource.apiKey
+                    ? t("已配置密钥")
+                    : resource.keyUnreadable
+                      ? t("密钥无法解密")
+                      : t("缺少密钥")}
                 </span>
               </div>
               <div className="field-grid three">
@@ -409,7 +592,7 @@ disabled: !resource.enabled,
                   />
                 </Field>
               </div>
-              <Field label="Base URL" hint={t("OpenAI 兼容接口地址")}>
+              <Field label="Base URL" hint={t("OpenAI 兼容接口地址，也可填 Anthropic 协议地址（如 …/api/anthropic）")}>
                 <input
                   className="text-input mono"
                   value={resource.baseUrl}
@@ -422,39 +605,78 @@ disabled: !resource.enabled,
               </Field>
               <Field
                 label="API Key"
-                hint={resource.hasKey ? resource.keyHint : t("仅保存在本机并加密")}
+                hint={
+                  resource.hasKey
+                    ? resource.keyHint
+                    : resource.keyUnreadable
+                      ? t("已保存，但本机解不开，请重新填写")
+                      : t("仅保存在本机并加密")
+                }
               >
                 <div className="key-input-row">
-                  <input
-                    className="text-input mono"
-                    type="password"
-                    value={resource.apiKey}
-                    placeholder={
-                      resource.clearKey
-                        ? t("保存后将清除 Key")
-                        : resource.hasKey
-                          ? t("{v1}（留空保持不变）", { v1: resource.keyHint })
-                          : 'sk-...'
-                    }
-                    onChange={(event) =>
-                      patchResource(resource.id, {
-                        apiKey: event.target.value,
-                        clearKey: false,
-                      })
-                    }
-                    spellCheck={false}
-                    autoComplete="off"
-                  />
+                  <div className="key-field">
+                    <input
+                      className="text-input mono"
+                      /* 明文/密文只切 type：值仍是 resource.apiKey 这一份受控字符串。 */
+                      type={revealedKeys.includes(resource.id) ? 'text' : 'password'}
+                      /* 定位用的稳定钩子：type 会变，input[type="password"] 就不再命中。 */
+                      data-key-input=""
+                      value={resource.apiKey}
+                      placeholder={
+                        resource.clearKey
+                          ? t("保存后将清除 Key")
+                          : resource.hasKey
+                            ? t("{v1}（留空保持不变）", { v1: resource.keyHint })
+                            : 'sk-...'
+                      }
+                      onChange={(event) =>
+                        patchResource(resource.id, {
+                          apiKey: event.target.value,
+                          clearKey: false,
+                        })
+                      }
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                    {/*
+                      小眼睛贴着输入框右侧。没有草稿值时禁用：已保存的密钥只在主进程，
+                      渲染层拿到的是 `keyHint`，点开也没有明文可看；与其点了没反应，
+                      不如用 title 说明为什么看不到。
+                    */}
+                    <button
+                      type="button"
+                      className={`icon-button key-reveal${revealedKeys.includes(resource.id) ? ' is-selected' : ''}`}
+                      aria-label={t("密钥明文可见性")}
+                      aria-pressed={revealedKeys.includes(resource.id)}
+                      disabled={!resource.apiKey}
+                      title={
+                        resource.apiKey
+                          ? revealedKeys.includes(resource.id)
+                            ? t("隐藏密钥")
+                            : t("显示密钥")
+                          : t("已保存的密钥不回显，重新填写时可核对")
+                      }
+                      onClick={() => toggleKeyReveal(resource.id)}
+                    >
+                      {revealedKeys.includes(resource.id) ? (
+                        <EyeOffIcon width={15} height={15} />
+                      ) : (
+                        <EyeIcon width={15} height={15} />
+                      )}
+                    </button>
+                  </div>
                   {resource.hasKey || resource.apiKey ? (
                     <button
                       type="button"
                       className="button ghost small"
-                      onClick={() =>
+                      onClick={() => {
+                        /* 清空后没有可看的明文，顺手把这张卡片的明文态收起来。 */
+                        setRevealedKeys((list) => list.filter((item) => item !== resource.id))
                         patchResource(resource.id, {
                           apiKey: '',
                           clearKey: !resource.clearKey,
                         })
-                      }
+                      }}
                     >
                       {resource.clearKey ? t("撤销清除") : t("清除")}
                     </button>
@@ -521,10 +743,20 @@ disabled: !resource.enabled,
                 <button
                   type="button"
                   className="button ghost small"
-                  onClick={() => removeResource(resource.id)}
+                  onClick={() => void removeResource(resource.id)}
                   disabled={resources.length <= 1}
                 >
                   {t("删除")}
+                </button>
+                {/* 每张卡片自己保存：只提交这一张，其余卡片不会被动到。 */}
+                <button
+                  type="button"
+                  className="button primary small"
+                  onClick={() => void saveResource(resource)}
+                  disabled={savingTarget === `resource:${resource.id}`}
+                >
+                  {savingTarget === `resource:${resource.id}` ? <i className="spinner" /> : null}
+                  {t("保存这张卡片")}
                 </button>
                 {resourceResults[resource.id] ? (
                   <span
@@ -590,6 +822,17 @@ disabled: !resource.enabled,
             />
           </Field>
         </div>
+        <div className="settings-actions">
+          <button
+            type="button"
+            className="button primary small"
+            onClick={() => void saveSelection()}
+            disabled={savingTarget === 'selection'}
+          >
+            {savingTarget === 'selection' ? <i className="spinner" /> : null}
+            {t("保存会话与复盘")}
+          </button>
+        </div>
 
         <div className="settings-subhead">
           <strong>{t("评估模型")}</strong>
@@ -629,14 +872,25 @@ disabled: !resource.enabled,
             </div>
           ))}
         </div>
-        <button
-          type="button"
-          className="button ghost small"
-          onClick={addEvaluation}
-          disabled={evaluationIds.length >= MAX_EVALUATION_MODELS}
-        >
-          {t("添加评估模型")}
-        </button>
+        <div className="settings-actions">
+          <button
+            type="button"
+            className="button ghost small"
+            onClick={addEvaluation}
+            disabled={evaluationIds.length >= MAX_EVALUATION_MODELS}
+          >
+            {t("添加评估模型")}
+          </button>
+          <button
+            type="button"
+            className="button primary small"
+            onClick={() => void saveEvaluation()}
+            disabled={savingTarget === 'evaluation'}
+          >
+            {savingTarget === 'evaluation' ? <i className="spinner" /> : null}
+            {t("保存评估模型")}
+          </button>
+        </div>
       </section>
 
       <BillingPanel

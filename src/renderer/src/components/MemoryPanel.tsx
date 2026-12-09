@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { MemoryCategory, WorkspaceDetail, WorkspaceSummary } from '../../../shared/types'
+import type { MemoryCategory, MemoryEntry, WorkspaceDetail, WorkspaceSummary } from '../../../shared/types'
 import {
   MEMORY_CATEGORIES,
   MEMORY_ENTRY_MAX_CHARS,
@@ -35,15 +35,24 @@ export function MemoryPanel({
 }: {
   workspace: WorkspaceSummary | null
   detail: WorkspaceDetail | null
-  onAdd: (content: string) => Promise<void>
-  onDelete: (memoryId: string) => Promise<void>
+  onAdd: (content: string, scope: 'global' | 'project') => Promise<void>
+  onDelete: (memoryId: string, scope: 'global' | 'project') => Promise<void>
 }) {
   const [content, setContent] = useState('')
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState<string | null>(null)
   const [filter, setFilter] = useState<MemoryCategory | 'all'>('all')
+  /** 这一条写进哪一层：默认项目层，因为大多数事实只对当前仓库成立。 */
+  const [writeScope, setWriteScope] = useState<'project' | 'global'>('project')
 
-  const memory = detail?.memory ?? []
+  // 两层合成一个列表展示：项目层在前（注入时也是这个优先级），
+  // 每条带 scope，卡片上标出来。
+  const globalMemory = detail?.globalMemory ?? []
+  const projectMemory = detail?.memory ?? []
+  const memory: MemoryEntry[] = [
+    ...projectMemory.map((entry) => ({ ...entry, scope: 'project' as const })),
+    ...globalMemory.map((entry) => ({ ...entry, scope: 'global' as const })),
+  ]
   const runs = detail?.runs ?? []
   const completed = runs.filter((run) => run.status === 'completed').length
   const counts = memory.reduce<Record<string, number>>((acc, entry) => {
@@ -59,7 +68,7 @@ export function MemoryPanel({
     if (!text || saving) return
     setSaving(true)
     try {
-      await onAdd(text)
+      await onAdd(text, writeScope)
       setContent('')
     } catch {
       // The app surfaces the error as a toast.
@@ -68,11 +77,15 @@ export function MemoryPanel({
     }
   }
 
-  const remove = async (id: string) => {
-    if (!window.confirm(t("删除这条项目记忆？Pilot 之后不会再使用它。"))) return
+  const remove = async (id: string, scope: 'global' | 'project') => {
+    const question =
+      scope === 'global'
+        ? t("删除这条全局记忆？所有项目都不再使用它。")
+        : t("删除这条项目记忆？Pilot 之后不会再使用它。")
+    if (!window.confirm(question)) return
     setDeleting(id)
     try {
-      await onDelete(id)
+      await onDelete(id, scope)
     } catch {
       // The app surfaces the error as a toast.
     } finally {
@@ -87,7 +100,7 @@ export function MemoryPanel({
           <div className="page-eyebrow">
             <BookmarkIcon width={13} height={13} />
             {t("长期上下文")}</div>
-          <h1>{t("项目记忆")}</h1>
+          <h1>{t("记忆")}</h1>
           <p>
             {workspace
               ? t("这些内容会在每次运行「{v1}」时注入系统提示，帮助 Pilot 记住你的偏好和踩过的坑。", { v1: workspace.name })
@@ -96,18 +109,16 @@ export function MemoryPanel({
         </div>
         <div className="stat-strip">
           <div className="stat">
-            <strong>{memory.length}</strong>
-            <span>{t("条记忆")}</span>
+            <strong>{projectMemory.length}</strong>
+            <span>{t("条项目记忆")}</span>
+          </div>
+          <div className="stat">
+            <strong>{globalMemory.length}</strong>
+            <span>{t("条全局记忆")}</span>
           </div>
           <div className="stat">
             <strong>{completed}</strong>
             <span>{t("次完成")}</span>
-          </div>
-          <div className="stat">
-            <strong>
-              {detail?.activeProfile ? `v${detail.activeProfile.version}` : '—'}
-            </strong>
-            <span>{t("运行画像")}</span>
           </div>
         </div>
       </div>
@@ -129,7 +140,24 @@ export function MemoryPanel({
               }}
             />
             <div className="memory-add-footer">
-              <span>{t("Ctrl+Enter 保存 · 敏感信息（Key、Token）不会被保存")}</span>
+              <div className="memory-scope-picker">
+                <button
+                  type="button"
+                  className={`chip-button${writeScope === 'project' ? ' active' : ''}`}
+                  onClick={() => setWriteScope('project')}
+                  title={t("只对当前工作区生效")}
+                >
+                  {t("写入项目记忆")}
+                </button>
+                <button
+                  type="button"
+                  className={`chip-button${writeScope === 'global' ? ' active' : ''}`}
+                  onClick={() => setWriteScope('global')}
+                  title={t("跟着你走，换任何项目都生效")}
+                >
+                  {t("写入全局记忆")}
+                </button>
+              </div>
               <button
                 type="button"
                 className="button primary"
@@ -137,16 +165,18 @@ export function MemoryPanel({
                 disabled={!content.trim() || saving}
               >
                 {saving ? <i className="spinner" /> : <PlusIcon width={15} height={15} />}
-                {t("写入记忆")}</button>
+                {writeScope === 'global' ? t("写入全局") : t("写入记忆")}</button>
             </div>
+            <div className="aside-tip">
+              {t("项目记忆只在本工作区生效；全局记忆跟着你走，换项目也不用重新交代，两层会一起注入，同一句内容以项目层为准。")}</div>
           </div>
 
           {memory.length === 0 ? (
             <div className="empty-panel">
               <BookmarkIcon width={30} height={30} />
-              <strong>{t("还没有项目记忆")}</strong>
+              <strong>{t("还没有记忆")}</strong>
               <span>
-                {t("Pilot 会在失败运行、工具报错、负反馈或长时间探查后自动复盘，也可以在上面的输入框里直接写入长期偏好。")}</span>
+                {t("Pilot 会在失败运行、工具报错、负反馈或长时间探查后自动复盘，也可以在上面的输入框里直接写入长期偏好——项目层只在本工作区生效，全局层跟着你走。")}</span>
             </div>
           ) : (
             <>
@@ -169,7 +199,7 @@ export function MemoryPanel({
                 ))}
               </div>
               <p className="memory-budget-hint">
-                {t("每次运行按类别配额注入最多 {v1} 条（{v2} 条真的被用过），单条超过 {v3} 字符会被截断，磁盘上限 {v4} 条。", {
+                {t("每次运行按类别配额注入最多 {v1} 条（{v2} 条真的被用过），单条超过 {v3} 字符会被截断，磁盘上限 {v4} 条。项目层与全局层会一起参与挑选，同内容项目层优先。", {
                   v1: MEMORY_INJECT_LIMIT,
                   v2: injected,
                   v3: MEMORY_ENTRY_MAX_CHARS,
@@ -178,8 +208,11 @@ export function MemoryPanel({
               </p>
               <div className="memory-list">
                 {visible.map((entry) => (
-                  <article className="memory-card" key={entry.id}>
+                  <article className="memory-card" key={`${entry.scope ?? 'project'}:${entry.id}`}>
                     <div className="memory-card-head">
+                      <span className={`source-chip memory-scope-chip scope-${entry.scope ?? 'project'}`}>
+                        {entry.scope === 'global' ? t("全局") : t("项目")}
+                      </span>
                       <span className={`source-chip source-${entry.source}`}>
                         {entry.source === 'reflection' ? (
                           <SparkIcon width={11} height={11} />
@@ -200,7 +233,7 @@ export function MemoryPanel({
                         className="icon-button danger memory-delete"
                         title={t("删除记忆")}
                         disabled={deleting === entry.id}
-                        onClick={() => void remove(entry.id)}
+                        onClick={() => void remove(entry.id, entry.scope ?? 'project')}
                       >
                         {deleting === entry.id ? (
                           <i className="spinner small" />
@@ -223,7 +256,7 @@ export function MemoryPanel({
             <ol className="aside-steps">
               <li>
                 <span>01</span>
-                {t("每次运行前，项目记忆被放入系统提示。")}</li>
+                {t("每次运行前，项目记忆与全局记忆合并后放入系统提示。")}</li>
               <li>
                 <span>02</span>
                 {t("运行中遇到工具报错会先即时反思并调整方案；失败、工具报错或负反馈后还会结合报错细节自动复盘。")}</li>

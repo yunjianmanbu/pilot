@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -8,6 +9,7 @@ import {
   type KeyboardEvent,
 } from 'react'
 import type {
+  ApiKeyState,
   MessageDelivery,
   ScheduledTask,
   ScheduledTaskInput,
@@ -15,6 +17,7 @@ import type {
   SkillListItem,
   TodoItem,
   TodoPriority,
+  UiMode,
   WorkspaceSummary,
 } from '../../../../shared/types'
 import {
@@ -41,7 +44,9 @@ import type { TranscriptUsage } from '../../tokens'
 import { t } from '../../i18n'
 import { Highlighted } from '../../search-highlight'
 import { SessionSchedulePanel } from '../SessionSchedulePanel'
+import { BatchesPanel } from '../BatchesPanel'
 import { ReferencePicker } from '../ReferencePicker'
+import { ImageLightbox } from '../ImageLightbox'
 import {
   applyMention,
   findMentionTrigger,
@@ -55,6 +60,8 @@ import {
 import { PlanPanel } from './plan'
 import { TodoPanel } from './panels'
 import {
+  adoptNoSessionHistory,
+  missingKeyNotice,
   readComposerDraft,
   readComposerPanels,
   persistComposerPanels,
@@ -70,7 +77,7 @@ import { supportsFieldSizing } from './field-sizing'
 const FIELD_SIZING_SUPPORTED = supportsFieldSizing()
 
 /**
- * 输入框下方两颗圆点所控制的面板。
+ * 输入框下方「面板」下拉里那三颗圆点所控制的面板。
  *
  * 文案写成闭包而不是字符串：模块级常量里直接写 `t('…')` 会把语言钉在首次 import
  * 的那一刻，切语言后圆点的 title 不会跟着变。写成函数也能让 i18n 静态扫描器
@@ -78,7 +85,7 @@ const FIELD_SIZING_SUPPORTED = supportsFieldSizing()
  */
 const PANEL_DOTS: Array<{
   key: keyof ComposerPanelVisibility
-  /** 圆点右侧的文字标题：只有两颗小圆点时，用户看不出它们管什么。 */
+  /** 圆点右侧的文字标题：只有几颗小圆点时，用户看不出它们管什么。 */
   text: () => string
   label: (visible: boolean) => string
 }> = [
@@ -91,6 +98,11 @@ const PANEL_DOTS: Array<{
     key: 'schedule',
     text: () => t('定时任务'),
     label: (visible) => (visible ? t('隐藏定时任务面板') : t('显示定时任务面板')),
+  },
+  {
+    key: 'batches',
+    text: () => t('分批'),
+    label: (visible) => (visible ? t('隐藏分批任务面板') : t('显示分批任务面板')),
   },
 ]
 
@@ -105,8 +117,10 @@ export function Composer({
   running,
   planSettled,
   hasKey,
+  keyState,
   hideKeyWarning = false,
   contextUsage,
+  uiMode = 'pro',
   panels,
   onTogglePanel,
   composerSeed,
@@ -134,6 +148,11 @@ export function Composer({
   planSettled: boolean
   hasKey: boolean
   /**
+   * `hasKey` 为 false 时用来说清原因：没配过，还是配过但本机解不开。
+   * 只传布尔值时无法区分，用户配过一次之后会觉得自己被无故拦下。
+   */
+  keyState?: ApiKeyState
+  /**
    * 隐藏「尚未配置 API Key」横幅。
    *
    * 空态由三条只读示例承担引导，示例区那行说明已经写了「配置 API Key 后即可运行」，
@@ -141,6 +160,8 @@ export function Composer({
    * 「你正卡在没 Key 上」。
    */
   hideKeyWarning?: boolean
+  /** 界面模式：日常不显示上下文用量这类运行细节。 */
+  uiMode?: UiMode
   /** Estimated prompt footprint shown above the composer; null hides the readout. */
   contextUsage: TranscriptUsage | null
   /** 输入框上方两块面板（待办 / 定时任务）的显隐，存在本机。 */
@@ -177,6 +198,8 @@ export function Composer({
   const [delivery, setDelivery] = useState<MessageDelivery>('queue')
   const [submitting, setSubmitting] = useState(false)
   const [images, setImages] = useState<string[]>(() => readComposerDraft(session?.id).images)
+  /** 待发图片里被点开看大图的那一张；null = 没在看图。 */
+  const [zoomAt, setZoomAt] = useState<number | null>(null)
   const [references, setReferences] = useState<string[]>(
     () => readComposerDraft(session?.id).references,
   )
@@ -187,6 +210,16 @@ export function Composer({
   const [mentionDismissed, setMentionDismissed] = useState(false)
   const [picking, setPicking] = useState(false)
   const [filing, setFiling] = useState(false)
+  /**
+   * 三块面板（待办 / 定时任务 / 分批）全都空着时并排成一行，纵向三张空卡太占高度。
+   * 待办能从 session 直接看出来，另外两块的数据在各自组件里，由它们上报。
+   * 默认按「空」处理：读数据的那一瞬间先给一行，比先铺三张卡再收起来稳定。
+   */
+  const [panelEmpty, setPanelEmpty] = useState({ schedule: true, batches: true })
+  /** 「面板」下拉是否展开：圆点常驻太宽，收进一个按钮，点开才见三颗开关。 */
+  const [panelMenuOpen, setPanelMenuOpen] = useState(false)
+  /** 输入框聚焦且有草稿时不显示快捷键提示，那一行有 40 多个字符。 */
+  const [inputFocused, setInputFocused] = useState(false)
   // 拖拽计数：光标从子元素进出会重复触发 enter/leave，只靠布尔值会闪。
   const [dragging, setDragging] = useState(false)
   const dragDepth = useRef(0)
@@ -213,8 +246,13 @@ export function Composer({
   }
 
   useEffect(() => {
-    if (sessionIdRef.current !== (session?.id ?? null)) {
-      sessionIdRef.current = session?.id ?? null
+    const previousId = sessionIdRef.current
+    const nextId = session?.id ?? null
+    if (previousId !== nextId) {
+      // 空态输入框里发出的那条指令属于它刚创建出来的会话：会话从「没有」
+      // 变成「有」时把该槽交过去，之后在新会话里按上键就能翻到。
+      if (previousId === null) adoptNoSessionHistory(nextId)
+      sessionIdRef.current = nextId
       const restored = readComposerDraft(session?.id)
       setDraft(restored.text)
       setImages(restored.images)
@@ -487,6 +525,7 @@ export function Composer({
     )
     if ((!original && images.length === 0 && references.length === 0) || submitting) return
     if (!hasKey) {
+      onNotice(missingKeyNotice(keyState))
       onOpenSettings()
       return
     }
@@ -503,7 +542,8 @@ export function Composer({
       const sent = await onSend(text, effective, { images, references })
       if (sent) {
         // 历史里记用户原话，不记上面拼出来的指令，否则上下键翻出来的都是提示词。
-        if (original) rememberInput(original)
+        // 记在**当前会话**那一格：上下键只翻本会话发过的指令。
+        if (original) rememberInput(sessionIdRef.current, original)
         historyIndex.current = -1
         historyDraft.current = ''
         changeDraft('')
@@ -557,7 +597,7 @@ export function Composer({
     ) {
       return
     }
-    const history = readInputHistory()
+    const history = readInputHistory(sessionIdRef.current)
     if (history.length === 0) return
     const element = event.currentTarget
     if (event.key === 'ArrowUp') {
@@ -578,6 +618,21 @@ export function Composer({
     )
   }
 
+  const reportScheduleEmpty = useCallback((empty: boolean) => {
+    setPanelEmpty((prev) => (prev.schedule === empty ? prev : { ...prev, schedule: empty }))
+  }, [])
+  const reportBatchesEmpty = useCallback((empty: boolean) => {
+    setPanelEmpty((prev) => (prev.batches === empty ? prev : { ...prev, batches: empty }))
+  }, [])
+
+  // 计划卡自己会占一整行，所以它有内容时不并排。
+  const panelsCompact =
+    session !== null &&
+    (session.todos ?? []).length === 0 &&
+    panelEmpty.schedule &&
+    panelEmpty.batches &&
+    !session.plan
+
   return (
     <div
       className={`composer-wrap${dragging ? ' is-dragging' : ''}`}
@@ -595,7 +650,7 @@ export function Composer({
       {!hasKey && !hideKeyWarning ? (
         <button type="button" className="composer-warning" onClick={onOpenSettings}>
           <InfoIcon width={14} height={14} />
-          {t("尚未配置 API Key，点击设置后即可开始。")}</button>
+          {t("还没有可用的 API Key，点击前往「模型」页填一个。")}</button>
       ) : null}
 
       {mentionOpen ? (
@@ -640,31 +695,44 @@ export function Composer({
 
       <div className={`composer${running ? ' is-running' : ''}`}>
         <div className="composer-main">
-          {session && panels.todos ? (
-            <TodoPanel
-              todos={session.todos}
-              onAdd={onAddTodo}
-              onUpdate={onUpdateTodo}
-              onRemove={onRemoveTodo}
-              onSend={onSendTodo}
-              onSendAll={onSendAllTodos}
-              onClearSent={onClearSentTodos}
-              onSchedule={onScheduleTodo}
-              onPriority={onSetTodoPriority}
-            />
-          ) : null}
-          {session && panels.schedule ? (
-            <SessionSchedulePanel
-              sessionId={session.id}
-              seed={scheduleSeed}
-              onSeedUsed={onScheduleSeedUsed}
-              onConvertTodoToSchedule={onConvertTodoToSchedule}
-              onConvertToTodo={onConvertScheduleToTodo}
-              onNotice={onNotice}
-            />
-          ) : null}
-          {session?.plan ? (
-            <PlanPanel plan={session.plan} running={running} settled={planSettled} />
+          {session && (panels.todos || panels.schedule || panels.batches || session.plan) ? (
+            <div className="composer-panel-stack" data-compact={panelsCompact ? '1' : undefined}>
+              {panels.todos ? (
+                <TodoPanel
+                  todos={session.todos}
+                  onAdd={onAddTodo}
+                  onUpdate={onUpdateTodo}
+                  onRemove={onRemoveTodo}
+                  onSend={onSendTodo}
+                  onSendAll={onSendAllTodos}
+                  onClearSent={onClearSentTodos}
+                  onSchedule={onScheduleTodo}
+                  onPriority={onSetTodoPriority}
+                />
+              ) : null}
+              {panels.schedule ? (
+                <SessionSchedulePanel
+                  sessionId={session.id}
+                  seed={scheduleSeed}
+                  onSeedUsed={onScheduleSeedUsed}
+                  onConvertTodoToSchedule={onConvertTodoToSchedule}
+                  onConvertToTodo={onConvertScheduleToTodo}
+                  onNotice={onNotice}
+                  onEmptyChange={reportScheduleEmpty}
+                />
+              ) : null}
+              {panels.batches ? (
+                <BatchesPanel
+                  sessionId={session.id}
+                  autoStartHint={running}
+                  onNotice={onNotice}
+                  onEmptyChange={reportBatchesEmpty}
+                />
+              ) : null}
+              {session.plan ? (
+                <PlanPanel plan={session.plan} running={running} settled={planSettled} />
+              ) : null}
+            </div>
           ) : null}
           {images.length > 0 || references.length > 0 || usedSkills.length > 0 ? (
             <div className="attachment-strip">
@@ -696,7 +764,15 @@ export function Composer({
               ))}
               {images.map((url, index) => (
                 <span className="attachment-thumb" key={`image-${index}`}>
-                  <img src={url} alt={t("待发送图片")} />
+                  <button
+                    type="button"
+                    className="attachment-thumb-open"
+                    title={t("点击放大")}
+                    aria-label={t("放大查看图片")}
+                    onClick={() => setZoomAt(index)}
+                  >
+                    <img src={url} alt={t("待发送图片")} />
+                  </button>
                   <button
                     type="button"
                     aria-label={t("移除图片")}
@@ -707,6 +783,9 @@ export function Composer({
                 </span>
               ))}
             </div>
+          ) : null}
+          {zoomAt !== null && images[zoomAt] ? (
+            <ImageLightbox images={images} index={zoomAt} onClose={() => setZoomAt(null)} />
           ) : null}
           <textarea
             ref={textareaRef}
@@ -725,6 +804,8 @@ export function Composer({
             }
             onKeyDown={onKeyDown}
             onPaste={onPaste}
+            onFocus={() => setInputFocused(true)}
+            onBlur={() => setInputFocused(false)}
             spellCheck={false}
           />
         </div>
@@ -792,42 +873,62 @@ export function Composer({
             {/* 两颗圆点＋文字标题＝待办 / 定时任务两块面板的开关：开＝实心，关＝空心。
                 位置排在「排队 / 插入当前任务」后面、而不是挂在面板自己身上——
                 面板一关，抱在面板里的按钮就跟着没了，关掉就再也打不开。 */}
-            <div
-              className="composer-panel-dots"
-              role="group"
-              aria-label={t("待办与定时任务面板开关")}
+            {/* 三颗圆点收进一个下拉：常驻三个「圆点＋文字」按钮要吃掉约 190px，
+                而这一排本来就挤（图片 / 文件 / 参照 / 投递方式 / 上下文用量）。
+                收起时 summary 上并排三颗迷你圆点，照样一眼看出哪几块是开着的；
+                点开就是原来的三个开关，一个都没少。 */}
+            <details
+              className="composer-panel-menu"
+              open={panelMenuOpen}
+              onToggle={(event) => setPanelMenuOpen(event.currentTarget.open)}
             >
-              {PANEL_DOTS.map((dot) => {
-                const on = panels[dot.key]
-                const label = dot.label(on)
-                return (
-                  <button
-                    key={dot.key}
-                    type="button"
-                    className={`composer-panel-dot${on ? ' is-on' : ''}`}
-                    aria-pressed={on}
-                    aria-label={label}
-                    title={label}
-                    onClick={() => onTogglePanel(dot.key)}
-                  >
-                    <i />
-                    {dot.text()}
-                  </button>
-                )
-              })}
-            </div>
-            {contextUsage && contextUsage.tokens > 0 ? (
+              <summary
+                className="composer-panel-dots"
+                title={t('待办 / 定时任务 / 分批面板开关')}
+              >
+                {PANEL_DOTS.map((dot) => (
+                  <i key={dot.key} className={panels[dot.key] ? 'is-on' : ''} />
+                ))}
+                {t('面板')}
+              </summary>
+              <div className="composer-panel-dots" role="group" aria-label={t('待办 / 定时任务 / 分批面板开关')}>
+                {PANEL_DOTS.map((dot) => {
+                  const on = panels[dot.key]
+                  const label = dot.label(on)
+                  return (
+                    <button
+                      key={dot.key}
+                      type="button"
+                      className={`composer-panel-dot${on ? ' is-on' : ''}`}
+                      aria-pressed={on}
+                      aria-label={label}
+                      title={label}
+                      onClick={() => onTogglePanel(dot.key)}
+                    >
+                      <i />
+                      {dot.text()}
+                    </button>
+                  )
+                })}
+              </div>
+            </details>
+            {uiMode === 'pro' && contextUsage && contextUsage.tokens > 0 ? (
               <span
                 className="context-tokens"
-                title={t("按对话内容估算的上下文用量 · {v1} 条消息", { v1: formatNumber(contextUsage.messages) })}
+                title={`${t("上下文 ≈ {v1}", { v1: formatNumber(contextUsage.tokens) })} · ${t("按对话内容估算的上下文用量 · {v1} 条消息", { v1: formatNumber(contextUsage.messages) })}`}
               >
-                {t("上下文 ≈ {v1} tokens", { v1: formatNumber(contextUsage.tokens) })}
+                {t("上下文 ≈ {v1}", { v1: formatNumber(contextUsage.tokens) })}
               </span>
             ) : null}
           </div>
 
           <div className="composer-right">
-            <span className="key-hint">{t("Enter 发送 · Shift+Enter 换行 · 可附图/参照 · @ 调技能")}</span>
+            {/* 快捷键说明只在「已经点进输入框、还没开始打字」时出现：常驻时它长
+                40 多个字符，正是这一排最宽的一段；知道快捷键的人永远不需要它。 */}
+            {inputFocused && draft.trim() === '' ? (
+              <span className="key-hint">
+                {t("Enter 发送 · Shift+Enter 换行 · 可附图/参照 · @ 调技能")}</span>
+            ) : null}
             {running ? (
               <>
                 <button

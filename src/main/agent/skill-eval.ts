@@ -8,7 +8,7 @@
  * 纯函数：不读磁盘、不跑模型、不回显疑似密钥的值。
  */
 
-import { parseSkillMarkdown } from './skills'
+import { parseSkillMarkdown, SKILL_NAME_PATTERN } from './skills'
 
 export type SkillCheckLevel = 'ok' | 'warn' | 'error'
 
@@ -39,7 +39,6 @@ export interface SkillUnderTest {
   resources?: string[]
 }
 
-const NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
 const MAX_BODY_CHARS = 24_000
 const MIN_BODY_CHARS = 200
 const LONG_BODY_CHARS = 8_000
@@ -77,8 +76,14 @@ export function evaluateSkill(skill: SkillUnderTest, source?: string): SkillEval
   const body = (source ? parseSkillMarkdown(source).body : skill.body).trim()
   const checks: SkillCheck[] = []
 
-  if (!NAME_PATTERN.test(skill.name)) {
-    hit(checks, 'name', 'error', '技能名不合规', '只能包含字母、数字、- 和 _，且不超过 64 个字符')
+  if (!SKILL_NAME_PATTERN.test(skill.name)) {
+    hit(
+      checks,
+      'name',
+      'error',
+      '技能名不合规',
+      '只能包含字母（含中文）、数字、- 和 _，且不超过 64 个字符',
+    )
   } else {
     hit(checks, 'name', 'ok', '技能名合规')
   }

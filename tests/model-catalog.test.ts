@@ -10,6 +10,7 @@ import {
   isNonChatModel,
   parseModelList,
   providerFor,
+  PROVIDER_PRESETS,
 } from '../src/shared/model-catalog'
 import {
   MODEL_CATALOG_TTL_MS,
@@ -90,31 +91,66 @@ describe('isNonChatModel', () => {
 describe('buildCatalog', () => {
   it('treats the live list as authoritative and drops stale preset names', () => {
     const catalog = buildCatalog({
-      baseUrl: 'https://api.deepseek.com',
-      live: ['deepseek-chat', 'deepseek-v9'],
+      baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      live: ['qwen-max', 'qwen-v9'],
       source: 'live',
     })
     const ids = catalog.models.map((entry) => entry.id)
-    expect(ids).toContain('deepseek-v9')
-    // deepseek-reasoner 只在预设里，live 没返回就不该再出现。
-    expect(ids).not.toContain('deepseek-reasoner')
+    expect(ids).toContain('qwen-v9')
+    // qwen-plus 只在预设里，live 没返回就不该再出现。
+    expect(ids).not.toContain('qwen-plus')
     expect(catalog.source).toBe('live')
-    expect(catalog.providerId).toBe('deepseek')
+    expect(catalog.providerId).toBe('qwen')
   })
 
   it('keeps the currently typed model first even when it is not in any list', () => {
     const catalog = buildCatalog({
       baseUrl: 'https://api.deepseek.com',
       current: 'my-finetune-2025',
-      live: ['deepseek-chat'],
+      live: ['deepseek-flash'],
       source: 'live',
     })
     expect(catalog.models[0]?.id).toBe('my-finetune-2025')
   })
 
+  it('lists only the two models DeepSeek currently serves', () => {
+    const provider = PROVIDER_PRESETS.find((entry) => entry.id === 'deepseek')
+    expect(provider?.models).toEqual(['deepseek-flash', 'deepseek-v4-pro'])
+    // 旧名字（deepseek-chat / deepseek-reasoner）已经从下拉里拿掉，别再回来。
+    expect(provider?.exclusive).toBe(true)
+    for (const retired of ['deepseek-chat', 'deepseek-reasoner']) {
+      expect(provider?.models).not.toContain(retired)
+    }
+  })
+
   it('falls back to the preset list when live is empty', () => {
     const catalog = buildCatalog({ baseUrl: 'https://api.deepseek.com', source: 'preset' })
-    expect(catalog.models.map((entry) => entry.id)).toEqual(['deepseek-chat', 'deepseek-reasoner'])
+    expect(catalog.models.map((entry) => entry.id)).toEqual([
+      'deepseek-flash',
+      'deepseek-v4-pro',
+    ])
+  })
+
+  it('hides names a closed catalog does not serve, even when live returns them', () => {
+    // DeepSeek 的 /models 仍挂着旧名字；清单声明为封闭时它们不该出现在下拉里。
+    const catalog = buildCatalog({
+      baseUrl: 'https://api.deepseek.com',
+      live: ['deepseek-chat', 'deepseek-reasoner', 'deepseek-flash'],
+      source: 'live',
+    })
+    expect(catalog.models.map((entry) => entry.id)).toEqual(['deepseek-flash'])
+  })
+
+  it('falls back to the closed preset when live only has retired names', () => {
+    const catalog = buildCatalog({
+      baseUrl: 'https://api.deepseek.com',
+      live: ['deepseek-chat', 'deepseek-reasoner'],
+      source: 'live',
+    })
+    expect(catalog.models.map((entry) => entry.id)).toEqual([
+      'deepseek-flash',
+      'deepseek-v4-pro',
+    ])
   })
 
   it('sorts chat models before embeddings and de-duplicates', () => {
@@ -164,7 +200,10 @@ describe('discoverModels', () => {
     const catalog = await discoverModels({ baseUrl, cacheFile, doFetch: doFetch as never })
     expect(doFetch).not.toHaveBeenCalled()
     expect(catalog.source).toBe('preset')
-    expect(catalog.models.map((entry) => entry.id)).toContain('deepseek-chat')
+    expect(catalog.models.map((entry) => entry.id)).toEqual([
+      'deepseek-flash',
+      'deepseek-v4-pro',
+    ])
     expect(catalog.note).toContain('API Key')
   })
 
@@ -207,15 +246,42 @@ describe('discoverModels', () => {
     expect(catalog.models.map((entry) => entry.id)).toEqual(['claude-sonnet-4-5'])
   })
 
+  it('asks the anthropic gateway at /v1/models instead of /models', async () => {
+    // 智谱的 https://open.bigmodel.cn/api/anthropic/models 不存在，网关对它回
+    // 200 + {"code":500,"msg":"404 NOT_FOUND"}，下拉里会一个模型也没有。
+    const cacheFile = await tempCache()
+    const doFetch = vi.fn(async () =>
+      jsonResponse({ data: [{ id: 'glm-5.3' }, { id: 'glm-5.3-flash' }] }),
+    )
+    const catalog = await discoverModels({
+      baseUrl: 'https://open.bigmodel.cn/api/anthropic',
+      apiKey: 'glm-key',
+      cacheFile,
+      doFetch: doFetch as never,
+    })
+    expect((doFetch.mock.calls[0] as unknown as [string])[0]).toBe(
+      'https://open.bigmodel.cn/api/anthropic/v1/models',
+    )
+    expect(catalog.source).toBe('live')
+    expect(catalog.models.map((entry) => entry.id)).toEqual(['glm-5.3', 'glm-5.3-flash'])
+  })
+
   it('fetches live models, marks them known, and caches to disk', async () => {
     const cacheFile = await tempCache()
-    const doFetch = vi.fn(async () => jsonResponse({ data: [{ id: 'deepseek-chat' }, { id: 'deepseek-v9' }] }))
-    const catalog = await discoverModels({ baseUrl, apiKey: 'sk-test', cacheFile, doFetch: doFetch as never })
+    const doFetch = vi.fn(async () =>
+      jsonResponse({ data: [{ id: 'qwen-max' }, { id: 'qwen-new-2026' }] }),
+    )
+    const catalog = await discoverModels({
+      baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      apiKey: 'sk-test',
+      cacheFile,
+      doFetch: doFetch as never,
+    })
     expect(catalog.source).toBe('live')
-    expect(catalog.models.map((entry) => entry.id)).toEqual(['deepseek-chat', 'deepseek-v9'])
+    expect(catalog.models.map((entry) => entry.id)).toEqual(['qwen-max', 'qwen-new-2026'])
     // 预设里有的名字带「推荐」标记，只有 live 才有的不算。
-    expect(catalog.models.find((entry) => entry.id === 'deepseek-chat')?.known).toBe(true)
-    expect(catalog.models.find((entry) => entry.id === 'deepseek-v9')?.known).toBe(false)
+    expect(catalog.models.find((entry) => entry.id === 'qwen-max')?.known).toBe(true)
+    expect(catalog.models.find((entry) => entry.id === 'qwen-new-2026')?.known).toBe(false)
 
     const stored = JSON.parse(await readFile(cacheFile, 'utf8'))
     expect(Object.values(stored.entries)).toHaveLength(1)
@@ -225,21 +291,21 @@ describe('discoverModels', () => {
 
   it('serves a fresh cache without hitting the network again', async () => {
     const cacheFile = await tempCache()
-    const first = vi.fn(async () => jsonResponse({ data: [{ id: 'deepseek-chat' }] }))
+    const first = vi.fn(async () => jsonResponse({ data: [{ id: 'deepseek-v4-pro' }] }))
     await discoverModels({ baseUrl, apiKey: 'sk-test', cacheFile, doFetch: first as never })
     resetModelCatalogMemory()
     const second = vi.fn(async () => jsonResponse({ data: [{ id: 'should-not-be-used' }] }))
     const catalog = await discoverModels({ baseUrl, apiKey: 'sk-test', cacheFile, doFetch: second as never })
     expect(second).not.toHaveBeenCalled()
     expect(catalog.source).toBe('cache')
-    expect(catalog.models[0]?.id).toBe('deepseek-chat')
+    expect(catalog.models[0]?.id).toBe('deepseek-v4-pro')
   })
 
   it('re-fetches when refresh is requested even inside the TTL', async () => {
     const cacheFile = await tempCache()
-    const first = vi.fn(async () => jsonResponse({ data: [{ id: 'old' }] }))
+    const first = vi.fn(async () => jsonResponse({ data: [{ id: 'deepseek-flash' }] }))
     await discoverModels({ baseUrl, apiKey: 'sk-test', cacheFile, doFetch: first as never })
-    const second = vi.fn(async () => jsonResponse({ data: [{ id: 'new' }] }))
+    const second = vi.fn(async () => jsonResponse({ data: [{ id: 'deepseek-v4-pro' }] }))
     const catalog = await discoverModels({
       baseUrl,
       apiKey: 'sk-test',
@@ -248,13 +314,13 @@ describe('discoverModels', () => {
       doFetch: second as never,
     })
     expect(second).toHaveBeenCalledTimes(1)
-    expect(catalog.models.map((entry) => entry.id)).toEqual(['new'])
+    expect(catalog.models.map((entry) => entry.id)).toEqual(['deepseek-v4-pro'])
   })
 
   it('re-uses the cache after the TTL expires but the network fails', async () => {
     const cacheFile = await tempCache()
     let now = Date.now()
-    const ok = vi.fn(async () => jsonResponse({ data: [{ id: 'deepseek-chat' }] }))
+    const ok = vi.fn(async () => jsonResponse({ data: [{ id: 'deepseek-flash' }] }))
     await discoverModels({ baseUrl, apiKey: 'sk-test', cacheFile, doFetch: ok as never, now: () => now })
     resetModelCatalogMemory()
     now += MODEL_CATALOG_TTL_MS + 1000
@@ -269,7 +335,7 @@ describe('discoverModels', () => {
       now: () => now,
     })
     expect(catalog.source).toBe('cache')
-    expect(catalog.models.map((entry) => entry.id)).toEqual(['deepseek-chat'])
+    expect(catalog.models.map((entry) => entry.id)).toEqual(['deepseek-flash'])
     expect(catalog.note).toContain('ECONNRESET')
   })
 
@@ -279,7 +345,7 @@ describe('discoverModels', () => {
     const catalog = await discoverModels({ baseUrl, apiKey: 'sk-wrong', cacheFile, doFetch: doFetch as never })
     expect(catalog.source).toBe('preset')
     expect(catalog.note).toContain('401')
-    expect(catalog.models.map((entry) => entry.id)).toContain('deepseek-chat')
+    expect(catalog.models.map((entry) => entry.id)).toContain('deepseek-flash')
   })
 
   it('tries {base}/v1/models when the bare /models endpoint is missing', async () => {
@@ -339,10 +405,12 @@ describe('discoverModels', () => {
 
   it('keeps separate caches per key, since visibility can differ', async () => {
     const cacheFile = await tempCache()
+    // 用中转地址：封闭清单的厂商会把 live 里的陌生名字过滤掉，这里要测的是缓存分组。
+    const relay = 'https://relay.example.com/v1'
     const keyA = vi.fn(async () => jsonResponse({ data: [{ id: 'only-a' }] }))
-    await discoverModels({ baseUrl, apiKey: 'sk-a', cacheFile, doFetch: keyA as never })
+    await discoverModels({ baseUrl: relay, apiKey: 'sk-a', cacheFile, doFetch: keyA as never })
     const keyB = vi.fn(async () => jsonResponse({ data: [{ id: 'only-b' }] }))
-    const catalog = await discoverModels({ baseUrl, apiKey: 'sk-b', cacheFile, doFetch: keyB as never })
+    const catalog = await discoverModels({ baseUrl: relay, apiKey: 'sk-b', cacheFile, doFetch: keyB as never })
     expect(keyB).toHaveBeenCalledTimes(1)
     expect(catalog.models.map((entry) => entry.id)).toEqual(['only-b'])
   })

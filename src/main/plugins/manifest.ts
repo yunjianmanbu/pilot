@@ -12,10 +12,29 @@ import { isAbsolute, join, normalize } from 'node:path'
  */
 export const PLUGIN_API_VERSION = 1
 export const PLUGINS_DIR = join('.pilot', 'plugins')
+/**
+ * 应用的安装目录名，与插件分开。
+ *
+ * 插件是「扩展客户端自身能力」的东西（工具、路由、定时器），应用是一套
+ * 独立业务，它的页面定义写在 `app.json` 里、由手机端渲染。两者的执行层相同
+ * （都是 PluginHost 起的子进程，共用权限、限流与签名），但目录、面板和授权
+ * 入口分开，用户不会把「给客户端加个工具」和「上线一套业务」混成一件事。
+ *
+ * 实际落地位置是 `~/.pilot/apps`（跟人走，见 `pilot-home.ts` 的 `pilotAppsRoot()`）；
+ * 这个相对路径只在拿不到用户主目录的极旧环境里作为工作区内的兜底。
+ */
+export const APPS_DIR = join('.pilot', 'apps')
 export const PLUGIN_MANIFEST_FILE = 'plugin.json'
 export const PLUGIN_HTTP_PREFIX = '/api/plugins'
 
 export const MAX_PLUGINS = 16
+/**
+ * 应用的上限与插件分开算：应用是独立业务、跟人走，装在 `~/.pilot/apps`，
+ * 不该因为「一个工作区最多 16 个插件」而被截断——内置 16 个应用一装就满，
+ * 第 17 个新应用会直接从列表里消失（按字母排序被 slice 掉），看起来就是
+ * 「应用全不见了」。插件仍受 MAX_PLUGINS 保护。
+ */
+export const MAX_APPS = 64
 export const MAX_ROUTES_PER_PLUGIN = 24
 export const MAX_MANIFEST_BYTES = 64 * 1024
 export const MAX_ROLES_PER_PLUGIN = 8
@@ -466,20 +485,35 @@ export function parsePluginManifest(raw: unknown, expectedId?: string): PluginMa
   }
 }
 
+/** 工作区里的两类可执行扩展：插件（扩客户端）与应用（独立业务）。 */
+export type WorkspacePluginKind = 'plugin' | 'app'
+
 export interface DiscoveredPlugin {
   id: string
   dir: string
   manifest: PluginManifest | null
   /** Manifest problem, shown instead of the plugin so a bad file never loads. */
   error: string | null
+  /** `app` 来自 `.pilot/apps/<id>`，`plugin` 来自 `.pilot/plugins/<id>`。 */
+  kind: WorkspacePluginKind
 }
 
 /**
- * Scan `<root>/.pilot/plugins` for plugin directories. A missing directory means
- * "no plugins installed", which is not an error.
+ * Scan one extension directory for plugin manifests. A missing directory means
+ * "nothing installed there", which is not an error.
  */
-export async function loadPluginManifests(root: string): Promise<DiscoveredPlugin[]> {
-  const base = join(root, PLUGINS_DIR)
+export async function loadPluginManifests(
+  root: string,
+  options: { base?: string; kind?: WorkspacePluginKind } = {},
+): Promise<DiscoveredPlugin[]> {
+  return scanPluginDir(join(root, options.base ?? PLUGINS_DIR), options.kind ?? 'plugin')
+}
+
+/** 扫一个绝对的扩展目录（`plugin.json` 逐个读），目录不存在等于「没装」。 */
+async function scanPluginDir(
+  base: string,
+  kind: WorkspacePluginKind,
+): Promise<DiscoveredPlugin[]> {
   let entries
   try {
     entries = await readdir(base, { withFileTypes: true })
@@ -489,7 +523,7 @@ export async function loadPluginManifests(root: string): Promise<DiscoveredPlugi
   const dirs = entries
     .filter((entry) => entry.isDirectory() && ID_PATTERN.test(entry.name))
     .sort((a, b) => a.name.localeCompare(b.name))
-    .slice(0, MAX_PLUGINS)
+    .slice(0, kind === 'app' ? MAX_APPS : MAX_PLUGINS)
   const plugins: DiscoveredPlugin[] = []
   for (const dir of dirs) {
     const absolute = join(base, dir.name)
@@ -505,6 +539,7 @@ export async function loadPluginManifests(root: string): Promise<DiscoveredPlugi
         dir: absolute,
         manifest: parsePluginManifest(JSON.parse(text), dir.name),
         error: null,
+        kind,
       })
     } catch (error) {
       const message =
@@ -513,8 +548,43 @@ export async function loadPluginManifests(root: string): Promise<DiscoveredPlugi
           : error instanceof Error
             ? error.message
             : String(error)
-      plugins.push({ id: dir.name, dir: absolute, manifest: null, error: message })
+      plugins.push({ id: dir.name, dir: absolute, manifest: null, error: message, kind })
     }
   }
   return plugins
+}
+
+/**
+ * 一次读出插件与应用。插件优先：两处出现同一个 id 时，插件生效、应用那
+ * 一条标成非法——否则同一份授权会同时驱动两个目录，用户很难看出到底跑
+ * 的是哪一份代码。
+ *
+ * 插件在 `<工作区>/.pilot/plugins`；应用跟人走、不跟工作区走，装在
+ * `~/.pilot/apps`，由调用方通过 `options.appsRoot` 显式给出。**默认不扫应用**：
+ * 只想知道工作区插件的调用方（测试、插件页）不该顺带读进用户全局的 16 个应用。
+ */
+export async function loadWorkspaceEntries(
+  root: string,
+  options: { appsRoot?: string; pluginsBase?: string } = {},
+): Promise<DiscoveredPlugin[]> {
+  const plugins =
+    options.pluginsBase === ''
+      ? []
+      : await loadPluginManifests(root, options.pluginsBase ? { base: options.pluginsBase } : {})
+  const appsDir = String(options.appsRoot ?? '')
+  const apps = appsDir ? await scanPluginDir(appsDir, 'app') : []
+  const taken = new Set(plugins.map((entry) => entry.id))
+  const merged: DiscoveredPlugin[] = [...plugins]
+  for (const entry of apps) {
+    if (taken.has(entry.id)) {
+      merged.push({
+        ...entry,
+        manifest: null,
+        error: `应用 id "${entry.id}" 已被同名插件占用，请改名后再启用`,
+      })
+      continue
+    }
+    merged.push(entry)
+  }
+  return merged
 }

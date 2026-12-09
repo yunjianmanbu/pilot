@@ -2,8 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode, UIEvent } from 'react'
 import type {
   MessageSearchHit,
-  Plan,
   RemoteHostView,
+  RemoteSessionSummary,
   SessionSummary,
   UpdateState,
   WorkspaceSummary,
@@ -16,36 +16,48 @@ import {
   ClockIcon,
   FeedbackIcon,
   FilesIcon,
+  StarIcon,
   FolderIcon,
   GlobeIcon,
   LayersIcon,
   LinkIcon,
-  ListCheckIcon,
-  PauseIcon,
   PlusIcon,
   PlugIcon,
-  ProfileIcon,
   SearchIcon,
-  SettingsIcon,
   TodoIcon,
   TrashIcon,
   WrenchIcon,
 } from '../icons'
-import { formatElapsedSince, formatRelative, type MainView } from '../ui'
+import { formatRelative, type MainView } from '../ui'
 import { RemoteHostsGroup } from './RemoteHostsGroup'
+import { SessionRow } from './SessionRow'
 import { SelectMenu } from './SelectMenu'
 import { UpdatePanel } from './UpdatePanel'
 import { t } from '../i18n'
-import { Highlighted, excerptAround } from '../search-highlight'
+import { Highlighted } from '../search-highlight'
+import { workspaceKey } from '../session-merge'
+import {
+  buildSessionGroups,
+  groupPathOf,
+  projectName,
+  stamp,
+  type SessionGroup,
+} from '../sidebar-groups'
+
+// PlanMarks 住在会话行里（本地与远程共用那一行），这里只保留旧的导出路径：
+// `tests/sidebar-plan-marks.test.tsx` 从 Sidebar 取它。
+export { PlanMarks } from './SessionRow'
 
 const COLLAPSED_KEY = 'pilot.collapsed-projects.v1'
 const SORT_KEY = 'pilot.session-sort.v1'
 /** 左下角按钮网格的展开态；默认展开，只有用户明确收起过才写 closed。 */
 export const FOOTER_NAV_OPEN_KEY = 'pilot.footer-nav-open.v1'
+/** 「本地」基线的收起态：本地工作区与会话整块只留一行，好让远程执行机露出来。 */
+export const LOCAL_SECTION_COLLAPSED_KEY = 'pilot.local-section-collapsed.v1'
 
 type SortMode = 'updated' | 'created'
 
-interface SessionGroup {
+interface SessionGroupView {
   key: string
   path: string
   name: string
@@ -66,6 +78,8 @@ interface SidebarProps {
   onPickWorkspace: () => void
   onNewSession: (workspacePath?: string) => void
   onSelectSession: (session: SessionSummary) => void
+  /** 顶部「N 个任务已完成」那条提示被点击：跳到那个待查看的会话。 */
+  onOpenUnreadSession: (session: SessionSummary) => void
   onDeleteSession: (session: SessionSummary) => void
   onOpenSearchHit: (hit: MessageSearchHit) => void
   onView: (view: MainView) => void
@@ -75,7 +89,17 @@ interface SidebarProps {
   onCheckUpdate: () => void
   onDownloadUpdate: () => void
   onInstallUpdate: () => void
+  /** 有任务在跑时点「空闲时重启」：排定等任务结束后自动安装。 */
+  onInstallUpdateWhenIdle: () => void
+  /** 取消已排定的空闲重启。 */
+  onCancelIdleInstall: () => void
   onRevealWorkspace: (path: string) => void
+  /** 把工作区从列表里移除：只清 Pilot 的本地数据，不删磁盘文件夹。 */
+  onRemoveWorkspace: (path: string) => Promise<void>
+  /** 默认工作区：「新建任务」的落点，只能换成另一个，不能移除。 */
+  defaultWorkspacePath?: string | null
+  /** 「改默认工作区…」：关掉菜单并跳到设置 → 工作区。 */
+  onOpenWorkspaceSettings: () => void
   memoryCount: number
   /** 所有会话里还没发送的待办总数，显示在左下角「待办」按钮上。 */
   todoCount: number
@@ -84,7 +108,7 @@ interface SidebarProps {
   /** 已配对的远程执行机（A 端视角），每台在列表里占一个工作区组。 */
   remoteHosts: RemoteHostView[]
   /** 每台远程机器上的会话；未连接或还没拉到就是空数组。 */
-  remoteSessions: Record<string, SessionSummary[]>
+  remoteSessions: Record<string, RemoteSessionSummary[]>
   /** 当前正在看的远程会话，用来高亮组与行。 */
   activeRemote: { hostId: string; sessionId: string } | null
   /** 正在连接/断开/移除的那台机器，组头按钮据此置灰。 */
@@ -93,34 +117,12 @@ interface SidebarProps {
   onConnectRemote: (hostId: string) => void
   onDisconnectRemote: (hostId: string) => void
   onRemoveRemote: (host: RemoteHostView) => void
-  onSelectRemoteSession: (hostId: string, session: SessionSummary) => void
+  onSelectRemoteSession: (hostId: string, session: RemoteSessionSummary) => void
+  onDeleteRemoteSession: (hostId: string, session: RemoteSessionSummary) => void
 }
 
 function pathKey(path: string): string {
-  return path.trim().replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase()
-}
-
-function projectName(path: string): string {
-  const parts = path.trim().replace(/[\\/]+$/, '').split(/[\\/]/)
-  return parts[parts.length - 1] || path
-}
-
-/**
- * 会话行里只有标题和工作区路径参与过滤，而路径平时不显示。
- *
- * 按路径搜到一条会话时，这一行会一个字都不高亮，看着像搜错了；命中路径时把
- * 摘要补在时间前面。标题已命中就不再重复（分组头也会自己高亮工作区名）。
- */
-function sessionPathHit(title: string, workspacePath: string, needle: string): string | null {
-  if (!needle) return null
-  if (title.toLowerCase().includes(needle)) return null
-  if (!workspacePath.toLowerCase().includes(needle)) return null
-  return excerptAround(workspacePath, needle, 44)
-}
-
-function stamp(iso: string): number {
-  const value = new Date(iso).getTime()
-  return Number.isNaN(value) ? 0 : value
+  return workspaceKey(path)
 }
 
 function readCollapsed(): Set<string> {
@@ -180,84 +182,28 @@ function persistCollapsed(value: Set<string>): void {
 }
 
 /**
- * Plan progress inside a session row: step numbers only, no item text, with the
- * digit's colour carrying the state (green done, amber running, grey untouched).
- * The full plan stays in the chat panel; this row only answers "is this task's
- * plan moving?" without repeating it.
+ * 「本地」基线是否收起。默认展开：没写过、读不出来、存的值坏了都按展开处理，
+ * 只有明确写过 'collapsed' 才收起——首次打开不该把本地工作区藏起来。
  */
-const PLAN_MARKS_LIMIT = 5
-/** 超过上限时实际画几个点：当前步为中心最多 3 个，窄侧栏也放得下。 */
-const PLAN_MARKS_WINDOW = 3
-export function PlanMarks({ plan, running }: { plan: Plan; running: boolean }) {
-  const total = plan.items.length
-  if (total === 0) return null
-  const done = plan.items.filter((item) => item.status === 'done').length
-  const label = t("计划 {v1}/{v2} 完成", { v1: done, v2: total })
-  // 执行完就不再报步骤序号（移动端也是这样）：只留完成数；
-  // 还在跑时才把每一步画成彩色圆点，当前步呼吸。
-  const activeIndex = plan.items.findIndex((item) => item.status === 'in_progress')
-  // 步骤多的计划不再从头铺一排点位：窄侧栏放不下，整排会被 overflow 裁掉，
-  // 而用户最想看的「现在跑到第几步」往往正好落在被裁的那侧。超过上限时
-  // 改成以当前步为中心的滑动窗口（最多 3 个点），两侧用 +N 折叠，
-  // 当前步永远在窗口里，不会被裁掉。
-  if (running && total > PLAN_MARKS_LIMIT) {
-    const current = activeIndex >= 0 ? activeIndex : Math.min(done, total - 1)
-    const start = Math.min(
-      Math.max(current - Math.floor(PLAN_MARKS_WINDOW / 2), 0),
-      Math.max(total - PLAN_MARKS_WINDOW, 0)
-    )
-    const windowItems = plan.items.slice(start, start + PLAN_MARKS_WINDOW)
-    return (
-      <span className="session-plan" role="img" aria-label={label} title={label}>
-        {start > 0 ? <i className="session-plan-more">+{start}</i> : null}
-        {windowItems.map((item, offset) => {
-          const index = start + offset
-          const state =
-            item.status === 'done'
-              ? 'done'
-              : item.status === 'in_progress' || index === current
-                ? 'active'
-                : 'pending'
-          return (
-            <i
-              key={item.id}
-              className={`session-plan-dot is-${state}${index === current ? ' is-current' : ''}`}
-            >
-              {index + 1}
-            </i>
-          )
-        })}
-        {start + windowItems.length < total ? (
-          <i className="session-plan-more">+{total - start - windowItems.length}</i>
-        ) : null}
-        <b className="session-plan-count">
-          {done}/{total}
-        </b>
-      </span>
-    )
+export function readLocalSectionCollapsed(
+  storage: StorageLike | null = defaultStorage(),
+): boolean {
+  try {
+    return storage?.getItem(LOCAL_SECTION_COLLAPSED_KEY) === 'collapsed'
+  } catch {
+    return false
   }
-  return (
-    <span className="session-plan" role="img" aria-label={label} title={label}>
-      {running
-        ? plan.items.map((item, index) => {
-            const state =
-              item.status === 'done'
-                ? 'done'
-                : item.status === 'in_progress'
-                  ? 'active'
-                  : 'pending'
-            return (
-              <i key={item.id} className={`session-plan-dot is-${state}`}>
-                {index + 1}
-              </i>
-            )
-          })
-        : null}
-      <b className="session-plan-count">
-        {done}/{total}
-      </b>
-    </span>
-  )
+}
+
+export function persistLocalSectionCollapsed(
+  collapsed: boolean,
+  storage: StorageLike | null = defaultStorage(),
+): void {
+  try {
+    storage?.setItem(LOCAL_SECTION_COLLAPSED_KEY, collapsed ? 'collapsed' : 'open')
+  } catch {
+    // 落盘失败不影响本次会话里的展开/收起。
+  }
 }
 
 /** 底部快捷入口的一格：图标与回调由调用方给，组件只管折叠与高亮。 */
@@ -271,6 +217,48 @@ export interface FooterNavItem {
   onClick: () => void
 }
 
+
+/**
+ * 会话列表顶部的「本地」基线：本地工作区与会话都排在这一行下面，远程执行机排
+ * 在列表另一头。本地工作区一多，远程机器就被顶到最底部、得一路滚下去才看得见；
+ * 点这一行把本地整块收起，只剩这一行计数，远程机器就回到第一屏。
+ *
+ * 计数放在这一行而不是藏进 tooltip：收起后它是「本地还剩多少」的唯一线索。
+ */
+export function LocalSectionHead({
+  collapsed,
+  workspaces,
+  sessions,
+  disabled,
+  onToggle,
+}: {
+  collapsed: boolean
+  workspaces: number
+  sessions: number
+  disabled: boolean
+  onToggle: () => void
+}) {
+  const label = collapsed ? t('展开本地工作区与会话') : t('收起本地工作区与会话')
+  return (
+    <div className={`local-section-head${collapsed ? ' collapsed' : ''}`}>
+      <button
+        type="button"
+        className="local-section-toggle"
+        aria-expanded={collapsed ? 'false' : 'true'}
+        aria-label={label}
+        title={label}
+        disabled={disabled}
+        onClick={onToggle}
+      >
+        <ChevronDownIcon width={12} height={12} className="session-group-chevron" />
+        <span className="local-section-name">{t('本地')}</span>
+        <span className="local-section-count">
+          {t('{v1} 工作区 · {v2} 会话', { v1: workspaces, v2: sessions })}
+        </span>
+      </button>
+    </div>
+  )
+}
 
 /**
  * 底部菜单（整个按钮网格）的收起/展开把手。默认展开，收起后底栏只剩版本行，
@@ -342,7 +330,12 @@ export function Sidebar({
   onCheckUpdate,
   onDownloadUpdate,
   onInstallUpdate,
+  onInstallUpdateWhenIdle,
+  onCancelIdleInstall,
   onRevealWorkspace,
+  onRemoveWorkspace,
+  defaultWorkspacePath = null,
+  onOpenWorkspaceSettings,
   memoryCount,
   todoCount,
   scheduledCount,
@@ -355,23 +348,44 @@ export function Sidebar({
   onDisconnectRemote,
   onRemoveRemote,
   onSelectRemoteSession,
+  onDeleteRemoteSession,
+  onOpenUnreadSession,
 }: SidebarProps) {
   const [query, setQuery] = useState('')
   const [project, setProject] = useState('')
   const [sort, setSort] = useState<SortMode>(readSort)
   const [collapsed, setCollapsed] = useState<Set<string>>(readCollapsed)
+  const [localCollapsed, setLocalCollapsed] = useState(readLocalSectionCollapsed)
   const [runningOnly, setRunningOnly] = useState(false)
   const [hits, setHits] = useState<MessageSearchHit[]>([])
   const [searching, setSearching] = useState(false)
   /** 整块底部菜单的展开态：收起后只剩版本行，把高度还给会话列表。 */
   const [footerNavOpen, setFooterNavOpen] = useState(readFooterNavOpen)
-  /** 工作区栏的右键菜单：只给「在文件夹中打开」一项，所以就地存坐标与路径。 */
+  /** 工作区栏的右键菜单：「在文件夹中打开」与「移除工作区」，就地存坐标、路径与名字。 */
   const [workspaceMenu, setWorkspaceMenu] = useState<{
     x: number
     y: number
     path: string
+    name: string
   } | null>(null)
   const searchSeq = useRef(0)
+
+  /**
+   * 本机里「跑完了但没看过」的会话。与手机端顶部那条 unread-summary 同一套语义：
+   * 用户不一定会盯侧栏，所以条数得单独说一句。
+   */
+  const unreadSessions = useMemo(
+    () => sessions.filter((session) => session.unreadAt),
+    [sessions],
+  )
+  const unreadSummaryText = useMemo(() => {
+    if (unreadSessions.length === 0) return ''
+    const failed = unreadSessions.filter((session) => session.unreadFailed).length
+    const done = unreadSessions.length - failed
+    if (failed === 0) return t('{v1} 个任务已完成，点开查看', { v1: done })
+    if (done === 0) return t('{v1} 个任务执行失败，点开查看', { v1: failed })
+    return t('{v1} 个任务已完成、{v2} 个失败，点开查看', { v1: done, v2: failed })
+  }, [unreadSessions])
 
   /** 右键菜单随时可能开在另一栏上，点任何地方或按 Esc 都要能关掉。 */
   useEffect(() => {
@@ -439,19 +453,21 @@ export function Sidebar({
   const projectOptions = useMemo(() => {
     const map = new Map<string, { path: string; name: string; count: number }>()
     for (const session of sessions) {
-      const key = pathKey(session.workspacePath)
+      const key = pathKey(groupPathOf(session))
       const existing = map.get(key)
       if (existing) {
         existing.count += 1
         continue
       }
       map.set(key, {
-        path: session.workspacePath,
-        name: workspaceByKey.get(key)?.name ?? projectName(session.workspacePath),
+        path: groupPathOf(session),
+        name: workspaceByKey.get(key)?.name ?? projectName(groupPathOf(session)),
         count: 1,
       })
     }
     for (const workspace of workspaces) {
+      // 任务目录不是用户可以挑的项目，不进筛选下拉。
+      if (workspace.parentPath) continue
       if (!map.has(pathKey(workspace.path))) {
         map.set(pathKey(workspace.path), {
           path: workspace.path,
@@ -471,49 +487,18 @@ export function Sidebar({
   // 和「这一行为什么被留下」的判断要跟它一致。
   const searchNeedle = query.trim().toLowerCase()
 
-  const groups = useMemo(() => {
-    const needle = query.trim().toLowerCase()
-    const projectKey = activeProject ? pathKey(activeProject) : ''
-    const filtered = sessions.filter((session) => {
-      if (projectKey && pathKey(session.workspacePath) !== projectKey) return false
-      if (runningOnly && !session.running) return false
-      if (!needle) return true
-      const workspace = workspaceByKey.get(pathKey(session.workspacePath))
-      return [session.title, workspace?.name, workspace?.path, session.workspacePath]
-        .filter(Boolean)
-        .join('\n')
-        .toLowerCase()
-        .includes(needle)
-    })
-    const sorted = [...filtered].sort((a, b) =>
-      sort === 'created'
-        ? stamp(b.createdAt) - stamp(a.createdAt)
-        : stamp(b.updatedAt) - stamp(a.updatedAt),
-    )
-    const map = new Map<string, SessionGroup>()
-    for (const session of sorted) {
-      const key = pathKey(session.workspacePath)
-      let group = map.get(key)
-      if (!group) {
-        group = {
-          key,
-          path: session.workspacePath,
-          name: workspaceByKey.get(key)?.name ?? projectName(session.workspacePath),
-          sessions: [],
-          latest: 0,
-        }
-        map.set(key, group)
-      }
-      group.sessions.push(session)
-      group.latest = Math.max(
-        group.latest,
-        stamp(sort === 'created' ? session.createdAt : session.updatedAt),
-      )
-    }
-    return [...map.values()].sort(
-      (a, b) => b.latest - a.latest || a.name.localeCompare(b.name, 'zh-CN'),
-    )
-  }, [activeProject, query, runningOnly, sessions, sort, workspaceByKey])
+  const groups = useMemo(
+    () =>
+      buildSessionGroups({
+        sessions,
+        workspaces,
+        project: activeProject,
+        query,
+        runningOnly,
+        sort,
+      }),
+    [activeProject, query, runningOnly, sessions, sort, workspaceByKey, workspaces],
+  )
 
   /**
    * 远程机器不属于某一个本地工作区（对方可能开着好几个），所以按工作区筛选时
@@ -559,6 +544,16 @@ export function Sidebar({
       return next
     })
   }
+
+  const toggleLocalSection = () => {
+    setLocalCollapsed((previous) => {
+      persistLocalSectionCollapsed(!previous)
+      return !previous
+    })
+  }
+
+  // 搜索或按工作区筛选时必须让本地可见，否则搜到了却看不见结果。
+  const localCollapsedNow = localCollapsed && !forceExpanded
 
   const changeSort = (value: SortMode) => {
     setSort(value)
@@ -611,6 +606,14 @@ export function Sidebar({
       onClick: () => onView('documents'),
     },
     {
+      key: 'favorites',
+      label: t("收藏"),
+      title: t("收藏的文件：在文件预览里点星标即可收藏，随时回来快速查看"),
+      active: view === 'favorites',
+      icon: <StarIcon width={16} height={16} />,
+      onClick: () => onView('favorites'),
+    },
+    {
       key: 'memory',
       label: t("记忆"),
       title: t("项目记忆"),
@@ -618,14 +621,6 @@ export function Sidebar({
       badge: memoryCount,
       icon: <BookmarkIcon width={16} height={16} />,
       onClick: () => onView('memory'),
-    },
-    {
-      key: 'user-profile',
-      label: t("画像"),
-      title: t("用户画像：跟着人走的长期偏好，换工作区也保留"),
-      active: view === 'user-profile',
-      icon: <ProfileIcon width={16} height={16} />,
-      onClick: () => onView('user-profile'),
     },
     {
       key: 'tools',
@@ -638,7 +633,7 @@ export function Sidebar({
     {
       key: 'skills',
       label: t("技能"),
-      title: t("技能：这个工作区里可复用的多步流程，点开可看全文或指定这次用哪一条"),
+      title: t("技能：这里列出全局与这个工作区可复用的多步流程，点开可看全文或指定这次用哪一条"),
       active: view === 'skills',
       icon: <LayersIcon width={16} height={16} />,
       onClick: () => onView('skills'),
@@ -669,20 +664,20 @@ export function Sidebar({
       onClick: () => onView('plugins'),
     },
     {
+      key: 'apps',
+      label: t("应用"),
+      title: t("应用：独立于客户端的一套业务，页面定义在 app.json 里，由手机端渲染"),
+      active: view === 'apps',
+      icon: <LayersIcon width={16} height={16} />,
+      onClick: () => onView('apps'),
+    },
+    {
       key: 'models',
       label: t("模型"),
       title: t("模型：会话、复盘与评估引用的全部端点"),
       active: view === 'models',
       icon: <BrainIcon width={16} height={16} />,
       onClick: () => onView('models'),
-    },
-    {
-      key: 'preferences',
-      label: t("偏好"),
-      title: t("偏好：外观与界面语言"),
-      active: view === 'preferences',
-      icon: <SettingsIcon width={16} height={16} />,
-      onClick: () => onView('preferences'),
     },
     {
       key: 'feedback',
@@ -702,18 +697,29 @@ export function Sidebar({
           <button
             type="button"
             className="sidebar-primary"
-            onClick={() => onNewSession(activeProject || undefined)}
+            // 一个工作区也没有时，「新建任务」无处可建：同一个按钮改成
+            // 「选择文件夹开始」，点了直接弹选目录，不用先想「工作区」是什么。
+            // 有工作区时不传目标：顶部按钮是全局动作，落到默认工作区；
+            // 「在这个工作区里新建」是下面每个分组的 ＋。
+            onClick={() => (workspaces.length === 0 ? onPickWorkspace() : onNewSession())}
           >
-            <PlusIcon width={15} height={15} />
-            {t("新建任务")}</button>
+            {workspaces.length === 0 ? (
+              <FolderIcon width={15} height={15} />
+            ) : (
+              <PlusIcon width={15} height={15} />
+            )}
+            {workspaces.length === 0 ? t("选择文件夹开始") : t("新建任务")}</button>
           <button
             type="button"
-            className="sidebar-icon-btn"
-            title={t("打开本地工作区")}
+            // 从前只有 36×36 的文件夹图标：尺寸太小、含义靠猜，而「文件放哪」
+            // 就是普通用户最先要弄明白的事，所以带文字并加宽。
+            className="sidebar-secondary"
+            title={t("打开别的本地文件夹作为工作区")}
             aria-label={t("打开本地工作区")}
             onClick={onPickWorkspace}
           >
-            <FolderIcon width={16} height={16} />
+            <FolderIcon width={15} height={15} />
+            <span>{t("打开文件夹")}</span>
           </button>
         </div>
 
@@ -794,18 +800,51 @@ export function Sidebar({
             ))}
           </div>
         ) : null}
-        {sessions.length === 0 ? (
-          remoteHosts.length === 0 ? (
-            <div className="session-empty">
-              {workspaces.length === 0
-                ? t("还没有工作区。点击上方的文件夹按钮打开一个本地项目。")
-                : t("还没有会话。点击「新建任务」开始。")}
-            </div>
-          ) : null
-        ) : groups.length === 0 ? (
-          <div className="session-empty">{t("没有匹配的会话。")}</div>
+        {/* 手机端那条 unread-summary 的桌面版：跑完的会话不一定在首屏，所以顶上
+            先给一句话，点一下就跳到最早那个待查看的会话。 */}
+        {unreadSessions.length > 0 ? (
+          <button
+            type="button"
+            className="unread-summary"
+            title={t('跳到最早那个待查看的会话')}
+            onClick={() => {
+              const oldest = [...unreadSessions].sort((a, b) =>
+                String(a.unreadAt).localeCompare(String(b.unreadAt)),
+              )[0]
+              if (oldest) onOpenUnreadSession(oldest)
+            }}
+          >
+            <i className="unread-summary-dot" />
+            <span className="unread-summary-text">{unreadSummaryText}</span>
+          </button>
+        ) : null}
+        {/*
+         * 判断用 groups 而不是 sessions：一个工作区就算还没有会话，也应该占一行
+         * （它刚被添加、或会话被删光了）。按 sessions 判断会让整块直接退化成
+         * 一句「还没有会话」，用户看到的就是「我加了 29 个工作区，列表里啥都没有」。
+         */}
+        {groups.length === 0 && remoteHostsShown.length === 0 ? (
+          <div className="session-empty">
+            {workspaces.length === 0
+              ? t("还没有工作区。点击上方的文件夹按钮打开一个本地项目。")
+              : runningOnly
+                ? t("没有执行中的会话。")
+                : query.trim()
+                  ? t("没有匹配的会话。")
+                  : t("还没有会话。点击「新建任务」开始。")}
+          </div>
         ) : (
-          groups.map((group) => {
+          <>
+            <LocalSectionHead
+              collapsed={localCollapsedNow}
+              workspaces={groups.length}
+              sessions={sessions.length}
+              disabled={forceExpanded}
+              onToggle={toggleLocalSection}
+            />
+            {localCollapsedNow
+              ? null
+              : groups.map((group) => {
             const isCollapsed = !forceExpanded && collapsed.has(group.key)
             const isCurrent = activeKey === group.key
             return (
@@ -816,10 +855,15 @@ export function Sidebar({
                 <div
                   className="session-group-header"
                   onContextMenu={(event) => {
-                    // 工作区栏上的右键：只想看它在磁盘哪里，所以只给一项，
+                    // 工作区栏上的右键：看它在磁盘哪里，或者把它从列表里移掉。
                     // 不弹系统菜单，也不再用底部的「打开目录」（已删）。
                     event.preventDefault()
-                    setWorkspaceMenu({ x: event.clientX, y: event.clientY, path: group.path })
+                    setWorkspaceMenu({
+                      x: event.clientX,
+                      y: event.clientY,
+                      path: group.path,
+                      name: group.name,
+                    })
                   }}
                 >
                   <button
@@ -835,7 +879,7 @@ export function Sidebar({
                       <Highlighted text={group.name} query={query} />
                     </span>
                     {isCurrent ? <i className="session-group-active" title={t("当前工作区")} /> : null}
-                    <span className="session-group-count">{group.sessions.length}</span>
+                    <span className="session-group-count">{group.sessions.length || ''}</span>
                   </button>
                   <button
                     type="button"
@@ -848,105 +892,24 @@ export function Sidebar({
                   </button>
                 </div>
                 <div className="session-group-items">
-                  {group.sessions.map((session) => {
-                    const pathHit = sessionPathHit(
-                      session.title,
-                      session.workspacePath,
-                      searchNeedle,
-                    )
-                    return (
-                    <div
+                  {group.sessions.map((session) => (
+                    <SessionRow
                       key={session.id}
-                      className={`session-item${
-                        session.id === activeSession && view === 'chat' ? ' is-active' : ''
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        className="session-main"
-                        title={`${session.title}\n${session.workspacePath}`}
-                        onClick={() => {
-                          onSelectSession(session)
-                          onView('chat')
-                        }}
-                      >
-                        <span className="session-title">
-                          <span className="session-title-text">
-                            {session.title ? (
-                              <Highlighted text={session.title} query={query} />
-                            ) : (
-                              t("未命名会话")
-                            )}
-                          </span>
-                          {session.kind === 'review' ? (
-                            <span className="session-badge review" title={t("只读复盘评估")}>
-                              {t("复盘")}</span>
-                          ) : null}
-                          {session.running ? <i className="run-dot" title={t("正在执行")} /> : null}
-                          {session.paused ? (
-                            <span className="session-badge paused" title={t("任务已暂停，可继续")}>
-                              <PauseIcon width={9} height={9} />
-                              {t("暂停")}</span>
-                          ) : null}
-                        </span>
-                        {session.running && session.runInstruction ? (
-                          <span className="session-instruction" title={session.runInstruction}>
-                            {session.runInstruction}
-                          </span>
-                        ) : null}
-                        <span className="session-meta">
-                          {pathHit ? (
-                            <>
-                              <span className="session-path-hit" title={session.workspacePath}>
-                                <Highlighted text={pathHit} query={query} />
-                              </span>
-                              <span className="session-sep">·</span>
-                            </>
-                          ) : null}
-                          <span className="session-time">
-                            {session.running && session.runStartedAt
-                              ? t("已运行 {v1}", { v1: formatElapsedSince(session.runStartedAt) })
-                              : formatRelative(session.updatedAt)}
-                          </span>
-                          {session.plan && session.plan.items.length > 0 ? (
-                            <>
-                              <span className="session-sep">·</span>
-                              <PlanMarks plan={session.plan} running={session.running} />
-                            </>
-                          ) : null}
-                          {session.todoCount > 0 || session.queueCount > 0 ? (
-                            <span className="session-meta-tail">
-                              {session.todoCount > 0 ? (
-                                <span className="session-todo">
-                                  <ListCheckIcon width={10} height={10} />
-                                  {session.todoCount}
-                                </span>
-                              ) : null}
-                              {session.queueCount > 0 ? (
-                                <span className="session-queue">
-                                  {t("排队")}{session.queueCount}
-                                </span>
-                              ) : null}
-                            </span>
-                          ) : null}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        className="session-delete"
-                        title={t("删除会话")}
-                        aria-label={t("删除会话「{v1}」", { v1: session.title })}
-                        onClick={() => onDeleteSession(session)}
-                      >
-                        <TrashIcon width={13} height={13} />
-                      </button>
-                    </div>
-                    )
-                  })}
+                      session={session}
+                      active={session.id === activeSession && view === 'chat'}
+                      query={query}
+                      onSelect={() => {
+                        onSelectSession(session)
+                        onView('chat')
+                      }}
+                      onDelete={() => onDeleteSession(session)}
+                    />
+                  ))}
                 </div>
               </div>
             )
-          })
+              })}
+          </>
         )}
 
         {/* 远程执行机紧跟在本地工作区分组后面：它也是一组「会话」，
@@ -964,6 +927,7 @@ export function Sidebar({
             onDisconnect={onDisconnectRemote}
             onRemove={onRemoveRemote}
             onSelectSession={onSelectRemoteSession}
+            onDeleteSession={onDeleteRemoteSession}
           />
         ) : remoteHosts.length === 0 && !query.trim() && !activeProject ? (
           /* 一台都没配对时只留一行入口：这个功能不在设置里，得在列表里看得到。 */
@@ -1009,36 +973,115 @@ export function Sidebar({
             onCheckUpdate={onCheckUpdate}
             onDownloadUpdate={onDownloadUpdate}
             onInstallUpdate={onInstallUpdate}
+            onInstallUpdateWhenIdle={onInstallUpdateWhenIdle}
+            onCancelIdleInstall={onCancelIdleInstall}
           />
         ) : null}
       </div>
 
       {workspaceMenu ? (
-        <div
-          className="sidebar-context-menu"
-          role="menu"
-          style={{ left: workspaceMenu.x, top: workspaceMenu.y }}
-          onPointerDown={(event) => event.stopPropagation()}
-        >
-          {/* 先告诉用户这是哪个目录的磁盘位置，再给动作：右击工作区时
-              常想知道它在哪，不必先点开文件夹才看到路径。 */}
-          <div className="sidebar-context-path" title={workspaceMenu.path}>
-            {workspaceMenu.path}
+        <WorkspaceContextMenu
+          path={workspaceMenu.path}
+          x={workspaceMenu.x}
+          y={workspaceMenu.y}
+          isDefault={
+            Boolean(defaultWorkspacePath) &&
+            workspaceKey(workspaceMenu.path) === workspaceKey(defaultWorkspacePath!)
+          }
+          onEditDefault={() => {
+            setWorkspaceMenu(null)
+            onOpenWorkspaceSettings()
+          }}
+          onReveal={() => {
+            onRevealWorkspace(workspaceMenu.path)
+            setWorkspaceMenu(null)
+          }}
+          onRemove={() => {
+            // 先关菜单再执行：移除会弹确认框，菜单留在原地会盖住它。
+            const target = workspaceMenu.path
+            setWorkspaceMenu(null)
+            void onRemoveWorkspace(target)
+          }}
+        />
+      ) : null}
+    </aside>
+  )
+}
+
+/**
+ * 工作区分组的右键菜单。
+ *
+ * 单独拿出来是为了能静态断言：侧栏本体要几十个 props 才能渲染，
+ * 交互又藏在 useState 里，抽出来以后「有哪些项、哪个是不可逆的」才测得到。
+ */
+export function WorkspaceContextMenu({
+  path,
+  x,
+  y,
+  isDefault = false,
+  onEditDefault,
+  onReveal,
+  onRemove,
+}: {
+  path: string
+  x: number
+  y: number
+  /** 默认工作区：不给「移除」，只给「改默认工作区…」。 */
+  isDefault?: boolean
+  onEditDefault?: () => void
+  onReveal: () => void
+  onRemove: () => void
+}) {
+  return (
+    <div
+      className="sidebar-context-menu"
+      role="menu"
+      style={{ left: x, top: y }}
+      onPointerDown={(event) => event.stopPropagation()}
+    >
+      {/* 先告诉用户这是哪个目录的磁盘位置，再给动作：右击工作区时
+          常想知道它在哪，不必先点开文件夹才看到路径。 */}
+      <div className="sidebar-context-path" title={path}>
+        {path}
+      </div>
+      <button
+        type="button"
+        role="menuitem"
+        className="sidebar-context-item"
+        onClick={onReveal}
+      >
+        <FolderIcon width={13} height={13} />
+        {t("在文件夹中打开")}
+      </button>
+      {isDefault ? (
+        // 默认工作区不给移除项：它是「新建任务」的落点，移掉之后下次开工
+        // 就落回 Pilot 自己的目录。要换地方，只能改成别的工作区。
+        <>
+          <div className="sidebar-context-note">
+            {t("默认工作区不能移除，只能改到别的工作区")}
           </div>
           <button
             type="button"
             role="menuitem"
             className="sidebar-context-item"
-            onClick={() => {
-              onRevealWorkspace(workspaceMenu.path)
-              setWorkspaceMenu(null)
-            }}
+            onClick={() => onEditDefault?.()}
           >
             <FolderIcon width={13} height={13} />
-            {t("在文件夹中打开")}
+            {t("改默认工作区…")}
           </button>
-        </div>
-      ) : null}
-    </aside>
+        </>
+      ) : (
+        <button
+          type="button"
+          role="menuitem"
+          className="sidebar-context-item is-danger"
+          title={t("只清掉 Pilot 里的会话、记忆与运行记录，不删磁盘文件夹")}
+          onClick={onRemove}
+        >
+          <TrashIcon width={13} height={13} />
+          {t("移除工作区")}
+        </button>
+      )}
+    </div>
   )
 }

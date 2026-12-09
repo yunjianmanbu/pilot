@@ -13,6 +13,9 @@
  * - DashScope (Qwen): a `sk-` model key has no balance endpoint. A relay may
  *   still expose `/user/balance`; the official host is reported as unsupported
  *   instead of inventing a number.
+ * - Moonshot (Kimi): `GET /v1/users/me/balance`, returning cash and voucher
+ *   balances in yuan. Its host serves neither `/user/balance` nor a console
+ *   report route, so it needs its own flavor instead of the DeepSeek fallback.
  */
 
 import {
@@ -90,6 +93,17 @@ interface GlmAccountPayload {
   } | null
 }
 
+interface MoonshotBalancePayload {
+  code?: number | string | null
+  status?: boolean | null
+  scode?: string | null
+  data?: {
+    available_balance?: number | string | null
+    voucher_balance?: number | string | null
+    cash_balance?: number | string | null
+  } | null
+}
+
 interface GlmLegacyPayload {
   data?: {
     total_balance?: number | string | null
@@ -98,7 +112,7 @@ interface GlmLegacyPayload {
   } | null
 }
 
-export type BalanceFlavor = 'deepseek' | 'qwen' | 'glm'
+export type BalanceFlavor = 'deepseek' | 'qwen' | 'glm' | 'moonshot'
 
 function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/, '') || 'https://api.deepseek.com'
@@ -121,10 +135,12 @@ export function balanceFlavor(baseUrl: string, model?: string): BalanceFlavor {
   // the key to a path that does not exist and hide a working relay endpoint.
   if (host.includes('bigmodel.cn') || host.endsWith('z.ai')) return 'glm'
   if (host.includes('dashscope') || host.includes('aliyuncs.com')) return 'qwen'
+  if (host.includes('moonshot')) return 'moonshot'
   if (!host) {
     const name = (model ?? '').trim().toLowerCase()
     if (name.startsWith('glm-')) return 'glm'
     if (name.startsWith('qwen')) return 'qwen'
+    if (name.startsWith('kimi') || name.startsWith('moonshot')) return 'moonshot'
   }
   return 'deepseek'
 }
@@ -136,6 +152,18 @@ function sourceFor(baseUrl: string, flavor: BalanceFlavor): string {
       return `${new URL(base).origin}/api/biz/account/query-customer-account-report`
     } catch {
       return 'https://open.bigmodel.cn/api/biz/account/query-customer-account-report'
+    }
+  }
+  if (flavor === 'moonshot') {
+    // The key identifies the account, so the route is fixed to the official
+    // `/v1` prefix: a base URL typed without it must not produce `/users/...`
+    // on the bare host, which the provider answers with 404.
+    try {
+      const url = new URL(base)
+      const path = url.pathname.replace(/\/+$/, '')
+      return `${url.origin}${path || '/v1'}/users/me/balance`
+    } catch {
+      return 'https://api.moonshot.cn/v1/users/me/balance'
     }
   }
   return `${base}/user/balance`
@@ -411,6 +439,68 @@ async function fetchGlmBalance(input: {
   }
 }
 
+async function fetchMoonshotBalance(input: {
+  apiKey: string
+  source: string
+  at: string
+  doFetch: typeof fetch
+}): Promise<ModelBalanceState> {
+  const result = await requestBalance(input.source, input.apiKey, 'bearer', input.doFetch)
+  if (!result.ok) {
+    return errorState(input.source, input.at, 'network', result.detail)
+  }
+  const { response } = result
+  if (!response.ok) {
+    const code = await httpFailure(response, input.apiKey)
+    return errorState(
+      input.source,
+      input.at,
+      code,
+      `${response.status} ${await responseDetail(response, input.apiKey)}`.trim(),
+    )
+  }
+
+  let payload: MoonshotBalancePayload
+  try {
+    payload = (await response.json()) as MoonshotBalancePayload
+  } catch {
+    return errorState(input.source, input.at, 'invalid-response')
+  }
+  // The route answers 200 with a non-zero `code` for a rejected key.
+  const codeText = String(payload.code ?? '')
+  if (codeText && codeText !== '0') {
+    const code = codeText === '401' ? 'unauthorized' : 'error'
+    return errorState(
+      input.source,
+      input.at,
+      code,
+      redact([codeText, String(payload.scode ?? '')].filter(Boolean).join(' '), input.apiKey).slice(
+        0,
+        300,
+      ) || undefined,
+    )
+  }
+
+  const data = payload.data
+  const total = numericText(data?.available_balance) || numericText(data?.cash_balance)
+  if (!data || !total) return errorState(input.source, input.at, 'invalid-response')
+  return {
+    ok: true,
+    available: availableFromNumeric(total),
+    entries: [
+      {
+        // Both fields are yuan (CNY); the provider bills this account in RMB.
+        currency: 'CNY',
+        totalBalance: total,
+        grantedBalance: numericText(data.voucher_balance),
+        toppedUpBalance: numericText(data.cash_balance),
+      },
+    ],
+    source: input.source,
+    fetchedAt: input.at,
+  }
+}
+
 async function fetchQwenBalance(input: {
   apiKey: string
   baseUrl: string
@@ -480,6 +570,9 @@ export async function fetchBalance(input: {
   }
   if (flavor === 'qwen') {
     return fetchQwenBalance({ apiKey, baseUrl: input.baseUrl, source, at, doFetch })
+  }
+  if (flavor === 'moonshot') {
+    return fetchMoonshotBalance({ apiKey, source, at, doFetch })
   }
   return fetchDeepSeekBalance({ apiKey, baseUrl: input.baseUrl, source, at, doFetch })
 }

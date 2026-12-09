@@ -15,7 +15,7 @@ describe('iconFileNames', () => {
     expect(iconFileNames('darwin', false)).toEqual(['icon.png', 'icon.ico'])
   })
 
-  it('puts the white-dot dev icon ahead of the product one, keeping a fallback', () => {
+  it('puts the green-dot dev icon ahead of the product one, keeping a fallback', () => {
     // dev 版缺图标时回退到产品图标，不能让任务栏出现空白方块。
     expect(iconFileNames('win32', true)).toEqual([
       'icon-dev.ico',
@@ -30,7 +30,7 @@ describe('appIconPath', () => {
   const onlyDev = (file: string) => file.includes('icon-dev.')
   const onlyProduct = (file: string) => file.includes('icon.') && !file.includes('-dev.')
 
-  it('picks the white-dot icon for the dev channel', () => {
+  it('picks the green-dot icon for the dev channel', () => {
     expect(appIconPath({ channel: 'dev', platform: 'win32', roots: [root], exists: onlyDev })).toBe(
       join(root, 'icon-dev.ico'),
     )
