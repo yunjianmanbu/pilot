@@ -51,7 +51,7 @@ export const TOOL_DESCRIPTIONS_ZH: Record<string, string> = {
   // 文件与检索
   list_directory: '列出工作区里的目录与文件，可指定递归深度，先看清结构再读文件。',
   project_map: '一次给出项目全貌：按目录与扩展名的文件统计、清单、入口、关键源码与测试布局。',
-  read_file: '读取工作区里的文本文件，可指定行区间；改文件前先读一遍。',
+  read_file: '读取工作区里的文本文件，可指定行区间；一条调用可用 paths 一次读多个文件，改文件前先读一遍。',
   write_file: '新建文件或整体重写，适合新文件与全文替换。',
   apply_patch: '对已有文件做定点修改，一次可提交多处改动。',
   search_files: '在工作区里搜文本或正则，返回文件名、行号与预览。',
@@ -80,6 +80,7 @@ export const TOOL_DESCRIPTIONS_ZH: Record<string, string> = {
     '操作 Pilot 本身：改名 / 新建 / 切换会话，搜索会话，开工作区，切深色浅色，读铃铛里的通知，导入工作区包；改完界面会跟着刷新。',
   // 工具与技能
   list_tools: '列出本工作区已写的工具、批准状态与运行统计。',
+  enable_tools: '按组解锁本会话暂未下发的工具（app-drive 驱动界面 / desk 专员与定时），解锁后从下一步起可调用。',
   register_tool: '校验并注册 `.pilot/tools/<name>/` 下的工具，跑通它的自测。',
   rollback_tool: '把工具回退到之前已批准的版本，并重跑自测。',
   promote_tool: '把工作区工具提升为全局默认工具，之后每个工作区都有。',
@@ -100,6 +101,9 @@ export const TOOL_DESCRIPTIONS_ZH: Record<string, string> = {
   add_todo: '把待办追加到本次会话的待办面板，留到之后的新消息里做。',
   plan_batches: '把一个大任务拆成按顺序执行的批次（每批一次独立运行），一批跑完主进程自动接下一批。',
   schedule_task: '用对话创建、查看、暂停或删除定时任务，到点后在本会话自动执行。',
+  specialist: '维护自己的专员职责记录：目标、判据、阶段与已有证据；也能先给任务匹配一位专员。',
+  remote_pilot: '把一段任务派给受控的另一台 Pilot：列在线主机、看它的会话、在它上面开会话或直接发过去；本地忙不过来时用它并行。',
+  remote_ssh: '在受控的另一台 Pilot 上执行一条 shell 命令：先尝试 SSH 隧道，隧道连接层不通时自动回落到 companion 中继；每次调用都会先请你授权。',
   propose_self_update: '生成一份自我改进草稿，需要用户启用才会生效。',
   learning_research: '只读抓取一个白名单来源并存档，用于自主学习取证。',
   learning_log: '记录自主学习任务或阶段成果的裁决。',

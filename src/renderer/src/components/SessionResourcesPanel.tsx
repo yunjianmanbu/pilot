@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { dirOfRelative } from '../inline-path'
 import { FavoriteToggle } from './FavoriteToggle'
 import type { BrowserAccountView } from '../../../shared/browser-accounts'
 import type {
@@ -23,6 +24,7 @@ import {
   readResourcesExpanded,
   RESOURCE_TABS,
   sessionMemories,
+  systemFolderTarget,
   workspaceLabel,
   writeResourcesExpanded,
   type ResourceTab,
@@ -80,7 +82,24 @@ function formatBytes(size?: number): string {
   return `${(size / (1024 * 1024)).toFixed(1)} MB`
 }
 
+/**
+ * 分类标签一律两个字：抽屉宽 min(920px, 100vw - 56px)，八类各自带图标和数量，
+ * 五个字的「新增/修改文件」加七个计数器就顶到容器外、最后一个标签被截断。
+ * 完整说法留在 title 与 aria-label 里，鼠标悬停仍能读到「会话记录」这种全名。
+ */
 function tabLabel(tab: ResourceTab): string {
+  if (tab === 'links') return t('链接')
+  if (tab === 'tools') return t('工具')
+  if (tab === 'knowledge') return t('记录')
+  if (tab === 'memory') return t('记忆')
+  if (tab === 'artifacts') return t('改动')
+  if (tab === 'accounts') return t('账号')
+  if (tab === 'favorites') return t('收藏')
+  return t('文件')
+}
+
+/** 短标签的完整说法，只用于 title 与读屏，不出现在标签行里。 */
+function tabTitle(tab: ResourceTab): string {
   if (tab === 'links') return t('相关链接')
   if (tab === 'tools') return t('可用工具')
   if (tab === 'knowledge') return t('会话记录')
@@ -241,6 +260,7 @@ export function SessionResourcesPanel({
   tab,
   onTabChange,
   artifactSeed,
+  fileSeed,
   onOpenMessage,
   onOpenChanges,
   memory = [],
@@ -258,6 +278,10 @@ export function SessionResourcesPanel({
   session: Session | null
   tab: ResourceTab
   onTabChange: (tab: ResourceTab) => void
+  /**
+   * 正文里点中的本机路径（工作区相对）。`key` 让同一路径再点一次也重新落位。
+   */
+  fileSeed?: { path: string; key: number } | null
   /** A file named by an answer's change bar; `key` makes repeats distinct. */
   artifactSeed?: { path: string; key: number } | null
   /** Jump back to the message a link or a knowledge pair came from. */
@@ -548,6 +572,29 @@ export function SessionResourcesPanel({
       cancelled = true
     }
   }, [seedKey, seedPath, workspacePath, sessionId, onError])
+
+  /*
+   * 回复里的本机路径：点一下落到它所在的目录，文件存在就顺手预览。
+   * 目录本身没有可预览的内容，`previewFile` 会失败——那不是错误，只是还没选到
+   * 文件，所以这里吞掉异常，左侧文件列表已经停在目标目录了。
+   */
+  const pathSeedKey = fileSeed?.key
+  const pathSeed = fileSeed?.path
+  useEffect(() => {
+    if (!pathSeed || !workspacePath) return
+    let cancelled = false
+    setCwd(dirOfRelative(pathSeed))
+    setFilePreview(null)
+    window.pilot
+      .previewFile(workspacePath, pathSeed)
+      .then((file) => {
+        if (!cancelled) setFilePreview(file)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [pathSeedKey, pathSeed, workspacePath])
 
   const openWorkspaceFile = async (node: FileNode): Promise<void> => {
     if (!workspacePath) return
@@ -1601,6 +1648,35 @@ export function SessionResourcesPanel({
                 <ExpandIcon width={15} height={15} />
               )}
             </button>
+            {/* 打开系统文件夹：选中文件就定位到它，进了子目录就开那个目录，
+                什么都没选就开工作区本身。走已有的 file-reveal / file-open 两个
+                通道，路径在主进程里仍按工作区越狱规则校验。 */}
+            {workspace ? (
+              <button
+                type="button"
+                className="icon-button"
+                title={t('打开文件夹')}
+                aria-label={t('打开文件夹')}
+                onClick={() => {
+                  if (!workspacePath) return
+                  const target = systemFolderTarget({
+                    tab,
+                    cwd,
+                    filePath: filePreview?.path ?? null,
+                    artifactPath: artifactPreview?.path ?? null,
+                  })
+                  const pending =
+                    target.mode === 'reveal'
+                      ? window.pilot.revealFile(workspacePath, target.path)
+                      : window.pilot.openFile(workspacePath, target.path)
+                  void pending.catch((reason: unknown) =>
+                    onError(reason instanceof Error ? reason.message : String(reason)),
+                  )
+                }}
+              >
+                <FolderIcon width={15} height={15} />
+              </button>
+            ) : null}
             <button type="button" className="icon-button" title={t('刷新')} onClick={refresh}>
               <RefreshIcon width={15} height={15} />
             </button>
@@ -1618,6 +1694,8 @@ export function SessionResourcesPanel({
                 role="tab"
                 key={entry}
                 aria-selected={entry === tab}
+                aria-label={tabTitle(entry)}
+                title={tabTitle(entry)}
                 className={`resources-tab${entry === tab ? ' is-active' : ''}`}
                 onClick={() => onTabChange(entry)}
               >

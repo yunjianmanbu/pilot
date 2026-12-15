@@ -21,6 +21,7 @@ import { diskSpace, diskWarning } from '../system-info'
 import { autonomyPathDenial } from '../../shared/autonomy'
 import { MAX_COMMAND_OUTPUT_BYTES, workspaceRoot } from './shared'
 import { killWindowsTree } from './process-tree'
+import { createStallWatch, stallFailureMessage, type StallInfo, type StallWatch } from './stall-watch'
 
 export interface CommandOutput {
   ok: boolean
@@ -31,6 +32,12 @@ export interface CommandOutput {
   metadata: Record<string, unknown>
   /** 命令因用户暂停/停止而被终止：不是命令失败。 */
   interrupted?: boolean
+  /**
+   * 命令因「完全没进展」被看门狗提前中止（不是跑满超时）。
+   * 单列一个字段而不是只靠 error 文案，调用方（循环、界面、测试）才能区分
+   * 「太慢」和「卡住」——两者该给的下一步不一样。
+   */
+  stalled?: boolean
 }
 
 export function truncateOutput(text: string): { text: string; truncated: boolean } {
@@ -137,6 +144,12 @@ export interface PlannedCommand {
 export interface CommandScope {
   /** 已不再影响执行范围，保留字段只为调用方与既有测试不必改写。 */
   fullAutonomy?: boolean
+  /**
+   * 受托伙伴会话（专员 `autonomy === 'partner'`）：隐私路径（凭据、私钥、
+   * 浏览器会话、密码库）不再被拒。只动这一条——命令拒绝表、审批层、
+   * 沙箱可写根都照旧，且每次放行在 runner 里写一条 `private-read` 审计。
+   */
+  privatesOpen?: boolean
 }
 
 /**
@@ -144,10 +157,15 @@ export interface CommandScope {
  *
  * 不再按档位分成两个函数——分成两个正是上面那段「挡住与不挡成对出现」的来源。
  */
-export async function resolveCommandCwd(base: string, input: string): Promise<string> {
+export async function resolveCommandCwd(
+  base: string,
+  input: string,
+  scope: CommandScope = {},
+): Promise<string> {
+  const privates = { privatesOpen: scope.privatesOpen === true }
   const raw = input.trim() === '' ? '.' : input
   const target = isAbsolute(raw) ? resolve(raw) : resolve(base, raw)
-  const denial = autonomyPathDenial(target)
+  const denial = autonomyPathDenial(target, privates)
   if (denial) throw new Error(denial)
   let resolved: string
   try {
@@ -181,19 +199,19 @@ export async function planCommand(
   const argv = rawArgs.map((item) => String(item))
   const base = await workspaceRoot(root)
   const cwdInput = typeof args['cwd'] === 'string' ? args['cwd'] : '.'
-  const cwd = await resolveCommandCwd(base, cwdInput)
+  const cwd = await resolveCommandCwd(base, cwdInput, scope)
 
   // 裸命令名交给 PATH 解析；带分隔符的就是文件系统路径，必须真实存在，且不能落在
   // 隐私路径下（凭据、私钥、浏览器会话、密码库）。位置本身不再限制：工作区外的
   // node / python / EXCEL.EXE 与工作区内的程序同等对待。
   if (isAbsolute(command) || command.includes('/') || command.includes('\\')) {
     const candidate = isAbsolute(command) ? command : resolve(cwd, command)
-    const denial = autonomyPathDenial(candidate)
+    const denial = autonomyPathDenial(candidate, scope)
     if (denial) throw new Error(denial)
     const real = await realpath(candidate).catch(() => null)
     if (!real) throw new Error('Command executable was not found')
     // 符号链接可能把「看起来在工作区里」的名字指到隐私目录，按真实路径再查一次。
-    const realDenial = autonomyPathDenial(real)
+    const realDenial = autonomyPathDenial(real, scope)
     if (realDenial) throw new Error(realDenial)
   }
   return { command, argv, cwd, base }
@@ -211,6 +229,18 @@ export function spawnFailureHint(code?: string): string {
   return process.platform === 'win32'
     ? ' 提示：Windows 上 pnpm/npx/npm 这类命令是 .cmd 垫片，这里的 spawn 不经过 shell 找不到它们——改用 run_shell 执行整条命令行，或给出 .exe/.cmd 的绝对路径。'
     : ' 提示：该命令不在 PATH 里——改用 run_shell 执行整条命令行，或给出可执行文件的绝对路径。'
+}
+
+/**
+ * 把 spawn 失败提示**放在错误信息最前面**，而不是缀在末尾。
+ *
+ * 真实会话里 `run_command` 跑 `npm` 连续两次 ENOENT 后才改用 `run_shell`：提示本来
+ * 就在同一行末尾，但错误前缀带着完整命令与 cwd，模型常常只读到第一段就下判断。
+ * 换行只在拼接层做，`spawnFailureHint` 本身不变，测试仍按原串断言。
+ */
+export function formatSpawnFailure(message: string, code?: string): string {
+  const hint = spawnFailureHint(code).trim()
+  return hint ? `${hint}\n${message}` : message
 }
 
 export async function runCommand(
@@ -232,6 +262,11 @@ export async function runCommand(
     let settled = false
     let timedOut = false
     let aborted = false
+    /** 看门狗判定「安静地挂住」并提前中止了：不是超时，是没进展。 */
+    let stalled = false
+    let stallInfo: StallInfo | null = null
+    let watch: StallWatch | null = null
+    let killTimer: NodeJS.Timeout | null = null
     const child = spawn(command, argv, {
       cwd,
       env: { ...process.env, PILOT_WORKSPACE: base },
@@ -244,6 +279,8 @@ export async function runCommand(
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (killTimer) clearTimeout(killTimer)
+      watch?.stop()
       signal.removeEventListener('abort', onAbort)
       const combined = [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join('\n')
       const warning = diskWarning(disk)
@@ -257,13 +294,15 @@ export async function runCommand(
       const { text, truncated } = truncateOutput(body)
       const failure = applyCommandContext(
         error ??
-          (timedOut
-            ? timeoutFailureMessage(timeoutMs)
-            : aborted
-              ? 'Run cancelled'
-              : exitCode !== 0
-                ? commandFailureMessage(exitCode)
-                : undefined),
+          (stalled && stallInfo
+            ? stallFailureMessage(stallInfo, timeoutMs)
+            : timedOut
+              ? timeoutFailureMessage(timeoutMs)
+              : aborted
+                ? 'Run cancelled'
+                : exitCode !== 0
+                  ? commandFailureMessage(exitCode)
+                  : undefined),
         command,
         cwd,
         argv,
@@ -282,6 +321,10 @@ export async function runCommand(
           exitCode,
           timedOut,
           aborted,
+          stalled,
+          ...(stalled && stallInfo
+            ? { stallQuietMs: stallInfo.quietMs, stallCpuSeconds: stallInfo.cpuSeconds }
+            : {}),
           truncated,
           diskFreeBytes: disk.freeBytes,
         },
@@ -307,6 +350,20 @@ export async function runCommand(
       timedOut = true
       killTree()
     }, timeoutMs)
+    // 看门狗：只在「跑得够久、且完全没进展」时出手。它救的是「明明卡住了却要等
+    // 满 timeoutMs」那一段，不改变任何正常完成命令的行为。
+    watch = createStallWatch({
+      rootPid: child.pid,
+      label: command,
+      timeoutMs,
+      onStall: (info) => {
+        stalled = true
+        stallInfo = info
+        killTree()
+        // 子孙可能仍握着 stdout 管道：给 3 秒收敛窗口，之后无论如何结算。
+        if (!settled && !killTimer) killTimer = setTimeout(() => finish(null), 3_000)
+      },
+    })
     const onAbort = (): void => {
       aborted = true
       killTree()
@@ -314,19 +371,24 @@ export async function runCommand(
     signal.addEventListener('abort', onAbort, { once: true })
 
     child.stdout?.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString('utf8')
+      const text = chunk.toString('utf8')
+      stdout += text
+      watch?.noteOutput(text)
       if (stdout.length > MAX_COMMAND_OUTPUT_BYTES * 3) stdout = stdout.slice(-MAX_COMMAND_OUTPUT_BYTES * 3)
     })
     child.stderr?.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8')
+      const text = chunk.toString('utf8')
+      stderr += text
+      watch?.noteOutput(text)
       if (stderr.length > MAX_COMMAND_OUTPUT_BYTES * 3) stderr = stderr.slice(-MAX_COMMAND_OUTPUT_BYTES * 3)
     })
     child.on('error', (error) =>
       finish(
         null,
-        `Failed to start "${command}" (working directory: ${cwd}): ${error.message}${spawnFailureHint(
+        formatSpawnFailure(
+          `Failed to start "${command}" (working directory: ${cwd}): ${error.message}`,
           (error as NodeJS.ErrnoException).code,
-        )}`,
+        ),
       ),
     )
     child.on('close', (code) => finish(code))
@@ -351,7 +413,7 @@ export async function runShell(
   if (!command || command.includes('\0')) throw new Error('command must be a non-empty string')
   const base = await workspaceRoot(root)
   const cwdInput = typeof args['cwd'] === 'string' ? args['cwd'] : '.'
-  const cwd = await resolveCommandCwd(base, cwdInput)
+  const cwd = await resolveCommandCwd(base, cwdInput, scope)
 
   const timeoutMs = Math.min(600_000, Math.max(1_000, Number(args['timeoutMs'] ?? 120_000) || 120_000))
   const sandboxPlan = sandbox
@@ -404,6 +466,10 @@ export async function runShell(
     let settled = false
     let timedOut = false
     let aborted = false
+    /** 看门狗判定「安静地挂住」并提前中止了：不是超时，是没进展。 */
+    let stalled = false
+    let stallInfo: StallInfo | null = null
+    let watch: StallWatch | null = null
     let forceTimer: NodeJS.Timeout | null = null
     let drainTimer: NodeJS.Timeout | null = null
     let child: ChildProcess
@@ -450,6 +516,7 @@ export async function runShell(
       clearTimeout(timer)
       if (forceTimer) clearTimeout(forceTimer)
       if (drainTimer) clearTimeout(drainTimer)
+      watch?.stop()
       signal.removeEventListener('abort', onAbort)
       const combined = [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join('\n')
       const warning = diskWarning(disk)
@@ -463,13 +530,15 @@ export async function runShell(
       const { text, truncated } = truncateOutput(body)
       const failure = applyCommandContext(
         error ??
-          (timedOut
-            ? timeoutFailureMessage(timeoutMs)
-            : aborted
-              ? 'Run cancelled'
-              : exitCode !== 0
-                ? commandFailureMessage(exitCode)
-                : undefined),
+          (stalled && stallInfo
+            ? stallFailureMessage(stallInfo, timeoutMs)
+            : timedOut
+              ? timeoutFailureMessage(timeoutMs)
+              : aborted
+                ? 'Run cancelled'
+                : exitCode !== 0
+                  ? commandFailureMessage(exitCode)
+                  : undefined),
         command,
         cwd,
       )
@@ -488,6 +557,10 @@ export async function runShell(
           exitCode,
           timedOut,
           aborted,
+          stalled,
+          ...(stalled && stallInfo
+            ? { stallQuietMs: stallInfo.quietMs, stallCpuSeconds: stallInfo.cpuSeconds }
+            : {}),
           truncated,
           diskFreeBytes: disk.freeBytes,
         },
@@ -537,6 +610,19 @@ export async function runShell(
       killTree()
       forceFinishAfterKill()
     }, timeoutMs)
+    // 看门狗：只在「跑得够久、且完全没进展」时出手。它救的是「明明卡住了却要等
+    // 满 timeoutMs」那一段，不改变任何正常完成命令的行为。
+    watch = createStallWatch({
+      rootPid: child.pid,
+      label: command,
+      timeoutMs,
+      onStall: (info) => {
+        stallInfo = info
+        stalled = true
+        killTree()
+        forceFinishAfterKill()
+      },
+    })
     const onAbort = (): void => {
       aborted = true
       killTree()
@@ -545,13 +631,17 @@ export async function runShell(
     signal.addEventListener('abort', onAbort, { once: true })
 
     child.stdout?.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString('utf8')
+      const text = chunk.toString('utf8')
+      stdout += text
+      watch?.noteOutput(text)
       if (stdout.length > MAX_COMMAND_OUTPUT_BYTES * 3) {
         stdout = stdout.slice(-MAX_COMMAND_OUTPUT_BYTES * 3)
       }
     })
     child.stderr?.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8')
+      const text = chunk.toString('utf8')
+      stderr += text
+      watch?.noteOutput(text)
       if (stderr.length > MAX_COMMAND_OUTPUT_BYTES * 3) {
         stderr = stderr.slice(-MAX_COMMAND_OUTPUT_BYTES * 3)
       }

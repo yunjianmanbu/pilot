@@ -8,6 +8,7 @@ import type {
   ApprovalMode,
   ApprovalRequest as SharedApprovalRequest,
   BatchPlanInput,
+  CheckpointScanKind,
   CheckpointTrigger,
   ControlReason,
   MessageOptions,
@@ -37,8 +38,12 @@ import {
   type AutoSnapshotTrigger,
 } from '../checkpoint-policy'
 import { createPilotAppHost } from './app-bridge'
+import { dispatchReportMessage, reportableDispatches } from './dispatch-monitor'
+import { resolveSeat } from './specialist-seat'
+import { addGrant, clearGrants, grantRoots, readWorkspaceGrant } from './workspace-grant'
 import { toolRisk } from './tools/risk'
 import { evolutionEnabled } from '../evolution-gate'
+import { specialistsEnabled } from '../specialists-gate'
 import {
   loadGlobalInstructions,
   loadProjectInstructions,
@@ -46,6 +51,7 @@ import {
   type InstructionIssues,
 } from '../instructions'
 import type { Store } from '../store'
+import { batchChainStopped } from '../../shared/batches'
 import { sandboxStatus } from '../sandbox'
 import {
   autonomyAuditKind,
@@ -83,7 +89,7 @@ import { QualityService } from './quality'
 import { HookService } from './hooks'
 import { extractContinueDirective } from './hook-rules'
 import { effectiveContextTokens, subagentContextTokens } from '../../shared/modelLimits'
-import { carriedSteps, planStepBudget } from '../../shared/step-budget'
+import { capStepBudget, carriedSteps, countTaskGroups, planStepBudget } from '../../shared/step-budget'
 import { SCALE_WORDS } from '../../shared/plan-guard'
 import { PLAN_BATCHES } from './tools/spec'
 import { McpService, saveMcpServer } from './mcp'
@@ -101,6 +107,7 @@ import { commandLine } from './permissions'
 import { continuationFacts, shouldAutoContinue } from './auto-continue'
 import { settlePlan, shouldResetPlan } from './plan'
 import { createScheduleTaskBridge } from './schedule-bridge'
+import { deliverTask } from './dispatch'
 import { moveQueuedTask, sameQueueOrder, type QueueMoveDirection } from './queue-order'
 import { canPromoteQueuedTask, shouldPromoteQueue, insertMustQueue } from './queue-policy'
 import { buildSystemPrompt, finalLanguageReminder, wantsSelfUpdate } from './prompt'
@@ -136,17 +143,20 @@ import { DynamicToolRegistry } from './toolsmith'
 import { PluginToolBridge } from './plugin-tools'
 import {
   executePilotTool,
+  filterDeferredTools,
   filterLearningTools,
   LEARNING_LOG,
   LEARNING_RESEARCH,
   pilotTools,
   RUN_SHELL,
+  toolGroup,
   withAutonomyAccess,
   withReferenceRoots,
   withShellDescription,
   type PlanUpdate,
   type ToolHost,
 } from './tools'
+import { ADD_TODO, SPECIALIST, UPDATE_PLAN } from './tools/spec'
 import {
   appendLearningEntry,
   fetchLearningSource,
@@ -156,11 +166,27 @@ import {
   summarizeLearning,
 } from './learning'
 
+/**
+ * 测量阀门：`PILOT_NO_BOOKKEEPING=1` 时本轮不下发记账类工具（update_plan /
+ * add_todo），并同时关掉计划门——否则模型会去调用一个不存在的工具，把省下
+ * 的步数又赔回去。
+ *
+ * 它存在的唯一理由是测量：题库里「纯记账步」占 17.7%，每步约 3 万 token，
+ * 只有把记账工具抽掉才能量出这块代价到底多大。默认关闭，不改变任何行为。
+ */
+const BOOKKEEPING_OFF = process.env['PILOT_NO_BOOKKEEPING'] === '1'
+
 interface PendingSteer {
   message: AgentMessage
   stored: StoredMessage
   consumed: boolean
 }
+/** 一次回退点创建的结果：耗时与它实际走的扫描路径。 */
+interface SnapshotOutcome {
+  ms: number
+  scan?: CheckpointScanKind
+}
+
 interface ActiveRun {
   runId: string
   sessionId: string
@@ -381,6 +407,20 @@ export function toAgentMessage(message: StoredMessage): AgentMessage {
   }
 }
 
+/**
+ * 本轮结果里最后一条有内容的 assistant 消息。
+ *
+ * 分批计划的快照挂在这里：它和「本轮计划」同一位置，用户看到最后一批的结果时，
+ * 下面的第一块就是整份分批情况。没有可见回答的轮次没有可挂的点，返回 undefined。
+ */
+function lastAnswerMessageId(messages: StoredMessage[]): string | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message && message.role === 'assistant' && message.content.trim()) return message.id
+  }
+  return undefined
+}
+
 function toStoredMessages(
   produced: AgentMessage[],
   reasoningTurns: string[],
@@ -538,15 +578,48 @@ export function shouldRequirePlan(prompt: string): boolean {
 }
 
 /**
+ * 本身就是规模声明、不依赖后面跟什么对象的词。
+ */
+const SCALE_STRONG = /(1:1|一比一|端到端|全站|一次做完)/
+
+/**
+ * 规模词后面必须紧跟的工作对象，才算「整摊活」：「整个项目」「全部页面」。
+ *
+ * 只要求「出现任一规模词」在说明句上会翻车：基准集 7 道题的 ISSUE 末句都是
+ * 「验收由隐藏测试判定，全部用例通过才算解决」，于是 7/7 被判成整摊活，5 道题上
+ * 分批门与计划守卫一共自拦 10 次（量化见 `tmp/bench/classify-failures.mjs`）。
+ * 这里收紧成「规模词 + 工作对象」，把「全部用例 / 所有测试 / 全部字段」这类
+ * 验收与数据口径让给句子级排除，见 SCALE_DATA_SCOPE。
+ */
+const SCALE_SCOPE =
+  /(?:整个|全部|全量|完整|所有|整体)(?:的)?\s*(?:项目|页面|系统|文件|模块|功能|接口|代码|仓库|站点|工程|业务|产品|应用|组件|样式|路由|服务|流程|需求|原型|文档|设计|改造|重构|落地|实现|开发|迁移|检查|重建|替换|梳理)/
+
+/**
+ * 验收/数据口径：这类句子里的「全部」说的是判定范围，不是工作量。
+ * 命中时不参与整摊活判定，其余句子照常判断。
+ */
+const SCALE_DATA_SCOPE =
+  /(?:整个|全部|全量|完整|所有|整体)(?:的)?\s*(?:用例|测试|断言|字段|校验|检验|取原值|取值)/
+
+/**
  * 用户原话本身是否在说「这是一整摊活」（整个项目 / 1:1 / 全部页面）。
  *
  * 与 shouldRequirePlan 分开：那条判据决定要不要先出步骤计划，这条决定要不要先出
  * 分批计划。一个小时的活也可能要 3 步计划，但不需要分批；反过来，「按原型 1:1
  * 落地整个项目」结构上没有编号，countRequestedTasks 只能数出 1，却明显一轮做不完。
- * 词表与计划守卫共用 SCALE_WORDS，免得两侧对「整摊活」的判断不一致。
+ * 词表与计划守卫共用 SCALE_WORDS（后者判断「目标里的规模限定不能凭空消失」，
+ * 那里保持宽松是对的）；这里只看「规模词有没有修饰一个工作对象」。
  */
 export function isLargeRequest(prompt: string): boolean {
-  return SCALE_WORDS.test(String(prompt ?? ''))
+  const text = String(prompt ?? '')
+  if (!SCALE_WORDS.test(text)) return false
+  if (SCALE_STRONG.test(text)) return true
+  for (const sentence of text.split(/[。；;！!？?\n，,]+/)) {
+    if (!SCALE_WORDS.test(sentence)) continue
+    if (SCALE_DATA_SCOPE.test(sentence)) continue
+    if (SCALE_SCOPE.test(sentence)) return true
+  }
+  return false
 }
 
 /**
@@ -602,6 +675,15 @@ export class AgentRunner {
    * 按运行清空：它描述的是「这一轮为什么失败」，不是长期账本。
    */
   private recentToolFailures: string[] = []
+  /**
+   * `pilot run --max-steps` 的硬帽：0 表示不设。
+   *
+   * 动态预算（`planStepBudget`）会把「按任务数估的下限」压在用户设定的数字
+   * 之上，单任务时 byTask=85，于是 `--max-steps 12` 实测跑到 85 步——CLI 文档
+   * 写的是「本次最多几步」，被无声抬掉就是违反约定。UI 里的最大步数保持动态
+   * 语义（用户要的是「别被切断」），只有命令行这个显式的单次上限当硬帽。
+   */
+  private stepCap = 0
   /** 宿主注入的自愈钩子：失败时提提案，修复会话结束时回写结论。 */
   private selfHeal: SelfHealHook | null = null
   /**
@@ -609,6 +691,66 @@ export class AgentRunner {
    * 注入而非直接 import，是因为它要反向调本类的 sendMessage。
    */
   private batches: import('./batches').BatchController | null = null
+  /**
+   * 宿主注入的远程 Pilot 通道（受控的另一台电脑）。
+   *
+   * 只在桌面版接线：网页/服务器模式没有远程连接服务，`remote_pilot` 那时报不可用。
+   */
+  private remotePilots: import('./tools/spec').RemotePilotHost | null = null
+  /**
+   * 专员排队派单的补位入口（由应用桥交出）。一条 run 结束后调一次：
+   * 有专员腾出槽位时，它会把排队最久的那条派出去。
+   */
+  private dispatchDrainer: (() => Promise<number>) | null = null
+  /**
+   * 派单监控：一条执行会话跑完，把结果作为一条消息送回派它的专员。
+   *
+   * 为什么不让专员自己等：专员的 run 把单发出去就结束了，守着等结果要么堵住
+   * 它的对话，要么变成它反复去查会话。这里挂在收尾上，跑完就汇报一次，
+   * 报完在派单记录上写 `reportedAt`，同一份结果不会报第二次。
+   *
+   * 只认「完成 / 失败」两种终态：暂停与中途取消说明任务还没结束，这时汇报
+   * 只会让专员把同一件活又派一遍。
+   */
+  private async reportDispatches(
+    sessionId: string,
+    status: RunStatus,
+    answer: string,
+    error?: string,
+  ): Promise<void> {
+    if (status !== 'completed' && status !== 'failed') return
+    // 专员自己的工位会话不会成为落点；真出现了也不回报，否则它会收到自己的消息。
+    if (this.store.specialistForSession(sessionId)) return
+    const targets = reportableDispatches(this.store.specialistDispatches(), sessionId)
+    if (targets.length === 0) return
+    const sessionTitle = this.store.session(sessionId)?.title ?? ''
+    for (const dispatch of targets) {
+      const owner = this.store.specialist(dispatch.specialistId)
+      const deskSessionId = owner?.sessionId ?? ''
+      // 专员记录被删、还没绑会话、或绑的就是刚跑完的这条：没人可报，
+      // 直接标掉，否则每次收尾都会重新算一遍同一个名单。
+      if (!owner || !deskSessionId || deskSessionId === sessionId) {
+        await this.store.markSpecialistDispatchReported(dispatch.id).catch(() => false)
+        continue
+      }
+      const message = dispatchReportMessage({
+        dispatch,
+        outcome: status,
+        answer,
+        sessionTitle,
+        ...(error ? { error } : {}),
+      })
+      try {
+        // queue 投递：专员可能正在跟用户说话，这条汇报排在那一轮之后，不抢跑。
+        await this.sendMessage(deskSessionId, message, 'queue')
+      } catch {
+        // 发不出去就不标：下一次收尾或用户回来问时还能补报一次。
+        continue
+      }
+      await this.store.markSpecialistDispatchReported(dispatch.id).catch(() => false)
+      this.emit({ type: 'specialists.changed', specialistId: dispatch.specialistId })
+    }
+  }
   /**
    * 上一轮因步数上限结束时已用掉的步数，按会话记。续跑用它抬高天花板，
    * 否则同一个大任务会被同一个数字反复切开（「又中断了一次」）。
@@ -714,6 +856,49 @@ export class AgentRunner {
   /** 注入分批驱动器（宿主在创建 Runner 后调一次）。 */
   useBatches(controller: import('./batches').BatchController | null): void {
     this.batches = controller
+  }
+
+  /** 注入远程 Pilot 通道；传 null 即回收（服务器模式、退出时）。 */
+  useRemotePilots(host: import('./tools/spec').RemotePilotHost | null): void {
+    this.remotePilots = host
+  }
+
+  /**
+   * 本机现在有多忙：同时跑着的会话数，加上它们后面排着的消息数。
+   *
+   * `remote_pilot` 用它判断「要不要把活派给另一台电脑」。只数已经在跑的会话：
+   * 没在跑的会话里堆着的旧队列是用户自己的待办，不是本机压力。
+   */
+  loadSnapshot(): import('./remote-dispatch').LocalLoad {
+    let queuedMessages = 0
+    for (const sessionId of this.active.keys()) {
+      queuedMessages += this.store.session(sessionId)?.queue.length ?? 0
+    }
+    return { activeRuns: this.active.size, queuedMessages }
+  }
+
+  /**
+   * 分批链停住之后，把整份分批计划的终态快照挂到本批的结果消息上：最后一批的
+   * 结果下面就带着整份计划（与「本轮计划」一样可折叠）。
+   *
+   * 只在链不会再自己往前走时写。settle 之后还有待跑批次，说明下一批马上就开，
+   * 它会有自己的结果消息；在这里写会让十几批的任务每条结果下面都挂一份越来越
+   * 长的计划。失败中止算停住：没有谁会跨过失败批次自动推进，那时最后跑的那一批
+   * 就是用户看到的最后一条结果，快照正好说明停在第几批。
+   */
+  private async attachBatchSnapshot(
+    sessionId: string,
+    messageId: string | undefined,
+    runId: string,
+  ): Promise<void> {
+    if (!messageId) return
+    // 这一轮不是批次跑出来的（普通对话、排队任务）就没有快照可挂。
+    if (this.batches?.owns(sessionId, runId) !== true) return
+    // 链还在自己往前走时不挂：下一批会有自己的结果消息。
+    if (!batchChainStopped(this.store.batches(sessionId))) return
+    const plan = this.store.batches(sessionId)
+    if (!plan) return
+    await this.store.attachBatchesToMessage(sessionId, messageId, plan).catch(() => undefined)
   }
 
   /**
@@ -867,6 +1052,15 @@ export class AgentRunner {
     return references
   }
 
+  /**
+   * 安装 `pilot run --max-steps` 的硬帽（0 = 不设）。
+   *
+   * 只由 CLI 入口调用：那是「本次最多几步」的显式要求，不能被动态预算抬掉。
+   */
+  setStepCap(steps: number): void {
+    this.stepCap = Number.isFinite(steps) && steps > 0 ? Math.min(Math.floor(steps), 500) : 0
+  }
+
   async sendMessage(
     sessionId: string,
     content: string,
@@ -887,27 +1081,35 @@ export class AgentRunner {
     }
     this.clearAutoContinue(sessionId)
     this.autoContinueAttempts.delete(sessionId)
+    // 用户在自己的命令里点名授权另一个工作区：先记到这条会话上，本轮的工具调用
+    // 就按新授权判（host 每次现取），不用改设置、不用重启。
+    this.applyWorkspaceGrant(sessionId, text)
 
     if (this.active.has(sessionId)) {
       const live = this.active.get(sessionId)
-      // 附件属于「下一轮」的输入：插进当前 run 的 steering 只带文本，图片与
-      // 参照会被模型忽略，而用户已经看到消息写进了对话。带附件的消息一律排队，
-      // 附件随队列项一起存，等这一轮收尾后按序开始。
-      const attach = images.length > 0 || references.length > 0
       // 这一轮已经被用户暂停/停止了，只剩收尾：插进去的消息会跟着旧 run 一起
       // 消失，用户看到的是「发了却没执行」。降级成排队任务，等这一轮收尾后按序跑。
-      if (delivery === 'insert' && !attach && !insertMustQueue(live)) {
-        await this.insertIntoRun(sessionId, text)
-        return { queued: false }
+      if (delivery === 'insert' && !insertMustQueue(live)) {
+        try {
+          await this.insertIntoRun(sessionId, text, { images, references })
+          return { queued: false }
+        } catch {
+          // 插入的瞬间这一轮刚好收尾：退化成排队，消息不能凭空消失。
+          await this.enqueue(sessionId, text, images, references)
+          this.emit({
+            type: 'notice',
+            level: 'info',
+            message: '这一轮刚好结束，消息改为排队，等下一次开始时执行。',
+          })
+          return { queued: true }
+        }
       }
       await this.enqueue(sessionId, text, images, references)
       if (delivery === 'insert') {
         this.emit({
           type: 'notice',
           level: 'info',
-          message: attach
-            ? '图片与参照只能随新任务发送：消息已排队，当前任务结束后自动开始。'
-            : '这一轮已暂停/停止，消息改为排队，等这一轮收尾后按序开始。',
+          message: '这一轮已暂停/停止，消息改为排队，等这一轮收尾后按序开始。',
         })
       }
       return { queued: true }
@@ -935,6 +1137,39 @@ export class AgentRunner {
       throw error
     }
     return { queued: false }
+  }
+
+  /**
+   * 把用户这一句里的跨工作区授权落到本会话。
+   *
+   * 只在这条会话、这个进程里有效：不写设置、不落盘，用户说一句「撤销跨工作区
+   * 授权」或重启 Pilot 就恢复隔离。判据见 `workspace-grant.ts`，误判的代价是往里
+   * 多一句说明，不会改变任何文件。
+   */
+  private applyWorkspaceGrant(sessionId: string, text: string): void {
+    if (!text.trim()) return
+    const candidates = this.store.workspaces().map((entry) => ({
+      path: entry.path,
+      name: entry.name ?? entry.path,
+    }))
+    const command = readWorkspaceGrant(text, candidates)
+    if (!command) return
+    if (command.action === 'revoke') {
+      const removed = clearGrants(sessionId)
+      if (removed.length === 0) return
+      this.emit({
+        type: 'notice',
+        level: 'info',
+        message: `已撤销本会话的跨工作区授权：${removed.join('、')}，后续工具调用恢复隔离。`,
+      })
+      return
+    }
+    addGrant(sessionId, command.roots)
+    this.emit({
+      type: 'notice',
+      level: 'info',
+      message: `已授权本会话访问 ${command.roots.join('、')}（只对这条会话、本次运行有效；说「撤销跨工作区授权」即可收回）。`,
+    })
   }
 
   async cancelRun(sessionId: string): Promise<void> {
@@ -1354,7 +1589,12 @@ export class AgentRunner {
     this.emit({ type: 'session.changed', sessionId })
   }
 
-  async updateQueueItem(sessionId: string, taskId: string, content: string): Promise<void> {
+  async updateQueueItem(
+    sessionId: string,
+    taskId: string,
+    content: string,
+    attachments?: { images?: unknown; references?: unknown },
+  ): Promise<void> {
     const session = this.store.session(sessionId)
     if (!session) throw new Error('Session not found')
     // Keep line breaks: a queued task may be several lines long, and editing it
@@ -1367,12 +1607,41 @@ export class AgentRunner {
       .replace(/\n{3,}/g, '\n\n')
       .trim()
       .slice(0, 4_000)
-    if (!text) throw new Error('排队消息内容不能为空')
     const task = session.queue.find((item) => item.id === taskId)
     if (!task) throw new Error('Queued task not found')
-    const queue = session.queue.map((item) =>
-      item.id === taskId ? { ...item, content: text } : item,
-    )
+    // 编辑时新加的图片/参照要和已有的一起算：只传新加的，就能绕过排队图片总容量上限。
+    const images = attachments
+      ? sanitizeImages(attachments.images)
+      : sanitizeImages(task.images)
+    const references = attachments
+      ? await this.resolveReferences(session.workspacePath, sanitizeReferences(attachments.references))
+      : sanitizeReferences(task.references)
+    if (!text && images.length === 0 && references.length === 0) {
+      throw new Error('排队消息内容不能为空')
+    }
+    if (attachments) {
+      const queuedChars = session.queue.reduce(
+        (total, item) =>
+          total +
+          (item.id === taskId
+            ? 0
+            : (item.images ?? []).reduce((sum, image) => sum + image.length, 0)),
+        0,
+      )
+      const added = images.reduce((sum, image) => sum + image.length, 0)
+      if (queuedChars + added > MAX_QUEUED_IMAGE_CHARS) {
+        throw new Error('排队中的图片太多，请等当前任务结束后再添加图片')
+      }
+    }
+    const queue = session.queue.map((item) => {
+      if (item.id !== taskId) return item
+      const next: QueuedTask = { ...item, content: text }
+      if (images.length > 0) next.images = images
+      else delete next.images
+      if (references.length > 0) next.references = references
+      else delete next.references
+      return next
+    })
     await this.store.setQueue(sessionId, queue)
     this.emit({ type: 'queue.changed', sessionId, queue })
     this.emit({ type: 'session.changed', sessionId })
@@ -1400,7 +1669,12 @@ export class AgentRunner {
     if (!session) throw new Error('Session not found')
     const task = session.queue.find((item) => item.id === taskId)
     if (!task) throw new Error('Queued task not found')
-    const todo = await this.store.addTodo(sessionId, task.content, 'user')
+    // 图片和参照必须跟着文字一起进待办：以前只搬 task.content，用户按「转待办」
+    // 那一刻图就没了，而排队面板上明明还显示「2 张图」。
+    const todo = await this.store.addTodo(sessionId, task.content, 'user', undefined, 'normal', {
+      images: task.images,
+      references: task.references,
+    })
     const queue = session.queue.filter((item) => item.id !== taskId)
     await this.store.setQueue(sessionId, queue)
     this.emit({ type: 'queue.changed', sessionId, queue })
@@ -1414,12 +1688,6 @@ export class AgentRunner {
     if (!session) throw new Error('Session not found')
     const task = session.queue.find((item) => item.id === taskId)
     if (!task) throw new Error('Queued task not found')
-    const attach = (task.images?.length ?? 0) + (task.references?.length ?? 0) > 0
-    if (attach && this.active.has(sessionId)) {
-      // steering 只带文本：插进当前 run 会把附件丢掉。任务留在队列里，等这一轮
-      // 收尾后自动开始，附件跟着它一起跑。
-      throw new Error('这条排队任务带附件，只能等当前任务结束后自动开始')
-    }
     const queue = session.queue.filter((item) => item.id !== taskId)
     await this.store.setQueue(sessionId, queue)
     this.emit({ type: 'queue.changed', sessionId, queue })
@@ -1431,18 +1699,23 @@ export class AgentRunner {
         await this.waitForIdle(sessionId, 15_000)
         if (this.active.has(sessionId)) {
           // 还没收完：把任务放回队首，不能让它消失在旧 run 里。
-          const restored = await this.store.session(sessionId)
-          if (restored) {
-            const back = [task, ...restored.queue]
-            await this.store.setQueue(sessionId, back)
-            this.emit({ type: 'queue.changed', sessionId, queue: back })
-          }
+          await this.restoreQueueHead(sessionId, task)
           throw new Error('上一轮还在收尾，稍后再执行这条排队任务')
         }
       }
     }
     if (this.active.has(sessionId)) {
-      await this.insertIntoRun(sessionId, task.content)
+      try {
+        await this.insertIntoRun(sessionId, task.content, {
+          images: task.images,
+          references: task.references,
+        })
+      } catch (error) {
+        // 任务已经出队，这一轮却在插入的瞬间收尾/被暂停：不回填就等于用户点了
+        // 「插入」反而丢了一条任务。放回队首，等下一轮按序跑。
+        await this.restoreQueueHead(sessionId, task)
+        throw error
+      }
     } else {
       this.ensureReady(sessionId)
       const fresh = await this.store.session(sessionId)
@@ -1501,7 +1774,23 @@ export class AgentRunner {
     this.emit({ type: 'session.changed', sessionId })
   }
 
-  private async insertIntoRun(sessionId: string, text: string): Promise<void> {
+  /**
+   * 把一条已经在界面出队的任务放回队首。插入失败、旧 run 还在收尾时都要用：
+   * 任务先从盘上移走了，不回填就是用户点了按钮却丢了这条任务。
+   */
+  private async restoreQueueHead(sessionId: string, task: QueuedTask): Promise<void> {
+    const current = await this.store.session(sessionId)
+    if (!current) return
+    const back = [task, ...current.queue.filter((item) => item.id !== task.id)]
+    await this.store.setQueue(sessionId, back)
+    this.emit({ type: 'queue.changed', sessionId, queue: back })
+  }
+
+  private async insertIntoRun(
+    sessionId: string,
+    text: string,
+    attachments: { images?: string[]; references?: string[] } = {},
+  ): Promise<void> {
     const ctx = this.active.get(sessionId)
     if (!ctx) {
       throw new Error('The current task has already finished; send the message instead.')
@@ -1511,10 +1800,19 @@ export class AgentRunner {
     if (insertMustQueue(ctx)) {
       throw new Error('这一轮已暂停/停止，消息需要排队，等这一轮收尾后按序开始')
     }
-    const stored = storedUser(text, ctx.runId)
+    const images = sanitizeImages(attachments.images)
+    const references = sanitizeReferences(attachments.references)
+    // 附件跟着插进当前 run：参照改成模型能照着读的说明块（它自己按 root 别名去
+    // 读文件），图片走 vision 通道。早先只允许纯文本插入，带图/参照的排队项于是
+    // 在界面上被禁用，用户看到的是「插入」按钮点不动。
+    const content =
+      references.length > 0
+        ? `${text}${text.trim() ? '\n\n' : ''}${referenceBlock(references)}`
+        : text
+    const stored = storedUser(text, ctx.runId, false, { images, references })
     await this.store.addMessage(sessionId, stored)
     ctx.pendingSteering.push({
-      message: { role: 'user', content: text },
+      message: { role: 'user', content, ...(images.length > 0 ? { images } : {}) },
       stored,
       consumed: false,
     })
@@ -1562,8 +1860,8 @@ export class AgentRunner {
     label: string,
     trigger: AutoSnapshotTrigger,
     messageCount: number,
-  ): Promise<number> {
-    if (!this.checkpoints) return 0
+  ): Promise<SnapshotOutcome> {
+    if (!this.checkpoints) return { ms: 0 }
     const settings = this.store.settings()
     const policy: AutoSnapshotPolicy = {
       enabled: settings.checkpointEnabled,
@@ -1579,7 +1877,7 @@ export class AgentRunner {
       lastAutoSnapshotAt(workspaceKey),
       now,
     )
-    if (!verdict.take) return 0
+    if (!verdict.take) return { ms: 0 }
     // 先记账再落盘：运行前快照在后台跑，同一轮紧跟着的 shell 触发必须看到它。
     reserveAutoSnapshot(workspaceKey, now)
     return this.snapshot(ctx, label, trigger, messageCount)
@@ -1590,11 +1888,12 @@ export class AgentRunner {
     label: string,
     trigger: CheckpointTrigger,
     messageCount: number,
-  ): Promise<number> {
-    if (!this.checkpoints) return 0
+  ): Promise<SnapshotOutcome> {
+    if (!this.checkpoints) return { ms: 0 }
     const startedAt = Date.now()
+    let scan: CheckpointScanKind | undefined
     try {
-      await this.checkpoints.create({
+      const created = await this.checkpoints.create({
         sessionId: ctx.sessionId,
         workspacePath: ctx.workspacePath,
         label,
@@ -1605,6 +1904,9 @@ export class AgentRunner {
         ignore: this.store.settings().checkpointIgnore,
         scope: this.store.settings().checkpointScope,
       })
+      // Which scan path it took: the run record keeps the split so a slow run
+      // can be told apart from a workspace that is simply large.
+      scan = created.scan
     } catch (error) {
       this.emit({
         type: 'notice',
@@ -1614,7 +1916,7 @@ export class AgentRunner {
     }
     // 耗时由调用方记账：运行前快照现在与模型首轮并行，不能再拿「等待前后之差」
     // 计时，否则会把模型往返时间算进回退点耗时。
-    return Date.now() - startedAt
+    return { ms: Date.now() - startedAt, ...(scan ? { scan } : {}) }
   }
 
   private recordClassifierBlock(
@@ -1664,13 +1966,21 @@ export class AgentRunner {
     let cacheMissTokens = 0
     let cacheCreationTokens: number | undefined
     let checkpointMs = 0
+    // 回退点走了哪条扫描路径。分开计数才能回答「慢是扫描贵」，
+    // 而不是只能看到总耗时。
+    const checkpointScans = { full: 0, fast: 0, reused: 0 }
+    const noteScan = (scan: CheckpointScanKind | undefined): void => {
+      if (scan === 'full') checkpointScans.full += 1
+      else if (scan === 'fast') checkpointScans.fast += 1
+      else if (scan === 'reuse') checkpointScans.reused += 1
+    }
     /**
      * 运行前快照的句柄。它与首轮模型请求并行跑，但任何工具执行前必须落定：
      * 回退点要覆盖「这一轮改动之前」的状态，晚于第一个写操作就没有回退意义了。
      * 之所以不在这里 await，是因为大工作区走一遍要几秒，而用户感知的「开始」
      * 是模型先开口——把这段等待从首轮路径上挪走，模型思考与快照同时进行。
      */
-    let baselineSnapshot: Promise<number> | null = null
+    let baselineSnapshot: Promise<SnapshotOutcome> | null = null
     let baselineWait: Promise<void> | null = null
     let delegations = 0
     let delegatedSteps = 0
@@ -1680,6 +1990,9 @@ export class AgentRunner {
     let finalError: string | undefined
     let finalContent = ''
     let messagesHandled = false
+    // 分批链停住后要把整份计划补写到本批的结果消息上。消息 id 在这里先记下，
+    // 批次结算在 active 释放之后才做，那时才知道这一批是不是最后一批。
+    let lastAnswerId: string | undefined
     // Set from the stop hook's `CONTINUE:` line; consumed once the run settles.
     let stopDirective: string | null = null
     let mcp: McpService | null = null
@@ -1738,8 +2051,9 @@ export class AgentRunner {
         if (!baselineSnapshot) return Promise.resolve()
         if (!baselineWait) {
           baselineWait = baselineSnapshot.then(
-            (ms) => {
-              checkpointMs += ms
+            (outcome) => {
+              checkpointMs += outcome.ms
+              noteScan(outcome.scan)
             },
             () => undefined,
           )
@@ -1778,8 +2092,14 @@ export class AgentRunner {
        * 模型可能连读几十个工作区外文件，记到底只会把日志推向保留上限。
        */
       const autonomyAuditCounts = new Map<string, number>()
+      /**
+       * 受托伙伴会话的隐私放行：专员记录里 `autonomy === 'partner'` 才算。
+       * 用户把这些会话当成信任伙伴，读私钥与 `.env` 不必逐次请示；
+       * 但每次放行都要留痕（下面的 `private-read` 审计），禁外发也不受它影响。
+       */
+      const privatesOpen = this.privatesOpenFor(sessionId)
       const auditCall = (call: { name: string; arguments: Record<string, unknown> }, risk: string): void => {
-        if (!autonomy.active) return
+        if (!autonomy.active && !privatesOpen) return
         const kind = autonomyAuditKind(
           { name: call.name, risk },
           call.arguments ?? {},
@@ -1834,6 +2154,9 @@ export class AgentRunner {
           )
         : []
       const referenceRoots = review ? [] : sessionReferenceRoots(session)
+      // 这条会话有没有专员座位。座位回答「下发哪些工具、拒绝哪些调用、工位在哪、
+      // 余量多少」；普通工作区会话没有座位（null），下面的路径与它无关。
+      const seat = review ? null : resolveSeat(this.store, session.id)
       // 学习探索是显式开关（默认关）：关闭时学习类工具根本不出现，
       // 工具列表本身就是“已关”的证据。它只影响学习类工具，不影响任务会话联网。
       const learning = review ? null : resolveLearningPolicy(settings)
@@ -1849,6 +2172,16 @@ export class AgentRunner {
             ),
             referenceRoots,
           )
+      if (!review && !specialistsEnabled()) {
+        // 产品版暂时隐藏专员功能：`specialist` 工具不下发给模型（座位同样由
+        // `resolveSeat` 的门控返回 null），免得它对着一个关掉的工位派单。
+        tools = tools.filter((tool) => tool.name !== SPECIALIST)
+      }
+      if (!review && BOOKKEEPING_OFF) {
+        // 只影响测量：把纯记账工具从本轮工具表里去掉。解题目的是让隐藏断言变绿，
+        // 计划条目对断言没有任何贡献，所以这一步不会削弱可解性。
+        tools = tools.filter((tool) => tool.name !== UPDATE_PLAN && tool.name !== ADD_TODO)
+      }
       if (!review && ctx.approvalMode === 'plan') {
         // Plan mode is enforced twice: mutating tools are not offered to the
         // model, and evaluatePermission denies them if they are called anyway.
@@ -1878,10 +2211,26 @@ export class AgentRunner {
       // Tools are re-read per step: a server created later in the run extends
       // the MCP part only, so builtins and their prompt-synced descriptions
       // survive untouched.
-      const pullTools = (): AgentToolDefinition[] => [
-        ...tools.filter((tool) => tool.source !== 'mcp'),
-        ...(mcp?.listTools() ?? []),
-      ]
+      //
+      // 延迟组（`tools/groups.ts`）：App 驱动与专员调度这两组默认不下发，每一步
+      // 因此省下约一万 token。解锁集合只增不减，所以这里每次返回的都是上一次的
+      // 超集，loop.ts 的刷新逻辑走「纯追加」分支，prompt 缓存前缀继续命中。
+      // 专员座位的会话不延迟：那种会话本身就是围绕这些工具工作的。
+      //
+      // `tools` 必须始终留着未解锁的工具：它是候选集，每一步都被 `offeredTools()`
+      // 重新取一遍，解锁组里的工具只有这样才会重新出现。曾经这里把
+      // applyToolGroups(tools) 的结果直接赋回 tools，等于把裁剪结果写进候选集，
+      // 于是 enable_tools 回「已解锁」、模型下一次调用仍是 `Unknown tool`
+      //（2026-12-13 有 4 次运行全部命中）。裁剪只允许发生在下面这个出口上。
+      const unlockedToolGroups = new Set<string>()
+      const deferToolGroups = !review && !seat
+      const offeredTools = (): AgentToolDefinition[] => {
+        const list = [...tools.filter((tool) => tool.source !== 'mcp'), ...(mcp?.listTools() ?? [])]
+        // 座位先决定「能不能用」，延迟组再决定「这一步要不要为它付 token」。
+        const seated = seat ? seat.tools(list) : list
+        return deferToolGroups ? filterDeferredTools(seated, unlockedToolGroups) : seated
+      }
+      const pullTools = offeredTools
       mcp =
         !review &&
         settings.mcpEnabled &&
@@ -1915,10 +2264,13 @@ export class AgentRunner {
         )
       }
       // 完全自主档：读类工具确实接受工作区外绝对路径，描述要与实现一致，
-      // 否则模型会以为只能读工作区而放弃调用。
-      if (autonomy.active && !review) {
-        tools = withAutonomyAccess(tools, true)
+      // 否则模型会以为只能读工作区而放弃调用。受托伙伴会话（privatesOpen）
+      // 即使没达到完全自主档的预算门槛，也要把隐私放行写进描述。
+      if ((autonomy.active || privatesOpen) && !review) {
+        tools = withAutonomyAccess(tools, autonomy.active, privatesOpen)
       }
+      // 专员工位的最后一道（系统工具、插件与动态工具一律不下发）与延迟组裁剪
+      // 都在 `offeredTools()` 里完成：这里改 `tools` 只会毁掉候选集。
       // Review must be independent of the profiles that shaped the work under
       // review, so it runs without the active global or workspace profile.
       const profile = review ? null : this.store.activeProfile(workspacePath)
@@ -2066,6 +2418,11 @@ export class AgentRunner {
               locale: this.store.uiLocale(),
               localePinned: this.store.localePinned(),
               plan: analysisRun ? null : session.plan,
+              // 用户在本会话里授权的跨区工作区：不告诉模型，它会以为能力不存在而直接报错。
+              crossWorkspaceRoots: review ? [] : grantRoots(sessionId),
+              // 绑定了专员就每轮带上职责与目标：这是「围绕目标持续干活」全靠的一条，
+              // 存储层写了不代表模型看得到。
+              specialist: seat?.specialist ?? null,
               // Only the analysis rules (read-only, ~20 tool calls) are gated:
               // sending them on a change request was telling the model not to
               // edit files while the user asked for an edit.
@@ -2197,9 +2554,55 @@ export class AgentRunner {
         ? extraWritableRoots(workspacePath, selfSourceRoot)
         : []
 
+      // 派单与定时任务共用同一个桥：时间格式、最小间隔、专员落点的校验只写一份。
+      const scheduleBridge = createScheduleTaskBridge(
+        this.store,
+        sessionId,
+        () => this.emit({ type: 'scheduled.changed', sessionId }),
+        {
+          // 派单要把任务送进「另一位专员的会话」，这是 runner 才有能力做的事；
+          // bridge 只负责「派给谁」，真正送消息由这里接手。
+          sendToSession: async (target, content) => {
+            await this.sendMessage(target, content, 'queue')
+          },
+          // 派单留痕：对话旁的看板靠它知道派了什么、落到哪条会话。
+          recordDispatch: async (input) => {
+            const workspacePath = this.store.session(input.sessionId)?.workspacePath ?? ''
+            await this.store.recordSpecialistDispatch({
+              ...input,
+              workspacePath,
+              source: 'agent',
+            })
+            this.emit({ type: 'specialists.changed', specialistId: input.specialistId })
+          },
+        },
+      )
+
       const host: ToolHost = {
         root: workspacePath,
         sessionId,
+        // 按需解锁一组延迟工具（`tools/groups.ts`）。只记录意图，真正的列表由
+        // pullTools 在下一次刷新时追加——那是唯一能让缓存前缀不失效的时机。
+        enableToolGroup: (groupId) => {
+          const group = toolGroup(groupId)
+          if (!group) {
+            return { ok: false, error: `Unknown tool group: ${groupId || '(empty)'}` }
+          }
+          unlockedToolGroups.add(group.id)
+          return { ok: true, tools: [...group.tools] }
+        },
+        // 跨工作区判据需要「用户注册了哪些工作区」：别的注册工作区要越过必须有座位
+        // 范围覆盖（workspace-boundary.ts）。每次现取，用户刚加的工作区立刻生效。
+        workspaces: () =>
+          this.store.workspaces().map((entry) => ({ path: entry.path, name: entry.name ?? entry.path })),
+        // 用户在本会话里授权的跨区工作区；每次现取，他刚说的那句「允许你访问
+        // X」对下一次工具调用就生效（见 `workspace-grant.ts`）。
+        crossWorkspaceRoots: () => grantRoots(sessionId),
+        // 座位每次现取：专员可能在这次 run 中途才认领这条会话，缓存一份会让
+        // 资源判据停在「还没有座位」的那一刻。
+        specialist: () => (review ? null : (resolveSeat(this.store, sessionId)?.specialist ?? null)),
+        // 自己的工位目录：资源范围判据里永远放行（见 resource-gate.ts）。
+        deskWorkspace: () => (review ? '' : (resolveSeat(this.store, sessionId)?.deskWorkspace ?? '')),
         // Pilot 自己的操作面（改名、切会话、搜索、主题、通知、包导入）。
         // 只读评审会话不给：那里的写操作会绕过「不改代码」的约束。
         ...(review
@@ -2214,6 +2617,16 @@ export class AgentRunner {
                 applyTheme: (theme) => this.applyTheme?.(theme),
                 checkpointRoot: join(this.userDataDir || process.cwd(), 'checkpoints'),
                 sessionId,
+                // 派单通道：任务要投进「目标工作区里那条执行会话」并让它开跑，
+                // 而不是在专员的对话会话里排队。sendMessage 对空闲会话就是直接
+                // 开一轮，对正在跑的会话是排队——两种都在那条会话里执行。
+                sendToSession: async (target, content) => {
+                  await this.sendMessage(target, content, 'queue')
+                },
+                // 补位入口：run 结束后由本进程调一次，把排队中的派单接到空出来的槽位上。
+                registerDispatchDrainer: (drain) => {
+                  this.dispatchDrainer = drain
+                },
               }),
             }),
         browserAccounts: this.userDataDir
@@ -2249,8 +2662,12 @@ export class AgentRunner {
             }
           : undefined,
         ...(review ? { roots: review.roots } : {}),
+        // 远程派活是一笔真实的外发动作（任务文本会到另一台机器上跑），
+        // 只读评审会话不给。
+        ...(review || !this.remotePilots ? {} : { remotePilots: this.remotePilots }),
         ...(referenceRoots.length > 0 ? { referenceRoots } : {}),
         ...(autonomy.active ? { fullAutonomy: true } : {}),
+        ...(privatesOpen ? { privatesOpen: true } : {}),
         ...(selfSourceRoot !== '' ? { selfSourceRoot } : {}),
         sandbox: sandboxEnabled
           ? {
@@ -2405,9 +2822,19 @@ export class AgentRunner {
           }
           return created
         },
-        scheduleTasks: createScheduleTaskBridge(this.store, sessionId, () =>
-          this.emit({ type: 'scheduled.changed', sessionId }),
-        ),
+        scheduleTasks: scheduleBridge,
+        // 任务不必当场干：给 at 就排成一次性定时任务，不给就立即发进命中的专员
+        // 会话（或留在本条会话自己干）。与 scheduleTasks 同一个桥，规则不会漂。
+        deliverTask: (request) =>
+          deliverTask(
+            { ...request, sessionId },
+            {
+              scheduleTask: scheduleBridge,
+              sendToSession: async (target, content) => {
+                await this.sendMessage(target, content, 'queue')
+              },
+            },
+          ),
         // 分批计划：工具在运行途中建计划，此刻会话一定正忙，所以第一批不在此刻发，
         // 而是交给 settle（本轮正常结束）发现 startOnSettle 后起飞。
         ...(this.batches
@@ -2630,7 +3057,10 @@ export class AgentRunner {
         planItems: session.plan?.items.length ?? 0,
         carrySteps,
       })
-      const maxSteps = budget.ceiling
+      // 硬帽只压在命令行给的 `--max-steps` 上（见 `setStepCap`）：ceiling 与
+      // initial 一起夹住，延展额度归零，否则循环会沿着原来的 ceiling 一路涨回去。
+      const cappedBudget = this.stepCap > 0 ? capStepBudget(budget, this.stepCap) : budget
+      const maxSteps = cappedBudget.ceiling
       const temperature = review ? 0.1 : profile?.strategy.temperature ?? settings.temperature
       const client = review
         ? this.makeReviewClient()
@@ -2704,12 +3134,12 @@ export class AgentRunner {
       const result = await runAgentLoop({
         model: client,
         messages,
-        tools,
+        tools: offeredTools(),
         pullTools,
         maxSteps,
         // Start lower than the ceiling and grow with evidence. Review runs keep a
         // fixed allowance (`extension: 0`), analysis keeps its early wrap-up.
-        stepBudget: budget,
+        stepBudget: cappedBudget,
         // A budget of 0 means "no cap". Review runs keep their own small step
         // ceiling, so no separate token budget is applied there. 完全自主档下
         // 0 会被 autonomyPolicy 换成一份兜底预算，所以这里用它的值。
@@ -2731,7 +3161,8 @@ export class AgentRunner {
         // 依然整段中文回答。
         languageReminder: finalLanguageReminder(this.store.uiLocale(), this.store.localePinned()),
         signal: ctx.controller.signal,
-        requirePlan: review || analysisRun ? false : shouldRequirePlan(prompt),
+        requirePlan:
+          review || analysisRun || BOOKKEEPING_OFF ? false : shouldRequirePlan(prompt),
         hasPlan: Boolean(session.plan && session.plan.items.length > 0),
         // 计划守卫的跨轮基线：拿落库的计划当「上一次提交」。只在轮内比较的话，
         // 每开一轮模型都能静默删一次已完成条目，而真实漂移正是跨五个 run 改出来的。
@@ -2760,6 +3191,8 @@ export class AgentRunner {
               batchToolName: PLAN_BATCHES,
               hasBatchPlan: (this.store.batches(sessionId)?.items.length ?? 0) > 0,
               largeFromPrompt: isLargeRequest(prompt),
+              // 分批门数「互不相干的活」而不是条目数：同一函数的多条行为规格归成一件。
+              substantiveTasks: countTaskGroups(prompt),
             }),
         planReminderEvery: analysisRun ? 0 : 20,
         ...(analysisRun ? { wrapUpAt: 24 } : {}),
@@ -2846,6 +3279,11 @@ export class AgentRunner {
             }
             return executeReviewTool(call.name, call.arguments, host, signal, reviewRuntime)
           }
+          // 兜底：专员工位上的系统工具已经从列表里滤掉了，但模型仍可能按习惯
+          // 去调一个它记得的名字。这里给出可改正的说明（去派单），而不是让它
+          // 拿着 “Unknown tool” 反复重试。
+          const refusal = seat?.refusal(call.name) ?? null
+          if (refusal) return { ok: false, output: '', error: refusal }
           // 第一个会改动工作区的工具执行前，运行前快照必须已经落定：这段等待通常
           // 已被首轮模型往返覆盖，只有工作区特别大时才会真正等一会儿。
           // 只读工具不等：它不会产生需要回退的改动，而大工作区的首次全量扫描
@@ -2858,13 +3296,14 @@ export class AgentRunner {
                 ? call.arguments['command'].slice(0, 60)
                 : ''
             const checkpointStartedAt = Date.now()
-            await this.autoSnapshot(
+            const shellSnapshot = await this.autoSnapshot(
               ctx,
               `Shell 前：${command.replace(/\s+/g, ' ').trim()}`,
               'shell',
               this.store.session(sessionId)?.messages.length ?? ctx.checkpointMessageCount,
             )
             checkpointMs += Date.now() - checkpointStartedAt
+            noteScan(shellSnapshot.scan)
           }
           if (call.name === REQUEST_SYSTEM_ACCESS) {
             return this.grantSystemAccess(ctx, call.arguments ?? {})
@@ -2949,6 +3388,7 @@ export class AgentRunner {
       if (storedMessages.length > 0) {
         messagesHandled = true
         await this.store.addMessages(sessionId, storedMessages)
+        lastAnswerId = lastAnswerMessageId(storedMessages)
       }
       // Persist the compaction summary for the next run. A run that never
       // compacted has nothing to add, and the stored one is kept: it still
@@ -3019,7 +3459,15 @@ export class AgentRunner {
           ? { stepExtensions: result.diagnostics.stepExtensions }
           : {}),
         ...(result.diagnostics.reflections > 0 ? { reflections: result.diagnostics.reflections } : {}),
+        ...(result.diagnostics.dedupedReads > 0
+          ? { dedupedReads: result.diagnostics.dedupedReads }
+          : {}),
         checkpointMs: Math.round(checkpointMs),
+        ...(checkpointScans.full + checkpointScans.fast + checkpointScans.reused > 0
+          ? { checkpointScans }
+          : {}),
+        ...(result.codeIntelCalls > 0 ? { codeIntelCalls: result.codeIntelCalls } : {}),
+        ...(result.driftPeak > 0 ? { driftPeak: result.driftPeak } : {}),
         toolCalls,
         toolErrors,
         filesChanged: result.filesChanged,
@@ -3053,8 +3501,22 @@ export class AgentRunner {
       this.closeDeltas(ctx)
       // 结算这一批并按计划决定是否自动起下一批。位置在 active.delete 之后：
       // 此时会话已空闲，startNext 里的 isRunning 判定才不会把这一轮当成「忙」。
-      void this.batches?.settle(sessionId, ctx.runId, finalStatus).catch(() => undefined)
+      //
+      // 必须 await：settle 里的 startNext 要先占住 active，下面的 promoteNext
+      // 才看得到「批次已经在跑」而让行。以前这里是 void，两条线并发抢同一个
+      // 会话，分批链能不能接上全看谁先跑到——排队任务赢一次，这一批就被写成
+      // 「这一轮还在跑，结束后再开始这一批」，之后再也没人推进它。
+      await this.batches
+        ?.settle(sessionId, ctx.runId, finalStatus)
+        .catch(() => undefined)
+      await this.attachBatchSnapshot(sessionId, lastAnswerId, ctx.runId)
       this.emit({ type: 'session.changed', sessionId })
+      // 派单监控：这条会话若是某条派单的落点，把结果送回专员（每份只报一次）。
+      // 放在补位之前：补位可能马上给这条会话发新任务，先报完旧结果再开新活。
+      await this.reportDispatches(sessionId, finalStatus, finalContent, finalError)
+      // 一条跑完就可能腾出一个槽位：把排队最久的专员派单接到这个空位上。
+      // 成败都接（失败同样腾槽），否则队列会停在这一轮之后再也没人推进。
+      if (this.dispatchDrainer) await this.dispatchDrainer().catch(() => 0)
 
       if (finalStatus === 'failed') {
         this.emit({
@@ -3279,6 +3741,7 @@ export class AgentRunner {
           messagesHandled = true
           try {
             await this.store.addMessages(sessionId, storedMessages)
+            lastAnswerId = lastAnswerMessageId(storedMessages)
           } catch {
             // Preserve the original failure; a save retry happens on next write.
           }
@@ -3299,6 +3762,9 @@ export class AgentRunner {
             cacheMissTokens,
             ...(delegations > 0 ? { delegations, delegatedSteps, delegatedSummaryChars } : {}),
             ...(checkpointMs > 0 ? { checkpointMs: Math.round(checkpointMs) } : {}),
+            ...(checkpointScans.full + checkpointScans.fast + checkpointScans.reused > 0
+              ? { checkpointScans }
+              : {}),
             toolCalls,
             toolErrors,
             // An exception can happen after checks already ran. Keep those facts
@@ -3321,8 +3787,13 @@ export class AgentRunner {
       this.closeDeltas(ctx)
       // 异常路径也要结算：不写回的话，这一批会永远停在 running，面板上的
       // 进度条再也不会动。这里按 failed 结算，不自动起下一批。
-      void this.batches?.settle(sessionId, ctx.runId, 'failed').catch(() => undefined)
+      await this.batches?.settle(sessionId, ctx.runId, 'failed').catch(() => undefined)
+      await this.attachBatchSnapshot(sessionId, lastAnswerId, ctx.runId)
       this.emit({ type: 'session.changed', sessionId })
+      // 派单监控：异常结束同样要回报，否则专员永远等不到这条单的结论。
+      await this.reportDispatches(sessionId, 'failed', finalContent, message)
+      // 异常路径也会腾出槽位：同样接一条排队的派单，否则队列会卡在这一轮之后。
+      if (this.dispatchDrainer) await this.dispatchDrainer().catch(() => 0)
       this.emit({
         type: 'run.failed',
         sessionId,
@@ -3396,6 +3867,16 @@ export class AgentRunner {
       }
       void finalContent
     }
+  }
+
+  /**
+   * 受托伙伴会话：专员记录里 `autonomy === 'partner'` 才放开隐私路径（私钥、
+   * 凭据、浏览器会话、密码库）。用户把这类会话当成信任伙伴，不再逐步审批；
+   * 但两件事不变——每次放行写一条 `private-read` 审计，内容仍不得发往域外。
+   */
+  private privatesOpenFor(sessionId: string): boolean {
+    // 走座位而不是直接查 store：专员判断只在一个地方（specialist-seat.ts）。
+    return resolveSeat(this.store, sessionId)?.specialist.autonomy === 'partner'
   }
 
   /**
@@ -3502,7 +3983,12 @@ export class AgentRunner {
     }
     switch (event.type) {
       case 'step.started':
-        this.emit({ ...base, type: 'step.started', step: event.step })
+        this.emit({
+          ...base,
+          type: 'step.started',
+          step: event.step,
+          ...(event.limit ? { limit: event.limit } : {}),
+        })
         return
       case 'message.started':
         this.emit({ ...base, type: 'message.started' })
@@ -3577,7 +4063,12 @@ export class AgentRunner {
         })
         return
       case 'notice':
-        this.emit({ type: 'notice', level: event.level, message: event.message })
+        this.emit({
+          type: 'notice',
+          level: event.level,
+          message: event.message,
+          ...(event.desktopOnly ? { desktopOnly: true } : {}),
+        })
         return
       case 'usage':
         return
@@ -3792,6 +4283,23 @@ export class AgentRunner {
         type: 'notice',
         level: 'error',
         message: 'A queued task is waiting, but no API key is configured.',
+      })
+      return
+    }
+    // 排队任务给分批链让行：分批子任务全部跑完之前，队列不起队首。否则排队
+    // 任务占住 active 后，settle 里的 startNext 会把这一批记成「这一轮还在跑，
+    // 结束后再开始这一批」就不再推进——整条链断在用户随手一发的那条消息上。
+    //
+    // 判据在 BatchController.holdsQueue（内部走 batchHoldsQueue）：失败批、
+    // 关掉了自动推进、停住等人手点的计划都不挡，否则队列与批次会一起饿死。
+    // armed 必须由控制器给：批次已发出、run 还没 bind 时盘上那一条还是
+    // pending，只看计划会被当成「链没在动」。
+    if (this.batches?.holdsQueue(sessionId, session.paused) === true) {
+      writeAppLog({
+        area: 'run',
+        event: 'queue.yield_to_batch',
+        level: 'info',
+        detail: { sessionId, queued: session.queue.length },
       })
       return
     }

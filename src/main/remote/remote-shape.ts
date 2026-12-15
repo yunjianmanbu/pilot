@@ -11,16 +11,61 @@
  */
 import type {
   RemoteCreatedSession,
+  RemoteHostLoad,
   RemoteHostSnapshot,
   RemoteSessionSummary,
   RemoteWorkspaceSnapshot,
   RemoteWorkspaceSummary,
+  ResourceUsage,
 } from '../../shared/types'
 
 const NO_WORKSPACE_NAME = '未命名工作区'
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value : ''
+}
+
+/** 数字字段：非数字、NaN、负数一律当作「没报到」，不猜成 0。 */
+function num(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+/**
+ * `system.load` 的回包 → 资源快照。
+ *
+ * 对端版本旧、或者某一项没采到，都让那一项为 null，而不是补 0：调度拿 0 当
+ * 「空闲」会把活推到一台已经满载的机器上。整份回包读不出采样时间时返回 null，
+ * 因为「什么时候量的」比数字本身更关键。
+ */
+export function normalizeHostLoad(raw: unknown): RemoteHostLoad | null {
+  const value = record(raw)
+  if (!value) return null
+  const sampledAt = text(value['sampledAt'])
+  if (!sampledAt) return null
+  const usage = record(value['resource'])
+  const resource: ResourceUsage | null = usage
+    ? {
+        cpuPercent: num(usage['cpuPercent']),
+        memoryUsedBytes: num(usage['memoryUsedBytes']),
+        memoryTotalBytes: num(usage['memoryTotalBytes']),
+        diskUsedBytes: num(usage['diskUsedBytes']),
+        diskTotalBytes: num(usage['diskTotalBytes']),
+        measuredAt: text(usage['measuredAt']) || sampledAt,
+      }
+    : null
+  return {
+    sampledAt,
+    activeRuns: num(value['activeRuns']) ?? 0,
+    queuedMessages: num(value['queuedMessages']) ?? 0,
+    sessions: num(value['sessions']) ?? 0,
+    resource,
+  }
 }
 
 /** 路径末段。Windows 与 POSIX 分隔符都认，尾部斜杠先去掉。 */

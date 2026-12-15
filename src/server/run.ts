@@ -35,6 +35,18 @@ interface Outcome {
   promptTokens: number
   completionTokens: number
   totalTokens: number
+  /**
+   * Wall-clock time of the run itself, as measured by the runner.
+   *
+   * It belongs in the result line because a caller who only gets `--json` has no
+   * other clock: measuring from outside adds process start-up and, worse, is the
+   * only number a benchmark can use, so every harness ends up re-implementing it
+   * (tmp/bench/run-external.mjs did exactly that). `run.completed` already
+   * carries it, so passing it through costs nothing.
+   */
+  durationMs: number
+  cacheHitTokens?: number
+  cacheMissTokens?: number
   message: string
   error?: string
 }
@@ -125,14 +137,19 @@ export async function runOnce(options: RunOptions): Promise<number> {
     return RUN_EXIT.usage
   }
 
-  const previousMaxSteps = store.settings().maxSteps
-  if (options.maxSteps > 0) await store.updateSettings({ maxSteps: options.maxSteps })
+  // `--max-steps` 以前是「写进持久设置，跑完再恢复」。进程被 kill、崩溃或
+  // 中途退出时那段恢复永远执行不到，实验值（基准跑过 12）就留在用户配置里，
+  // 之后每次运行都在十几步被掐断，看起来像「跑到一半自己中断」。
+  // 改为只作用于本次运行：runner 的 stepCap 只在内存里，不碰用户设置。
 
   let settle: ((outcome: Outcome) => void) | null = null
   const finished = new Promise<Outcome>((resolve) => {
     settle = resolve
   })
   let settled = false
+  // A failed or timed-out run has no `run.completed` event to take the clock
+  // from, so the wall clock starts here and every other path reuses it.
+  const startedAt = Date.now()
   const finish = (outcome: Outcome): void => {
     if (settled) return
     settled = true
@@ -150,6 +167,13 @@ export async function runOnce(options: RunOptions): Promise<number> {
           promptTokens: event.usage.promptTokens,
           completionTokens: event.usage.completionTokens,
           totalTokens: event.usage.totalTokens,
+          durationMs: event.durationMs,
+          ...(event.usage.cacheHitTokens !== undefined
+            ? { cacheHitTokens: event.usage.cacheHitTokens }
+            : {}),
+          ...(event.usage.cacheMissTokens !== undefined
+            ? { cacheMissTokens: event.usage.cacheMissTokens }
+            : {}),
           message: '',
         })
         break
@@ -160,6 +184,7 @@ export async function runOnce(options: RunOptions): Promise<number> {
           promptTokens: 0,
           completionTokens: 0,
           totalTokens: 0,
+          durationMs: Date.now() - startedAt,
           message: '',
           error: event.message,
         })
@@ -180,6 +205,9 @@ export async function runOnce(options: RunOptions): Promise<number> {
 
   const engine = createEngine({ store, dataDir, publish, userHomeDir: userHome })
   runner = engine.runner
+  // `--max-steps` 是本次运行的硬帽：动态预算会按任务数抬高下限，
+  // 于是 12 会被抬到 85 步（实测），那样命令行参数等于没传。
+  if (options.maxSteps > 0) runner.setStepCap(options.maxSteps)
 
   let sessionId = ''
   let timer: NodeJS.Timeout | undefined
@@ -199,6 +227,7 @@ export async function runOnce(options: RunOptions): Promise<number> {
           promptTokens: 0,
           completionTokens: 0,
           totalTokens: 0,
+          durationMs: Date.now() - startedAt,
           message: '',
           error: 'timeout',
         })
@@ -220,10 +249,17 @@ export async function runOnce(options: RunOptions): Promise<number> {
           sessionId,
           workspace,
           steps: outcome.steps,
+          durationMs: outcome.durationMs,
           usage: {
             promptTokens: outcome.promptTokens,
             completionTokens: outcome.completionTokens,
             totalTokens: outcome.totalTokens,
+            ...(outcome.cacheHitTokens !== undefined
+              ? { cacheHitTokens: outcome.cacheHitTokens }
+              : {}),
+            ...(outcome.cacheMissTokens !== undefined
+              ? { cacheMissTokens: outcome.cacheMissTokens }
+              : {}),
           },
           ...(outcome.error ? { error: outcome.error } : {}),
           text,
@@ -233,7 +269,8 @@ export async function runOnce(options: RunOptions): Promise<number> {
       if (text) writeOut(`${text}\n`)
       writeErr(
         `\n状态 ${outcome.status} · ${outcome.steps} 步 · ` +
-          `${outcome.promptTokens + outcome.completionTokens} token · 会话 ${sessionId}\n`,
+          `${outcome.promptTokens + outcome.completionTokens} token · ` +
+          `${(outcome.durationMs / 1000).toFixed(1)}s · 会话 ${sessionId}\n`,
       )
     }
 
@@ -256,12 +293,10 @@ export async function runOnce(options: RunOptions): Promise<number> {
         promptTokens: 0,
         completionTokens: 0,
         totalTokens: 0,
+        durationMs: Date.now() - startedAt,
         message: '',
         error: 'aborted',
       })
-    }
-    if (options.maxSteps > 0) {
-      await store.updateSettings({ maxSteps: previousMaxSteps }).catch(() => undefined)
     }
     await engine.runner.shutdown().catch(() => undefined)
     // A checkpoint watcher and the scheduler timer outlive a run by design (the

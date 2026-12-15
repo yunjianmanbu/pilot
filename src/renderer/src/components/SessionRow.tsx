@@ -3,13 +3,13 @@
  *
  * 本地工作区的会话与远程电脑上的会话在这里是同一份 DOM：标题、徽标、运行点、
  * 计划进度、待办/排队计数、时间、删除按钮都走同一套 `session-*` 类名。远程那
- * 边只多两件事——「远程」徽标，以及一行工作区名（远程组头是设备名，不是工作
- * 区，所以工作区得由行自己说清楚）。此前两边各写一份，远程行少了计划与计数，
- * 同一份会话在两台电脑上看起来像两个不同的东西。
+ * 边只多一个「远程」徽标：工作区名不进这一行，它由组头说（机器组里面按工作区
+ * 又收了一层组）。此前远程行额外盯一行工作区小字、又少了计划与计数，同一份会话
+ * 在两台电脑上看起来像两个不同的东西。
  */
 import type { ReactElement } from 'react'
 import type { Plan, SessionSummary } from '../../../shared/types'
-import { FolderIcon, ListCheckIcon, PauseIcon, TrashIcon } from '../icons'
+import { ListCheckIcon, PauseIcon, TrashIcon } from '../icons'
 import { formatElapsedSince, formatRelative } from '../ui'
 import { t } from '../i18n'
 import { Highlighted, excerptAround } from '../search-highlight'
@@ -121,10 +121,10 @@ export interface SessionRowProps {
   /** 远程电脑上的会话：标题后补一个「远程」徽标。 */
   remote?: boolean
   /**
-   * 会话所属工作区的显示名。远程行必须给：组头是设备名，没有它就只看到
-   * 一堆会话、看不出各自属于哪台机器上的哪个项目。
+   * 上下键导航用的锚点。只有本地会话行会传：侧栏靠它认出「刚才选中的是哪一行」，
+   * 远程行不传，键盘切换就不会把焦点抢到别的分区去。
    */
-  workspaceName?: string
+  dataSessionId?: string
   onSelect: () => void
   /** 不给就不画删除按钮（远程会话目前不在本机删）。 */
   onDelete?: () => void
@@ -135,7 +135,7 @@ export function SessionRow({
   active,
   query = '',
   remote = false,
-  workspaceName,
+  dataSessionId,
   onSelect,
   onDelete,
 }: SessionRowProps): ReactElement {
@@ -146,6 +146,7 @@ export function SessionRow({
       <button
         type="button"
         className="session-main"
+        data-session-id={dataSessionId}
         title={`${session.title}\n${session.workspacePath}`}
         onClick={onSelect}
       >
@@ -195,15 +196,6 @@ export function SessionRow({
           </span>
         ) : null}
         <span className="session-meta">
-          {workspaceName ? (
-            <>
-              <span className="session-workspace" title={session.workspacePath}>
-                <FolderIcon width={10} height={10} />
-                <Highlighted text={workspaceName} query={query} />
-              </span>
-              <span className="session-sep">·</span>
-            </>
-          ) : null}
           {pathHit ? (
             <>
               <span className="session-path-hit" title={session.workspacePath}>

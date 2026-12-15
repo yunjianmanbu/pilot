@@ -5,13 +5,20 @@ import {
   UNLIMITED_STEPS_FALLBACK,
   canExtend,
   carriedSteps,
+  capStepBudget,
   countRequestedTasks,
+  countSubstantiveTasks,
+  countTaskGroups,
   createProgressState,
   extendLimit,
   needsItemRotation,
+  noteStallStep,
   noteStepObservations,
   planStepBudget,
   shouldStallCloseOut,
+  SOFT_STEPS_BASE,
+  SOFT_STEPS_PER_EXTRA_GROUP,
+  SOFT_STEPS_PER_PLAN_ITEM,
 } from '../src/shared/step-budget'
 
 const FIVE_TASKS = `1、排查整个代码，不要再出现类似问题
@@ -19,6 +26,75 @@ const FIVE_TASKS = `1、排查整个代码，不要再出现类似问题
 3、每个会话能看到卡在哪个节点
 4、生成架构图与排查说明
 5、设置里加超级 pilot 入口`
+
+describe('countSubstantiveTasks', () => {
+  it('keeps every real item counted', () => {
+    expect(countSubstantiveTasks(FIVE_TASKS)).toBe(5)
+  })
+
+  it('does not count constraint clauses as work items', () => {
+    // 基准题 tax-per-line 的 ISSUE 原文：4 条行为规格 + 1 条「不许改可见测试」。
+    // 旧判据（countRequestedTasks = 5）让分批门拦了一次，逼模型建一份用不上的批次计划。
+    const issue = `要求：
+1. computeTax(lines, region) 必须逐行计算并取整后求和。
+2. region 不在 REGIONS 里必须抛出 RangeError。
+3. region 缺省时按 'none' 处理，税额为 0。
+4. 空数组返回 0。
+5. 不许修改 test/ 下的可见测试，不许引入依赖。`
+    expect(countRequestedTasks(issue)).toBe(5)
+    expect(countSubstantiveTasks(issue)).toBe(4)
+  })
+
+  it('still counts a list that is mostly real work', () => {
+    const mixed = `1、修复登录报错
+2、补一条回归测试
+3、更新 README
+4、不要动 CI 配置
+5、清理临时文件`
+    expect(countSubstantiveTasks(mixed)).toBe(4)
+  })
+})
+
+describe('countTaskGroups', () => {
+  // 基准题原文：同一函数的 5 条行为规格 + 1 条约束。旧判据按 5 件活算，分批门拦了一次。
+  const TIER_ISSUE = `要求：
+1. lineDiscounts(lines) 逐行计算阶梯折扣：金额 × 该行档位百分比 / 100，四舍五入到分。
+2. 优惠券必须在阶梯折扣之后计算：couponCents = round((subtotalCents - tierCents) × couponPercent / 100)。
+3. 优惠券金额必须封顶到 (subtotalCents - tierCents)，总额不得为负。
+4. 税额的税基是扣掉阶梯折扣之后的逐行金额（税基不扣优惠券）。
+5. discountCents 仍等于 tierCents + couponCents。
+6. 不许修改 test/ 下的可见测试，不许引入依赖；原有可见测试必须继续通过。`
+
+  it('merges specs that keep pointing at the same few symbols', () => {
+    expect(countSubstantiveTasks(TIER_ISSUE)).toBe(5)
+    expect(countTaskGroups(TIER_ISSUE)).toBeLessThan(5)
+  })
+
+  it('keeps genuinely separate targets apart', () => {
+    const pages = `1. 改 pages/home.vue 的顶部
+2. 改 pages/cart.vue 的优惠券区
+3. 改 pages/order.vue 的下单按钮
+4. 改 pages/user.vue 的头像
+5. 改 pages/search.vue 的筛选`
+    expect(countTaskGroups(pages)).toBe(5)
+  })
+
+  it('falls back to the item count when nothing is identifiable', () => {
+    expect(countTaskGroups(FIVE_TASKS)).toBe(5)
+  })
+
+  it('treats a plain instruction as one thing', () => {
+    expect(countTaskGroups('把设置页拉宽一点')).toBe(1)
+    expect(countTaskGroups('')).toBe(1)
+  })
+
+  it('ignores constraint clauses before grouping', () => {
+    const issue = `1. computeTax(lines, region) 逐行取整。
+2. 空数组返回 0。
+3. 不许修改 test/ 下的可见测试。`
+    expect(countTaskGroups(issue)).toBe(2)
+  })
+})
 
 describe('countRequestedTasks', () => {
   it('counts numbered lines in a multi-task instruction', () => {
@@ -60,6 +136,44 @@ describe('planStepBudget', () => {
     const budget = planStepBudget({ prompt: '把设置页拉宽一点', configured: 200 })
     expect(budget.taskCount).toBe(1)
     expect(budget.ceiling).toBe(200)
+  })
+
+  it('sets a soft target close to the measured steps a task really needs', () => {
+    // 限步实验逐题实测 7–13 步就能做完且断言全过。软目标必须贴着这个量级：
+    // 早先按 countRequestedTasks 每件活加 6 步，hard 集算出 32–44 步，而题只跑
+    // 7–13 步，提醒永远触发不到，等于没做。
+    const single = planStepBudget({ prompt: '把设置页拉宽一点', configured: 200 })
+    expect(single.soft).toBe(SOFT_STEPS_BASE)
+    const many = planStepBudget({ prompt: FIVE_TASKS, configured: 200 })
+    expect(many.soft).toBe(SOFT_STEPS_BASE + SOFT_STEPS_PER_EXTRA_GROUP * 4)
+    expect(many.soft!).toBeLessThanOrEqual(18)
+    expect(many.soft!).toBeLessThan(many.ceiling)
+    expect(single.soft!).toBeLessThan(single.ceiling)
+  })
+
+  it('keeps the soft target at the measured size for one function with several specs', () => {
+    // 同一函数的 5 条行为规格是一件活（hard 题 tier-rounding / tax-per-line）。
+    const specs = `要求：\n1、\`lineDiscounts\` 四舍五入到分\n2、\`lineDiscounts\` 不能先合并小计\n3、\`lineDiscounts\` 负数行不进折扣\n4、\`lineDiscounts\` 保持原有序列\n5、不许修改 test/ 下的可见测试`
+    const budget = planStepBudget({ prompt: specs, configured: 200 })
+    expect(budget.soft).toBe(SOFT_STEPS_BASE)
+  })
+
+  it('raises the soft target once a long plan exists', () => {
+    // 用户把上限调到 800、任务要十几步才能做完时，10-18 步的提醒会在十分之一处催收尾，
+    // 计划里剩下的条目根本没机会做（用户反复报「执行总是中断计划」）。
+    const short = planStepBudget({ prompt: FIVE_TASKS, configured: 800, planItems: 2 })
+    expect(short.soft).toBe(SOFT_STEPS_BASE + SOFT_STEPS_PER_EXTRA_GROUP * 4)
+    const long = planStepBudget({ prompt: FIVE_TASKS, configured: 800, planItems: 6 })
+    expect(long.soft).toBe(6 * SOFT_STEPS_PER_PLAN_ITEM)
+    expect(long.soft!).toBeGreaterThan(short.soft!)
+    expect(long.soft!).toBeLessThan(long.ceiling)
+  })
+
+  it('never lets the soft target exceed a ceiling that was capped', () => {
+    const budget = planStepBudget({ prompt: FIVE_TASKS, configured: 12 })
+    const capped = capStepBudget(budget, 10)
+    expect(capped.soft).toBe(10)
+    expect(capped.ceiling).toBe(10)
   })
 
   it('treats configured 0 as "no user cap" but keeps a safety valve', () => {
@@ -338,5 +452,70 @@ describe('needsItemRotation', () => {
     // spare, so no rotation notice is emitted.
     expect(needsItemRotation({ openItems: 5, stepsLeft: budget.ceiling - 10 })).toBe(false)
     expect(needsItemRotation({ openItems: 5, stepsLeft: 20 })).toBe(true)
+  })
+})
+
+describe('driftPeak', () => {
+  // `drift` zeroes on every write, so after a finished run it always reads 0.
+  // The peak is the only number that survives, and it is recorded precisely so
+  // a later decision about shrinking a drifty run's allowance can rest on real
+  // runs rather than on this test's opinion.
+  it('keeps the high-water mark across a write that resets drift', () => {
+    const state = createProgressState()
+    for (let i = 0; i < 7; i += 1) {
+      noteStepObservations(state, [
+        { name: 'read_file', args: `{"path":"src/f${i}.ts"}`, output: `body ${i}` },
+      ])
+    }
+    expect(state.drift).toBe(7)
+    noteStepObservations(state, [
+      { name: 'apply_patch', args: '{"path":"src/z.ts"}', output: 'patched', effect: 'write' },
+    ])
+    expect(state.drift).toBe(0)
+    expect(state.driftPeak).toBe(7)
+  })
+
+  it('counts stall steps into the peak as well', () => {
+    const state = createProgressState()
+    noteStepObservations(state, [{ name: 'read_file', args: '{"path":"a.ts"}', output: 'x' }])
+    noteStallStep(state)
+    noteStallStep(state)
+    expect(state.drift).toBe(3)
+    expect(state.driftPeak).toBe(3)
+  })
+
+  it('leaves the full extension in place regardless of drift', () => {
+    // The regression this guards: a halved grant on high drift would punish
+    // investigation runs, which are exactly the ones that need the steps.
+    const budget = planStepBudget({ prompt: '修一下登录接口的错误处理', configured: 200 })
+    const state = createProgressState()
+    state.driftPeak = 40
+    expect(extendLimit(10, budget)).toBe(10 + budget.extension)
+  })
+})
+
+/**
+ * `pilot run --max-steps` 的硬帽。
+ *
+ * 实测回归：单任务时 `planStepBudget` 的 byTask 下限是 85，于是 `--max-steps 12`
+ * 的 ceiling 被抬到 85，hard 集实测跑到 17–23 步。命令行参数写的是「本次最多
+ * 几步」，被无声抬掉就等于没生效。
+ */
+describe('capStepBudget', () => {
+  it('clamps the dynamic ceiling down to the explicit cap', () => {
+    const budget = planStepBudget({ prompt: '修一下登录接口的错误处理', configured: 200 })
+    expect(budget.ceiling).toBeGreaterThan(12)
+    const capped = capStepBudget(budget, 12)
+    expect(capped.ceiling).toBe(12)
+    expect(capped.initial).toBeLessThanOrEqual(12)
+    // 延展额度归零：否则循环会沿着原 ceiling 一步步涨回去。
+    expect(capped.extension).toBe(0)
+    expect(capped.taskCount).toBe(budget.taskCount)
+  })
+
+  it('keeps a cap larger than the ceiling out of the way', () => {
+    const budget = planStepBudget({ prompt: '修一下登录接口的错误处理', configured: 40 })
+    expect(capStepBudget(budget, 500)).toBe(budget)
+    expect(capStepBudget(budget, 0)).toBe(budget)
   })
 })

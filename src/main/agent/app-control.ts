@@ -257,6 +257,85 @@ export function normalizePort(value: unknown, fallback = DEFAULT_PORT): number {
   return port
 }
 
+/**
+ * Ports worth checking when a caller named one that has nothing behind it.
+ *
+ * The range is the Chromium default neighbourhood plus whatever the environment
+ * declares, so a launcher that always uses the same port can be discovered
+ * without hardcoding this machine's habit.
+ */
+export const DEVTOOLS_PROBE_PORTS = [
+  9_222, 9_223, 9_224, 9_225, 9_226, 9_227, 9_228, 9_229, 9_230, 9_231, 9_232,
+]
+
+function devToolsProbePorts(): number[] {
+  const envPort = Number(process.env['PILOT_DEBUG_PORT'])
+  const extra = Number.isInteger(envPort) && envPort > 0 ? [envPort] : []
+  return [...new Set([...extra, ...DEVTOOLS_PROBE_PORTS])]
+}
+
+export interface DevToolsPortHint {
+  port: number
+  titles: string[]
+}
+
+/**
+ * Which local ports actually answer `/json/list`, and with what on them.
+ *
+ * Read-only and bounded: a closed port refuses at once on loopback, and the
+ * whole sweep runs concurrently under one short timeout.
+ */
+export async function scanDevToolsPorts(timeoutMs = 400): Promise<DevToolsPortHint[]> {
+  const ports = devToolsProbePorts()
+  const results = await Promise.all(
+    ports.map(async (port): Promise<DevToolsPortHint | null> => {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+        if (!response.ok) return null
+        const payload: unknown = await response.json().catch(() => null)
+        const entries = Array.isArray(payload) ? payload : []
+        const titles = entries.flatMap((entry) => {
+          if (!entry || typeof entry !== 'object') return []
+          const record = entry as Record<string, unknown>
+          if (!record['webSocketDebuggerUrl']) return []
+          const title = typeof record['title'] === 'string' ? record['title'] : ''
+          return [title || '(untitled)']
+        })
+        // A port that answers but has no page is still useful evidence: the app
+        // is listening, it just has nothing to drive yet.
+        return { port, titles }
+      } catch {
+        return null
+      }
+    }),
+  )
+  return results.filter((entry): entry is DevToolsPortHint => entry !== null)
+}
+
+/** The sentence appended to a failed `/json/list` so one step is enough. */
+export function describeDevToolsElsewhere(failedPort: number, elsewhere: DevToolsPortHint[]): string {
+  const usable = elsewhere.filter((entry) => entry.titles.length > 0 && entry.port !== failedPort)
+  if (usable.length > 0) {
+    const listed = usable
+      .slice(0, 4)
+      .map((entry) => `${entry.port} (${entry.titles.slice(0, 3).join(' | ')})`)
+      .join(', ')
+    return `DevTools is answering on: ${listed}. Pass that port instead of scanning again.`
+  }
+  const silent = elsewhere.find((entry) => entry.port === failedPort)
+  if (silent) {
+    return 'That port answers but has no page target yet; wait for the window to load or open a tab.'
+  }
+  const scanned = devToolsProbePorts()
+  return (
+    `No DevTools endpoint on the scanned ports (${scanned[0]}-${scanned.at(-1)}). ` +
+    `Start the app with --remote-debugging-port=<port> (for Electron: an extra flag after the app entry), ` +
+    `or set PILOT_DEBUG_PORT to the port it already uses.`
+  )
+}
+
 export async function listAppTargets(port: number, timeoutMs = 3_000): Promise<AppTarget[]> {
   let response: Response
   try {
@@ -264,8 +343,13 @@ export async function listAppTargets(port: number, timeoutMs = 3_000): Promise<A
       signal: AbortSignal.timeout(timeoutMs),
     })
   } catch {
+    // Name the port that would work, not only the one that would not. Without
+    // this a caller can only guess the next port and pay a full tool round trip
+    // per guess: the run digest shows `No DevTools endpoint` as the single most
+    // repeated failure signal (12 hits in 24h), each one a wasted step.
+    const elsewhere = await scanDevToolsPorts().catch(() => [])
     throw new Error(
-      `No DevTools endpoint on 127.0.0.1:${port}. Start the app with --remote-debugging-port=${port} (for Electron: an extra flag after the app entry).`,
+      `No DevTools endpoint on 127.0.0.1:${port}. ${describeDevToolsElsewhere(port, elsewhere)}`,
     )
   }
   if (!response.ok) {

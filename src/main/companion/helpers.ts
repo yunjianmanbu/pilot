@@ -11,6 +11,7 @@ import { safeStorage } from 'electron'
 import type { CompanionPhone } from '../../shared/types'
 import type { LearningEntry } from '../agent/learning'
 import {
+  PAIR_EXPIRY_MS,
   PHONE_LEARNING_NOTE_LIMIT,
   PHONE_LEARNING_PATH_LIMIT,
   PHONE_LEARNING_TITLE_LIMIT,
@@ -133,6 +134,9 @@ export function unseal(value: string): string {
 }
 
 export function publicPhone(phone: StoredPhone, online: boolean): CompanionPhone {
+  // 闲置过期的时间点由这里算：界面只拿一个绝对时间，不需要自己再记一份
+  // 「7 天」常量，阈值改了也不会出现「界面说 5 天、服务端按 7 天删」的偏差。
+  const lastActive = new Date(phone.lastSeen ?? phone.pairedAt).getTime()
   return {
     phoneId: phone.phoneId,
     name: phone.name,
@@ -140,6 +144,9 @@ export function publicPhone(phone: StoredPhone, online: boolean): CompanionPhone
     online,
     pairedAt: phone.pairedAt,
     lastSeen: phone.lastSeen,
+    ...(Number.isFinite(lastActive)
+      ? { idleExpiresAt: new Date(lastActive + PAIR_EXPIRY_MS).toISOString() }
+      : {}),
     ...(phone.address ? { address: phone.address } : {}),
     ...(phone.via ? { via: phone.via } : {}),
     ...(phone.role ? { role: phone.role } : {}),

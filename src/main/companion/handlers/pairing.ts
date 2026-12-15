@@ -13,6 +13,7 @@ import {
   TRANSFER_PAIRING_TTL_MS,
 } from '../constants'
 import { nowIso, wsEndpoint } from '../helpers'
+import { ensureCodeIdentity } from '../unique-code'
 import { RelaySocket } from '../relay-socket'
 import type { ClientConnection, PairingOffer } from '../types'
 import type { CompanionServer } from '../server'
@@ -328,6 +329,10 @@ export function startRelay(
     if (phone.relayRoom && phone.relayKey) server.ensureRelayRoom(phone.relayRoom, phone.relayKey)
   }
   if (server.offer) server.ensureRelayRoom(server.offer.room, server.offer.roomKey)
+  // 唯一码房间常驻：手机凭 9 位唯一码就能在中继里寻址到本机。
+  const { identity, changed } = ensureCodeIdentity(server)
+  if (changed) server.blankSave()
+  server.ensureRelayRoom(identity.code, identity.roomKey)
 }
 
 export function closeRelayRoom(

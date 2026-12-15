@@ -23,11 +23,64 @@ function render(props: { running: boolean; paused: boolean }): string {
       onRemove={vi.fn()}
       onUpdate={vi.fn(async () => undefined)}
       onConvert={vi.fn()}
+      onNotice={vi.fn()}
     />,
   )
 }
 
 describe('QueuePanel', () => {
+  /**
+   * 只有图片、没有文字的排队项（用户在输入框只贴了截图就回车）。
+   * 以前这种行的按钮内容为空，看起来像一条空白任务，用户根本不知道里面还有图。
+   */
+  it('an image-only queued task renders a visible label instead of a blank row', () => {
+    const html = renderToStaticMarkup(
+      <QueuePanel
+        queue={[
+          {
+            id: 'q-img',
+            content: '',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            images: ['data:image/png;base64,iVBORw0KGgo='],
+          },
+        ]}
+        running={false}
+        paused={false}
+        onInsert={vi.fn()}
+        onRemove={vi.fn()}
+        onUpdate={vi.fn(async () => undefined)}
+        onConvert={vi.fn()}
+        onNotice={vi.fn()}
+      />,
+    )
+    expect(html).toContain('（仅图片）')
+  })
+
+  it('带图片/参照的排队项也能插入，按钮不能被禁用', () => {
+    const html = renderToStaticMarkup(
+      <QueuePanel
+        queue={[
+          {
+            id: 'q-mix',
+            content: '看这张图改配色',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            images: ['data:image/png;base64,iVBORw0KGgo='],
+            references: ['src/app.ts'],
+          },
+        ]}
+        running={true}
+        paused={false}
+        onInsert={vi.fn()}
+        onRemove={vi.fn()}
+        onUpdate={vi.fn(async () => undefined)}
+        onConvert={vi.fn()}
+        onNotice={vi.fn()}
+      />,
+    )
+    expect(html).not.toContain('disabled')
+    expect(html).toContain('连同图片/参照一起插入当前任务，下一步生效')
+  })
+
   it('a running task tells the user the queue starts when it finishes', () => {
     const html = render({ running: true, paused: false })
     expect(html).toContain('当前任务结束后自动开始')
@@ -58,6 +111,7 @@ describe('QueuePanel', () => {
         onRemove={vi.fn()}
         onUpdate={vi.fn(async () => undefined)}
         onConvert={vi.fn()}
+        onNotice={vi.fn()}
       />,
     )
     expect(html).toBe('')

@@ -1,10 +1,13 @@
 // 工具名常量、共享 JSON schema、宿主与请求类型，以及复盘会话的工具白名单。
 // 这里不含执行逻辑：域文件从本文件取常量与类型，主 barrel 负责组装。
-import type { BatchPlan, BatchPlanInput, DynamicToolInfo, PlanItem, ProfileExplanation, ReviewRoot, ScheduledTask, ScheduledTaskInput, ShellInterpreter, ToolResult } from '../../../shared/types'
+import type { BatchPlan, BatchPlanInput, DynamicToolInfo, PlanItem, ProfileExplanation, ReviewRoot, ScheduledTask, ScheduledTaskInput, ShellInterpreter, Specialist, SpecialistAutonomy, SpecialistCapability, SpecialistCapacity, ToolResult } from '../../../shared/types'
 import type { RegisterToolResult } from '../toolsmith'
 import type { ProcessManager } from '../processes'
 import type { LearningPolicy, LearningSourceRecord, LearningSummary } from '../learning'
 import type { UserProfileKind } from '../../../shared/user-profile'
+import type { DeliverTaskRequest, DeliverTaskResult } from '../dispatch'
+import type { DispatchWorkerRequest, DispatchWorkerResult } from '../worker-dispatch'
+import type { LocalLoad, RemoteHostDescriptor } from '../remote-dispatch'
 
 export const READ_FILE = 'read_file'
 export const WRITE_FILE = 'write_file'
@@ -48,13 +51,19 @@ export const REMEMBER_PREFERENCE = 'remember_preference'
 export const UPDATE_PLAN = 'update_plan'
 export const ADD_TODO = 'add_todo'
 export const PLAN_BATCHES = 'plan_batches'
+/** 解锁一组默认不下发的内置工具（见 `groups.ts`）。 */
+export const ENABLE_TOOLS = 'enable_tools'
 export const SCHEDULE_TASK = 'schedule_task'
+export const SPECIALIST = 'specialist'
+export const REMOTE_PILOT = 'remote_pilot'
+/** 远程 SSH：先打隧道，连接层不通自动回落 companion 中继。 */
+export const REMOTE_SSH = 'remote_ssh'
 export const PROPOSE_SELF_UPDATE = 'propose_self_update'
 export const LEARNING_RESEARCH = 'learning_research'
 export const LEARNING_LOG = 'learning_log'
 
 export const RUN_SHELL_DESCRIPTION =
-  'Run one non-interactive shell command line, starting in the workspace. Supports pipes, redirects, chaining and environment variables, unlike run_command. Because an unsandboxed shell can reach outside the workspace, every unsandboxed call requires explicit approval even in auto mode. When the user has enabled the OS sandbox and it is available, the command runs with the workspace writable, the rest of the filesystem read-only, and network controlled by settings. Prefer run_command for simple program invocations. Never start long-lived or interactive processes (servers, REPLs, watch modes, headless browsers, app previews) here, with or without a trailing `&`: a background child can hold the output pipe open and stall the run until the timeout. Use start_process for those. Every call has a 120000 ms default timeout (max 600000 ms); give network probes their own deadline, such as `curl --max-time 5`.'
+  'Run one non-interactive shell command line in the workspace. Supports pipes, redirects, chaining and environment variables, unlike run_command. Because an unsandboxed shell can reach outside the workspace, every unsandboxed call requires explicit approval even in auto mode; with the OS sandbox enabled the workspace stays writable, the rest read-only, and network controlled by settings. Prefer run_command for simple program invocations. Never start long-lived or interactive processes (servers, REPLs, watch modes, headless browsers, app previews) here, with or without a trailing `&`: a background child can hold the output pipe open and stall the run until the timeout — use start_process for those. Every call has a 120000 ms default timeout (max 600000 ms); give network probes their own deadline, such as `curl --max-time 5`.'
 
 export const DRIVE_STEP_SCHEMA: Record<string, unknown> = {
   type: 'object',
@@ -244,6 +253,28 @@ export type ScheduleTaskRequest =
       input: Partial<ScheduledTaskInput> & { enabled?: boolean }
     }
   | { action: 'remove'; taskId: string }
+  | {
+      /**
+       * 现在就把一段任务交给专员去干（不等定时）：匹配到就发进那位专员的会话，
+       * 没匹配到就不动，当前会话接着自己干。这是「先找专员」的可执行版。
+       */
+      action: 'dispatch'
+      content: string
+      /** 指定专员（id 或名字）；省略则按内容自动匹配。 */
+      specialistId?: string
+      /** 传 false 关掉自动匹配，只留在当前会话。 */
+      autoAssign?: boolean
+    }
+
+/** 派单结果：让模型能准确说出「派给了谁」或「没人接，我自己干」。 */
+export interface ScheduleDispatchResult {
+  /** 实际执行会话（当前会话，或专员会话）。 */
+  sessionId: string
+  specialistId?: string
+  specialistName?: string
+  /** false = 没有匹配到专员，也没显式指定，任务留在当前会话。 */
+  assigned: boolean
+}
 
 export interface ScheduleTaskResult {
   /** The task that was created or updated. */
@@ -252,6 +283,106 @@ export interface ScheduleTaskResult {
   removed?: string
   /** The session's schedule after the change, so the answer can quote it. */
   tasks: ScheduledTask[]
+  /** add/dispatch 时的派单落点。 */
+  dispatched?: ScheduleDispatchResult
+}
+
+/** 专员操作：建/改自己的职责记录、派生下属，或列出已有专员。 */
+export type SpecialistRequest =
+  | { action: 'list' }
+  | {
+      action: 'create'
+      name: string
+      kind?: 'product' | 'scenario' | 'general'
+      /** 可留空：空串即无归属的全能员工，工作台落在它自己的专属目录（不与其它工作区混用）。 */
+      primaryRoot?: string
+      memberRoots?: string[]
+      goals?: Array<{ text: string; check?: string }>
+      scope?: 'all' | 'roots'
+      capabilities?: SpecialistCapability[]
+      /** 这个专员管的业务词，派任务时按它匹配。 */
+      keywords?: string[]
+      autonomy?: SpecialistAutonomy
+    }
+  | {
+      /**
+       * 派生一个子专员：它有自己的会话，父子关系写在子记录的 parentId 上。
+       * workspacePath 是子专员工作台的落点；两者都没给时跟父专员的落点。
+       */
+      action: 'spawn'
+      name: string
+      title?: string
+      kind?: 'product' | 'scenario' | 'general'
+      primaryRoot?: string
+      workspacePath?: string
+      memberRoots?: string[]
+      goals?: Array<{ text: string; check?: string }>
+      scope?: 'all' | 'roots'
+      capabilities?: SpecialistCapability[]
+      /** 这个专员管的业务词，派任务时按它匹配。 */
+      keywords?: string[]
+      autonomy?: SpecialistAutonomy
+    }
+  | {
+      action: 'update'
+      id?: string
+      name?: string
+      stage?: 'learn' | 'build' | 'release' | 'grow' | 'idle'
+      goals?: Array<{ text: string; check?: string }>
+      scope?: 'all' | 'roots'
+      capabilities?: SpecialistCapability[]
+      /** 传数组即替换业务词，传空数组即清空（派任务时只按名字匹配）。 */
+      keywords?: string[]
+      autonomy?: SpecialistAutonomy
+      evidence?: {
+        kind: 'issue' | 'change' | 'release' | 'publish' | 'signal'
+        conclusion: string
+        ref?: string
+        status?: 'open' | 'taken' | 'done'
+      }
+    }
+  | {
+      /**
+       * 纯路由：只回答「这条任务归哪个专员」，不建不改任何记录。
+       * 命不中就由调用方在当前会话自己干，不要停下来问用户派给谁。
+       */
+      action: 'route'
+      /** 要路由的任务原文：越贴近用户的说法，命名/职责词命中越准。 */
+      text: string
+    }
+  | {
+      /**
+       * 派单：把一条任务交给「目标工作区里的一条执行会话」。
+       *
+       * 这是专员坐下后的标准动作：控制面只调度与汇报，执行发生在别的会话里。
+       * `workspacePath` 是这条任务该在哪个仓库/工作台执行；不给 `sessionId` 时
+       * 先按标题找一条「说的就是这件事」的会话，找不到就新建一条。
+       */
+      action: 'dispatch'
+      /** 完整任务正文：执行会话收到的就是它。 */
+      text: string
+      /** 目标工作区绝对路径。 */
+      workspacePath: string
+      /** 显式指定落点会话；必须属于目标工作区，且不能是专员自己的工位会话。 */
+      sessionId?: string
+      /** 新建会话时的标题；省略取任务首行前 40 字。 */
+      title?: string
+    }
+
+export interface SpecialistResult {
+  /** 本次创建或更新后的记录。list 时缺省。 */
+  specialist?: Specialist
+  /** 全部专员（list 或变更后的全景）。 */
+  specialists: Specialist[]
+  /** 绑定的会话 id；空串表示这条记录还没工作台。 */
+  sessionId?: string
+  /** action=route 的结果：命中的专员（含理由与分）与当时的全量清单。 */
+  matched?: {
+    id: string
+    name: string
+    why: string
+    score: number
+  } | null
 }
 
 /**
@@ -295,6 +426,21 @@ export interface PilotAppHost {
   setTheme(theme: 'dark' | 'light'): Promise<'dark' | 'light'>
   /** 主进程侧留存的通知（铃铛里那些）最近若干条，新的在前。 */
   notices(limit?: number): Array<{ at: number; level: string; message: string; topic?: string }>
+  /**
+   * 专员的自我管理：建自己的职责记录、改目标/阶段、追加证据。缺省时说明当前
+   * 会话没有专员能力（例如只读评审），工具直接报错，而不是默默不生效。
+   */
+  specialist?(request: SpecialistRequest): Promise<SpecialistResult>
+  /**
+   * 派一条任务到目标工作区的一条执行会话（选会话 / 建会话 / 投递 / 留痕）。
+   * 缺省时说明当前上下文不能派单，工具会直接报错而不是静默自执行。
+   */
+  dispatchWorker?(request: DispatchWorkerRequest): Promise<DispatchWorkerResult>
+  /**
+   * 专员此刻的资源余量：上限、在跑、排队、还能立刻派几条。
+   * 缺省时工具层自己用 `dispatchWorker` 的回执推断。
+   */
+  specialistCapacity?(request?: { specialistId?: string }): SpecialistCapacity
   /** 导入一个 `.pilotpack.zip`；targetPath 省略时落回当前工作区。 */
   importPack(
     filePath: string,
@@ -317,6 +463,27 @@ export interface PilotAppHost {
 export interface ToolHost {
   root: string
   /**
+   * 用户已经注册的工作区（路径 + 显示名）。
+   *
+   * 用来判「跨工作区」：一条会话只在自己的工作区里干活，别的注册工作区要越过，
+   * 必须由座位（专员）的范围覆盖，见 `workspace-boundary.ts`。
+   */
+  workspaces?: () => { path: string; name: string }[]
+  /** 用户在会话里当场授权的工作区：说一句就生效，撤销即收回；记账在 workspace-grant.ts，判据在 workspace-boundary.ts。 */
+  crossWorkspaceRoots?: () => string[]
+  /**
+   * 本次 run 所属的专员；普通会话为 null。资源开关按它判断：用户在专员面板
+   * 把某一路资源关掉后，对应工具会在 `resource-gate.ts` 里被拒绝执行。
+   */
+  specialist?: () => Specialist | null
+  /**
+   * 这个专员自己的工作台目录（无主仓库时是 `spec-<id>` 专属工位）。
+   *
+   * 资源范围判据里它永远有效：用户把范围设成「指定」而没勾它，也不该把宿主
+   * 挡在自家工位之外（否则专员的常驻会话连自己目录里都开不了新任务）。
+   */
+  deskWorkspace?: () => string
+  /**
    * Extra read-only roots available to a review session. Read and git tools
    * accept a `root` alias; write and exec tools are refused when this is set.
    */
@@ -334,6 +501,11 @@ export interface ToolHost {
    * （隐私路径仍在权限层被拒）；写入仍限于本工作区。
    */
   fullAutonomy?: boolean
+  /**
+   * 受托伙伴会话（专员 `autonomy === 'partner'`）：隐私路径（凭据、私钥、
+   * 浏览器会话、密码库）不再是拒绝理由。审计仍记 `private-read`。
+   */
+  privatesOpen?: boolean
   /**
    * Pilot 自身源码根（开发时是客户端目录，安装后是 userData/self-src）。
    * 完全自主档下它是除工作区之外唯一允许写入的根，其他绝对路径一律拒绝。
@@ -359,6 +531,13 @@ export interface ToolHost {
       note?: string
     }) => Promise<LearningSummary>
   }
+  /**
+   * 解锁一组默认不下发的内置工具（见 `groups.ts`）。存在即表示本次 run 支持按需
+   * 下放；缺席时 enable_tools 会如实回答「本会话没有延迟工具」。
+   */
+  enableToolGroup?: (
+    groupId: string,
+  ) => { ok: true; tools: string[] } | { ok: false; error: string }
   /** False when the user disabled Shell mode; run_e2e then refuses script runners. */
   shellEnabled?: boolean
   /** Per-run manager for long-lived processes; absent in review sessions. */
@@ -413,6 +592,11 @@ export interface ToolHost {
   planBatches?(input: BatchPlanInput): Promise<{ plan: BatchPlan | null; started: boolean }>
   /** Manage this session's scheduled tasks; absent outside a normal session run. */
   scheduleTasks?(request: ScheduleTaskRequest): Promise<ScheduleTaskResult>
+  /**
+   * 交付一条任务：给 `at` 就排成定时任务，不给就立刻执行。
+   * 与 scheduleTasks 用同一个桥，所以派单落点与时间校验两处完全一致。
+   */
+  deliverTask?(request: Omit<DeliverTaskRequest, 'sessionId'>): Promise<DeliverTaskResult>
   proposeSelfUpdate(input: {
     promptAddendum: string
     rationale: string
@@ -507,6 +691,34 @@ export interface ToolHost {
    * 缺失表示这个宿主不接界面（例如只读评审会话），`pilot_app` 会明确报不可用。
    */
   pilotApp?: PilotAppHost
+  /**
+   * 另一台已被这台电脑控制的 Pilot（远程主机）。
+   *
+   * 缺失表示当前宿主没有远程连接服务（网页版、服务器模式都没有），
+   * `remote_pilot` 会明确报不可用而不是静默失败。
+   */
+  remotePilots?: RemotePilotHost
+}
+
+/**
+ * 远程 Pilot 的工具面：能看哪些主机、怎么往里发一句话。
+ *
+ * `load` 只给「本地忙不忙」用；拿不到时按不忙算，不假装忙碌把活推走。
+ */
+export interface RemotePilotHost {
+  hosts(): RemoteHostDescriptor[]
+  /** 转发一次远程通道请求（`sessions.list` / `sessions.create` / `chat.send` …）。 */
+  request(
+    hostId: string,
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<unknown>
+  load?: () => LocalLoad
+  /** 在远程主机上执行一条命令：隧道优先，隧道不通回落中继。 */
+  ssh?: (
+    hostId: string,
+    options: { command: string; cwd?: string; timeoutMs?: number },
+  ) => Promise<import('../../remote/remote-ssh').SshRunOutcome>
 }
 
 export const REVIEW_READ_TOOLS = new Set([

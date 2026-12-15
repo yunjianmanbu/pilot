@@ -207,6 +207,33 @@
   font-size: inherit;
 }
 
+/*
+ * 回复里的本机路径：外观仍是那段行内代码，但整体可点，点了落到任务资源的
+ * 文件分类。它是 <button>，所以要把浏览器默认的字号、行高、对齐和背景顶掉，
+ * 否则会比自己那行的文字高出一截、基线也对不上。
+ */
+.markdown .inline-path {
+  padding: 1.5px 5px;
+  border: 1px solid var(--code-border);
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 0.88em;
+  font-weight: inherit;
+  line-height: inherit;
+  text-align: left;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  vertical-align: baseline;
+  cursor: pointer;
+}
+
+.markdown .inline-path:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .tok-comment {
   color: var(--syn-comment);
   font-style: italic;
@@ -230,7 +257,49 @@
 
 .markdown img {
   max-width: 100%;
+  /* 图片带 width/height 属性（用来在插入时就占准高度），这里必须让高度跟着
+     缩放后的宽度走，否则宽度被 max-width 压窄而高度不降，图会拉变形。 */
+  height: auto;
+  /* 行内图片默认按 baseline 对齐，下方会多出约 7px 的 descender 空间；占位
+     span 没有这一段。不对齐两者，「占位换成图」时整段正文会向下挠一次。
+     正文里的图总是独占一行，top 对齐不会影响其他排版。 */
+  vertical-align: top;
   border-radius: 8px;
+}
+
+/* 图片字节到齐之前的位置。宽度与比例由 frameBox() 内联给出，和真图同一份
+   几何（见 media-frame.ts），所以从占位换成真图只改「画什么」，不改「占多高」。
+   下面这两行只兜底「尺寸还没量到」的那几百毫秒。
+   display 用 inline-grid 而不是 grid：真图是行内元素，同一段落里如果占位是块级，
+   换图那一下整段会从「独占一行」回到「行内」，文字要重排一次。 */
+.md-image-frame {
+  display: inline-grid;
+  place-items: center;
+  vertical-align: top;
+  width: min(100%, 360px);
+  aspect-ratio: 16 / 10;
+  border-radius: 8px;
+  background: var(--code-bg);
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  overflow: hidden;
+}
+
+.md-image-frame.zoomable {
+  cursor: zoom-in;
+}
+
+.md-image-frame-label {
+  max-width: 100%;
+  padding: 0 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 打不开的图不再有「一会儿就长出来」的预期：占位静下来，只把标题写成原因。 */
+.md-image-frame[data-state='failed'] {
+  opacity: 0.6;
 }
 
 .markdown input[type='checkbox'] {
@@ -943,6 +1012,65 @@ div.reasoning-block:hover {
 
 .process-chevron.open {
   transform: rotate(180deg);
+}
+
+/* 展开后在头部下方多一行类型胶囊：只列这一轮真的出现过的步骤类型，点一类
+   只看这一类。用工具卡同一套 `.glyph-*` 类别色，读者不必把颜色再认一遍。 */
+.process-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--panel-2);
+}
+
+.process-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.45;
+  white-space: nowrap;
+  transition:
+    background var(--t-feedback) var(--ease-out),
+    border-color var(--t-feedback) var(--ease-out),
+    color var(--t-feedback) var(--ease-out);
+}
+
+.process-filter:hover {
+  background: var(--hover);
+  color: var(--text-soft);
+}
+
+/* 选中态靠底色与描边，不靠类别色：文字用主色，类别色留在图标上。 */
+.process-filter.on {
+  background: var(--bg-elev);
+  border-color: var(--line);
+  color: var(--text);
+}
+
+.process-filter-glyph {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+
+.process-filter-count {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: calc(10px * var(--font-scale));
+  font-variant-numeric: tabular-nums;
+}
+
+.process-filter.on .process-filter-count {
+  color: var(--text-soft);
 }
 
 .compact-note {
@@ -2139,10 +2267,17 @@ div.reasoning-block:hover {
   flex: none;
 }
 
+/* 这一排的宽度分配：右组的按钮不许被压缩，左组本来就能换行，所以真正
+ * 需要让位的是中间那段快捷键提示。宽窗口（≥1301px）显示完整说明，窄窗口
+ * 只留两个最容易被忘掉的键 —— 见 `.key-hint-short`。 */
 .key-hint {
   color: var(--faint);
   font-size: calc(11px * var(--font-scale));
   white-space: nowrap;
+}
+
+.key-hint-short {
+  display: none;
 }
 
 .delivery-toggle {
@@ -2219,5 +2354,19 @@ div.reasoning-block:hover {
   border-color: var(--stop);
   background: color-mix(in srgb, var(--stop) 24%, transparent);
   color: var(--stop);
+}
+
+/* 窄窗口把快捷键说明换短：完整那句 263px，加上左组的图片/文件/参照 +
+ * 排队/插入 + 展开的面板开关（≈480px）以及暂停/停止/发送，就会越过
+ * footer 宽度折成两行（实测 1200 宽窗口只有 840px 可用）。1300px 阈值
+ * 对应 footer ≈ 940px，仍能容下完整那句，再窄就换短句。 */
+@media (max-width: 1300px) {
+  .key-hint-full {
+    display: none;
+  }
+
+  .key-hint-short {
+    display: inline;
+  }
 }
 

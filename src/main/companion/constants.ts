@@ -84,3 +84,18 @@ export const RESERVED_WORKSPACE_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.
 export const LOOKUP_RE = /^[A-Za-z0-9_-]{22,128}$/
 export const ID_RE = /^[A-Za-z0-9_-]{8,64}$/
 export const PUBLIC_KEY_RE = /^[A-Za-z0-9_-]{86}$/
+/**
+ * 远程连接直连码：本机持久的 9 位数字唯一码 + 每 5 分钟轮换的 6 位字母数字密码。
+ *
+ * 唯一码同时是中继房间名（中继对 9 位数字房间允许 phone 免房间密钥加入），
+ * 密码由电脑端用 HMAC 时间片校验，不再需要桌面端人工点「允许」。
+ */
+export const UNIQUE_CODE_RE = /^\d{9}$/
+export const UNIQUE_CODE_PASSWORD_PERIOD_MS = 5 * 60_000
+export const UNIQUE_CODE_PASSWORD_LENGTH = 6
+/** 校验时接受前后各 1 个时间片，容忍手机与电脑的时钟偏差。 */
+export const UNIQUE_CODE_PASSWORD_SKEW = 1
+export const UNIQUE_CODE_MAX_FAILURES = 5
+export const UNIQUE_CODE_LOCK_MS = 5 * 60_000
+/** 去掉易混字符（0/O、1/I）的 32 字符表：24 个字母 + 8 个数字。 */
+export const UNIQUE_CODE_PASSWORD_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'

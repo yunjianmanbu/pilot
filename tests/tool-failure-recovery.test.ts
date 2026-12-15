@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { applyEdit } from '../src/main/workspace/patch'
-import { spawnFailureHint } from '../src/main/workspace/commands'
+import { spawnFailureHint, formatSpawnFailure } from '../src/main/workspace/commands'
 import { executePilotTool, WRITE_FILE, type ToolHost } from '../src/main/agent/tools'
 
 const cleanups: string[] = []
@@ -80,6 +80,16 @@ describe('spawn failure hints', () => {
     // 权限、端口占用这类失败跟「换哪个工具」无关，多一句话只会干扰判断。
     expect(spawnFailureHint('EACCES')).toBe('')
     expect(spawnFailureHint(undefined)).toBe('')
+  })
+
+  it('puts the hint on the first line, before the command line', () => {
+    // 真实会话里 run_command 跑 npm 连续两次 ENOENT 后才改用 run_shell：提示原先缀在
+    // 「Failed to start \"npm\" (working directory: …)」后面，模型只读到首段就下了判断。
+    const formatted = formatSpawnFailure('Failed to start "npm": spawn npm ENOENT', 'ENOENT')
+    const first = formatted.split('\n')[0] ?? ''
+    expect(first).toContain('run_shell')
+    expect(formatted).toContain('Failed to start "npm"')
+    expect(formatSpawnFailure('boom', 'EACCES')).toBe('boom')
   })
 })
 

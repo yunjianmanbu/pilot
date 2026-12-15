@@ -274,6 +274,11 @@ export interface EvolveHostOptions {
   /** 候选树是一棵 git worktree，要先登记成工作区才能开会话。 */
   addWorkspace?: (path: string) => Promise<void>
   /**
+   * 收尾（clean / cancel / revert）之后把目录已不存在的候选项从工作区里摘掉。
+   * 不传就只能等下次启动时由 store 自己清，手机上的工作区列表会多出几条点不开的空条目。
+   */
+  pruneWorkspaces?: () => Promise<void>
+  /**
    * 找不到源码树时自动拉一份（安装版用官方 git 地址自举）。
    * 成功或失败都会推 `evolve.changed`，手机下次刷新看到的是进度或原因。
    * `onNote` 是过程中的进度（拉取/装依赖），面板拿它当实时说明。
@@ -1840,12 +1845,14 @@ export function createEvolveControls(
       case 'revert': {
         const id = String(params['id'] ?? '').trim()
         const result = await runForeground(['revert', '--id', id, '--apply'])
+        await deps.pruneWorkspaces?.()
         notify()
         return result
       }
       case 'clean': {
         const id = String(params['id'] ?? '').trim()
         const result = await runForeground(['clean', '--id', id])
+        await deps.pruneWorkspaces?.()
         notify()
         return result
       }
@@ -1870,6 +1877,7 @@ export function createEvolveControls(
           throw new Error(`取消失败（退出码 ${result.code}）：${lastLines(result.output)}`)
         }
         pipeline = null
+        await deps.pruneWorkspaces?.()
         notify()
         return result
       }

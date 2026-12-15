@@ -1,5 +1,6 @@
 import type {
   EvolutionCycle,
+  GlobalSynthesisReport,
   ProfileComparison,
   ProfileVersion,
   RunRecord,
@@ -28,6 +29,119 @@ import {
   sourceLabel,
   stageLabel,
 } from './shared'
+
+const CONFIDENCE_LABELS: Record<GlobalSynthesisReport['kept'][number]['confidence'], string> = {
+  high: '多区印证',
+  medium: '部分印证',
+  low: '证据偏弱',
+}
+
+function confidenceLabel(value: GlobalSynthesisReport['kept'][number]['confidence']): string {
+  return t(CONFIDENCE_LABELS[value])
+}
+
+/**
+ * 多工作区提炼的报告：分析、反思、规则来源、证据缺口。默认折叠，因为它比规则
+ * 文本长得多；非技术读者看上面的决策卡就够，想核对“为什么有这条规则”才展开。
+ */
+export function SynthesisReport({ report }: { report: GlobalSynthesisReport }) {
+  return (
+    <details className="synthesis-report">
+      <summary>
+        {t("提炼报告")}
+        <span className="section-count">
+          {report.coverage.workspaces} {t("个工作区")} · {report.coverage.runs} {t("条运行记录")}
+        </span>
+      </summary>
+      <p className="synthesis-meta">
+        {t("失败 {failures} 次 · 模型 {model} · {at}", {
+          failures: report.coverage.failures,
+          model: report.model || '—',
+          at: report.at ? formatRelative(report.at) : '—',
+        })}
+      </p>
+      {report.coverage.skipped.length > 0 ? (
+        <p className="synthesis-meta">
+          {t("本次因来源上限未分析：{list}", { list: report.coverage.skipped.join('、') })}
+        </p>
+      ) : null}
+
+      <h4>{t("保留的跨项目信号")}</h4>
+      {report.kept.length > 0 ? (
+        <ul className="review-judges">
+          {report.kept.map((entry, index) => (
+            <li key={`kept-${index}`}>
+              <strong>{confidenceLabel(entry.confidence)}</strong>
+              <span>{entry.signal}</span>
+              <span className="review-model">
+                {entry.workspaces.length > 0 ? entry.workspaces.join('、') : t("未标注来源")}
+              </span>
+              {entry.why ? <span className="synthesis-why">{entry.why}</span> : null}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="synthesis-meta">{t("这次没有找到足够证据支撑的跨项目信号。")}</p>
+      )}
+
+      {report.dropped.length > 0 ? (
+        <>
+          <h4>{t("剔除：只在单个项目成立")}</h4>
+          <ul className="review-judges">
+            {report.dropped.map((entry, index) => (
+              <li key={`dropped-${index}`}>
+                <span>{entry.signal}</span>
+                {entry.why ? <span className="synthesis-why">{entry.why}</span> : null}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+
+      {report.ruleSources.length > 0 ? (
+        <>
+          <h4>{t("每条规则的来源")}</h4>
+          <ul className="review-judges">
+            {report.ruleSources.map((entry, index) => (
+              <li key={`rule-${index}`}>
+                <strong>{confidenceLabel(entry.confidence)}</strong>
+                <span>{entry.rule}</span>
+                <span className="review-model">
+                  {entry.workspaces.length > 0 ? entry.workspaces.join('、') : t("未标注来源")}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+
+      {report.evidenceGaps.length > 0 ? (
+        <>
+          <h4>{t("证据缺口")}</h4>
+          <ul className="synthesis-gaps">
+            {report.evidenceGaps.map((gap, index) => (
+              <li key={`gap-${index}`}>{gap}</li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+
+      {report.reflection ? (
+        <>
+          <h4>{t("反思：这份结论最可能错在哪里")}</h4>
+          <p className="profile-rationale">{report.reflection}</p>
+        </>
+      ) : null}
+
+      {report.analysisNotes ? (
+        <>
+          <h4>{t("证据强度说明")}</h4>
+          <p className="profile-rationale">{report.analysisNotes}</p>
+        </>
+      ) : null}
+    </details>
+  )
+}
 
 export function EvidenceGrid({ profile }: { profile: ProfileVersion }) {
   const evidence = profile.evidence
@@ -138,6 +252,8 @@ export function ProfileCard({
       />
 
       <ProfileRuleDiff profile={profile} baseline={baseline} />
+
+      {profile.report ? <SynthesisReport report={profile.report} /> : null}
 
       <details className="profile-technical">
         <summary>{t("技术细节（给想看原文的人）")}</summary>

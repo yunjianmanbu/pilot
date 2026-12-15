@@ -92,6 +92,17 @@ export function evolutionEnabledFor(channel: BuildChannel): boolean {
 }
 
 /**
+ * 专员（独立工作台会话与派单）是否开放。
+ *
+ * 暂时只在开发版开放：产品化版隐藏专员入口、面板与相关工具，等产品侧准备好再
+ * 放开（把这里改成恒为 true 即可恢复）。与自进化一样由主进程在启动时注入，
+ * 渲染层通过 bootstrap 的 `specialists` 字段拿到同一个值。
+ */
+export function specialistsEnabledFor(channel: BuildChannel): boolean {
+  return channel === 'dev'
+}
+
+/**
  * 「电脑标识」：手机端配对、会话资源里显示的这台机器的名字。
  *
  * 两个版本装在同一台机器上时 hostname 完全相同，手机列表里就会出现两条一模

@@ -22,7 +22,7 @@ vi.mock('electron', () => ({
   },
 }))
 
-import { CheckpointService } from '../src/main/checkpoints'
+import { CheckpointService, fullScanMaxAgeMs } from '../src/main/checkpoints'
 import { Store } from '../src/main/store'
 import type { StoredMessage } from '../src/shared/types'
 
@@ -120,6 +120,39 @@ async function manifestFor(sessionId: string, checkpointId: string) {
 function blobPathFor(sha256: string): string {
   return join(userDataDir, 'checkpoints', 'blobs', sha256.slice(0, 2), sha256)
 }
+
+describe('fullScanMaxAgeMs', () => {
+  // 固定 5 分钟对大仓库是个陷阱：走查本身 8 秒，而这五分钟里可能只来了
+  // 三次快照，等于每次快照都白付一遍走查。间隔改成按上次实测耗时自适应，
+  // 但必须夹在区间里：小仓库不能因此变得比原来更贵，大仓库也不能永不重走。
+  it('小仓库与未知耗时都停在 5 分钟下界', () => {
+    expect(fullScanMaxAgeMs(0)).toBe(5 * 60_000)
+    expect(fullScanMaxAgeMs(250)).toBe(5 * 60_000)
+    // 缺失/异常值不能把间隔算成 0 或 NaN，否则每个快照都会全量走查。
+    expect(fullScanMaxAgeMs(Number.NaN)).toBe(5 * 60_000)
+    expect(fullScanMaxAgeMs(-1)).toBe(5 * 60_000)
+  })
+
+  it('大仓库按 200 倍放大，但不超过 30 分钟上界', () => {
+    // 1 秒走查放大到 200 秒，仍低于 5 分钟下界，所以还是 5 分钟。
+    expect(fullScanMaxAgeMs(1_000)).toBe(5 * 60_000)
+    // 2 秒走查 → 400 秒：这是最容易白付的一档，现在不再每 5 分钟重走。
+    expect(fullScanMaxAgeMs(2_000)).toBe(400_000)
+    // 8 秒走查按 200 倍是 1600 秒（26.7 分钟），已经接近上界。
+    expect(fullScanMaxAgeMs(8_000)).toBe(1_600_000)
+    // 9 秒以上就顶到 30 分钟：再长就不能再信任 watcher 了。
+    expect(fullScanMaxAgeMs(9_000)).toBe(30 * 60_000)
+    expect(fullScanMaxAgeMs(60_000)).toBe(30 * 60_000)
+  })
+
+  it('间隔随实测耗时单调不降', () => {
+    const samples = [0, 300, 1_500, 3_000, 5_000, 9_000]
+    const ages = samples.map((ms) => fullScanMaxAgeMs(ms))
+    for (let index = 1; index < ages.length; index += 1) {
+      expect(ages[index]!).toBeGreaterThanOrEqual(ages[index - 1]!)
+    }
+  })
+})
 
 describe('checkpoint service', () => {
   beforeEach(() => {

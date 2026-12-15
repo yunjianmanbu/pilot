@@ -23,8 +23,50 @@ import { t } from '../i18n'
 
 type Status = 'loading' | 'ready' | 'failed'
 
+/**
+ * 画好的图按「主题 + 源码」缓存。
+ *
+ * 本轮结束时流式气泡会被正式消息替换，同一段源码的代码块重新挂载；没有缓存时
+ * 第一帧只能是占位，图要几十毫秒后才进 DOM，正文被顶一次。缓存让那一帧直接就是
+ * 图。容量很小，只服务最近几块，避免长会话把整棵 SVG 留在内存里。
+ */
+const SVG_CACHE_LIMIT = 24
+const svgCache = new Map<string, { svg: string; dropped: number }>()
+
+function cacheKey(theme: string, code: string): string {
+  return `${theme}\u0000${code}`
+}
+
+function cachedDiagram(theme: string, code: string): { svg: string; dropped: number } | undefined {
+  return svgCache.get(cacheKey(theme, code))
+}
+
+function rememberDiagram(
+  theme: string,
+  code: string,
+  entry: { svg: string; dropped: number },
+): void {
+  const key = cacheKey(theme, code)
+  svgCache.delete(key)
+  svgCache.set(key, entry)
+  while (svgCache.size > SVG_CACHE_LIMIT) {
+    const oldest = svgCache.keys().next().value
+    if (oldest === undefined) break
+    svgCache.delete(oldest)
+  }
+}
+
 export type DiagramCanvasProps = {
   code: string
+  /**
+   * 这段 markdown 还在流式生成中。
+   *
+   * 每个 chunk 都会把整段 markdown 重解析一遍，图的源码跟着变；照常重绘的话
+   * 图区会在「正在绘制图表…」与图之间来回跳，读者看到的就是不停闪烁。流式
+   * 期间干脆不画，等本轮结束、源码定下来再一次性出图（与正文图片的 deferred
+   * 同一条取舍）。期间若已有上一次画好的图，保留它，不清空。
+   */
+  deferred?: boolean
   /** 解析或渲染失败时调用，参数是给用户看的一句话。 */
   onFailed?: (reason: string) => void
 }
@@ -103,13 +145,15 @@ export function DiagramZoomPanel({ svg }: { svg: string }) {
   )
 }
 
-export function DiagramCanvas({ code, onFailed }: DiagramCanvasProps) {
-  const [status, setStatus] = useState<Status>('loading')
-  const [svg, setSvg] = useState('')
-  // 末尾有几行因为画不出来被丢掉；`0` 表示整段都画上了。
-  const [dropped, setDropped] = useState(0)
-  const [zoomed, setZoomed] = useState(false)
+export function DiagramCanvas({ code, deferred = false, onFailed }: DiagramCanvasProps) {
   const theme = useInterfaceTheme()
+  // 命中缓存时首帧就是图：正式消息重新挂载这一块时，正文不会再被顶一次。
+  const cached = cachedDiagram(theme, code)
+  const [status, setStatus] = useState<Status>(cached ? 'ready' : 'loading')
+  const [svg, setSvg] = useState(cached?.svg ?? '')
+  // 末尾有几行因为画不出来被丢掉；`0` 表示整段都画上了。
+  const [dropped, setDropped] = useState(cached?.dropped ?? 0)
+  const [zoomed, setZoomed] = useState(false)
   const failedRef = useRef(onFailed)
   failedRef.current = onFailed
 
@@ -129,9 +173,18 @@ export function DiagramCanvas({ code, onFailed }: DiagramCanvasProps) {
   }, [zoomed])
 
   useEffect(() => {
+    // 流式期间不画：源码每个 chunk 都在变，重绘只会让图区反复闪。
+    if (deferred) return
+    const hit = cachedDiagram(theme, code)
+    if (hit) {
+      setSvg(hit.svg)
+      setDropped(hit.dropped)
+      setStatus('ready')
+      return
+    }
     let cancelled = false
-    setStatus('loading')
-    setDropped(0)
+    // 旧图先留着：先清空会把容器塌回占位高度、再跳回原高度，那一下也是闪。
+    setStatus((previous) => (previous === 'ready' ? previous : 'loading'))
 
     void (async () => {
       try {
@@ -176,14 +229,16 @@ export function DiagramCanvas({ code, onFailed }: DiagramCanvasProps) {
           failedRef.current?.(messageOf(lastError, code))
           return
         }
-        setSvg(sanitizeSvg(drawn))
-        setDropped(
+        const nextSvg = sanitizeSvg(drawn)
+        const nextDropped =
           used === 0
             ? 0
             : code.replace(/\s+$/, '').split('\n').length -
-                (candidates[used] as string).replace(/\s+$/, '').split('\n').length,
-        )
+                (candidates[used] as string).replace(/\s+$/, '').split('\n').length
+        setSvg(nextSvg)
+        setDropped(nextDropped)
         setStatus('ready')
+        rememberDiagram(theme, code, { svg: nextSvg, dropped: nextDropped })
       } catch (error) {
         if (cancelled) return
         setStatus('failed')
@@ -194,15 +249,18 @@ export function DiagramCanvas({ code, onFailed }: DiagramCanvasProps) {
     return () => {
       cancelled = true
     }
-  }, [code, theme])
+  }, [code, theme, deferred])
 
   if (status === 'failed') return null
 
   const openZoom = (): void => setZoomed(true)
+  // 有没有图看 svg 本身、不看 status：重绘期间 status 已是 ready（旧图还挂着），
+  // 新图就绪时直接替换，中间不出现空态。
+  const drawing = Boolean(svg)
 
   return (
-    <div className="diagram-canvas" data-state={status}>
-      {status === 'ready' ? (
+    <div className="diagram-canvas" data-state={drawing ? 'ready' : deferred ? 'deferred' : status}>
+      {drawing ? (
         <>
           <div
             className="diagram-svg"
@@ -242,7 +300,9 @@ export function DiagramCanvas({ code, onFailed }: DiagramCanvasProps) {
           ) : null}
         </>
       ) : (
-        <span className="diagram-hint">{t('正在绘制图表…')}</span>
+        <span className="diagram-hint">
+          {deferred ? t('图表将在回复完成后绘制') : t('正在绘制图表…')}
+        </span>
       )}
     </div>
   )

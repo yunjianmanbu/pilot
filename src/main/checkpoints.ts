@@ -94,6 +94,20 @@ const YIELD_EVERY = 256
 // of a walk over every file.
 const FULL_SCAN_MAX_AGE_MS = 5 * 60_000
 const FULL_SCAN_EVERY = 20
+/**
+ * 全量走查间隔的自适应上界。固定 5 分钟对大仓库是个陷阱：走查本身 8 秒，
+ * 而这 5 分钟里可能只来了三次 shell 快照，等于每次快照都白付一遍走查。
+ */
+const FULL_SCAN_MAX_AGE_CEILING_MS = 30 * 60_000
+/**
+ * 两次全量走查之间允许的间隔：按上次实测耗时放大 200 倍，再夹到
+ * [5 分钟, 30 分钟]。250ms 以下的小仓库仍是 5 分钟；8 秒的大仓库变成
+ * 30 分钟——走查很贵时，宁可多信任一次 watcher，也不每五分钟重走一遍。
+ */
+export function fullScanMaxAgeMs(lastFullScanMs: number): number {
+  const measured = Number.isFinite(lastFullScanMs) ? Math.max(0, lastFullScanMs) : 0
+  return Math.min(FULL_SCAN_MAX_AGE_CEILING_MS, Math.max(FULL_SCAN_MAX_AGE_MS, measured * 200))
+}
 // A walk that already costs more than this is worth replacing with the dirty
 // set even when the workspace holds fewer files than `fastPathMinFiles`: the
 // threshold is a guess, the measurement is not.
@@ -235,6 +249,12 @@ interface WorkspaceState {
   snapshottable: number
   /** What the last full walk cost, used to decide whether the fast path pays. */
   lastScanMs: number
+  /**
+   * Cost of the last full walk as well, but read for another question:
+   * `lastScanMs` asks "is the fast path cheaper?", this one asks "how far
+   * apart may two full walks be?" (see `fullScanMaxAgeMs`).
+   */
+  lastFullScanMs: number
   lastFullScanAt: number
   snapshotsSinceFullScan: number
   /** Patterns in effect last time this workspace was scanned. */
@@ -933,6 +953,7 @@ export class CheckpointService {
         watchHealthy: this.watchEnabled,
         snapshottable: 0,
         lastScanMs: 0,
+        lastFullScanMs: 0,
         // Force a full scan after an app restart: files changed while Pilot was
         // closed produced no watcher events, so the cached index cannot be
         // trusted until one walk has refreshed it.
@@ -1775,6 +1796,9 @@ export class CheckpointService {
             ...previous,
             label: checkpointLabel(input.label),
             messageCount: Math.max(0, Math.round(input.messageCount)),
+            // The tree did not change, so this snapshot took the cheapest path
+            // there is; the run record counts it as `reuse`.
+            scan: 'reuse',
           }
           if (
             refreshed.label !== previous.label ||
@@ -1796,14 +1820,16 @@ export class CheckpointService {
       // 19k files of build output and 600 files of source cost very different
       // walks, and a workspace that is mostly ignored is small whatever its
       // raw file count says. `lastScanMs` catches the case the threshold guesses
-      // wrong.
+      // wrong. The staleness window follows the measured walk cost, so a
+      // workspace whose walk takes seconds is not re-walked every five minutes.
+      const maxAge = fullScanMaxAgeMs(state.lastFullScanMs)
       const fastEligible =
         state.loaded &&
         state.watchHealthy &&
         !state.dirtyOverflow &&
         (state.snapshottable >= this.fastPathMinFiles || state.lastScanMs >= FULL_SCAN_COST_MS) &&
         state.snapshotsSinceFullScan < FULL_SCAN_EVERY &&
-        Date.now() - state.lastFullScanAt < FULL_SCAN_MAX_AGE_MS
+        Date.now() - state.lastFullScanAt < maxAge
       const fullScan = !fastEligible
       if (traceStart) {
         trace['fullScan'] = fullScan ? 1 : 0
@@ -1817,7 +1843,7 @@ export class CheckpointService {
             ? ''
             : 'small ') +
           (state.snapshotsSinceFullScan < FULL_SCAN_EVERY ? '' : 'every20 ') +
-          (Date.now() - state.lastFullScanAt < FULL_SCAN_MAX_AGE_MS ? '' : 'stale ') +
+          (Date.now() - state.lastFullScanAt < maxAge ? '' : 'stale ') +
           `dirty=${state.dirty.size} scannable=${state.snapshottable} lastScan=${state.lastScanMs}`
       }
 
@@ -1842,6 +1868,7 @@ export class CheckpointService {
           scope,
         )
         state.lastScanMs = Date.now() - walkStartedAt
+        state.lastFullScanMs = state.lastScanMs
         for (const [rel, info] of walked.files) stats.set(rel, info)
         // Existence comes from the walk, not from what got measured: a file that
         // lost the byte budget still exists and must stay out of the delete pass.
@@ -2036,8 +2063,8 @@ export class CheckpointService {
           if (indexDirty.value) {
             await this.saveIndex(input.workspacePath, state).catch(() => undefined)
           }
-          reusedSnapshot = previous
-          return previous
+          reusedSnapshot = { ...previous, scan: 'reuse' }
+          return reusedSnapshot
         }
       }
       // The first snapshot of a session is its baseline. Change review and the
@@ -2063,6 +2090,7 @@ export class CheckpointService {
         skipped,
         hashed,
         reused,
+        scan: fullScan ? 'full' : 'fast',
         manifestDigest,
         ...(baseline ? { baseline: true } : {}),
         scope,

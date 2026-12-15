@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Mac App Store 的硬前提：没有 app-sandbox 的包在 Transporter 上传阶段就会被拒。 -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<!-- 调用模型 API、检查更新、访问官网：沙箱里所有出站请求都要它。 -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<!-- 手机连接 / 本地中继：companion/server.ts 会监听本机端口。 -->
+	<key>com.apple.security.network.server</key>
+	<true/>
+	<!-- 用户通过打开/保存面板选中的目录可读写。任意路径访问在沙箱下不成立，
+	     这是与 Developer ID 版最大的行为差异。 -->
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+	<!-- 记住授权过的目录（重启后仍可访问），需要 app-scope bookmarks。 -->
+	<key>com.apple.security.files.bookmarks.app-scope</key>
+	<true/>
+	<!-- Electron 的 V8 需要 JIT。缺这两个 key，沙箱内的渲染进程会直接崩。 -->
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+</dict>
+</plist>

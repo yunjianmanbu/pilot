@@ -1586,17 +1586,15 @@
     display: none;
   }
 
-  /* 窗口只剩几百像素时，标题栏让位给品牌与窗口控制按钮。 */
-  .resource-meters {
+  /* 窄窗先收起品牌后的副标（PILOT LOCAL AGENT）与路径，把宽度让给标题栏资源条；
+     资源条本身留到 720px 以下再隐藏（见下方块），竖屏 768/900 宽时仍能看到。 */
+  .titlebar-tag {
     display: none;
   }
 
-  .quick-grid {
-    grid-template-columns: 1fr;
-  }
-
+  /* 两列而不是单列：单列会把示例卡拉成三倍高，竖屏/窄窗首屏直接溢出。 */
   .sample-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .page-head {
@@ -1611,27 +1609,160 @@
   .field-grid.three {
     grid-template-columns: 1fr 1fr;
   }
-}
 
-@media (max-height: 720px) {
-  .welcome {
-    min-height: 42vh;
-    padding-top: 10px;
+  /* 窄窗下卡片文字换行变多，收一收内边距与间距，避免竖屏 768 宽时首屏溢出。 */
+  .welcome-sub {
+    margin-bottom: 14px;
   }
 
-  .welcome-mark {
-    width: 66px;
-    height: 66px;
-    border-radius: 12px;
+  .welcome-samples {
     margin-bottom: 12px;
   }
 
+  .sample-card {
+    padding: 8px 10px;
+  }
+
+  .quick-card {
+    padding: 8px 10px;
+  }
+}
+
+/* 窗口窄到 720 以下才收起标题栏资源条；更窄时分屏/竖屏卡仍改回单列。 */
+@media (max-width: 720px) {
+  .resource-meters {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .sample-grid,
+  .quick-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 高度 ≤800（1280×720、1366×768 这类 16:9 屏）：滚动区的 18px 行间距与
+   22/10 的上下留白（后者来自 max-width:1040 块）是首屏溢出的固定开销，
+   980×760 实测差 5px；这里放在 1040 块之后才能覆盖它，≤720 / ≤680 块
+   又在本块之后，可以继续收紧。 */
+@media (max-height: 800px) {
+  .messages-inner {
+    padding-top: 14px;
+    padding-bottom: 6px;
+    gap: 10px;
+  }
+}
+
+@media (max-height: 720px) {
+  /* 欢迎页不再撑 42vh：高度 ≤800 档已经压过一轮，再撑高只会多出首屏滚动。 */
+  .welcome {
+    min-height: 0;
+    padding-top: 4px;
+  }
+
+  /* 矮窗口里滚动区的上下留白与行间距也跟着收：它是 welcome 外面的一层，只压
+     welcome 自身省下的像素会被它吃掉（980×700 原差 39px，19px 来自 gap 与内边距）。 */
+  .messages-inner {
+    padding-top: 10px;
+    padding-bottom: 6px;
+    gap: 10px;
+  }
+
   .welcome h1 {
-    font-size: calc(24px * var(--font-scale));
+    font-size: calc(21px * var(--font-scale));
+  }
+
+  /* 高度 ≤720 连标记也收起：引导卡（49px）在时标记会把欢迎页顶出首屏。 */
+  .welcome-mark {
+    display: none;
+  }
+
+  .welcome-sub {
+    margin-bottom: 6px;
+  }
+
+  .welcome-samples {
+    margin-bottom: 2px;
+  }
+
+  .welcome-samples-head {
+    margin-bottom: 4px;
+  }
+
+  .quick-grid {
+    gap: 6px;
+  }
+
+  .quick-card {
+    padding: 7px 10px;
+  }
+
+  .quick-manage {
+    padding: 1px 2px;
   }
 
   .welcome-features {
-    margin-top: 16px;
+    display: none;
+  }
+}
+
+/* 高度 ≤680（980×640 这类分屏小窗）：首屏只留标题 + 示例卡 + 快捷指令，
+   隐藏标记、示例区小标题这些装饰，否则欢迎页仍比滚动区高 61px。 */
+@media (max-height: 680px) {
+  .welcome {
+    padding-top: 0;
+  }
+
+  /* 980×640 是主实例最小尺寸：gap 与上下留白再收一档，否则引导卡 + 欢迎页
+     仍比滚动区高 2px。 */
+  .messages-inner {
+    padding-top: 8px;
+    padding-bottom: 4px;
+    gap: 8px;
+  }
+
+  .welcome-mark,
+  .welcome-samples-head {
+    display: none;
+  }
+
+  .welcome-sub {
+    margin-bottom: 0;
+  }
+}
+
+/* 竖屏窄窗（≤820 宽 × ≥900 高，如 1080×1920 旋转后的 768×1024）：
+   卡片两列排开，三行内容比同高的横屏欢迎页高一截，≤900 高度档的紧凑值命中
+   不到（高 1024），首屏反而溢出（768×1024 溢 27px、720×1024 溢 45px）。
+   把那一档的紧凑值搬到这里，再收一档行间距与滚动留白（合计省 56px）。 */
+@media (max-width: 820px) and (min-height: 900px) {
+  .messages-inner {
+    padding-top: 12px;
+    padding-bottom: 6px;
+    gap: 12px;
+  }
+
+  .welcome {
+    padding-top: 8px;
+  }
+
+  .welcome-mark {
+    width: 50px;
+    height: 50px;
+    margin-bottom: 10px;
+  }
+
+  .welcome h1 {
+    margin-bottom: 5px;
+  }
+
+  .welcome-sub {
+    margin-bottom: 10px;
+  }
+
+  .welcome-samples {
+    margin-bottom: 8px;
   }
 }
 
@@ -1685,7 +1816,19 @@
   }
 
   /*
-   * 这份清单是源码里全部 `animation: … infinite` 的宿主（共 13 处，
+   * `*` 规则匹配不到 view-transition 伪元素树，明暗切换的圆形展开要单独关。
+   * 脚本侧本来就不会在减少动效时启动它（startThemeReveal 直接切），这条是
+   * 兜底：万一展开途中系统开关被打开，新帧立刻铺满，不停在半圆。
+   * 遮罩也要一起去掉：水波遮罩的尺寸写在关键帧里，animation 一关就退回图片
+   * 自然尺寸，会把整张新帧裁成中间一小块。
+   */
+  ::view-transition-new(root) {
+    animation: none;
+    mask-image: none;
+  }
+
+  /*
+   * 这份清单是源码里全部 `animation: … infinite` 的宿主（共 14 处，
    * `.spinner` 的 .small / .tiny 变体共用同一个类名已覆盖）。`tests/a11y-styles.test.ts`
    * 会逐条比对：新增一个循环动画而忘了登记，那条测试直接失败。
    */
@@ -1701,7 +1844,8 @@
   .is-spinning,
   .doc-spinner,
   .loop-stage.active .loop-stage-dot,
-  .chat-stage.is-switching::after {
+  .chat-stage.is-switching::after,
+  .pack-progress-bar.is-indeterminate {
     animation: none !important;
   }
 

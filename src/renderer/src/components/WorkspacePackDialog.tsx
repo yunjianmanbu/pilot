@@ -1,7 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type {
+  WorkspacePackEstimate,
   WorkspacePackExportResult,
   WorkspacePackImportResult,
+  WorkspacePackProgress,
   WorkspacePackScope,
 } from '../../../shared/workspace-pack'
 import { XIcon, InfoIcon, FolderIcon, FilesIcon } from '../icons'
@@ -33,16 +35,6 @@ function scopeCopy(key: PackScopeKey): { label: string; hint: string } {
         label: t("工作区文件"),
         hint: t("按 .gitignore 与内置排除规则跳过 node_modules、.git 等目录。"),
       }
-    case 'settings':
-      return {
-        label: t("设置"),
-        hint: t("模型端点、审批模式、通知、反思、主题等；不含密钥本身。"),
-      }
-    case 'secrets':
-      return {
-        label: t("密钥"),
-        hint: t("模型 API Key、SMTP 授权码与测试验证码。导出包里是明文。"),
-      }
     default:
       return {
         label: t("检查点快照"),
@@ -64,6 +56,42 @@ function summaryCounts(result: WorkspacePackImportResult): string[] {
   return packImportSegments(result)
     .filter((segment) => segment.count > 0)
     .map((segment) => `${segment.count} ${names[segment.key] ?? segment.key}`)
+}
+
+/** 导出/导入进行中的进度条：显示主进程推来的阶段文案与 current / total。 */
+function PackProgressView({
+  progress,
+  fallback,
+  hint,
+}: {
+  progress: WorkspacePackProgress | null
+  fallback: string
+  hint?: string
+}) {
+  const total = progress?.total ?? 0
+  const current = Math.max(0, progress?.current ?? 0)
+  const percent = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : null
+  return (
+    <div className="pack-progress" role="status" aria-live="polite">
+      <div className="pack-progress-head">
+        <strong>{progress?.message ?? fallback}</strong>
+        {percent !== null ? <span>{percent}%</span> : null}
+      </div>
+      <div
+        className="pack-progress-track"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent ?? undefined}
+      >
+        <i
+          className={`pack-progress-bar${percent === null ? ' is-indeterminate' : ''}`}
+          style={percent === null ? undefined : { width: `${percent}%` }}
+        />
+      </div>
+      {hint ? <small>{hint}</small> : null}
+    </div>
+  )
 }
 
 export function WorkspacePackDialog({
@@ -88,6 +116,57 @@ export function WorkspacePackDialog({
   const [exported, setExported] = useState<WorkspacePackExportResult | null>(null)
   const [imported, setImported] = useState<WorkspacePackImportResult | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
+  /** 预估大小：勾选范围一变就重算，所以它跟着 scope 走而不是只在打开时算一次。 */
+  const [estimate, setEstimate] = useState<WorkspacePackEstimate | null>(null)
+  const [estimateBusy, setEstimateBusy] = useState(false)
+  const [estimateFailed, setEstimateFailed] = useState(false)
+  const [progress, setProgress] = useState<WorkspacePackProgress | null>(null)
+
+  // 主进程把导出/导入的当前阶段经 `pack.progress` 推送过来，对话框开着时就订阅。
+  useEffect(() => {
+    return window.pilot.onEvent((event) => {
+      if (event.type !== 'pack.progress') return
+      setProgress({
+        direction: event.direction,
+        phase: event.phase,
+        message: event.message,
+        current: event.current,
+        total: event.total,
+      })
+    })
+  }, [])
+
+  useEffect(() => {
+    if (mode !== 'export' || !workspacePath) {
+      setEstimate(null)
+      setEstimateFailed(false)
+      return
+    }
+    let cancelled = false
+    setEstimateBusy(true)
+    // 连点几个复选框时不必每次都扫目录：停 250ms 再算。
+    const timer = window.setTimeout(() => {
+      void window.pilot
+        .estimateWorkspacePack(workspacePath, scope)
+        .then((value) => {
+          if (cancelled) return
+          setEstimate(value)
+          setEstimateFailed(false)
+        })
+        .catch(() => {
+          if (cancelled) return
+          setEstimate(null)
+          setEstimateFailed(true)
+        })
+        .finally(() => {
+          if (!cancelled) setEstimateBusy(false)
+        })
+    }, 250)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [mode, workspacePath, scope])
 
   useEscapeClose(() => {
     if (!busy) onClose()
@@ -101,6 +180,7 @@ export function WorkspacePackDialog({
     setBusy(true)
     setFailure(null)
     setExported(null)
+    setProgress(null)
     try {
       const result = await window.pilot.exportWorkspacePack(workspacePath, scope)
       // 用户在保存对话框里点了取消：什么都不提示，保持当前勾选。
@@ -111,6 +191,7 @@ export function WorkspacePackDialog({
       onError(caught instanceof Error ? caught.message : String(caught))
     } finally {
       setBusy(false)
+      setProgress(null)
     }
   }
 
@@ -118,6 +199,7 @@ export function WorkspacePackDialog({
     setBusy(true)
     setFailure(null)
     setImported(null)
+    setProgress(null)
     try {
       const result = await window.pilot.importWorkspacePack()
       if (result.cancelled) return
@@ -134,6 +216,7 @@ export function WorkspacePackDialog({
       onError(message)
     } finally {
       setBusy(false)
+      setProgress(null)
     }
   }
 
@@ -201,8 +284,7 @@ export function WorkspacePackDialog({
               <div className="pack-scopes">
                 {PACK_SCOPE_KEYS.map((key) => {
                   const copy = scopeCopy(key)
-                  // 密钥依附于设置：设置没勾时这一项直接禁用，避免假勾选。
-                  const disabled = busy || (key === 'secrets' && !scope.settings)
+                  const disabled = busy
                   return (
                     <label
                       key={key}
@@ -210,7 +292,7 @@ export function WorkspacePackDialog({
                     >
                       <input
                         type="checkbox"
-                        checked={key === 'secrets' ? scope.secrets && scope.settings : scope[key]}
+                        checked={scope[key]}
                         disabled={disabled}
                         onChange={(event) => {
                           const next = togglePackScope(scope, key, event.target.checked)
@@ -227,13 +309,45 @@ export function WorkspacePackDialog({
                 })}
               </div>
 
+              <div className="pack-estimate" role="status" aria-live="polite">
+                <InfoIcon width={14} height={14} />
+                <span>
+                  {estimateBusy && !estimate ? (
+                    <strong>{t("正在估算导出包大小…")}</strong>
+                  ) : estimate ? (
+                    <>
+                      <strong>
+                        {t("预估导出包大小 约 {v1}", {
+                          v1: formatPackBytes(estimate.estimatedBytes),
+                        })}
+                      </strong>
+                      <small>
+                        {t("{v1} 个文件，未压缩 {v2}", {
+                          v1: estimate.files,
+                          v2: formatPackBytes(estimate.rawBytes),
+                        })}
+                        {estimate.truncated
+                          ? t("；文件数已到上限，实际包会小一些")
+                          : estimate.skippedFiles > 0
+                            ? t("；{v1} 个文件因过大被跳过", { v1: estimate.skippedFiles })
+                            : ''}
+                      </small>
+                    </>
+                  ) : estimateFailed ? (
+                    <strong>{t("估计大小失败，点导出后以实际文件为准")}</strong>
+                  ) : (
+                    <strong>{t("先勾选要导出的内容")}</strong>
+                  )}
+                </span>
+              </div>
+
               {needsAck ? (
                 <div className="pack-secret-warning">
                   <InfoIcon width={14} height={14} />
                   <div>
                     <strong>{t("这个包会以明文包含密钥")}</strong>
                     <p>
-                      {t("模型 API Key、SMTP 授权码与测试验证码会以可读文本写进 .zip。任何拿到这个文件的人都能读到它们；导入后会用本机 safeStorage 重新加密。")}
+                      {t("SMTP 授权码与测试验证码会以可读文本写进 .zip。任何拿到这个文件的人都能读到它们；导入后会用本机 safeStorage 重新加密。")}
                     </p>
                     <label className="pack-secret-ack">
                       <input
@@ -246,6 +360,14 @@ export function WorkspacePackDialog({
                     </label>
                   </div>
                 </div>
+              ) : null}
+
+              {busy ? (
+                <PackProgressView
+                  progress={progress}
+                  fallback={t("正在打包…")}
+                  hint={t("包较大时可能需要几分钟，请不要关闭窗口。")}
+                />
               ) : null}
 
               {exported ? (
@@ -288,7 +410,7 @@ export function WorkspacePackDialog({
             <>
               <div className="pack-import-intro">
                 <p>
-                  {t("导入会先选一个导出包，再选目标文件夹；包里的文件、会话、待办、定时任务与设置会合并进本机，同名会话按 id 去重，不会覆盖已有内容。")}
+                  {t("导入会先选一个导出包，再选目标文件夹；包里的文件、会话、待办、定时任务与设置会合并进本机，同名会话按 id 去重。如果会覆盖目标目录里的同名文件或本机同名设置，会先弹窗列出明细让你确认。")}
                 </p>
                 <p className="pack-import-tip">
                   {t("如果包里带了密钥，导入时会用它重新加密写回本机，包文件本身可以直接删除。")}
@@ -296,13 +418,11 @@ export function WorkspacePackDialog({
               </div>
 
               {busy ? (
-                <div className="pack-result">
-                  <i className="spinner small" />
-                  <div>
-                    <strong>{t("正在读取导出包…")}</strong>
-                    <small>{t("包较大时可能需要几分钟，请不要关闭窗口。")}</small>
-                  </div>
-                </div>
+                <PackProgressView
+                  progress={progress}
+                  fallback={t("正在读取导出包…")}
+                  hint={t("包较大时可能需要几分钟，请不要关闭窗口。")}
+                />
               ) : null}
 
               {imported ? (

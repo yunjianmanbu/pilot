@@ -8,6 +8,7 @@ import {
   isAnthropicEndpoint,
 } from './anthropic'
 import { fitMessages, messagesTokens } from './context'
+import { parseToolArguments } from './tool-arguments'
 import type { AgentMessage, AgentToolDefinition, AgentUsage, ToolCall } from '../../shared/types'
 import { effectiveOutputTokens } from '../../shared/modelLimits'
 import { providerLabel, rejectsCustomTemperature } from '../../shared/provider'
@@ -147,16 +148,8 @@ function toOpenAITools(tools: AgentToolDefinition[]): Array<{
 }
 
 function parseArguments(raw: string): Record<string, unknown> {
-  if (!raw.trim()) return {}
-  try {
-    const parsed = JSON.parse(raw) as unknown
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>
-    }
-  } catch {
-    // Surface invalid JSON to the tool layer instead of dropping the call.
-  }
-  return { _raw: raw }
+  // 判据在 tool-arguments 里：loop 层与工具层要用同一个键名认出「参数被截断」。
+  return parseToolArguments(raw)
 }
 
 /**
@@ -615,6 +608,58 @@ export function anthropicUsage(
   })
 }
 
+/** The `usage` object of an OpenAI-shaped stream chunk, before normalization. */
+export interface OpenAiWireUsage {
+  prompt_tokens?: number
+  completion_tokens?: number
+  total_tokens?: number
+  /** DeepSeek context cache accounting, billed at a lower rate. */
+  prompt_cache_hit_tokens?: number
+  prompt_cache_miss_tokens?: number
+  /** OpenAI-compatible endpoints commonly expose the cache split here. */
+  prompt_tokens_details?: { cached_tokens?: number }
+}
+
+/**
+ * Normalize an OpenAI-shaped `usage` object, resolving the two incompatible
+ * readings of `prompt_tokens` that exist in the wild:
+ *
+ *   · OpenAI and DeepSeek report the whole input, with the cache hit as a subset
+ *     of it (`prompt_tokens_details.cached_tokens`, `prompt_cache_hit_tokens`).
+ *   · Some OpenAI-compatible gateways (observed: GLM) report `prompt_tokens` as
+ *     the *uncached remainder* and put the hit beside it, so the hit can be
+ *     larger than `prompt_tokens`.
+ *
+ * The wire carries no flag for which reading applies, so the conservation check
+ * decides: a subset can never be larger than its parent. When the hit exceeds
+ * `prompt_tokens`, the hit is added back to reach the complete input. A gateway
+ * that under-reports the hit still reads as a subset, which leaves the input
+ * complete and the ratio merely pessimistic — it never yields a >100% hit rate.
+ */
+export function openAiUsage(raw: OpenAiWireUsage): AgentUsage {
+  const reportedPrompt = tokenCount(raw.prompt_tokens)
+  const hit = raw.prompt_cache_hit_tokens ?? raw.prompt_tokens_details?.cached_tokens
+  const hitTokens = hit === undefined ? undefined : tokenCount(hit)
+  // Only provable when the hit is larger than the reported prompt, else treat it
+  // as the OpenAI subset shape and keep the prompt as reported.
+  const promptTokens = hitTokens !== undefined && hitTokens > reportedPrompt
+    ? reportedPrompt + hitTokens
+    : reportedPrompt
+  const completionTokens = tokenCount(raw.completion_tokens)
+  const missTokens = raw.prompt_cache_miss_tokens !== undefined
+    ? tokenCount(raw.prompt_cache_miss_tokens)
+    : hitTokens === undefined
+      ? undefined
+      : Math.max(0, promptTokens - hitTokens)
+  return normalizeUsage({
+    promptTokens,
+    completionTokens,
+    totalTokens: promptTokens + completionTokens,
+    ...(hitTokens !== undefined ? { cacheHitTokens: hitTokens } : {}),
+    ...(missTokens !== undefined ? { cacheMissTokens: missTokens } : {}),
+  })
+}
+
 async function handleSseEvent(
   raw: string,
   request: ModelRequest,
@@ -642,16 +687,7 @@ async function handleSseEvent(
         }
         finish_reason?: string | null
       }>
-      usage?: {
-        prompt_tokens?: number
-        completion_tokens?: number
-        total_tokens?: number
-        /** DeepSeek context cache accounting, billed at a lower rate. */
-        prompt_cache_hit_tokens?: number
-        prompt_cache_miss_tokens?: number
-        /** OpenAI-compatible endpoints commonly expose the cache split here. */
-        prompt_tokens_details?: { cached_tokens?: number }
-      }
+      usage?: OpenAiWireUsage
     }
     try {
       chunk = JSON.parse(data)
@@ -686,20 +722,7 @@ async function handleSseEvent(
       }
       if (choice.finish_reason) state.finishReason = choice.finish_reason
     }
-    if (chunk.usage) {
-      const promptTokens = chunk.usage.prompt_tokens ?? 0
-      const completionTokens = chunk.usage.completion_tokens ?? 0
-      const hit = chunk.usage.prompt_cache_hit_tokens ?? chunk.usage.prompt_tokens_details?.cached_tokens
-      const reportedMiss = chunk.usage.prompt_cache_miss_tokens
-      const miss = reportedMiss ?? (typeof hit === 'number' ? promptTokens - hit : undefined)
-      state.usage = normalizeUsage({
-        promptTokens,
-        completionTokens,
-        totalTokens: chunk.usage.total_tokens ?? promptTokens + completionTokens,
-        ...(typeof hit === 'number' ? { cacheHitTokens: hit } : {}),
-        ...(typeof miss === 'number' ? { cacheMissTokens: miss } : {}),
-      })
-    }
+    if (chunk.usage) state.usage = openAiUsage(chunk.usage)
   }
 }
 

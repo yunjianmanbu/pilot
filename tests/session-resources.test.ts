@@ -12,6 +12,7 @@ import {
   RESOURCES_EXPANDED_KEY,
   sessionAccountGroups,
   sessionMemories,
+  systemFolderTarget,
   unboundSessionAccounts,
   workspaceLabel,
   writeResourcesExpanded,
@@ -263,6 +264,33 @@ function memory(id: string, extra: Partial<MemoryEntry> = {}): MemoryEntry {
     ...extra,
   }
 }
+
+describe('systemFolderTarget', () => {
+  it('opens the workspace root when nothing is selected', () => {
+    expect(systemFolderTarget({ tab: 'files', cwd: '.' })).toEqual({ mode: 'open', path: '.' })
+    // 其他分类没有选中文件这一说，同样落到工作区根目录。
+    expect(systemFolderTarget({ tab: 'tools', cwd: 'pilot/docs' })).toEqual({
+      mode: 'open',
+      path: '.',
+    })
+  })
+
+  it('opens the folder the file tree has entered', () => {
+    expect(systemFolderTarget({ tab: 'files', cwd: 'pilot/docs' })).toEqual({
+      mode: 'open',
+      path: 'pilot/docs',
+    })
+  })
+
+  it('reveals the selected file inside its own folder', () => {
+    expect(
+      systemFolderTarget({ tab: 'files', cwd: 'pilot/docs', filePath: 'pilot/docs/readme.md' }),
+    ).toEqual({ mode: 'reveal', path: 'pilot/docs/readme.md' })
+    expect(
+      systemFolderTarget({ tab: 'artifacts', cwd: 'pilot/docs', artifactPath: 'src/main.ts' }),
+    ).toEqual({ mode: 'reveal', path: 'src/main.ts' })
+  })
+})
 
 describe('sessionMemories', () => {
   it('returns nothing without a session', () => {

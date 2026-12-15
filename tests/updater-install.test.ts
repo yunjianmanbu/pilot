@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppLogEntry } from '../src/main/app-log'
 import type { UpdateRelease, UpdateState } from '../src/shared/types'
-import type { UpdaterOptions } from '../src/main/updater'
+import { INSTALL_EXIT_DELAY_MS, type UpdaterOptions } from '../src/main/updater'
 
 const spawnMock = vi.fn()
 const quitMock = vi.fn()
@@ -107,7 +107,13 @@ describe('updater install', () => {
     expect(options).toMatchObject({ detached: true, stdio: 'ignore' })
 
     // A per-user silent install needs no UAC, so Pilot quits on its own.
-    await new Promise((resolve) => setTimeout(resolve, 400))
+    // 退出要留出「正在安装」遮罩的显示时间：渲染层收到 installing 后才能画出来。
+    // 这里按时间轴断言，而不是只等调用发生——旧实现 300ms 就退，`toHaveBeenCalled`
+    // 一样会绿，证明不了遮罩看得见。
+    expect(INSTALL_EXIT_DELAY_MS).toBeGreaterThanOrEqual(1_000)
+    await new Promise((resolve) => setTimeout(resolve, INSTALL_EXIT_DELAY_MS - 400))
+    expect(quitMock).not.toHaveBeenCalled()
+    await new Promise((resolve) => setTimeout(resolve, 700))
     expect(quitMock).toHaveBeenCalled()
   })
 

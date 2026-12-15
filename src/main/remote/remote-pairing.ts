@@ -10,8 +10,10 @@
  * 这里刻意做成纯函数：解析失败要在动网络之前就说清楚，而不是连上中继
  * 之后收到一条 `auth_failed` 让人猜是哪一段错了。
  */
-import { LOOKUP_RE } from '../companion/constants'
+import { LOOKUP_RE, UNIQUE_CODE_PASSWORD_LENGTH, UNIQUE_CODE_RE } from '../companion/constants'
 import { fromBase64url } from '../companion/crypto'
+import { codePairSecret, normalizeCodePassword } from '../companion/unique-code'
+import { OFFICIAL_RELAY_URL, splitRelayUrl } from '../../shared/relay'
 
 const ROOM_RE = /^[A-Za-z0-9_-]{16,64}$/
 const SECRET_RE = /^[A-Za-z0-9_-]{16,128}$/
@@ -123,5 +125,60 @@ export function parseRemotePairingText(text: unknown): RemotePairingTarget {
     lookup,
     secret,
     hostPublicKey: hostPublicKeyRaw,
+  }
+}
+
+/** 唯一码直连的规范化输入：唯一码只留数字，密码去空格/连字符并转大写。 */
+export interface RemoteCodeInput {
+  code: string
+  password: string
+}
+
+export function normalizeRemoteCodeInput(rawCode: unknown, rawPassword: unknown): RemoteCodeInput {
+  const code = String(rawCode ?? '').replace(/\D+/g, '')
+  if (!UNIQUE_CODE_RE.test(code)) throw new Error('唯一码应为 9 位数字')
+  const password = normalizeCodePassword(typeof rawPassword === 'string' ? rawPassword : '')
+  if (password.length !== UNIQUE_CODE_PASSWORD_LENGTH || !/^[A-Z0-9]+$/.test(password)) {
+    throw new Error('动态密码应为 6 位字母或数字')
+  }
+  return { code, password }
+}
+
+export interface RemoteCodePairing {
+  target: RemotePairingTarget
+  code: string
+  password: string
+}
+
+/**
+ * 唯一码直连：A 端不需要粘贴接入码，只要 9 位唯一码 + 当前 5 分钟动态密码。
+ * 与手机端 `pilot-link/lib/pairing.js: codePairingPayload` 同一条路：房间名与
+ * 房间密钥都用唯一码，配对盐由双方各自现算；中继地址沿用本机设置里那条。
+ */
+export function parseRemoteCodePairing(input: {
+  code: unknown
+  password: unknown
+  relayUrl?: unknown
+}): RemoteCodePairing {
+  const { code, password } = normalizeRemoteCodeInput(input.code, input.password)
+  const rawRelay = String(input.relayUrl ?? '').trim() || OFFICIAL_RELAY_URL
+  const { url: relayUrl, access } = splitRelayUrl(rawRelay)
+  if (!relayUrl || !RELAY_URL_RE.test(relayUrl)) {
+    throw new Error('唯一码直连需要一个可用的中继地址，请先在设置里检查中继地址')
+  }
+  return {
+    code,
+    password,
+    target: {
+      relayUrl,
+      access,
+      room: code,
+      roomKey: code,
+      deviceId: '',
+      deviceName: '',
+      lookup: '',
+      secret: codePairSecret(code, password),
+      hostPublicKey: '',
+    },
   }
 }

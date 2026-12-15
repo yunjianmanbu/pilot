@@ -1662,6 +1662,66 @@
   font-size: calc(12px * var(--font-scale));
 }
 
+.synthesis-report {
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+
+.synthesis-report > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+  color: var(--text-soft);
+  font-size: calc(12px * var(--font-scale));
+}
+
+.synthesis-report > summary .section-count {
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.synthesis-report h4 {
+  margin: 10px 10px 4px;
+  color: var(--text-soft);
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 600;
+}
+
+.synthesis-report .review-judges,
+.synthesis-gaps {
+  margin: 0 10px 8px;
+}
+
+.synthesis-meta {
+  margin: 0 10px 6px;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.6;
+}
+
+.synthesis-why {
+  display: block;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.6;
+}
+
+.synthesis-gaps {
+  padding-left: 18px;
+  color: var(--text-soft);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.6;
+}
+
+.synthesis-report .profile-rationale {
+  margin: 0 10px 10px;
+}
+
 .strategy-chips {
   display: flex;
   flex-wrap: wrap;

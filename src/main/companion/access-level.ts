@@ -70,6 +70,8 @@ export const LOCAL_ONLY_METHODS: ReadonlySet<string> = new Set([
   'selfCheck.run',
   // 磁盘、内存、进程目录。
   'system.info',
+  // 自报资源：同属本机情况，只有能管这台机器的身份才读得到。
+  'system.load',
   // 余额与本机用量。
   'billing.get',
   // 枚举本机整块磁盘，以及把任意本机路径挂成工作区。
@@ -95,6 +97,10 @@ export const LOCAL_ONLY_METHODS: ReadonlySet<string> = new Set([
   'schedules.add',
   'schedules.update',
   'schedules.remove',
+  // 在被控端执行 shell 命令、探测隧道、改反控开关：都是动这台电脑本身的安全边界。
+  'ssh.exec',
+  'ssh.tunnel',
+  'reverse.set',
 ])
 
 export function isLocalOnlyMethod(method: string): boolean {

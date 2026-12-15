@@ -87,12 +87,13 @@ describe('plan gap notice', () => {
   it('tells the model which untouched items a plan rewrite dropped', async () => {
     const { requests, status } = await run([
       response('', [firstPlan]),
-      // 换批次重写计划：两条未开始条目消失
+      // 换批次重写计划：两条未开始条目消失。新批次全部 done，这样本轮没有
+      // open 条目，不会额外插入分项收口请求，三步就结束（本用例只测计划缺口）。
       response('', [
         plan('p2', [
           { text: '搭数据库表', status: 'done' },
           { text: '实现登录', status: 'done' },
-          { text: '实现报表', status: 'pending' },
+          { text: '实现报表', status: 'done' },
         ]),
       ]),
       response('done'),

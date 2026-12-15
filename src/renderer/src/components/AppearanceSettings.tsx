@@ -6,6 +6,7 @@ import type {
 } from '../../../shared/types'
 import type { LocaleSetting } from '../../../shared/i18n'
 import { t } from '../i18n'
+import { startThemeReveal } from '../theme-reveal'
 import { Field } from './form-fields'
 import { SelectMenu } from './SelectMenu'
 
@@ -30,6 +31,10 @@ const UI_MODE_OPTIONS: Array<{ value: UiMode; label: string; hint: string }> = [
  * 只做受控渲染，不自己保存——这些值现在归设置弹窗的整表保存，
  * 弹窗负责预览（选中立刻改 `data-theme`）、提交与关闭时回滚，
  * 否则弹窗底部一个「保存设置」、这一块又一个「保存」，同一张表会有两个真相。
+ *
+ * 唯一自己动手的地方是主题那一组按钮：圆形展开要在点击瞬间同步改掉
+ * `data-theme`（弹窗的 effect 要等下一次渲染），所以这里先写 DOM 再通知
+ * 上层；弹窗随后写同一个值，不冲突。
  */
 export function AppearanceSettings({
   theme,
@@ -53,6 +58,18 @@ export function AppearanceSettings({
   onLocaleChange: (value: LocaleSetting) => void
   onUiModeChange: (value: UiMode) => void
 }) {
+  /**
+   * 点「深色 / 浅色」：与标题栏那颗切换图标同一个圆心，主题从图标处铺开——
+   * 起点固定在用户认得的那个按钮上，不跟着设置弹窗在窗口里的位置跑。已经
+   * 选中同一档时不重放动画——同一个主题再展开一次，看起来像是没响应。
+   */
+  const pickTheme = (value: ThemeMode): void => {
+    if (value === theme) return
+    startThemeReveal(null, () => {
+      document.documentElement.dataset['theme'] = value
+      onThemeChange(value)
+    })
+  }
   return (
     <>
       <div className="appearance-block">
@@ -82,7 +99,7 @@ export function AppearanceSettings({
           <button
             type="button"
             className={`appearance-mode${theme === 'dark' ? ' is-on' : ''}`}
-            onClick={() => onThemeChange('dark')}
+            onClick={() => pickTheme('dark')}
             aria-pressed={theme === 'dark'}
           >
             {t("深色")}
@@ -90,7 +107,7 @@ export function AppearanceSettings({
           <button
             type="button"
             className={`appearance-mode${theme === 'light' ? ' is-on' : ''}`}
-            onClick={() => onThemeChange('light')}
+            onClick={() => pickTheme('light')}
             aria-pressed={theme === 'light'}
           >
             {t("浅色")}

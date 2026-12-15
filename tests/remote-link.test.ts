@@ -21,8 +21,9 @@ vi.mock('electron', () => ({
 
 import type { Store } from '../src/main/store'
 import { CompanionServer } from '../src/main/companion/server'
-import { pairRemoteDesktop, RemotePilotLink } from '../src/main/remote/remote-client'
-import { parseRemotePairingText } from '../src/main/remote/remote-pairing'
+import { pairRemoteDesktop, pairRemoteDesktopByCode, RemotePilotLink } from '../src/main/remote/remote-client'
+import { parseRemoteCodePairing, parseRemotePairingText } from '../src/main/remote/remote-pairing'
+import { codePairSecret, uniqueCodeInfo } from '../src/main/companion/unique-code'
 
 /**
  * A 端（界面机）走的是中继上的 phone 角色，所以这里必须有一个真实的
@@ -99,7 +100,22 @@ async function waitForHealth(url: string): Promise<void> {
   throw new Error('connector did not become healthy')
 }
 
-async function startConnector(): Promise<string> {
+async function stopChild(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null) return
+  child.kill('SIGTERM')
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      resolve()
+    }, 3_000)
+    child.once('exit', () => {
+      clearTimeout(timer)
+      resolve()
+    })
+  })
+}
+
+async function startConnector(): Promise<{ url: string; stop: () => Promise<void> }> {
   const port = await freePort()
   const child: ChildProcess = spawn(process.execPath, [CONNECTOR as string], {
     env: {
@@ -110,22 +126,10 @@ async function startConnector(): Promise<string> {
     },
     stdio: 'ignore',
   })
-  cleanups.push(async () => {
-    if (child.exitCode !== null) return
-    child.kill('SIGTERM')
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        child.kill('SIGKILL')
-        resolve()
-      }, 3_000)
-      child.once('exit', () => {
-        clearTimeout(timer)
-        resolve()
-      })
-    })
-  })
+  const stop = (): Promise<void> => stopChild(child)
+  cleanups.push(stop)
   await waitForHealth(`http://127.0.0.1:${port}/healthz`)
-  return `ws://127.0.0.1:${port}/connector`
+  return { url: `ws://127.0.0.1:${port}/connector`, stop }
 }
 
 async function createHostServer(relayUrl: string): Promise<CompanionServer> {
@@ -239,9 +243,48 @@ describe('parseRemotePairingText', () => {
   })
 })
 
+describe('parseRemoteCodePairing', () => {
+  const RELAY = 'wss://relay.example.com/connector#k=home:0123456789abcdef'
+
+  it('规范化唯一码与密码，房间名和密钥都用唯一码、盐另行现算', () => {
+    const pairing = parseRemoteCodePairing({
+      code: '123 456-789',
+      password: 'ab-cd ef',
+      relayUrl: RELAY,
+    })
+    expect(pairing.code).toBe('123456789')
+    expect(pairing.password).toBe('ABCDEF')
+    expect(pairing.target).toMatchObject({
+      relayUrl: 'wss://relay.example.com/connector',
+      access: 'home:0123456789abcdef',
+      room: '123456789',
+      roomKey: '123456789',
+      secret: codePairSecret('123456789', 'ABCDEF'),
+      hostPublicKey: '',
+    })
+  })
+
+  it('唯一码或密码长度不对时在联网之前就报错', () => {
+    expect(() => parseRemoteCodePairing({ code: '12345678', password: 'ABCDEF', relayUrl: RELAY })).toThrow(
+      '9 位数字',
+    )
+    expect(() => parseRemoteCodePairing({ code: '123456789', password: 'ABC', relayUrl: RELAY })).toThrow(
+      '6 位',
+    )
+  })
+
+  it('中继地址不合格时明确报错，默认走官方中继', () => {
+    expect(() =>
+      parseRemoteCodePairing({ code: '123456789', password: 'ABCDEF', relayUrl: 'http://x' }),
+    ).toThrow('中继地址')
+    const fallback = parseRemoteCodePairing({ code: '123456789', password: 'ABCDEF' })
+    expect(fallback.target.relayUrl).toMatch(/^wss:\/\//)
+  })
+})
+
 describe.skipIf(!CONNECTOR)('remote pilot link over the relay', () => {
   it('A 端配对后能列出 B 端的会话', async () => {
-    const relayUrl = await startConnector()
+    const { url: relayUrl } = await startConnector()
     const host = await createHostServer(relayUrl)
     const pairing = await host.createPairing()
     expect(pairing.mode).toBe('cloud')
@@ -268,8 +311,48 @@ describe.skipIf(!CONNECTOR)('remote pilot link over the relay', () => {
     expect(listed.workspaces[0]).toMatchObject({ name: WORKSPACE.name })
   }, 40_000)
 
+  it('A 端心跳在真实链路上被回答，不会被误判成断线', async () => {
+    const { url: relayUrl } = await startConnector()
+    const host = await createHostServer(relayUrl)
+    const pairing = await host.createPairing()
+    const credentials = await pairRemoteDesktop(parseRemotePairingText(pairing.url))
+    const lost: string[] = []
+    const link = new RemotePilotLink(credentials, {
+      heartbeatMs: 200,
+      heartbeatMissLimit: 3,
+      onLost: (reason) => lost.push(reason),
+    })
+    cleanups.push(() => link.close())
+    await link.connect()
+    // 跑过 7 个心跳周期（约 1.4 秒）：若两侧的 pong 对不上号，这里会先判假死。
+    await new Promise((resolve) => setTimeout(resolve, 1_400))
+    expect(lost).toEqual([])
+    expect(link.connected).toBe(true)
+    const listed = (await link.request('sessions.list')) as { sessions: unknown[] }
+    expect(listed.sessions).toHaveLength(1)
+  }, 40_000)
+
+  it('中继进程挂掉时 A 端立刻收到断链通知而不是一直显示已连接', async () => {
+    const { url: relayUrl, stop } = await startConnector()
+    const host = await createHostServer(relayUrl)
+    const pairing = await host.createPairing()
+    const credentials = await pairRemoteDesktop(parseRemotePairingText(pairing.url))
+    const lost: string[] = []
+    const link = new RemotePilotLink(credentials, { onLost: (reason) => lost.push(reason) })
+    cleanups.push(() => link.close())
+    await link.connect()
+    expect(link.connected).toBe(true)
+
+    await stop()
+    for (let attempt = 0; attempt < 100 && !lost.length; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    expect(lost.length).toBeGreaterThan(0)
+    expect(link.connected).toBe(false)
+  }, 40_000)
+
   it('配对令牌错误时握手被拒，A 端拿到可读原因', async () => {
-    const relayUrl = await startConnector()
+    const { url: relayUrl } = await startConnector()
     const host = await createHostServer(relayUrl)
     const pairing = await host.createPairing()
     const target = parseRemotePairingText(pairing.url)
@@ -279,5 +362,54 @@ describe.skipIf(!CONNECTOR)('remote pilot link over the relay', () => {
     cleanups.push(() => link.close())
     await expect(link.connect()).rejects.toThrow()
     expect(link.connected).toBe(false)
+  }, 40_000)
+
+  async function waitHostRoom(host: CompanionServer, room: string): Promise<void> {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (host.relayRooms.get(room)?.channel.connected) return
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    throw new Error('host relay room did not connect')
+  }
+
+  it('唯一码直连：只凭 9 位唯一码和当前动态密码就能配对并列出会话', async () => {
+    const { url: relayUrl } = await startConnector()
+    const host = await createHostServer(relayUrl)
+    const info = uniqueCodeInfo(host)
+    await waitHostRoom(host, info.code)
+
+    const pairing = parseRemoteCodePairing({
+      code: info.code,
+      password: info.password.toLowerCase(),
+      relayUrl,
+    })
+    const credentials = await pairRemoteDesktopByCode(pairing.target, pairing.code, pairing.password, {
+      name: '桌面 A',
+    })
+    expect(credentials.token).toBeTruthy()
+    expect(credentials.deviceId).toBeTruthy()
+    expect(credentials.deviceName).toBe('Host Desktop')
+
+    const link = new RemotePilotLink(credentials)
+    cleanups.push(() => link.close())
+    await link.connect()
+    const listed = (await link.request('sessions.list')) as {
+      sessions: Array<{ id: string; title: string }>
+    }
+    expect(listed.sessions).toHaveLength(1)
+    expect(listed.sessions[0]).toMatchObject({ id: SESSION.id, title: SESSION.title })
+  }, 40_000)
+
+  it('唯一码正确但动态密码过期或不对时被拒，返回可读原因', async () => {
+    const { url: relayUrl } = await startConnector()
+    const host = await createHostServer(relayUrl)
+    const info = uniqueCodeInfo(host)
+    await waitHostRoom(host, info.code)
+
+    const wrong = info.password === 'AAAAAA' ? 'BBBBBB' : 'AAAAAA'
+    const pairing = parseRemoteCodePairing({ code: info.code, password: wrong, relayUrl })
+    await expect(
+      pairRemoteDesktopByCode(pairing.target, pairing.code, pairing.password),
+    ).rejects.toThrow('动态密码')
   }, 40_000)
 })

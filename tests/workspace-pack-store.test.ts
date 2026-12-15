@@ -144,21 +144,25 @@ async function exportFrom(fixture: Fixture, scope = DEFAULT_PACK_SCOPE): Promise
 }
 
 describe('workspace pack across two clients', () => {
-  it('carries the plaintext key in the zip and restores it encrypted on the other side', async () => {
+  it('never carries system settings, secrets or model resources into the target', async () => {
     const source = await setup('source')
     const sessionId = await seedSource(source)
     const pack = await exportFrom(source)
 
-    // 第一层：包内就是明文，任何拿到 zip 的人都读得到（这是产品选择，界面必须二次确认）。
+    // 第一层：包里没有任何系统参数——没有密钥文件，core 不带设置、快速指令、反思报告、模型资源。
     const zip = await JSZip.loadAsync(await readFile(pack))
-    const rawSecrets = await zip.file(PACK_SECRETS_FILE)!.async('string')
-    expect(rawSecrets).toContain(API_KEY)
-    expect(rawSecrets).toContain(SMTP_PASSWORD)
-    expect(rawSecrets).toContain(TEST_CAPTCHA)
+    expect(zip.file(PACK_SECRETS_FILE)).toBeNull()
+    const rawCore = await zip.file('pilot-data/pilot-core.json')!.async('string')
+    expect(rawCore).not.toContain('"modelResources"')
+    expect(rawCore).not.toContain('example-model')
+    expect(rawCore).not.toContain('"sessionModelId"')
+    expect(rawCore).not.toContain('"settings"')
+    expect(rawCore).not.toContain('"quickCommands"')
+    expect(rawCore).not.toContain('"reflectionReports"')
 
-    // 第二层：另一台机器的空 store 导入后，设置与密钥全部可用。
+    // 第二层：另一台机器的空 store 导入后，本机系统参数原封不动，只多了会话与工作区文件。
     const target = await setup('target')
-    expect(target.store.settingsView().hasKey).toBe(false)
+    const before = target.store.settingsView()
     const written: string[] = []
     const read = await readWorkspacePack(pack, {
       writeWorkspaceFile: async (relative, data) => {
@@ -168,7 +172,6 @@ describe('workspace pack across two clients', () => {
         written.push(relative)
       },
     })
-    // 工作区文件真的落到目标目录（这是「另一台机器能直接开工」的前提）。
     expect(written).toContain('docs/notes.md')
     expect(await readFileRaw(join(target.workspacePath, 'docs', 'notes.md'), 'utf8')).toContain(
       '跨机器可见',
@@ -181,34 +184,31 @@ describe('workspace pack across two clients', () => {
       workspacePath: target.workspacePath,
       workspaceName: 'target',
     })
-    expect(applied.secretsApplied).toBeGreaterThanOrEqual(3)
-    expect(applied.settingsApplied).toBe(true)
+    expect(applied.secretsApplied).toBe(0)
+    expect(applied.settingsApplied).toBe(false)
     expect(applied.sessions).toBe(1)
 
     const view = target.store.settingsView()
-    expect(view.hasKey).toBe(true)
-    expect(view.keyHint).toBe('••••0123')
-    expect(view.hasTestCaptcha).toBe(true)
-    expect(view.hasSmtpPassword).toBe(true)
-    expect(view.reflectEmailTo).toBe('demo@example.com')
-    expect(view.reflectSmtpHost).toBe('smtp.example.com')
+    expect(view).toEqual(before)
+    expect(view.hasKey).toBe(false)
+    expect(view.hasTestCaptcha).toBe(false)
+    expect(view.hasSmtpPassword).toBe(false)
+    expect(target.store.modelResources().map((resource) => resource.id)).toEqual(['primary'])
 
-    // 明文只活在包里：导入端的磁盘文件重新加密过，读不到任何原文。
+    // 落盘后重启回显：本机设置与密钥仍然为空，没有从包里恢复任何凭据。
     const core = await readFile(join(target.userData, CORE_FILE), 'utf8')
     expect(core).not.toContain(API_KEY)
     expect(core).not.toContain(SMTP_PASSWORD)
     expect(core).not.toContain(TEST_CAPTCHA)
     const reopened = new Store(target.userData)
     await reopened.load()
-    expect(reopened.getApiKey()).toBe(API_KEY)
-    expect(reopened.getSmtpPassword()).toBe(SMTP_PASSWORD)
-    expect(reopened.getTestCaptcha()).toBe(TEST_CAPTCHA)
+    expect(reopened.getApiKey()).toBe(null)
+    expect(reopened.getSmtpPassword()).toBe(null)
+    expect(reopened.getTestCaptcha()).toBe(null)
 
-    // 会话连同消息一起搬过来。
     const sessions = target.store.sessions(target.workspacePath)
     expect(sessions).toHaveLength(1)
     expect(sessions[0]?.messageCount).toBe(2)
-    // 会话 id 保持不变（同 id 才会走「跳过已存在」而不是每次导入都翻倍）。
     expect(sessions[0]?.id).toBe(sessionId)
   })
 
@@ -235,5 +235,249 @@ describe('workspace pack across two clients', () => {
     expect(view.hasKey).toBe(false)
     expect(view.hasTestCaptcha).toBe(false)
     expect(view.hasSmtpPassword).toBe(false)
+  })
+
+  it('imports into a host already at the 12-resource limit without touching its resources', async () => {
+    // 旧实现在本机已有 12 条资源时把「本机 + 包内」交给 updateSettings，撞上限直接报
+    // 「模型资源最多 12 个」；现在模型资源根本不进包，导入不会碰本机资源列表。
+    const source = await setup('source-full')
+    await seedSource(source)
+    const pack = await exportFrom(source)
+
+    const target = await setup('target-full')
+    await target.store.updateSettings({
+      modelResources: Array.from({ length: 12 }, (_, i) => ({
+        id: `host-${String(i).padStart(3, '0')}`,
+        label: `本机 ${i}`,
+        baseUrl: `https://host-${i}.example.com/v1`,
+        model: `host-model-${i}`,
+        enabled: true,
+      })),
+    })
+    await target.store.flush()
+    expect(target.store.modelResources()).toHaveLength(12)
+
+    const read = await readWorkspacePack(pack, { writeWorkspaceFile: async () => {} })
+    const applied = await target.store.applyWorkspacePack({
+      manifest: read.manifest,
+      core: read.core,
+      sessions: read.sessions,
+      secrets: read.secrets,
+      workspacePath: target.workspacePath,
+      workspaceName: 'target',
+    })
+
+    expect(target.store.modelResources()).toHaveLength(12)
+    expect(target.store.modelResources().every((r) => r.id.startsWith('host-'))).toBe(true)
+    expect(applied.warnings.some((w) => w.includes('模型资源'))).toBe(false)
+  })
+
+  it('ignores model resources carried by an old pack and warns about it', async () => {
+    const source = await setup('source-old')
+    await seedSource(source)
+    const pack = await exportFrom(source)
+
+    const target = await setup('target-old')
+    await target.store.updateSettings({
+      modelResources: [
+        {
+          id: 'host-existing',
+          label: '本机通道',
+          baseUrl: 'https://host.example.com/v1',
+          model: 'host-model',
+          enabled: true,
+          apiKey: 'host-key-9999',
+        },
+      ],
+    })
+    await target.store.flush()
+
+    const read = await readWorkspacePack(pack, { writeWorkspaceFile: async () => {} })
+    // 模拟旧版导出包：core.settings 与 secrets 里都还带着模型资源。
+    const oldCore = {
+      ...read.core,
+      settings: {
+        ...((read.core['settings'] as Record<string, unknown>) ?? {}),
+        modelResources: [
+          {
+            id: 'resource-primary',
+            label: '主通道',
+            baseUrl: 'https://api.example.com/v1',
+            model: 'example-model',
+            enabled: true,
+          },
+        ],
+        sessionModelId: 'resource-primary',
+      },
+    }
+    const oldSecrets = {
+      ...(read.secrets ?? {
+        version: 1,
+        modelResources: {},
+        judgeProviders: {},
+        testCaptcha: null,
+        smtpPassword: null,
+        apiKey: null,
+      }),
+      modelResources: { 'resource-primary': API_KEY },
+      apiKey: API_KEY,
+    }
+    const applied = await target.store.applyWorkspacePack({
+      manifest: read.manifest,
+      core: oldCore,
+      sessions: read.sessions,
+      secrets: oldSecrets,
+      workspacePath: target.workspacePath,
+      workspaceName: 'target',
+    })
+
+    const resources = target.store.modelResources()
+    expect(resources).toHaveLength(1)
+    expect(resources[0]?.id).toBe('host-existing')
+    expect(resources[0]?.keyHint).toBe('••••9999')
+    expect(applied.warnings.some((w) => w.includes('1 个模型资源'))).toBe(true)
+  })
+
+  it('keeps the host relay address when a pack from another machine is imported', async () => {
+    // 旧包里的 `settings.relayUrl` 属于导出端的服务形态：纯局域网机器是空串，
+    // 自建中继机器是对方地址（可能还带准入码）。带过来会清空导入端已配好的中继，
+    // 桌面端从此不建中继房间，已配对的手机全部连不上。
+    const source = await setup('source-lan')
+    await seedSource(source)
+    const pack = await exportFrom(source)
+
+    const target = await setup('target-relay')
+    await target.store.updateSettings({ relayUrl: 'wss://pilot.medpilot.cc/connector' })
+    await target.store.flush()
+
+    const read = await readWorkspacePack(pack, { writeWorkspaceFile: async () => {} })
+    const rawSettings = ((read.core['settings'] as Record<string, unknown>) ?? {})
+    const lanOnlyCore = {
+      ...read.core,
+      settings: { ...rawSettings, relayUrl: '' },
+    }
+    await target.store.applyWorkspacePack({
+      manifest: read.manifest,
+      core: lanOnlyCore,
+      sessions: read.sessions,
+      secrets: read.secrets,
+      workspacePath: target.workspacePath,
+      workspaceName: 'target',
+    })
+    expect(target.store.settingsView().relayUrl).toBe('wss://pilot.medpilot.cc/connector')
+
+    const customRelayCore = {
+      ...read.core,
+      settings: { ...rawSettings, relayUrl: 'wss://relay.other.example/c/home#k=home:abcdefghijklmnop' },
+    }
+    await target.store.applyWorkspacePack({
+      manifest: read.manifest,
+      core: customRelayCore,
+      sessions: read.sessions,
+      secrets: read.secrets,
+      workspacePath: target.workspacePath,
+      workspaceName: 'target',
+    })
+    expect(target.store.settingsView().relayUrl).toBe('wss://pilot.medpilot.cc/connector')
+  })
+
+  it('ignores every system field an old pack carries, even when they are non-empty', async () => {
+    const source = await setup('source-legacy')
+    await seedSource(source)
+    const pack = await exportFrom(source)
+
+    const target = await setup('target-legacy')
+    await target.store.updateSettings({
+      maxSteps: 123,
+      maxContextTokens: 96000,
+      relayUrl: 'wss://pilot.medpilot.cc/connector',
+      reflectEnabled: true,
+      reflectDailyTime: '21:00',
+      notifyEmailEvents: ['run.completed', 'reflect.report'],
+    })
+    await target.store.saveQuickCommands([{ content: '本机指令' }])
+    await target.store.flush()
+    const before = target.store.settingsView()
+    const beforeCommands = target.store.quickCommands()
+    const beforeReports = target.store.reflectionReports()
+
+    const read = await readWorkspacePack(pack, { writeWorkspaceFile: async () => {} })
+    const legacyCore = {
+      ...read.core,
+      settings: {
+        maxSteps: 200,
+        maxTokens: 0,
+        maxContextTokens: 1000000,
+        maxOutputTokens: 8192,
+        autoEvolve: false,
+        allowUnattendedBuild: false,
+        learningMode: false,
+        checkpointEnabled: true,
+        checkpointMaxBytes: 2147483648,
+        mcpEnabled: false,
+        reflectEnabled: false,
+        reflectDailyTime: '09:00',
+        notifyEmailEvents: ['run.failed'],
+        relayUrl: '',
+        serverMode: false,
+        serverPort: 46831,
+        theme: 'light',
+        model: 'glm-5.4',
+        classifierModel: 'glm-5.4',
+        modelResources: [
+          {
+            id: 'packed',
+            label: '包内通道',
+            baseUrl: 'https://pack.example/v1',
+            model: 'pack-model',
+            enabled: true,
+          },
+        ],
+        sessionModelId: 'packed',
+      },
+      quickCommands: [{ content: '包内指令' }],
+      reflectionReports: [{ id: 'pack-report', createdAt: '2026-01-01T00:00:00.000Z' }],
+    }
+    const legacySecrets = {
+      version: 1,
+      modelResources: { packed: API_KEY },
+      judgeProviders: {},
+      testCaptcha: TEST_CAPTCHA,
+      smtpPassword: SMTP_PASSWORD,
+      apiKey: API_KEY,
+    }
+    const applied = await target.store.applyWorkspacePack({
+      manifest: {
+        ...read.manifest,
+        scope: { ...read.manifest.scope, settings: true, secrets: true },
+        includesSecrets: true,
+      },
+      core: legacyCore,
+      sessions: read.sessions,
+      secrets: legacySecrets,
+      workspacePath: target.workspacePath,
+      workspaceName: 'target',
+    })
+
+    expect(applied.settingsApplied).toBe(false)
+    expect(applied.secretsApplied).toBe(0)
+    expect(applied.sessions).toBe(1)
+    expect(applied.warnings.some((w) => w.includes('系统设置'))).toBe(true)
+
+    // 本机配置一条都没被包里的同名键改掉。
+    expect(target.store.settingsView()).toEqual(before)
+    expect(target.store.quickCommands()).toEqual(beforeCommands)
+    expect(target.store.reflectionReports()).toEqual(beforeReports)
+    expect(target.store.getApiKey()).toBe(null)
+    expect(target.store.getSmtpPassword()).toBe(null)
+    expect(target.store.getTestCaptcha()).toBe(null)
+
+    // 真落盘 + 重读：重启后仍是本机原值，本机模型资源也没被包内资源替换。
+    const reopened = new Store(target.userData)
+    await reopened.load()
+    expect(reopened.settingsView()).toEqual(before)
+    expect(reopened.quickCommands()).toEqual(beforeCommands)
+    expect(reopened.reflectionReports()).toEqual(beforeReports)
+    expect(reopened.modelResources().map((resource) => resource.id)).toEqual(['primary'])
   })
 })

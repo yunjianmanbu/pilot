@@ -267,6 +267,12 @@ export function registerPersonalIpc(ctx: IpcContext): void {
     return profile
   })
 
+  ctx.handle('pilot:evolution-synthesize-global', async (paths: string[]) => {
+    const profile = await ctx.runner.evolution.synthesizeGlobal(paths)
+    ctx.broadcastGlobalProfileChanged()
+    return profile
+  })
+
   ctx.handle(
     'pilot:profile-localize',
     async (scope: 'workspace' | 'global', path: string, profileId: string) => {

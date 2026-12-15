@@ -32,8 +32,9 @@ vi.mock('electron', () => ({
 }))
 
 import { BatchController, type BatchRunHost } from '../src/main/agent/batches'
-import { batchProgress } from '../src/shared/batches'
+import { batchChainStopped, batchProgress } from '../src/shared/batches'
 import { Store } from '../src/main/store'
+import type { BatchItem, BatchPlan, BatchStatus } from '../src/shared/types'
 
 const cleanups: string[] = []
 let root = ''
@@ -223,6 +224,30 @@ describe('分批自动推进', () => {
     expect(plan.items[0]?.note).toContain('结束后再开始')
     // 另一个会话的那份计划不受影响
     expect(h.store.batches(h.sessionId)!.items[0]?.status).toBe('pending')
+  })
+
+  it('批次没能在空闲窗口起跑（消息进了队列）时停下自动推进，不被队列反输', async () => {
+    const h = await open()
+    // isRunning 看到空闲、sendMessage 却回了「已排队」：这是真实存在的竞态窗口。
+    const racing = new BatchController(
+      h.store,
+      {
+        isRunning: () => false,
+        sendMessage: async () => ({ queued: true }),
+        continueRun: async () => ({ queued: true }),
+      },
+      () => undefined,
+    )
+    await racing.save(h.sessionId, batchInput(3))
+
+    expect(await racing.startNext(h.sessionId)).toBeNull()
+    const plan = h.store.batches(h.sessionId)!
+    // 这一批退回 pending：不能留一个永远不动的假 running
+    expect(plan.items[0]?.status).toBe('pending')
+    // 自动推进必须关掉，否则排队任务被「链还没完」永久挡住，而批次自己
+    // 又没有 run 会结束来再次推进——两边一起饿死。
+    expect(plan.autoAdvance).toBe(false)
+    expect(plan.items[0]?.note).toContain('自动推进已停止')
   })
 })
 
@@ -500,5 +525,45 @@ describe('分批进度落盘', () => {
       startOnSettle: false,
     })
     expect(plan?.items.map((item) => item.title)).toEqual(['重排后的一批'])
+  })
+})
+
+/**
+ * 「整份分批结果该不该挂到这一轮结果下面」的判据。
+ *
+ * 挂错时有两种可见后果：链还在往前走时每批都挂一份越来越长的计划（十几批时
+ * 消息流被计划淹没），或者最后一批失败后一条快照都没有（用户看不到停在哪）。
+ * 所以四个分支逐个钉住，不靠「跑一遍看看」。
+ */
+describe('分批链停住的判据', () => {
+  function planWith(statuses: BatchStatus[]): BatchPlan {
+    const items: BatchItem[] = statuses.map((status, index) => ({
+      id: `b-${index + 1}`,
+      index: index + 1,
+      title: `第 ${index + 1} 批`,
+      content: `生成第 ${index + 1} 批页面`,
+      status,
+    }))
+    return { id: 'plan-1', createdAt: '2026-01-01T00:00:00.000Z', autoAdvance: true, items }
+  }
+
+  it('还有批次在跑：没停，它结束时会推下一批', () => {
+    expect(batchChainStopped(planWith(['done', 'running', 'pending']))).toBe(false)
+  })
+
+  it('有待跑且没有失败：没停，autoAdvance 会接上', () => {
+    expect(batchChainStopped(planWith(['done', 'pending', 'pending']))).toBe(false)
+  })
+
+  it('有失败批次：停了，没人跨过失败自动推进', () => {
+    expect(batchChainStopped(planWith(['done', 'failed', 'pending']))).toBe(true)
+  })
+
+  it('全部收尾（完成 + 跳过）：停了', () => {
+    expect(batchChainStopped(planWith(['done', 'skipped', 'done']))).toBe(true)
+  })
+
+  it('没有计划：不挂（普通对话也没有快照可挂）', () => {
+    expect(batchChainStopped(null)).toBe(false)
   })
 })

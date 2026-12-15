@@ -212,6 +212,47 @@
   word-break: break-word;
 }
 
+/*
+ * 远程 Pilot 卡片里的会话入口：以前沿用了 `.plugins-facts > div`，
+ * flex column 默认 stretch 把每条按钮拉成整行、标题又不换行，
+ * 6 条纵向堆下去卡片比窗口还高，最后一条被面板底边切断。
+ * 改成自动换行的紧凑标签，每条单行省略、悬浮看完整标题。
+ */
+.plugins-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 11px;
+}
+
+.plugins-sessions > span {
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.plugins-sessions-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.plugins-sessions-list .button {
+  justify-content: flex-start;
+  min-width: 0;
+  max-width: 100%;
+  text-align: left;
+}
+
+.plugins-session-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .plugins-actions {
   margin-top: 13px;
 }

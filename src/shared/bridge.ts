@@ -31,6 +31,7 @@ import type {
   SkillSaveInput,
   ThemeMode,
   TodoPriority,
+  UpdateAttention,
   UpdateState,
 } from '../shared/types'
 import type { WorkspacePackScope } from './workspace-pack'
@@ -215,9 +216,14 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     remoteHosts: () => invoke('pilot:remote-hosts'),
     pairRemoteHost: (linkText: string, name?: string) =>
       invoke('pilot:remote-pair', linkText, name),
+    pairRemoteHostByCode: (code: string, password: string, name?: string) =>
+      invoke('pilot:remote-pair-code', code, password, name),
     connectRemoteHost: (id: string) => invoke('pilot:remote-connect', id),
     disconnectRemoteHost: (id: string) => invoke('pilot:remote-disconnect', id),
     removeRemoteHost: (id: string) => invoke('pilot:remote-remove', id),
+    setRemoteReverse: (id: string, enabled: boolean) =>
+      invoke('pilot:remote-reverse', id, enabled),
+    openRemoteSshTerminal: (id: string) => invoke('pilot:remote-open-ssh-terminal', id),
     remoteSessions: (id: string) => invoke('pilot:remote-sessions', id),
     remoteWorkspaces: (id: string) => invoke('pilot:remote-workspaces', id),
     openRemoteSession: (id: string, sessionId: string) =>
@@ -247,6 +253,8 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     pickFolder: (title?: string) => invoke('pilot:pick-folder', title),
     exportWorkspacePack: (workspacePath: string, scope?: Partial<WorkspacePackScope>) =>
       invoke('pilot:pack-export', workspacePath, scope),
+    estimateWorkspacePack: (workspacePath: string, scope?: Partial<WorkspacePackScope>) =>
+      invoke('pilot:pack-estimate', workspacePath, scope),
     importWorkspacePack: (targetPath?: string) => invoke('pilot:pack-import', targetPath),
     openWorkspace: (path: string, displayName?: string) =>
       invoke('pilot:workspace-open', path, displayName),
@@ -380,8 +388,12 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
       invoke('pilot:queue-remove', sessionId, taskId),
     insertQueueItem: (sessionId: string, taskId: string) =>
       invoke('pilot:queue-insert', sessionId, taskId),
-    updateQueueItem: (sessionId: string, taskId: string, content: string) =>
-      invoke('pilot:queue-update', sessionId, taskId, content),
+    updateQueueItem: (
+      sessionId: string,
+      taskId: string,
+      content: string,
+      attachments?: { images?: unknown; references?: unknown },
+    ) => invoke('pilot:queue-update', sessionId, taskId, content, attachments),
     convertQueueItemToTodo: (sessionId: string, taskId: string) =>
       invoke('pilot:queue-to-todo', sessionId, taskId),
     decideApproval: (callId: string, approved: boolean, reason?: string, remember?: boolean) =>
@@ -454,6 +466,23 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     addFavoriteFile: (input) => invoke('pilot:favorite-add', input),
     removeFavoriteFile: (id: string) => invoke('pilot:favorite-remove', id),
 
+    specialists: () => invoke('pilot:specialists-list'),
+    saveSpecialist: (input) => invoke('pilot:specialist-save', input),
+    removeSpecialist: (id: string) => invoke('pilot:specialist-remove', id),
+    openSpecialistDesk: (id: string) => invoke('pilot:specialist-desk', id),
+    bindSpecialist: (id: string, sessionId: string) =>
+      invoke('pilot:specialist-bind', id, sessionId),
+    specialistDispatches: (specialistId?: string) =>
+      invoke('pilot:specialist-dispatches', specialistId),
+    /** 余量四个数字：上限 / 在跑 / 排队 / 余量。右栏工作台靠它显示资源。 */
+    specialistCapacity: (specialistId: string) =>
+      invoke('pilot:specialist-capacity', specialistId),
+    recordSpecialistDispatch: (input) => invoke('pilot:specialist-dispatch-record', input),
+    removeSpecialistDispatch: (id: string, specialistId?: string) =>
+      invoke('pilot:specialist-dispatch-remove', id, specialistId),
+    clearSpecialistDispatches: (specialistId: string) =>
+      invoke('pilot:specialist-dispatch-clear', specialistId),
+
     listScheduledTasks: (sessionId: string) =>
       invoke('pilot:scheduled-list', sessionId),
     allScheduledTasks: () => invoke('pilot:scheduled-all'),
@@ -470,10 +499,20 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
 
     listTodos: (sessionId: string) => invoke('pilot:todos-list', sessionId),
     allTodos: () => invoke('pilot:todos-all'),
-    addTodo: (sessionId: string, text: string, clientId?: string, priority?: TodoPriority) =>
-      invoke('pilot:todo-add', sessionId, text, clientId, priority),
-    updateTodo: (sessionId: string, todoId: string, text: string, priority?: TodoPriority) =>
-      invoke('pilot:todo-update', sessionId, todoId, text, priority),
+    addTodo: (
+      sessionId: string,
+      text: string,
+      clientId?: string,
+      priority?: TodoPriority,
+      attachments?: { images?: unknown; references?: unknown },
+    ) => invoke('pilot:todo-add', sessionId, text, clientId, priority, attachments),
+    updateTodo: (
+      sessionId: string,
+      todoId: string,
+      text: string,
+      priority?: TodoPriority,
+      attachments?: { images?: unknown; references?: unknown },
+    ) => invoke('pilot:todo-update', sessionId, todoId, text, priority, attachments),
     setTodoPriority: (sessionId: string, todoId: string, priority: TodoPriority) =>
       invoke('pilot:todo-priority', sessionId, todoId, priority),
     removeTodo: (sessionId: string, todoId: string) =>
@@ -532,6 +571,8 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
 
     promoteProfile: (path: string, profileId: string) =>
       invoke('pilot:evolution-promote-global', path, profileId),
+    synthesizeGlobalProfile: (paths: string[]) =>
+      invoke('pilot:evolution-synthesize-global', paths),
     localizeProfile: (scope: 'workspace' | 'global', path: string, profileId: string) =>
       invoke('pilot:profile-localize', scope, path, profileId),
     explainProfile: (scope: 'workspace' | 'global', path: string, profileId: string) =>
@@ -649,6 +690,9 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
       cancelInstallWhenIdle: () => invoke('pilot:update-cancel-install'),
       onState: (listener: (state: UpdateState) => void) => {
         return rpc.on('pilot:update-state', (payload) => listener(payload as UpdateState))
+      },
+      onAttention: (listener: (attention: UpdateAttention) => void) => {
+        return rpc.on('pilot:update-attention', (payload) => listener(payload as UpdateAttention))
       },
     },
 

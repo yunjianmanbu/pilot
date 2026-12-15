@@ -36,11 +36,12 @@
  *   node scripts/package-dev.mjs --win        指定平台（mac / linux 同理）
  *   node scripts/package-dev.mjs --skip-build 复用现有 out/，只重新打包
  *   node scripts/package-dev.mjs --no-publish 出包但不投放（不想影响已装的开发版）
- *   node scripts/package-dev.mjs --notes "本次改了什么"  写进 latest.json 给面板显示
+ *   node scripts/package-dev.mjs --notes="本次改了什么"  写进 latest.json 给面板显示
+ *                                              （只认等号形式，空格分隔会被判用法错误并 exit 2）
+ *   PILOT_NO_MIRROR=1 node scripts/package-dev.mjs  下载项回官方 GitHub 源（镜像故障时）
  *
- * 退出码：0 = 产物就位；1 = 构建失败；2 = 用法错误。
+ * 退出码：0 = 产物就位；1 = 构建失败；2 = 用法错误；3 = 某一步被判定为挂住并主动中止。
  */
-import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   copyFileSync,
@@ -60,6 +61,7 @@ import {
   channelSeparationProblems,
   staleInstallDirs,
 } from './lib/build-channels.mjs'
+import { WATCH_DEFAULTS, runWatched } from './lib/progress-watch.mjs'
 import {
   bootstrapDevVersion,
   nextDevVersion,
@@ -145,11 +147,16 @@ function stampDevVersion(core) {
  *
  * 已经存在但删不掉的目录直接跳过：`rmSync` 对它们每次都要重试一轮再抛错，而序号
  * 会随出包次数一直涨（本机曾累积到 release-dev-20，20 个上限正好用尽，脚本报
- * 「都无法写入」而其实只是没往下试）。上限放到 100，正常出包根本走不到那么远。
+ * 「都无法写入」而其实只是没往下试）。上限放宽到 500：产物目录是 `.gitignore` 的
+ * 构建产物、每个约 258 MB，一直没人清理就会占住整段序号名（2026-12-12 实测本机
+ * 已积累 release-dev 到 release-dev-100 共 101 个，100 个上限正好用尽，出包直接 exit 1）。
+ * 放宽上限只是让打包能继续，释放磁盘要另外清掉过期目录。
  */
+const OUTPUT_DIR_LIMIT = 500
+
 function usableOutputDir() {
   const base = resolve(clientDir, DEV_OUTPUT)
-  for (let index = 1; index <= 100; index += 1) {
+  for (let index = 1; index <= OUTPUT_DIR_LIMIT; index += 1) {
     const dir = index === 1 ? base : `${base}-${index}`
     if (!existsSync(dir)) return dir
     try {
@@ -162,7 +169,10 @@ function usableOutputDir() {
       // 被正在运行的进程按住：换下一个目录名。
     }
   }
-  console.error(`\n✗ ${DEV_OUTPUT} 及其后 99 个序号目录都无法写入；请先退出正在运行的 Pilot Dev。`)
+  console.error(
+    `\n✗ ${DEV_OUTPUT} 及其后 ${OUTPUT_DIR_LIMIT - 1} 个序号目录都已存在且无法写入；` +
+      '请先退出正在运行的 Pilot Dev，并清理过期的 release-dev-* 目录。',
+  )
   process.exit(1)
 }
 
@@ -218,13 +228,15 @@ function printUsage() {
   --version=…   覆盖版本号（默认取 dev-version.json 的 lastDev 末位 +1，再缀 -dev.年月日时分）`)
 }
 
-function run(label, command, args) {
+/**
+ * 跑构建类命令（prepare-self-source / pnpm build:all）。
+ *
+ * 不再用 spawnSync：它会阻塞事件循环，命令静默时连「还在动」都打不出来。交给
+ * runWatched 之后，静默但仍在写 out/ 或仍在吃 CPU 的构建会照常等，真停滞才中止。
+ */
+async function run(label, command, args, options = {}) {
   console.log(`\n▶ ${label}`)
-  const result = spawnSync(command, args, {
-    cwd: clientDir,
-    stdio: 'inherit',
-    shell: process.platform === 'win32',
-  })
+  const result = await runWatched({ label, command, args, cwd: clientDir, ...options })
   report(label, result)
 }
 
@@ -235,10 +247,109 @@ function run(label, command, args) {
  * 的值里有空格，一旦过 shell（cmd/powershell）就会被拆成两个参数，yargs 报
  * 「无法识别这些选项：Dev」。所以走 argv 数组，一个参数就是一个数组元素。
  */
-function runElectronBuilder(args) {
+/**
+ * electron-builder 取下载项（electron / winCodeSign / nsis）默认直连 GitHub Releases。
+ * 本机到 github.com 常见的是「连上后零字节」：它会一直拖到内部的 600 秒请求超时
+ * 才报错，期间一行输出都没有，看着像在打包（2026-12-09 出 2.2.3 就这样空等 14 分钟）。
+ * 所以默认改走 npmmirror 镜像；墙外或镜像故障时用 PILOT_NO_MIRROR=1 回官方源。
+ */
+const DOWNLOAD_MIRRORS = {
+  ELECTRON_MIRROR: 'https://npmmirror.com/mirrors/electron/',
+  ELECTRON_BUILDER_BINARIES_MIRROR: 'https://npmmirror.com/mirrors/electron-builder-binaries/',
+}
+const MIRROR_PROBE_URL = 'https://npmmirror.com/mirrors/electron/'
+const MIRROR_PROBE_TIMEOUT_MS = 4000
+
+/** 构建类步骤的停滞阀值：类型检查既没输出也不写文件，判定全靠进程 IO/CPU。 */
+const BUILD_STALL_ABORT_MS = WATCH_DEFAULTS.stallAbortMs
+
+async function resolveDownloadEnv() {
+  if (process.env.PILOT_NO_MIRROR === '1') {
+    return { env: process.env, note: '下载源：官方 GitHub（PILOT_NO_MIRROR=1）' }
+  }
+  const mirrorOk = await probe(MIRROR_PROBE_URL)
+  return mirrorOk
+    ? {
+        env: { ...process.env, ...DOWNLOAD_MIRRORS },
+        note: '下载源：npmmirror 镜像（GitHub 直连在本机常挂死；PILOT_NO_MIRROR=1 可回官方源）',
+      }
+    : {
+        env: process.env,
+        note: `${MIRROR_PROBE_TIMEOUT_MS / 1000} 秒内连不上 npmmirror，回官方源——若开始「安静地挂住」，多半就是在等下载`,
+      }
+}
+
+async function probe(url) {
+  try {
+    const response = await fetch(url, {
+      method: 'HEAD',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(MIRROR_PROBE_TIMEOUT_MS),
+    })
+    return response.ok || response.status === 403
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 跑 electron-builder 的 CLI。
+ *
+ * 必经之处：`-c.productName=Pilot Dev` / `-c.nsis.shortcutName=Pilot Dev`
+ * 的值里有空格，一旦过 shell（cmd/powershell）就会被拆成两个参数，yargs 报
+ * 「无法识别这些选项：Dev」。所以走 argv 数组，一个参数就是一个数组元素。
+ *
+ * 下载与打包都由 runWatched 托管：输出、进程 CPU/IO、缓存与产物目录字节任一在动
+ * 就继续等，全部停住才中止，这样「卡住」和「正在压缩」当场能分辨。
+ */
+/**
+ * electron-builder 的两处下载缓存：它自己的下载项（winCodeSign / nsis / 7z）和
+ * Electron 二进制。两者的字节数就是「下载有没有在动」最直接的证据。
+ */
+function downloadCacheDirs() {
+  const home = homedir()
+  if (process.platform === 'win32') {
+    const local = process.env.LOCALAPPDATA || join(home, 'AppData', 'Local')
+    return [
+      process.env.ELECTRON_BUILDER_CACHE || join(local, 'electron-builder', 'Cache'),
+      join(local, 'electron', 'Cache'),
+    ]
+  }
+  if (process.platform === 'darwin') {
+    return [
+      process.env.ELECTRON_BUILDER_CACHE || join(home, 'Library', 'Caches', 'electron-builder'),
+      join(home, 'Library', 'Caches', 'electron'),
+    ]
+  }
+  const cache = process.env.XDG_CACHE_HOME || join(home, '.cache')
+  return [process.env.ELECTRON_BUILDER_CACHE || join(cache, 'electron-builder'), join(cache, 'electron')]
+}
+
+async function runElectronBuilder(args, outputDir) {
   const cli = join(clientDir, 'node_modules', 'electron-builder', 'out', 'cli', 'cli.js')
+  const { env, note } = await resolveDownloadEnv()
   console.log(`\n▶ electron-builder（${args.filter((a) => !a.startsWith('-c.')).join(' ')}）`)
-  const result = spawnSync(process.execPath, [cli, ...args], { cwd: clientDir, stdio: 'inherit' })
+  console.log(`  ${note}`)
+
+  const cacheDirs = downloadCacheDirs()
+  const result = await runWatched({
+    label: 'electron-builder',
+    command: process.execPath,
+    args: [cli, ...args],
+    cwd: clientDir,
+    env,
+    shell: false,
+    // 下载项读写 Cache、打包写产物目录，两边都在动就是活着。
+    watchPaths: [...cacheDirs, outputDir],
+    hints: [
+      `先看 ${cacheDirs[0]} 是否在增长：下载项卡住时它一动不动，而打包阶段它也不增长（那时增长的是 ${outputDir}）。`,
+      '下载项卡住多是 github.com「连上后零字节」：先确认镜像可用，或设 PILOT_NO_MIRROR=1 换回官方源重试一次。',
+      '重跑命令：node scripts/package-dev.mjs --skip-build（out/ 已构建好时不必重新 typecheck）。',
+    ],
+  })
+  if (result.aborted) {
+    console.error(`  已等待 ${Math.round(result.durationMs / 1000)} 秒后中止，没有产出安装包。`)
+  }
   report('electron-builder', result)
 }
 
@@ -426,11 +537,23 @@ console.log(`开发版：${DEV_PRODUCT_NAME} ${version}（产品化版 ${pkg.ver
 console.log(`产物目录：pilot/${outputDisplay}   平台：${target}${flags.has('--dir') ? '   形态：目录' : ''}`)
 
 if (!flags.has('--skip-build')) {
-  run('准备自升级源码副本', 'node', ['scripts/prepare-self-source.mjs'])
-  run(
+  await run('准备自升级源码副本', 'node', ['scripts/prepare-self-source.mjs'], {
+    watchPaths: [join(clientDir, 'build')],
+  })
+  await run(
     '构建（typecheck + electron-vite + server + web）',
     process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
     ['build:all'],
+    {
+      // out/ 是构建产物目录：typecheck 阶段它不增长，靠 CPU 判定；到了 electron-vite
+      // 阶段字节开始涨，两种证据都算「在动」。
+      watchPaths: [join(clientDir, 'out')],
+      stallAbortMs: BUILD_STALL_ABORT_MS,
+      hints: [
+        '构建卡住时先单跑 pnpm typecheck 定位是哪一步；它没有任何输出，只能靠 CPU 判定。',
+        '重跑命令：node scripts/package-dev.mjs（不带 --skip-build）。',
+      ],
+    },
   )
 } else {
   console.log('\n⏭ 跳过构建，复用现有 out/')
@@ -469,7 +592,7 @@ if (target === 'mac') {
 }
 for (const entry of config) builderArgs.push('-c.' + entry)
 
-runElectronBuilder(builderArgs)
+await runElectronBuilder(builderArgs, outputDir)
 
 reportStaleDevDirs()
 

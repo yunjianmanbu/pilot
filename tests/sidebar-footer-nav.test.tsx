@@ -59,6 +59,39 @@ describe('sidebar footer nav: every entry sits in the grid', () => {
   })
 })
 
+describe('sidebar footer nav: 方向键的 Tab 站', () => {
+  /** 哪几格是 Tab 能停下的（按按钮切段，取里面的 title）。 */
+  function tabStops(html: string): string[] {
+    return html
+      .split('<button')
+      .slice(1)
+      .filter((chunk) => chunk.includes('tabindex="0"'))
+      .map((chunk) => /title="([^"]*)"/.exec(chunk)?.[1] ?? '')
+  }
+
+  it('整组只留一个 Tab 站，落在当前打开的入口上', () => {
+    const html = renderToStaticMarkup(<FooterNav items={items(15, 'k5')} />)
+    expect(tabStops(html)).toEqual(['第 5 个入口'])
+    // 其余全是 -1：Tab 进出底栏只停一次，不会一格格穿过去。
+    expect((html.match(/tabindex="-1"/g) ?? []).length).toBe(14)
+  })
+
+  it('一个都没选中时停在第一格', () => {
+    expect(tabStops(renderToStaticMarkup(<FooterNav items={items(6)} />))).toEqual(['第 1 个入口'])
+  })
+
+  it('入口被隐藏后 Tab 站不会跟着消失', () => {
+    // 从 15 项缩到 3 项、而选中项已不在里面：仍旧要有一格 tabindex=0，
+    // 否则整组从 Tab 序列里消失，键盘就再也进不来。
+    const html = renderToStaticMarkup(<FooterNav items={items(3)} />)
+    expect(tabStops(html)).toEqual(['第 1 个入口'])
+  })
+
+  it('一个入口也没有时不崩', () => {
+    expect(renderToStaticMarkup(<FooterNav items={[]} />)).toBe('')
+  })
+})
+
 /** 只实现 getItem/setItem 的内存存储，与 read/persist 的最小依赖一致。 */
 function memoryStorage(seed: Record<string, string> = {}) {
   const map = new Map<string, string>(Object.entries(seed))

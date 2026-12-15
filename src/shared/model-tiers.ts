@@ -32,7 +32,7 @@ export interface ModelTierPreset {
  */
 export const MODEL_TIER_PRESETS: readonly ModelTierPreset[] = [
   { id: 'fast', maxSteps: 60, maxContextTokens: 64_000, maxOutputTokens: 4_096 },
-  { id: 'standard', maxSteps: 200, maxContextTokens: 200_000, maxOutputTokens: 8_192 },
+  { id: 'standard', maxSteps: 200, maxContextTokens: 200_000, maxOutputTokens: 16_384 },
   { id: 'deep', maxSteps: 400, maxContextTokens: 1_000_000, maxOutputTokens: 16_000 },
 ]
 

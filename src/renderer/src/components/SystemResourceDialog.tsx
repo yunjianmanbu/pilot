@@ -55,6 +55,10 @@ export function SystemResourceDialog({
     usage?.diskUsedBytes ?? null,
     usage?.diskTotalBytes ?? null,
   )
+  const memoryAvailableBytes =
+    usage?.memoryTotalBytes != null && usage?.memoryUsedBytes != null
+      ? Math.max(0, usage.memoryTotalBytes - usage.memoryUsedBytes)
+      : null
 
   const rows: Row[] = [
     {
@@ -81,7 +85,7 @@ export function SystemResourceDialog({
           : t('{v1} 已用 / {v2} 总量 · 空闲 {v3}', {
               v1: formatBytes(usage.memoryUsedBytes),
               v2: formatBytes(usage.memoryTotalBytes),
-              v3: formatBytes(info?.memoryFreeBytes ?? null),
+              v3: formatBytes(memoryAvailableBytes),
             }),
     },
     {

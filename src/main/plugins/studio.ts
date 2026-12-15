@@ -43,6 +43,7 @@ import {
   type PluginManifest,
   type WorkspacePluginKind,
 } from './manifest'
+import { checkRequirements } from './requirements'
 import {
   APP_SPEC_FILE,
   importAppIconImage,
@@ -912,7 +913,13 @@ export async function installPlugin(options: InstallPluginOptions): Promise<Plug
     signature = await assessPluginSignature(dest, manifest, store, policy)
   }
 
-  return { id: manifest.id, dir: dest, signature: toSignatureView(signature), trustedKey }
+  return {
+    id: manifest.id,
+    dir: dest,
+    signature: toSignatureView(signature),
+    trustedKey,
+    requires: await checkRequirements(manifest.requirements),
+  }
 }
 
 /** Install one curated market entry: scaffold + sign + trust with a local key. */
@@ -939,10 +946,12 @@ export async function installMarketPlugin(
     template: item.template,
   })
   const signed = await signInstalledPlugin(root, item.id)
+  const manifest = await readManifestFrom(dest)
   return {
     id: item.id,
     dir: dest,
     signature: toSignatureView(signed.signature),
+    requires: await checkRequirements(manifest.requirements),
     trustedKey: {
       keyId: signed.key.keyId,
       label: signed.key.label,
@@ -1006,6 +1015,7 @@ export async function installBuiltinPlugin(
     id: manifest.id,
     dir: dest,
     signature: toSignatureView(signed.signature),
+    requires: await checkRequirements(manifest.requirements),
     trustedKey: {
       keyId: signed.key.keyId,
       label: signed.key.label,

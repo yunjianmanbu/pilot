@@ -22,9 +22,10 @@ import { t } from '../i18n'
  * 没有计划时面板也渲染一行提示：圆点是常驻开关，点开却什么都没有会让人以为
  * 坏了；这里说明怎么让 Pilot 拆批次，也给「第一次用」一个解释。
  *
- * 但空态默认收起：展开的空面板比一条提示还高，而输入框上方本来就挤。三块
- * 面板全空时 composer 把它们并排成一行（见 `.composer-panel-stack`），这里必须
- * 收起才能挤得进那一行；读到真有计划时自动展开一次，用户不必再点一下。
+ * 面板一律默认收起，只有用户点 summary 才展开。以前有个「读到计划就自动展开
+ * 一次」的规则，结果跑过分批任务的老会话每次进来都把历史计划弹开；而这面板
+ * 自己已经写明「共 N 批 · 完成 x · 失败 y」或「第 i/N 批 · 进行中」，想细看
+ * 再点一下就够了，不值得抢走输入框上方的视线。
  */
 
 const STATUS_TEXT: Record<BatchStatus, string> = {
@@ -33,39 +34,6 @@ const STATUS_TEXT: Record<BatchStatus, string> = {
   done: t('已完成'),
   failed: t('失败'),
   skipped: t('已跳过'),
-}
-
-/** 面板的折叠状态。三者一起推移，拆开会互相矛盾（见 `foldBatchPanel`）。 */
-export interface BatchPanelFold {
-  open: boolean
-  /** 上一次读到的是不是「有批次」的计划。 */
-  hadItems: boolean
-  /** 有内容的计划已经自动展开过一次，用户手动收起后不再抢回来。 */
-  autoOpened: boolean
-}
-
-export const BATCH_PANEL_FOLD_INITIAL: BatchPanelFold = {
-  open: false,
-  hadItems: false,
-  autoOpened: false,
-}
-
-/**
- * 读到计划后该怎么折叠。纯函数，只由「上一次的折叠状态 + 这次读到几批」决定。
- *
- * 三条规则都是被真实报告逼出来的：
- * 1. 没有批次 → 保持收起。以前空面板会一直开着占掉输入框上方一行；
- * 2. 从「有批次」变成「没有」（清空、跑完清掉）→ 收起，并且把自动展开还回去，
- *    这样同一会话里再建一份计划时还会自动展开一次；
- * 3. 有批次 → 只在第一次自动展开；之后无论如何以用户点出来的 open 为准。
- */
-export function foldBatchPanel(prev: BatchPanelFold, items: number): BatchPanelFold {
-  if (items > 0) {
-    if (prev.autoOpened) return prev.hadItems ? prev : { ...prev, hadItems: true }
-    return { open: true, hadItems: true, autoOpened: true }
-  }
-  if (!prev.hadItems && !prev.autoOpened) return prev
-  return BATCH_PANEL_FOLD_INITIAL
 }
 
 export function BatchesPanel({
@@ -86,7 +54,7 @@ export function BatchesPanel({
 }) {
   /** undefined = 还没读到，null = 读了但没有计划。两者显示不同。 */
   const [plan, setPlan] = useState<BatchPlan | null | undefined>(undefined)
-  const [fold, setFold] = useState<BatchPanelFold>(BATCH_PANEL_FOLD_INITIAL)
+  const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
 
@@ -99,12 +67,11 @@ export function BatchesPanel({
       )
   }, [sessionId])
 
-  // 换会话时清空上一次读到的计划与折叠状态：React 复用同一个组件实例，不清
-  // 的话从「有分批任务」的会话切到没有计划的会话，上一份计划留下的展开状态会
-  // 被带过去，看起来就是「没有分批任务却默认打开」。
+  // 换会话时清空上一次读到的计划并收起：React 复用同一个组件实例，不重置的话
+  // 从「刚点开过分批任务」的会话切到另一个会话，展开状态会被带过去。
   useEffect(() => {
     setPlan(undefined)
-    setFold(BATCH_PANEL_FOLD_INITIAL)
+    setOpen(false)
     setError('')
   }, [sessionId])
 
@@ -133,11 +100,10 @@ export function BatchesPanel({
     })
   }, [sessionId])
 
+  // 只上报「这块是不是空的」（composer 用来决定三块空面板是否并排），不碰 open。
   useEffect(() => {
     if (plan === undefined) return
-    const items = plan?.items.length ?? 0
-    onEmptyChange?.(items === 0)
-    setFold((prev) => foldBatchPanel(prev, items))
+    onEmptyChange?.((plan?.items.length ?? 0) === 0)
   }, [plan, onEmptyChange])
 
   const run = async (label: string, action: () => Promise<unknown>) => {
@@ -201,10 +167,10 @@ export function BatchesPanel({
   return (
     <details
       className="todo-panel batches-panel"
-      open={fold.open}
+      open={open}
       onToggle={(event) => {
-        const open = event.currentTarget.open
-        setFold((prev) => (prev.open === open ? prev : { ...prev, open }))
+        const next = event.currentTarget.open
+        setOpen((prev) => (prev === next ? prev : next))
       }}
     >
       <summary>

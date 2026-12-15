@@ -466,6 +466,31 @@ describe('buildSystemPrompt answer shape', () => {
   })
 })
 
+describe('buildSystemPrompt fact-before-command', () => {
+  const base = {
+    root: 'E:\\work\\acme',
+    topLevel: 'src',
+    memory: [],
+    profile: null,
+    plan: null,
+    selfUpdate: false,
+  }
+
+  it('asks for the fact before a call that depends on it', () => {
+    // 相对路径、长等待、按记忆写 oldText 是同一种错：都拿回忆替代了能一步查到的事实。
+    const text = buildSystemPrompt(base)
+    expect(text).toContain('Get a fact instead of recalling it when the next call depends on it')
+    expect(text).toContain('run pwd or ls -d in its own step before a relative path')
+    expect(text).toContain('read_file before writing an apply_patch oldText')
+  })
+
+  it('limits a chained command to segments this run already proved', () => {
+    const text = buildSystemPrompt(base)
+    expect(text).toContain('Chain only segments whose assumptions this run already proved')
+    expect(text).toContain('hides which assumption broke')
+  })
+})
+
 describe('wantsSelfUpdate', () => {
   it('recognizes a request aimed at the agent itself', () => {
     expect(wantsSelfUpdate('帮我优化一下你自己')).toBe(true)

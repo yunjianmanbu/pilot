@@ -9,6 +9,7 @@ import { localizeUpdateState } from './localize'
 import { instructionTitle } from './notify/instruction-title'
 import { sendToRenderers } from './renderer-sink'
 import { openSuperWindow } from './super-window'
+import { upgradePhaseOf, type UpgradePhase } from './update/close-guard'
 import { setWindowBaseTitle, stopUnreadFlash } from './unread-badge'
 import { trayClickAction } from './window-action'
 import { windowPalette } from './window-platform'
@@ -16,6 +17,7 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  dialog,
   Menu,
   nativeImage,
   Notification,
@@ -120,7 +122,70 @@ function viewingSession(sessionId: string): boolean {
   return appState.store.activeSession() === sessionId
 }
 
+/** 现在是不是正处在「有进度可看」的升级阶段；updater 还没建好时按不在升级处理。 */
+function currentUpgradePhase(): UpgradePhase | null {
+  try {
+    return upgradePhaseOf(appState.updater?.stateSnapshot().status)
+  } catch {
+    return null
+  }
+}
+
+/** 同一次升级只提示一次：用户连点几次关闭键不该被气泡轮番轰炸。 */
+let upgradeCloseHint: UpgradePhase | null = null
+
+/**
+ * 升级中按下窗口关闭时告诉用户「为什么没关」。窗口还在，所以用托盘气泡而不是
+ * 系统通知：它贴在同一个图标上，恢复入口也在那里。
+ */
+function notifyUpgradeKeepsWindow(phase: UpgradePhase): void {
+  if (upgradeCloseHint === phase) return
+  upgradeCloseHint = phase
+  const english = appState.store.uiLocale() === 'en'
+  const title = english ? 'Pilot is updating' : 'Pilot 正在升级'
+  const body =
+    phase === 'installing'
+      ? english
+        ? 'Installing now. Pilot closes itself and reopens when the update is done.'
+        : '正在安装更新。Pilot 会在装完后自行退出并重新打开，不需要你关窗口。'
+      : english
+        ? 'The download is still running, so the window stays open. Use “Continue in background” to hide the dialog.'
+        : '更新还在下载，窗口先不关。想让它退到后台，点弹框里的「后台继续」。'
+  appState.tray?.displayBalloon({ title, content: body })
+  sendToRenderers('pilot:update-attention', { phase })
+}
+
+/** 升级中从托盘退出：先问一次，默认留下继续升级。 */
+function confirmQuitWhileUpgrading(phase: UpgradePhase, english: boolean): boolean {
+  const options = {
+    type: 'warning' as const,
+    buttons: english ? ['Keep updating', 'Quit anyway'] : ['继续升级', '仍然退出'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+    title: english ? 'Pilot is updating' : 'Pilot 正在升级',
+    message:
+      phase === 'installing'
+        ? english
+          ? 'The update is being installed right now.'
+          : '更新正在安装中。'
+        : english
+          ? 'The update is still downloading.'
+          : '更新还在下载中。',
+    detail: english
+      ? 'Quitting now interrupts the update and the new version will not be installed. Let Pilot finish and it will restart on its own.'
+      : '现在退出会中断这次升级，新版本不会装上。留在后台等它完成，Pilot 会自己重启。',
+  }
+  const parent = appState.mainWindow && !appState.mainWindow.isDestroyed() ? appState.mainWindow : null
+  const response = parent
+    ? dialog.showMessageBoxSync(parent, options)
+    : dialog.showMessageBoxSync(options)
+  return response === 1
+}
+
 export function broadcastUpdate(state: UpdateState): void {
+  // 升级结束就允许下一次关闭再提示一次。
+  if (!upgradePhaseOf(state.status)) upgradeCloseHint = null
   const localized = localizeUpdateState(state, appState.store.uiLocale())
   sendToRenderers('pilot:update-state', localized)
   // Paired phones show the same progress; they may also have started it.
@@ -228,6 +293,15 @@ export function createWindow(): void {
   // Dock 点击彻底没有反应。
   appState.mainWindow.on('close', (event) => {
     if (appState.quitting || !appState.tray) return
+    const phase = currentUpgradePhase()
+    if (phase) {
+      // 升级中窗口不消失：进度弹框就挂在这个窗口里，收起窗口等于把唯一的进度
+      // 来源一起收走（安装阶段 1.5 秒后 updater 自己会退出，用户只需要看着）。
+      event.preventDefault()
+      focusMainWindow()
+      notifyUpgradeKeepsWindow(phase)
+      return
+    }
     event.preventDefault()
     appState.mainWindow?.hide()
     notifyTrayHint()
@@ -370,6 +444,8 @@ function refreshTrayMenu(): void {
       {
         label: english ? 'Quit Pilot' : '退出 Pilot',
         click: () => {
+          const phase = currentUpgradePhase()
+          if (phase && !confirmQuitWhileUpgrading(phase, english)) return
           appState.quitting = true
           app.quit()
         },

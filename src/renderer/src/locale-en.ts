@@ -17,6 +17,7 @@ export const en: Record<string, string> = {
   "5 分钟": "5 minutes",
   "Enter 发送 · Shift+Enter 换行 · 可附图/参照 · @ 调技能":
     "Enter to send · Shift+Enter for a new line · attach images/references · @ for skills",
+  "Enter 发送 · Shift+Enter 换行": "Enter to send · Shift+Enter for a new line",
   "Linux 版": "Linux",
   "MCP 服务器": "MCP servers",
   "OS 沙箱": "OS sandbox",
@@ -195,10 +196,8 @@ export const en: Record<string, string> = {
     "Running: files are sent as references with the next queued message",
   "运行中：参照项目会随下一条排队消息发送":
     "Running: references are sent with the next queued message",
-  "带图片或参照的消息只能排队：当前任务结束后自动开始":
-    "Messages with images or references can only be queued: they start when the current task finishes",
-  "带图片或参照的排队任务只能等当前任务结束后自动开始":
-    "Queued tasks with images or references start only after the current task finishes",
+  "连同图片/参照一起插入当前任务，下一步生效":
+    "Insert into the running task together with its images and references; applied at the next step",
   "当前任务运行中：这些文件会随下一条排队消息发送":
     "The current task is running: these files go with the next queued message",
   "附图 {v1} 张": "{v1} images attached",
@@ -293,6 +292,7 @@ export const en: Record<string, string> = {
   "分析中…": "Analyzing…",
   "切换到浅色模式": "Switch to light mode",
   "切换到深色模式": "Switch to dark mode",
+  "深色模式": "Dark mode",
   "刚刚": "just now",
   "创建中…": "Creating…",
   "创建副本": "Duplicate",
@@ -325,6 +325,7 @@ export const en: Record<string, string> = {
   "单次输出上限": "Max output tokens",
   "立即执行": "Run now",
   "立即开始这条排队任务": "Start this queued task now",
+  "给这条排队任务加图片": "Add an image to this queued message",
   "即将自动拒绝": "Auto-rejecting soon",
   "历史版本 ·": "History ·",
   "参数": "Parameters",
@@ -349,6 +350,7 @@ export const en: Record<string, string> = {
   "只对": "Only for",
   "只汇总本次会话成功写入的文件 · 只读预览":
     "Only files successfully written in this session · read-only preview",
+  "只看{name}会话": "Show only {name} sessions",
   "只看当前工作区": "Only current workspace",
   "只看当前工作区的历史会话，适合查阅这个项目自己的方案与约定。":
     "Only this workspace's history, for this project's own plans and conventions.",
@@ -411,6 +413,7 @@ export const en: Record<string, string> = {
     "One per line, snapshots only: these paths are neither walked nor saved, but stay visible and editable in the file tree. Put generated output here (build caches, scratch directories, logs). * is a glob within one segment (build-*), and a path containing / starts at the workspace root. Common generated directories (tmp, .build, unpackage, logs, checkpoints) are skipped by default, and a directory the agent creates that looks generated is added automatically.",
   "回退点：恢复文件或对话": "Checkpoints: restore files or conversation",
   "图片": "Images",
+  "图片未能显示": "Image could not be displayed",
   "在下一步将消息插入当前任务": "Insert the message into the current task on its next step",
   "在手机上打开链接并确认配对。二维码包含一次性密钥，过期后需要重新生成。":
     "Open the link on your phone and confirm pairing. The QR code holds a one-time key; regenerate it after expiry.",
@@ -447,6 +450,7 @@ export const en: Record<string, string> = {
   "回复目录": "Answer sections",
   "显示图表": "Show diagram",
   "正在绘制图表…": "Drawing diagram…",
+  "图表将在回复完成后绘制": "The diagram is drawn once the reply finishes.",
   "图已省略末尾 {n} 行：那几行不是有效的图语法":
     "Diagram drawn without its last {n} line(s): those lines are not valid diagram syntax",
   "图表语法无法解析。": "The diagram syntax could not be parsed.",
@@ -768,6 +772,7 @@ export const en: Record<string, string> = {
   "拒绝": "Deny",
   "拒绝规则": "Deny rules",
   "按工作区筛选": "Filter by workspace",
+  "按类别筛选": "Filter by kind",
   "按角色筛选": "Filter by role",
   "按时间筛选": "Filter by time",
   "换一个关键词，或清空搜索查看全部轮次。":
@@ -776,6 +781,7 @@ export const en: Record<string, string> = {
     "Try another keyword, or loosen the workspace, role and time filters.",
   "排队": "Queued",
   "排队中的任务": "Queued tasks",
+  "排队任务的图片": "Image on the queued message",
   "控制": "Control",
   "控制设备": "Control device",
   "描述任务，Pilot 会读取工作区并自主执行…":
@@ -785,7 +791,6 @@ export const en: Record<string, string> = {
   "提示：记忆不是聊天记录。它应当简短、可复用，并且只描述跨任务仍然成立的偏好或约束。":
     "Tip: memory is not a chat log. Keep it short, reusable, and limited to preferences or constraints that hold across tasks.",
   "插入": "Insert",
-  "插入当前任务": "Insert into current task",
   "插入当前任务，在下一步生效": "Insert into the current task, effective on its next step",
   "搜索会话、工作区或消息": "Search sessions, workspaces or messages",
   "搜索当前项目的历史会话…": "Search this project's history…",
@@ -849,6 +854,8 @@ export const en: Record<string, string> = {
     "This batch is back to waiting; it starts once the current run ends.",
   "清空分批计划？已完成与失败的记录也会一起清掉。":
     "Clear the batch plan? Finished and failed records are deleted too.",
+  "且停且忘且随风": "Stop. Forget. Nothing.",
+  "且行且看且从容": "Walk. Learn. Become.",
   "清空这份计划，已有的批次记录一起删掉":
     "Clear this plan and delete the recorded batches",
   "开着时：一批正常结束就自动发下一批，不需要人守在这里":
@@ -914,6 +921,10 @@ export const en: Record<string, string> = {
     "No duration was stored for this step; estimated from message timing",
   "本轮任务": "This task",
   "本轮计划": "This plan",
+  "本轮分批": "This batch run",
+  "第 {index} 批失败，链已停下": "Batch {index} failed, the chain stopped",
+  "分批链已停下，还有 {count} 批没跑": "Chain stopped with {count} batches left",
+  "分批全部结束": "All batches finished",
   "计划 {v1}/{v2} 完成": "Plan {v1}/{v2} done",
   "权限与沙箱": "Permissions and sandbox",
   "条命中": " hits",
@@ -1095,6 +1106,7 @@ export const en: Record<string, string> = {
     "Click “Generate new version” and Pilot analyzes recent runs to propose an improvement draft.",
   "点击编辑": "Click to edit",
   "点击编辑排队内容": "Click to edit the queued message",
+  "（仅图片）": "(image only)",
   "点击重命名": "Click to rename",
   "版本未知": "Version unknown",
   "状态": "Status",
@@ -1116,9 +1128,8 @@ export const en: Record<string, string> = {
   "终端": "shell",
   "用户创建": "Created by you",
   "用户发送的图片": "Images you sent",
-  "用手机相机或浏览器扫描，会打开 Pilot Link 并确认配对。":
-    "Scan with your phone camera or browser to open Pilot Link and confirm pairing.",
   "由工作区提升": "Promoted from a workspace",
+  "多工作区提炼": "Merged from several workspaces",
   "电脑标识": "Desktop ID",
   "主题模式": "Theme mode",
   "界面模式": "Interface mode",
@@ -1244,6 +1255,8 @@ export const en: Record<string, string> = {
   "让 Pilot 重新生成这条回答": "Ask Pilot to regenerate this answer",
   "记录下一步，稍后一键发送": "Capture the next step; send it later in one click",
   "记忆": "Memory",
+  "记录": "Transcript",
+  "改动": "Changes",
   "会话记忆": "Session memory",
   "选择会话后，这里会列出这轮任务用到的项目记忆。":
     "Pick a session to list the project memory that task used.",
@@ -1484,6 +1497,7 @@ export const en: Record<string, string> = {
   "，{v1} 台在线": ", {v1} online",
   "（参照项目：{v1}）": "(references: {v1})",
   "（附带 {v1} 张图片）": "({v1} images attached)",
+  "{v1} 个文件": "{v1} files",
   "{v1}\n\n这个操作只处理这一个文件。": "{v1}\n\nThis only affects this file.",
   "{v1} · 点击管理工作区": "{v1} · click to manage workspaces",
   "这个会话已经不在本地了，可能已被删除或移入回收站":
@@ -1512,6 +1526,7 @@ export const en: Record<string, string> = {
   "安装更新失败：{v1}": "Install failed: {v1}",
   "把工作区画像 v{v1} 提升为全局候选？\n\nPilot 会把项目专属规则泛化成跨项目规则，生成一份全局草稿；它仍需独立评审和你的手动启用。":
     "Promote workspace profile v{v1} to a global candidate?\n\nPilot generalizes project-specific rules into cross-project rules and creates a global draft; it still needs an independent review and your manual enable.",
+  "提炼所有工作区的通用规则": "Merge rules shared by all workspaces",
   "版本 v{v1} 已启用。": "Version v{v1} enabled.",
   "撤销后 {v1} 会被移到回退点的回收目录，而不是直接删除。继续？":
     "Undoing moves {v1} to the checkpoint recycle folder instead of deleting it. Continue?",
@@ -1624,6 +1639,27 @@ export const en: Record<string, string> = {
     "Global candidate v{v1} generated; review it, then enable manually.",
   "已生成全局候选 v{v1}。请先做独立评审，再手动启用。":
     "Global candidate v{v1} generated. Review it first, then enable manually.",
+  "已生成全局草稿 v{v1}，请评审后手动启用。":
+    "Global draft v{v1} generated; review it, then enable it manually.",
+  "已生成全局草稿 v{v1}。它不会自动启用：请先做独立评审，再手动开启。":
+    "Global draft v{v1} generated. It will not auto-enable: run an independent review first, then turn it on yourself.",
+  "提炼报告": "Synthesis report",
+  "条运行记录": " run records",
+  "失败 {failures} 次 · 模型 {model} · {at}":
+    "{failures} failures · model {model} · {at}",
+  "本次因来源上限未分析：{list}": "Not analyzed because of the source cap: {list}",
+  "保留的跨项目信号": "Cross-project signals kept",
+  "未标注来源": "No source recorded",
+  "这次没有找到足够证据支撑的跨项目信号。":
+    "No cross-project signal had enough evidence behind it this time.",
+  "剔除：只在单个项目成立": "Dropped: only held inside one project",
+  "每条规则的来源": "Source of each rule",
+  "证据缺口": "Evidence gaps",
+  "反思：这份结论最可能错在哪里":
+    "Reflection: where this conclusion is most likely to be wrong",
+  "证据强度说明": "How strong the evidence is",
+  "从所有工作区提炼通用规则？\n\nPilot 会分三步做：先逐个工作区读已启用的画像和真实运行记录（成败、步数、工具报错原文、改完有没有验证），再让模型反思哪些经验真的跨项目、哪些只是单个项目的噪音，最后才写出规则和一份可以核对的报告。\n\n产物仍然只是全局草稿：不会自动启用，仍需你手动开启。没有启用画像的工作区会自动跳过。这个动作会调用三次模型，通常需要一到两分钟。":
+    "Merge the rules shared by all workspaces?\n\nPilot works in three steps: first it reads the enabled profile and the real run records of each workspace (outcomes, step counts, the exact tool errors, whether the change was verified afterwards), then it asks the model to reflect on which lessons really cross projects and which are noise from a single project, and only then does it write the rules plus a report you can check.\n\nThe result is still only a global draft: nothing is enabled automatically, you still have to turn it on yourself. Workspaces without an enabled profile are skipped. This calls the model three times and usually takes one to two minutes.",
   "已生成中文版本 v{v1}，请评审后再启用。":
     "Chinese version v{v1} generated; review it before enabling.",
   "已生成中文版本 v{v1}（草稿）。它不会自动启用。":
@@ -2685,6 +2721,8 @@ export const en: Record<string, string> = {
   "一键安装": "Install",
   "已安装内置插件 {v1}，到「已安装」里勾选启用就能用。":
     "Installed bundled plugin “{v1}” — enable it on the Installed tab to start using it.",
+  "{v1} 但还差 {v2} 项本机依赖：{v3}":
+    "{v1} But {v2} local requirement(s) are still missing: {v3}",
   "内置插件随应用发布，装了就能用：安装后可用本机密钥签名、加入信任库，不需要联网也不需要自己写代码。":
     "Bundled plugins ship with the app and work out of the box: installing signs them with this workspace's key and trusts it — no network, no code to write.",
   "下面的市场模板是脚手架：装的是一个能跑的空壳，适合改成自己的业务插件。":
@@ -2908,6 +2946,10 @@ export const en: Record<string, string> = {
   "尚未配置 API Key · 点击打开模型配置":
     "API key not set · click to open model settings",
   "已连接": "Connected",
+  "对方也在忙：运行 {v1} 个会话、排队 {v2} 条":
+    "That machine is busy too: {v1} sessions running, {v2} messages queued",
+  "运行 {v1} 个会话、排队 {v2} 条（共 {v3} 条）":
+    "{v1} sessions running, {v2} messages queued ({v3} in total)",
   "未连接": "Not connected",
   "当前会话调用 {v1} 次": "Called {v1} times in this session",
   "在内置浏览器打开": "Open in the built-in browser",
@@ -3553,11 +3595,6 @@ export const en: Record<string, string> = {
     "Every session, message, todo, plan, review report and scheduled task.",
   "按 .gitignore 与内置排除规则跳过 node_modules、.git 等目录。":
     "Skips node_modules, .git and similar folders via .gitignore and the built-in rules.",
-  "模型端点、审批模式、通知、反思、主题等；不含密钥本身。":
-    "Model endpoints, approval mode, notifications, reflection, theme and so on; not the secrets themselves.",
-  "密钥": "Secrets",
-  "模型 API Key、SMTP 授权码与测试验证码。导出包里是明文。":
-    "Model API keys, the SMTP password and the test verification code. They sit in the package as plaintext.",
   "检查点快照": "Checkpoint snapshots",
   "可以让导入端回退到导出时的文件状态，体积较大。":
     "Lets the other machine roll back to the exported file state; this makes the package much larger.",
@@ -3567,8 +3604,8 @@ export const en: Record<string, string> = {
   "条密钥": "secrets",
   "导入失败": "Import failed",
   "这个包会以明文包含密钥": "This package carries secrets in plaintext",
-  "模型 API Key、SMTP 授权码与测试验证码会以可读文本写进 .zip。任何拿到这个文件的人都能读到它们；导入后会用本机 safeStorage 重新加密。":
-    "Model API keys, the SMTP password and the test verification code are written into the .zip as readable text. Anyone who gets this file can read them; importing re-encrypts them with safeStorage on this machine.",
+  "SMTP 授权码与测试验证码会以可读文本写进 .zip。任何拿到这个文件的人都能读到它们；导入后会用本机 safeStorage 重新加密。":
+    "The SMTP password and the test verification code are written into the .zip as readable text. Anyone who gets this file can read them; importing re-encrypts them with safeStorage on this machine.",
   "我了解此包含明文密钥，会妥善保管":
     "I understand this package holds plaintext secrets and will keep it safe",
   "已导出": "Exported",
@@ -3587,8 +3624,8 @@ export const en: Record<string, string> = {
     "Export as PDF with the same layout as the preview",
   "导出为 Word（.docx），可在 Word / WPS 里继续编辑":
     "Export as Word (.docx) for further editing in Word or WPS",
-  "导入会先选一个导出包，再选目标文件夹；包里的文件、会话、待办、定时任务与设置会合并进本机，同名会话按 id 去重，不会覆盖已有内容。":
-    "Importing asks for a package first, then for a target folder. Files, sessions, todos, scheduled tasks and settings are merged into this machine; sessions are deduplicated by id, so nothing you already have is overwritten.",
+  "导入会先选一个导出包，再选目标文件夹；包里的文件、会话、待办、定时任务与设置会合并进本机，同名会话按 id 去重。如果会覆盖目标目录里的同名文件或本机同名设置，会先弹窗列出明细让你确认。":
+    "Importing asks for a package first, then for a target folder. Files, sessions, todos, scheduled tasks and settings are merged into this machine; sessions are deduplicated by id. If existing files in the target folder or local settings would be overwritten, you are shown the details and asked to confirm first.",
   "如果包里带了密钥，导入时会用它重新加密写回本机，包文件本身可以直接删除。":
     "If the package carries secrets, importing re-encrypts them for this machine, so the package itself can be deleted afterwards.",
   "正在读取导出包…": "Reading the package…",
@@ -4144,6 +4181,11 @@ export const en: Record<string, string> = {
   "连接 {v1}": "Connect {v1}",
   "连接": "Connect",
   "移除这台远程电脑": "Remove this remote computer",
+  "开启反控（允许对方控制本机）": "Turn on reverse control (let the other computer control this one)",
+  "关闭反控（对方不能再控制本机）": "Turn off reverse control (the other computer can no longer control this one)",
+  "已开启反控：{v1} 可以控制本机": "Reverse control is on: {v1} can now control this computer",
+  "已关闭反控：{v1} 不能再控制本机": "Reverse control is off: {v1} can no longer control this computer",
+  "反控开关失败（{v1}）：{v2}": "Could not change reverse control for {v1}: {v2}",
   "未连接。点组头的插头按钮连上后才会显示对方的会话。":
     "Not connected. Click the plug on the group header; the other computer's sessions appear after that.",
   "这台电脑上还没有会话。": "No sessions on that computer yet.",
@@ -4163,6 +4205,15 @@ export const en: Record<string, string> = {
   "接入": "Add",
   "对方电脑": "Other computer",
   "粘接入码": "Paste a code",
+  "在对方电脑上打开 Pilot 的「手机连接」，点「唯一码直连」看它的 9 位唯一码和当前密码。":
+    "On the other computer, open Phone connection in Pilot and click Direct link by code to see its 9-digit code and current password.",
+  "密码每 5 分钟自动更换，过期就重新看一遍对方屏幕上显示的当前密码。":
+    "The password changes every 5 minutes; if it expired, read the current one on that screen again.",
+  "输入后点接入；对方无需再点确认，凭据之后可以随时移除。":
+    "Enter both and click Add; nobody there needs to confirm, and you can remove the credentials later.",
+  "9 位唯一码": "9-digit unique code",
+  "6 位动态密码": "6-character dynamic password",
+  "动态密码": "Dynamic password",
   "命令行节点": "Command-line node",
   "让对方控制本机": "Let another computer control this",
   "「{v1}」已登记为远程节点。": "{v1} is now enrolled as a remote node.",
@@ -4264,5 +4315,332 @@ export const en: Record<string, string> = {
   "变化后等": "Wait after change",
   "秒": "sec",
   "填一个工作区内的路径，例如 src 或 README.md":
-    "Enter a path inside the workspace, for example src or README.md"
+    "Enter a path inside the workspace, for example src or README.md",
+  "按类型筛选": "Filter by type",
+  "读取": "Read",
+  "检索": "Search",
+  "Git": "Git",
+  "联网": "Network",
+  "截图": "Screenshot",
+  "界面": "Interface",
+  "委派": "Delegated",
+  "自省": "Reflection",
+  "其它": "Other",
+  // 专员面板与工作台（左下角「专员」入口 + 会话顶栏的工作台标识）。
+  "这条会话是「{v1}」的工作台，点一下打开专员面板":
+    "This session is the desk of {v1}. Click to open the specialists panel",
+  "专员": "Specialist",
+  "专员：每个专员一份职责记录和一条独立的工作台会话":
+    "Specialists: each keeps a role record and its own desk session",
+  "场景": "Scenario",
+  "产品": "Product",
+  "全能": "Generalist",
+  "全能（无固定归属，像你本人一样调用全部资源）":
+    "Generalist (no fixed home; call on every resource the way you would)",
+  "未锚定 · 全能员工": "Unanchored · generalist",
+  "受托伙伴": "Trusted partner",
+  "逐步确认": "Step by step",
+  "了解": "Discovery",
+  "建设": "Build",
+  "增长": "Growth",
+  "专员的名称必填（主仓库可留空，留空即无归属的全能员工）":
+    "A specialist needs a name (the primary root may stay empty: an unanchored generalist)",
+  "专员已更新": "Specialist updated",
+  "专员已创建，工作台已就绪，点「进入工作台」就能开始对话":
+    "Specialist created. Its desk is ready — press \"Enter desk\" to start talking.",
+  "专员已创建；拿不到文档目录，先在应用里打开一个工作区，再点「进入工作台」":
+    "Specialist created. The documents folder was unavailable, so open a workspace in the app first, then press \"Enter desk\".",
+  "删除专员「{v1}」？它的工作台会话会保留，只是不再挂在它名下。":
+    "Delete the specialist \"{v1}\"? Its desk session is kept, it just no longer belongs to it.",
+  "已删除": "Deleted",
+  "已绑定会话": "Session bound",
+  "已解绑会话": "Session unbound",
+  "专员团队": "Specialist team",
+  "还没有专员。建一个，它会有一份职责记录和一个独立的工作台。":
+    "No specialists yet. Create one and it gets a role record plus its own desk.",
+  "{v1} 个专员 · 每个专员有一条自己的工作台会话，在里面下达任务即可":
+    "{v1} specialists · each has its own desk session — hand it work there",
+  "新建专员": "New specialist",
+  "专员列表": "Specialist list",
+  "点右上角「新建专员」，填个名称就行，它会自建一个专属工作区。":
+    "Use \"New specialist\" at the top right: a name is enough — it creates a dedicated workspace of its own.",
+  "工作台 · {v1}": "Desk · {v1}",
+  "还没有工作台": "No desk yet",
+  "编辑专员": "Edit specialist",
+  "例如：支付专员": "e.g. Payments specialist",
+  "产品（管一个仓库/一条产品线）": "Product (owns one repository or product line)",
+  "场景（管一类业务场景）": "Scenario (owns one kind of business scenario)",
+  "工作方式": "Autonomy",
+  "受托伙伴（自主推进，工作台全自动）":
+    "Trusted partner (drives itself, desk runs fully automatic)",
+  "逐步确认（每一步先问）": "Step by step (asks before each step)",
+  "主仓库（可选；留空即自建工作区）": "Primary root (optional; empty means it builds its own workspace)",
+  "要接一个已有仓库时才填这里，填绝对路径":
+    "Fill this in only to attach an existing repository — use an absolute path",
+  "不填 = 为它单独建一个工作区（文档/Pilot/specialists/spec-<id>），不占用你现有的任何工作区":
+    "Empty = create a separate workspace for it (Documents/Pilot/specialists/spec-<id>); none of your existing workspaces is used",
+  "开放给它的资源（默认全开；关掉的那一路，工具层会直接拒绝）":
+    "Resources open to it (all on by default; a resource you switch off is refused at the tool layer)",
+  "工具：读写文件、跑命令": "Tools: read and write files, run commands",
+  "技能：加载工作区与全局技能": "Skills: load workspace and global skills",
+  "MCP：调用已连接的 MCP 服务器": "MCP: call connected MCP servers",
+  "定时：给自己排定时任务": "Schedule: queue its own timed tasks",
+  "派生：派生下级专员": "Spawn: create subordinate specialists",
+  "自省：提出自身行为改进（草稿，等你启用）":
+    "Self-improve: propose changes to how it behaves (drafts, you enable them)",
+  "工作区：打开别的工作区，在那里开新会话执行":
+    "Workspaces: open another workspace and run a session there",
+  "远程：把任务派给受控的远程 Pilot": "Remote: hand tasks to a controlled remote Pilot",
+  "批量：把一大摊活拆成多批并行推进":
+    "Batch: split a big job into batches that run in parallel",
+  "派活：把任务交给其他专员（路由与派单）":
+    "Delegate: hand tasks to other specialists (routing and dispatch)",
+  "记忆：写跨会话的长期记忆与用户偏好":
+    "Memory: keep long-term facts and user preferences across sessions",
+  "成员仓库（每行一个，可留空）": "Member repositories (one per line, optional)",
+  "业务词（逗号分隔；用户说到这些词时优先派给它）":
+    "Keywords (comma separated; matching requests go to it first)",
+  "支付、发票、对账": "payments, invoices, reconciliation",
+  "负责范围": "Scope",
+  "在下方「工作区范围」与「远程 Pilot 范围」里选。":
+    "Choose below under Workspace scope and Remote Pilot scope.",
+  "工作区范围": "Workspace scope",
+  "全部工作区（以后新增的也自动授权）": "Every workspace (any you add later is included too)",
+  "只勾选的几个（以后新增的需要回来单独勾选）":
+    "Only the ones I tick (new ones must be ticked here later)",
+  "旧设置：只主仓库与成员仓库（选中上面任一项即放弃这一档）":
+    "Old setting: primary and member repositories only (picking either option above drops it)",
+  "{v1} 个工作区": "{v1} workspaces",
+  "主仓库 + 成员仓库": "Primary + member repositories",
+  "远程 Pilot 范围": "Remote Pilot scope",
+  "全部远程（以后新配对的也自动授权）":
+    "Every remote Pilot (any you pair later is included too)",
+  "只勾选的几台（以后新配对的需要回来单独勾选）":
+    "Only the ones I tick (newly paired ones must be ticked here later)",
+  "全部远程": "Every remote Pilot",
+  "{v1} 台远程": "{v1} remote Pilots",
+  "常驻节点": "Headless node",
+  "桌面版": "Desktop",
+  "{v1}（已保存，当前不在列表）": "{v1} (saved, not in the current list)",
+  "现在没有可勾的工作区；急着新建可以选「全部」，以后新增的会自动在内。":
+    "No workspace to tick yet; pick 'Every workspace' to start one later and have it included automatically.",
+  "当前拿不到远程主机列表（宿主没接远程通道），这里只能看到并取消已保存的机器。":
+    "The remote host list is unavailable here (this host is not connected to the remote channel), so only saved machines are shown and can be unticked.",
+  "还没有配对过远程 Pilot；选「全部」也可以先保存，之后新配对的会自动在内。":
+    "No remote Pilot paired yet; you can save with 'Every remote Pilot' and later pairings are included automatically.",
+  "目标（每行一条，写成「做什么 | 检查命令」，命令可留空）":
+    "Goals (one per line as \"what | check command\", the command is optional)",
+  "新订单链路可用 | npm test -- orders": "New order flow works | npm test -- orders",
+  "创建": "Create",
+  "进入工作台": "Enter desk",
+  "准备工作台": "Prepare desk",
+  "工作台": "Desk",
+  "专员工作台": "Specialist desk",
+  "展开专员工作台": "Show specialist desk",
+  "拖动调整工作台宽度，方向键微调，双击复位":
+    "Drag to resize the specialist desk; arrow keys nudge it, double-click to reset.",
+  "这条专员还没有工作台（旧版创建的记录）。点「准备工作台」会在它自己的专属目录开一条常驻会话，之后一直复用这一条。":
+    "This specialist has no desk yet (a record from an older version). \"Prepare desk\" starts a standing session in its own dedicated directory and keeps reusing it.",
+  "这条工作台落在它的主仓库里。": "This desk works inside its primary root.",
+  "这条工作台的目录：{v1}（它自己的专属目录，不和其它工作区混用）":
+    "This desk lives in {v1} — its own dedicated directory, never mixed with another workspace.",
+  "这条会话按「全部自动」运行：工具调用不再逐次弹授权卡，硬边界（路径、受保护配置、外发）仍然生效。":
+    "This session runs fully automatic: tool calls stop asking one by one, while the hard limits on paths, protected config and outbound traffic still apply.",
+  "这条会话按「逐步确认」运行：每一步工具调用都会先问你。":
+    "This session asks step by step: every tool call waits for your approval.",
+  "一个专员一个工作台。把别的已有会话挂给它，或者换一条。":
+    "One desk per specialist. Attach an existing session, or swap it for another one.",
+  "不绑定任何会话": "No session bound",
+  "绑定": "Bind",
+  "解绑": "Unbind",
+  "当前绑定：{v1}": "Bound to: {v1}",
+  "负责什么": "What it owns",
+  "主仓库": "Primary root",
+  "成员仓库": "Member repositories",
+  "业务词": "Keywords",
+  "还没写目标。": "No goals yet.",
+  "选一个专员看详情，或者新建一个。": "Pick a specialist to see its details, or create one.",
+  // 专员资源调度台（SpecialistWorkbench）：范围、负载与并行派单。
+  "已启动 {v1} 条任务{v2}": "Started {v1} task(s){v2}",
+  "，{v1} 条没发出去": ", {v1} failed to send",
+  "已派 {v1} 条，打开会话看进度": "Sent {v1}; open the session to follow progress",
+  "已跑完": "Finished",
+  "已派发": "Sent",
+  "还没有上报负载": "No load reported yet",
+  "资源上报已过期": "Load report is stale",
+  "运行 {v1} 个 · 排队 {v2} 条{cpu}": "Running {v1} · queued {v2}{cpu}",
+  " · CPU {v1}%": " · CPU {v1}%",
+  "出错": "Failed",
+  "指定 {v1} 个工作区": "{v1} workspaces",
+  "{v1} · 工作台": "{v1} · workbench",
+  "{v1} 台远程 Pilot 在范围内": "In range: {v1} remote Pilot(s)",
+  "进入对话": "Open chat",
+  "回到详情": "Back to details",
+  "可派活的工作区": "Workspaces you can dispatch to",
+  "只列这个专员范围内的。点一行设为任务目标，并行任务就在上面；鼠标停在行上可看完整路径。":
+    "Only what is inside this specialist's range. Click a row to set it as the target (parallel tasks sit right above); hover a row to see its full path.",
+  "范围里还没有工作区。": "No workspace in range yet.",
+  "专员工位（对话不占用）": "Specialist desk (chat stays free)",
+  "对话不占用": "chat stays free",
+  "远程 Pilot": "Remote Pilot",
+  "范围内的机器与它们的资源状态；连接后才能把任务派到对端工作区。":
+    "Machines in range and their load. Connect first to dispatch into their workspaces.",
+  "先点「连接」，连上之后这里列出对端工作区。":
+    "Click Connect first; its workspaces show up here once linked.",
+  "范围里还没有远程 Pilot。": "No remote Pilot in range yet.",
+  "{v1}（在清单里，但当前连不上）": "{v1} (listed, currently unreachable)",
+  "并行任务": "Parallel tasks",
+  "每条任务各开一条会话，同时跑；专员的对话会话不接收任务，随时能插话。":
+    "One session per task, all running at once; the specialist's chat session takes no work, so you can cut in any time.",
+  "对话会话不接任务，随时可以进来插话": "The chat session takes no work, so you can come in any time",
+  "把这几条的状态汇总发给专员，让它接着盯、接着汇报":
+    "Send a status roll-up of these tasks to the specialist so it keeps watching and reporting",
+  "先给这个专员建工作台，才有对话会话可汇报":
+    "Set up this specialist's desk first: reporting needs a chat session",
+  "汇报中…": "Reporting…",
+  "汇报给专员": "Report to specialist",
+  "已把 {v1} 条进度汇报给专员": "Reported {v1} task(s) to the specialist",
+  "已汇报给 {v1}": "Reported to {v1}",
+  "拖动标题栏可移动位置，点一下收起或展开":
+    "Drag the title bar to move it; click to collapse or expand",
+  "会话 {v1}": "session {v1}",
+  "失败：{v1}": "Failed: {v1}",
+  "汇总下面 {v1} 条任务，每条一行说清「跑到哪、下一步」；你只负责调度与汇报，不要自己动手执行。":
+    "Summarize the {v1} task(s) below, one line each: how far it got and what comes next. You schedule and report only — do not execute the work yourself.",
+  "能力": "Capabilities",
+  "换目标": "Change target",
+  "范围里还没有可派的目标：先给它加一个工作区。":
+    "No dispatch target in range yet: add a workspace to this specialist first.",
+  "资源": "Resources",
+  "没有可用的目标": "No target available",
+  "例如：把 orders 的导出拆成后台任务，并补一个回归测试":
+    "e.g. move the orders export into a background job and add a regression test",
+  "加入队列": "Add to queue",
+  "队列是空的：在上面写一句要它做的事，选好目标再加进来。":
+    "The queue is empty: write what it should do above, pick a target, then add it.",
+  "全部启动": "Start all",
+  "清空已完成": "Clear finished",
+  "开放的能力": "Open capabilities",
+  "这一路都没开。": "None of these are enabled.",
+  "专员工位": "Specialist desk",
+  "不在当前列表": "not in the current list",
+  "{v1} 条会话": "{v1} session(s)",
+  "本机 · {v1}": "Local · {v1}",
+  "{v1} · {v2}": "{v1} · {v2}",
+  "派单失败": "Dispatch failed",
+  "任务板": "Task board",
+  "运行中 {v1} · 共 {v2}": "{v1} running · {v2} total",
+  "运行中 {v1} · 排队 {v2} · 共 {v3}": "{v1} running · {v2} queued · {v3} total",
+  "还没有派出去的任务": "No dispatched tasks yet",
+  "会话已删除": "Session deleted",
+  "远程执行": "Remote run",
+  "对话": "Chat",
+  "正在安装更新": "Installing update",
+  "正在下载更新": "Downloading update",
+  "下载在后台继续，顶栏仍显示百分比":
+    "The download keeps running in the background; the top bar still shows the percentage",
+  "在后台继续下载": "Keep downloading in the background",
+  "Pilot 会先退出，把文件交给安装程序；这时窗口消失是正常的。":
+    "Pilot quits first and hands the files to the installer, so the window disappearing now is expected.",
+  "安装通常需要 10–60 秒，完成后 Pilot 会自动重新打开，请不要手动结束安装程序。":
+    "Installation usually takes 10–60 seconds. Pilot reopens by itself when it finishes, so do not end the installer by hand.",
+  "下载在后台进行，不影响当前会话；安装前会再问你一次。":
+    "The download runs in the background and does not interrupt this session; you will be asked again before installing.",
+  "窗口在升级完成前不会关闭：关掉窗口就会连进度一起看不到。可以点「后台继续」把弹框收进顶栏，下载会继续进行。":
+    "The window stays open until the update finishes — closing it hides the only progress you have. Use “Continue in background” to fold this dialog into the top bar while the download keeps going.",
+  "后台继续": "Continue in background",
+  "即将完成": "Almost done",
+  "约 {v1} 秒完成": "about {v1}s left",
+  "约 {v1} 分 {v2} 秒完成": "about {v1}m {v2}s left",
+  "约 {v1} 分完成": "about {v1}m left",
+  // 配对记录因闲置被自动清理后的解释（手机连接设置页）
+  "已自动移除": "Removed automatically",
+  "这些设备连续 7 天没有连接，配对记录已被自动清理；重新扫码即可恢复。":
+    "These devices went 7 days without connecting, so their pairing records were cleaned up; scan a new QR code to pair again.",
+  "最后一次连接 {v1}": "Last connected {v1}",
+  "已于 {v1} 移除": "removed on {v1}",
+  "已过 7 天未连接，下次连接时这条记录会被移除":
+    "No connection for over 7 days; this pairing will be removed the next time the device connects",
+  "{v1} 天后将自动移除": "automatically removed in {v1} day(s)",
+  // 专员会话页右栅（左对话 + 右工作台）：余量徽标与收起按钮
+  "点一下收起或展开": "Click to collapse or expand",
+  "余量 {v1}/{v2}": "{v1}/{v2} free",
+  "余量": "Free",
+  "在跑": "Running",
+  "没有余量": "No free slots",
+  "在跑 {v1}，排队 {v2}": "Running {v1}, queued {v2}",
+  "本机此刻跑着 {v1} 条会话": "{v1} session(s) running on this machine",
+  "收起工作台": "Collapse the workbench",
+  // 专员工作台里的「待办」「定时任务」两块
+  "文件变化时执行": "Runs when the file changes",
+  "它名下 {v1} 条待发送，分布在 {v2} 条会话上；点一行去那条会话里处理。":
+    "{v1} unsent on its desk, across {v2} session(s). Click one to handle it there.",
+  "这个专员名下还没有待办：在它的会话里交待一句，或让它自己记一条。":
+    "No todos on this specialist's desk yet: tell it in its session, or let it jot one down.",
+  "还有 {v1} 条没列出，去左上角的待办面板看全部。":
+    "{v1} more not listed here; open the todos panel for the full list.",
+  "它名下 {v1} 条，按「接下来会自己跑」排序；点一行去那条会话里改时间或停掉。":
+    "{v1} on its desk, soonest first. Click one to change its time or disable it there.",
+  "这个专员名下还没有定时任务：派给它、或在它的会话里建一条。":
+    "No scheduled tasks on this specialist's desk yet: assign one to it, or create one in its session.",
+  "还有 {v1} 条没列出，去「定时任务」面板看全部。":
+    "{v1} more not listed here; open the scheduled tasks panel for the full list.",
+  "上次跑失败": "Last run failed",
+  "在任务资源里打开 {path}": "Open {path} in session resources",
+  "正在估算导出包大小…": "Estimating export size…",
+  "预估导出包大小 约 {v1}": "Estimated export size: about {v1}",
+  "{v1} 个文件，未压缩 {v2}": "{v1} files, {v2} uncompressed",
+  "；文件数已到上限，实际包会小一些":
+    "; file count hit the cap, so the real pack will be smaller",
+  "；{v1} 个文件因过大被跳过": "; {v1} oversized files skipped",
+  "估计大小失败，点导出后以实际文件为准":
+    "Could not estimate the size; the exported file is authoritative",
+  "先勾选要导出的内容": "Tick at least one item to export",
+  "导出工作区…": "Export workspace…",
+  "这个路径不在当前工作区里，文件面板只能在工作区内定位":
+    "That path is outside this workspace, so the file panel cannot jump to it.",
+  "用手机相机或浏览器扫描，会打开 Pilot Link 并自动完成配对。":
+    "Scan with your phone camera or browser to open Pilot Link and pair automatically.",
+  "唯一码直连": "Direct link by code",
+  "在手机「添加电脑 → 唯一码直连」里输入下面的唯一码和当前密码即可连接，无需在电脑上确认。密码每 5 分钟自动更换。":
+    "On the phone, open Add computer → Direct link by code and enter the code and current password below to connect without confirming on the computer. The password rotates every 5 minutes.",
+  "唯一码": "Code",
+  "复制唯一码": "Copy code",
+  "当前密码": "Current password",
+  "{v1} 秒后更换": "Changes in {v1}s",
+  "正在更新密码…": "Updating password…",
+  "复制密码": "Copy password",
+  "当前没有配置中继地址：唯一码直连需要手机通过中继访问这台电脑，请在下方选择官方中继或填写自建地址。":
+    "No relay address is configured: direct link by code needs the phone to reach this computer through a relay. Pick the official relay below or enter your own address.",
+  "远程 Pilot 管理": "Remote Pilot management",
+  "在这里接入、连接和配置别的电脑上的 Pilot。连上之后可以在会话里直接让它干活：派任务用 remote_pilot，执行命令或 SSH 用 remote_ssh（每次调用前会弹框请你授权）。":
+    "Add, connect to and configure Pilot on other computers here. Once connected you can put it to work from a session: remote_pilot dispatches tasks, remote_ssh runs commands or SSH (each call asks for your approval first).",
+  "台已接入": "paired",
+  "台在线": "online",
+  "台允许反控": "allow reverse control",
+  "还没有接入远程 Pilot": "No remote Pilot paired yet",
+  "在被控那台电脑的「手机连接」里生成接入码，再回到这里点「接入远程电脑」；没有界面的命令行节点可以在同一个弹框里登记。":
+    "Generate an access code in Phone connection on the controlled computer, then click Add a remote computer here; a headless command-line node can be enrolled in the same dialog.",
+  "已允许反控": "Reverse control on",
+  "反控关闭": "Reverse control off",
+  "运行 {v1} 个会话": "{v1} sessions running",
+  "反控已开启：这台机器可以反向连回本机执行 ssh，每次调用都要在本机弹框授权。":
+    "Reverse control on: that machine can connect back here to run ssh, and every call asks for approval on this machine.",
+  "反控关闭：本机可以控制它；打开后它也能反向在本机执行 ssh 命令。":
+    "Reverse control off: this machine can control it; turn it on to also let it run ssh commands back here.",
+  "中继": "Relay",
+  "设备标识": "Device ID",
+  "接入时间": "Paired at",
+  "本次连接": "This connection",
+  "处理中…": "Working…",
+  "断开连接": "Disconnect",
+  "先连上这台机器再切换反控开关": "Connect to this machine before toggling reverse control",
+  "关闭反控": "Turn reverse control off",
+  "开启反控": "Turn reverse control on",
+  "打开 SSH 终端": "Open SSH terminal",
+  "在系统终端里 ssh 到这台机器": "Open a system terminal and ssh into this machine",
+  "先连上这台机器再打开 SSH 终端": "Connect to this machine before opening an SSH terminal",
+  "已在新终端里打开 SSH：{v1}": "Opened SSH in a new terminal: {v1}",
+  "打开 SSH 终端失败（{v1}）：{v2}": "Failed to open the SSH terminal ({v1}): {v2}",
+  "远程 Pilot：接入、连接、反控开关与远程会话入口": "Remote Pilot: pairing, connections, reverse control and remote session entry"
 }

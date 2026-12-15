@@ -12,12 +12,134 @@ import { processParts, recentProcessParts, runElapsedLabel, type ProcessPart, ty
 import { ReasoningBlock } from './ReasoningBlock'
 import { ProcessNoteRow, noteStep, reasoningStep, toolStep, type StepView } from './StepDialog'
 import { ToolCard } from './ToolCard'
+import {
+  TOOL_KINDS,
+  kindGlyph,
+  partGlyph,
+  partKind,
+  toolKind,
+  type ToolKind,
+} from './process-icons'
 import { t } from '../i18n'
 
 type ProcessMessage = Extract<UIMessage, { kind: 'process' }>
 
 /** Collapsed view keeps only the newest steps, like the mobile client. */
 const LATEST_PARTS = 5
+
+/** 执行过程的筛选维度：非工具的两种步骤，加上每一种工具动作类别。 */
+export type ProcessFilter = 'all' | 'reasoning' | 'note' | ToolKind
+
+/** 筛选条上的一条：某一类，以及这一轮里它有多少条。 */
+export interface ProcessFilterChip {
+  key: Exclude<ProcessFilter, 'all'>
+  count: number
+}
+
+/**
+ * 这一轮真的出现过的步骤类型与各自条数，顺序固定：先思考、说明，再按
+ * `TOOL_KINDS` 的类别顺序。只列出现过的类型——点开一个没有内容的类别，
+ * 只会看到一片空白。
+ */
+export function processFilterChips(
+  parts: ProcessPart[],
+  tools: ToolView[],
+): ProcessFilterChip[] {
+  const byId = new Map(tools.map((tool) => [tool.id, tool]))
+  const counts = new Map<ProcessFilter, number>()
+  const bump = (key: ProcessFilter) => counts.set(key, (counts.get(key) ?? 0) + 1)
+  for (const part of parts) {
+    if (part.kind !== 'tool') {
+      bump(part.kind)
+      continue
+    }
+    const tool = byId.get(part.toolId)
+    // 没有对应工具卡的步骤渲染不出来，计数时也不能算进去。
+    if (tool) bump(toolKind(tool.name))
+  }
+  const chips: ProcessFilterChip[] = []
+  const keys: ProcessFilter[] = ['reasoning', 'note', ...TOOL_KINDS]
+  for (const key of keys) {
+    if (key === 'all') continue
+    const count = counts.get(key) ?? 0
+    if (count > 0) chips.push({ key, count })
+  }
+  return chips
+}
+
+/**
+ * 只留下某一类步骤，时间线顺序不动。`all` 原样返回：筛选是看的维度，不改写
+ * 这一轮的记录。
+ */
+export function filterProcessParts(
+  parts: ProcessPart[],
+  tools: ToolView[],
+  filter: ProcessFilter,
+): ProcessPart[] {
+  if (filter === 'all') return parts
+  if (filter === 'reasoning' || filter === 'note') {
+    return parts.filter((part) => part.kind === filter)
+  }
+  const byId = new Map(tools.map((tool) => [tool.id, tool]))
+  return parts.filter((part) => {
+    if (part.kind !== 'tool') return false
+    const tool = byId.get(part.toolId)
+    return tool ? toolKind(tool.name) === filter : false
+  })
+}
+
+/** 筛选条上每一类的名字。全写成 t() 字面量，词表脚本才扫得到。 */
+function filterLabel(key: ProcessFilterChip['key']): string {
+  switch (key) {
+    case 'reasoning':
+      return t("思考")
+    case 'note':
+      return t("说明")
+    case 'exec':
+      return t("命令")
+    case 'write':
+      return t("写入")
+    case 'read':
+      return t("读取")
+    case 'search':
+      return t("检索")
+    case 'list':
+      return t("目录")
+    case 'git':
+      return t("Git")
+    case 'net':
+      return t("联网")
+    case 'image':
+      return t("截图")
+    case 'drive':
+      return t("界面")
+    case 'delegate':
+      return t("委派")
+    case 'plan':
+      return t("计划")
+    case 'todo':
+      return t("待办")
+    case 'memory':
+      return t("记忆")
+    case 'schedule':
+      return t("定时")
+    case 'evolve':
+      return t("自省")
+    case 'tool':
+      return t("其它")
+  }
+}
+
+/** 筛选条上那一类的图标，与工具卡、思考行用的是同一套形状。 */
+function filterGlyph(key: ProcessFilterChip['key'], size: number): ReactNode {
+  if (key === 'reasoning' || key === 'note') return partGlyph(key, size)
+  return kindGlyph(key, size)
+}
+
+/** 图标颜色：沿用 `.glyph-*` 的类别色，筛选条不用再学一套。 */
+function filterTone(key: ProcessFilterChip['key']): string {
+  return key === 'reasoning' || key === 'note' ? `glyph-${partKind(key)}` : `glyph-${key}`
+}
 /** While a run streams, stay glued to the bottom until the user scrolls up. */
 const STICK_THRESHOLD_PX = 24
 
@@ -84,6 +206,7 @@ function ProcessBoxRow({
   onOpenStep?: ((step: StepView) => void) | undefined
 }) {
   const [expanded, setExpanded] = useState(initialExpanded)
+  const [filter, setFilter] = useState<ProcessFilter>('all')
   const [loading, setLoading] = useState(false)
   const pending = process.pending
   const bodyRef = useRef<HTMLDivElement | null>(null)
@@ -98,8 +221,16 @@ function ProcessBoxRow({
   const elapsed = running ? runElapsedLabel(startedAt, now) : ''
   const parts = processParts(process)
   const windowed = recentProcessParts(process, LATEST_PARTS)
-  const hidden = expanded ? 0 : windowed.hidden
-  const visible = expanded ? parts : windowed.parts
+  const chips = processFilterChips(parts, process.tools)
+  const filtering = expanded && filter !== 'all'
+  // 挑了某一类就看整轮里的这一类：再套「最新 5 条」的窗口，刚筛出来的内容
+  // 又会被截掉一半。不筛选时行为与以前一致。
+  const hidden = expanded || filtering ? 0 : windowed.hidden
+  const visible = filtering
+    ? filterProcessParts(parts, process.tools, filter)
+    : expanded
+      ? parts
+      : windowed.parts
   const waiting = process.tools.some((tool) => tool.status === 'waiting')
   const status = pending
     ? pending.failed > 0
@@ -154,7 +285,7 @@ function ProcessBoxRow({
   useLayoutEffect(() => {
     const node = bodyRef.current
     if (node && stickRef.current) pinToBottom(node)
-  }, [expanded, lastKey, visible.length, process.tools.length, running, pinToBottom])
+  }, [expanded, filter, lastKey, visible.length, process.tools.length, running, pinToBottom])
 
   // The max-height transition and late markdown layout change the scroll range
   // after the commit above, so keep pinning while the reader is at the bottom.
@@ -270,6 +401,9 @@ function ProcessBoxRow({
           stickRef.current = true
           // Inspecting the steps is a read: stop the transcript from scrolling.
           onEngage?.()
+          // 收起时同时退回「全部」：折叠窗口只放最新 5 条，带着一个筛选状态
+          // 收起来，再展开会看到一个和头部 meta 对不上的列表。
+          if (expanded) setFilter('all')
           setExpanded((value) => !value)
           // A placeholder loads its steps only when the reader opens it.
           if (!expanded && pending && !loading) loadSteps()
@@ -304,6 +438,44 @@ function ProcessBoxRow({
         <div className="compact-note">
           <InfoIcon width={13} height={13} />
           {process.compacted}
+        </div>
+      ) : null}
+
+      {expanded && chips.length > 1 ? (
+        <div className="process-filters" role="group" aria-label={t("按类型筛选")}>
+          <button
+            type="button"
+            className={`process-filter process-filter-all${filter === 'all' ? ' on' : ''}`}
+            aria-pressed={filter === 'all'}
+            onClick={() => {
+              // 换一种看法等于重新看最新一条：先回到贴底。
+              stickRef.current = true
+              onEngage?.()
+              setFilter('all')
+            }}
+          >
+            {t("全部")}
+            <span className="process-filter-count">{parts.length}</span>
+          </button>
+          {chips.map((chip) => (
+            <button
+              key={chip.key}
+              type="button"
+              className={`process-filter${filter === chip.key ? ' on' : ''}`}
+              aria-pressed={filter === chip.key}
+              onClick={() => {
+                stickRef.current = true
+                onEngage?.()
+                setFilter(chip.key)
+              }}
+            >
+              <span className={`process-filter-glyph ${filterTone(chip.key)}`}>
+                {filterGlyph(chip.key, 13)}
+              </span>
+              {filterLabel(chip.key)}
+              <span className="process-filter-count">{chip.count}</span>
+            </button>
+          ))}
         </div>
       ) : null}
 

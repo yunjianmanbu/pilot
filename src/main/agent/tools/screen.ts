@@ -4,7 +4,7 @@ import type { AgentToolDefinition, ToolResult } from '../../../shared/types'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runE2E } from '../e2e'
-import { listAppTargets, normalizePort, runAppAction } from '../app-control'
+import { describeDevToolsElsewhere, listAppTargets, normalizePort, runAppAction, scanDevToolsPorts } from '../app-control'
 import { listRecipes, probeTarget, runDrive, validateSteps } from '../drive'
 import type { DriveHints, DriveStep, DriveSurface } from '../drive'
 import { SCREENSHOT, LIST_WINDOWS, APP_TARGETS, APP_CONTROL, DRIVE_PROBE, DRIVE_RECIPES, DRIVE_RUN, RUN_E2E, DRIVE_STEP_SCHEMA } from './spec'
@@ -310,9 +310,12 @@ export async function runScreenTool(
         const port = normalizePort(args['port'])
         const targets = await listAppTargets(port)
         if (targets.length === 0) {
+          // The port answered but has no page: say whether another port would
+          // have one, so the caller does not scan by hand.
+          const elsewhere = await scanDevToolsPorts().catch(() => [])
           return {
             ok: true,
-            output: `No DevTools targets on 127.0.0.1:${port}. Start the app with --remote-debugging-port=${port}.`,
+            output: `No DevTools targets on 127.0.0.1:${port}. ${describeDevToolsElsewhere(port, elsewhere)}`,
           }
         }
         return {

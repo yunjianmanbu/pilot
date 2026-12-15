@@ -6,6 +6,9 @@ import {
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
 import type {
@@ -20,6 +23,7 @@ import type {
   Session,
   SessionArtifact,
   SessionProcessSummary,
+  Specialist,
   TodoItem,
   TodoPriority,
   QuickCommand,
@@ -51,6 +55,17 @@ import {
 import { AssistantMessageRow, UserMessageRow } from './chat/message-rows'
 import { ContinueBar, LiveElapsed, QueuePanel, ThinkingIndicator, Welcome } from './chat/panels'
 import { SessionIndex } from './chat/session-index'
+import { SpecialistBoard } from './SpecialistBoard'
+import {
+  WORKBENCH_WIDTH_DEFAULT,
+  WORKBENCH_WIDTH_MAX,
+  WORKBENCH_WIDTH_MIN,
+  clampWorkbenchWidth,
+  readWorkbenchSideOpen,
+  readWorkbenchWidth,
+  writeWorkbenchSideOpen,
+  writeWorkbenchWidth,
+} from './specialist-workbench-side'
 
 export interface ChatViewProps {
   workspace: WorkspaceSummary | null
@@ -109,7 +124,11 @@ export interface ChatViewProps {
   onChangeApprovalMode?: (mode: ApprovalMode) => void
   onRemoveQueue: (taskId: string) => void
   onInsertQueue: (taskId: string) => void
-  onUpdateQueue: (taskId: string, content: string) => Promise<void>
+  onUpdateQueue: (
+    taskId: string,
+    content: string,
+    attachments?: { images?: string[]; references?: string[] },
+  ) => Promise<void>
   onConvertQueue: (taskId: string) => void
   onFeedback: (runId: string, rating: 'up' | 'down') => void
   onReflect: (runId: string) => Promise<number>
@@ -145,6 +164,23 @@ export interface ChatViewProps {
   onOpenArtifact: (artifact: SessionArtifact) => void
   /** 「查看更多」：open the session's files area. */
   onOpenArtifacts: () => void
+  /** 正文里的本机路径被点中：打开任务资源的文件分类并落到那个目录。 */
+  onOpenPath?: (raw: string) => void
+  /**
+   * 当前会话所属的专员。非空时右侧挂一块任务板：这个专员派出去的单现在
+   * 跑到哪一步，边聊边看，不用切到专员面板。
+   */
+  specialist?: Specialist | null
+  /** 点任务板上一行：跳到它落到的那条本机会话。 */
+  onOpenDispatchSession?: (sessionId: string, workspacePath: string) => void
+  /** 远程派单：切到那台机器上的那条会话。 */
+  onOpenRemoteDispatchSession?: (hostId: string, sessionId: string) => void
+  /**
+   * 专员工作台（右栏）。传了它就切左右两半：左边照常对话，右边固定这块内容，
+   * 不跟着消息滚；丢了就完全维持原来的单栏。参数是「收起」，工作台头部那个
+   * 按钮用它。
+   */
+  specialistSide?: ((collapse: () => void) => ReactNode) | null
 }
 
 /** 打开中的步骤弹框：由聊天视图持有，跨过一轮的实时框 → 历史块的替换。 */
@@ -207,6 +243,11 @@ export function ChatView({
   onSetTodoPriority,
   onOpenArtifact,
   onOpenArtifacts,
+  onOpenPath,
+  specialist,
+  onOpenDispatchSession,
+  onOpenRemoteDispatchSession,
+  specialistSide,
   scheduleSeed,
   onScheduleSeedUsed,
   onConvertTodoToSchedule,
@@ -697,21 +738,83 @@ export function ChatView({
 
   const showWelcome = !session || (empty && !running)
 
+  const [sideOpen, setSideOpen] = useState(() =>
+    readWorkbenchSideOpen(window.localStorage),
+  )
+  const collapseSide = useCallback(() => {
+    writeWorkbenchSideOpen(false, window.localStorage)
+    setSideOpen(false)
+  }, [])
+  const expandSide = useCallback(() => {
+    writeWorkbenchSideOpen(true, window.localStorage)
+    setSideOpen(true)
+  }, [])
+
+  /*
+    右栏调宽：把手在左缘，往左拖变宽。
+
+    三个入口（拖拽 / 方向键 / 双击复位）都走 applySideWidth，取值与夹紧只在这里算一次；
+    拖拽过程只改内存（每帧写 localStorage 没有意义），松手才落盘。
+  */
+  const [sideWidth, setSideWidth] = useState(() => readWorkbenchWidth(window.localStorage))
+  const sideWidthRef = useRef(sideWidth)
+  const dragSide = useRef<{ x: number; width: number } | null>(null)
+  const applySideWidth = useCallback((next: number, persist: boolean) => {
+    const width = clampWorkbenchWidth(next)
+    sideWidthRef.current = width
+    setSideWidth(width)
+    if (persist) writeWorkbenchWidth(width, window.localStorage)
+  }, [])
+  const onSideResizeStart = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    dragSide.current = { x: event.clientX, width: sideWidthRef.current }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+  const onSideResizeMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragSide.current
+    if (!drag) return
+    // 把手在右栏左缘：指针往左移（clientX 变小）右栏变宽。
+    applySideWidth(drag.width + (drag.x - event.clientX), false)
+  }
+  const onSideResizeEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!dragSide.current) return
+    dragSide.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    writeWorkbenchWidth(sideWidthRef.current, window.localStorage)
+  }
+  const onSideResizeKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    // 20px 一步，按住 Shift 走大步；与拖拽同一套夹紧，不会越界。
+    const step = event.shiftKey ? 80 : 20
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      applySideWidth(sideWidthRef.current + step, true)
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      applySideWidth(sideWidthRef.current - step, true)
+    }
+  }
+  const sideStyle = { '--chat-side-width': `${sideWidth}px` } as CSSProperties
+  const side = specialistSide ?? null
+
   return (
-    <div className="chat-view">
+    <div className={`chat-view${side ? ' is-split' : ''}`}>
       {/* 读屏的播报通道：与屏幕上的流式正文同源，但按句节流，不逐字重播。 */}
       <StreamAnnouncer
         text={answerText}
         active={Boolean(live && live.status === 'running')}
         resetKey={live?.runId ?? session?.id ?? ''}
       />
-      {/* 进程条固定在会话正文上方：会话结束后进程仍在跑，用户要随时看得到、
-          随手能关，不用翻回启动它的那一步。 */}
-      <RunningProcessBar
-        processes={runningProcesses}
-        closing={closingProcess}
-        onClose={onCloseProcess}
-      />
+      {/* 左半：从进程条到输入框，完全是原来的会话面。 */}
+      <div className="chat-main">
+        {/* 进程条固定在会话正文上方：会话结束后进程仍在跑，用户要随时看得到、
+            随手能关，不用翻回启动它的那一步。 */}
+        <RunningProcessBar
+          processes={runningProcesses}
+          closing={closingProcess}
+          onClose={onCloseProcess}
+        />
       <div
         className="messages-scroll"
         ref={scrollRef}
@@ -834,7 +937,8 @@ export function ChatView({
                     <i className="live-dot" />
                     {t("回复中")}</span>
                 </div>
-                <Markdown content={answerText} />
+                {/* 流式期间图片只占位：每帧重排时图的高度会在 0 与实际之间反复。 */}
+                <Markdown content={answerText} streaming onOpenPath={onOpenPath} />
                 <span className="stream-caret" />
                 <FileChangeBar
                   files={liveFiles}
@@ -881,6 +985,21 @@ export function ChatView({
       {/* 右侧指令竖轴：只读会话记录本身，跳转由这里负责滚动与闪烁。 */}
       {session && !showWelcome ? (
         <SessionIndex messages={transcript} scrollRef={scrollRef} onJump={jumpToMessage} />
+      ) : null}
+
+      {/* 专员任务板：浮在右下角，不挤占正文宽度。只挂在专员这条工作台会话上，
+          别的会话里这块东西对用户没有意义。 */}
+      {/* 右栏开着时不再叠一层浮板：同一份派单记录在两处渲染，用户会怀疑哪边是准的。 */}
+      {specialist && !side ? (
+        <SpecialistBoard
+          specialist={specialist}
+          onOpenSession={(sessionId, workspacePath) =>
+            onOpenDispatchSession?.(sessionId, workspacePath)
+          }
+          {...(onOpenRemoteDispatchSession
+            ? { onOpenRemoteSession: onOpenRemoteDispatchSession }
+            : {})}
+        />
       ) : null}
 
       {showJump ? (
@@ -932,6 +1051,7 @@ export function ChatView({
           onRemove={onRemoveQueue}
           onUpdate={onUpdateQueue}
           onConvert={onConvertQueue}
+          onNotice={onNotice}
         />
         <Composer
           session={session}
@@ -965,6 +1085,45 @@ export function ChatView({
           onNotice={onNotice}
         />
       </div>
+      </div>
+
+      {side ? (
+        sideOpen ? (
+          <aside className="chat-side" aria-label={t("专员工作台")} style={sideStyle}>
+            {/*
+              左缘 4px 把手：拖拽 / 方向键 / 双击复位。
+              用 focusable 的 separator（窗口分隔条）语义，读屏能报出当前宽度。
+            */}
+            <div
+              className="chat-side-resize"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={t("拖动调整工作台宽度，方向键微调，双击复位")}
+              aria-valuenow={sideWidth}
+              aria-valuemin={WORKBENCH_WIDTH_MIN}
+              aria-valuemax={WORKBENCH_WIDTH_MAX}
+              tabIndex={0}
+              onPointerDown={onSideResizeStart}
+              onPointerMove={onSideResizeMove}
+              onPointerUp={onSideResizeEnd}
+              onPointerCancel={onSideResizeEnd}
+              onKeyDown={onSideResizeKey}
+              onDoubleClick={() => applySideWidth(WORKBENCH_WIDTH_DEFAULT, true)}
+            />
+            {side(collapseSide)}
+          </aside>
+        ) : (
+          <button
+            type="button"
+            className="chat-side-handle"
+            onClick={expandSide}
+            title={t("展开专员工作台")}
+            aria-label={t("展开专员工作台")}
+          >
+            {t("工作台")}
+          </button>
+        )
+      ) : null}
     </div>
   )
 }

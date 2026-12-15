@@ -1,5 +1,8 @@
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { isAbsolute, join, normalize } from 'node:path'
+import type { PluginRequirementKind } from '../../shared/types'
+
+export type { PluginRequirementKind } from '../../shared/types'
 
 /**
  * External plugin manifests.
@@ -42,6 +45,7 @@ export const MAX_PERMISSIONS_PER_PLUGIN = 32
 export const MAX_TOOLS_PER_PLUGIN = 16
 export const MAX_SETTINGS_PER_PLUGIN = 16
 export const MAX_TRIGGERS_PER_PLUGIN = 4
+export const MAX_REQUIREMENTS_PER_PLUGIN = 8
 
 export const DEFAULT_PLUGIN_TIMEOUT_MS = 5_000
 export const DEFAULT_RATE_LIMIT_PER_MINUTE = 60
@@ -57,8 +61,16 @@ const ROUTE_PATH_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/
 const TOOL_NAME_PATTERN = /^[a-z][a-z0-9-]{1,31}$/
 /** Setting keys double as JSON object keys in `.pilot/plugins/grants.json`. */
 const SETTING_KEY_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/
+/**
+ * 依赖声明的目标。三类探针都由宿主执行，插件代码不参与，所以必须把目标
+ * 限在这几种字面量上：命令名、镜像引用、`host:port`。
+ */
+const COMMAND_TARGET_PATTERN = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/
+const IMAGE_TARGET_PATTERN = /^[a-z0-9][a-z0-9._/-]{0,199}(:[A-Za-z0-9._-]{1,64})?$/
+const TCP_TARGET_PATTERN = /^[A-Za-z0-9.-]{1,120}:([1-9]\d{0,4})$/
 const SETTING_TYPES = new Set(['text', 'password', 'url', 'number', 'boolean'])
 const TRIGGER_EVENTS = new Set(['run.completed', 'session.created', 'schedule'])
+const REQUIREMENT_KINDS = new Set(['command', 'dockerImage', 'tcp'])
 const ENTRY_PATTERN = /\.(mjs|cjs|js)$/
 const METHODS = new Set(['GET', 'POST', 'PUT', 'DELETE'])
 const AUTH_MODES = new Set(['public', 'required'])
@@ -162,7 +174,25 @@ export interface PluginManifest {
   settings: PluginSetting[]
   /** Optional: host events / timers that wake this plugin. */
   triggers: PluginTrigger[]
+  /**
+   * Optional: what must exist on this machine before the plugin is useful
+   * (a CLI, a docker image, a listening port). The host probes these right
+   * after install and reports the misses instead of letting the user find out
+   * on the first request.
+   */
+  requirements: PluginRequirement[]
   limits: PluginLimits
+}
+
+/** 宿主会替插件检查的三类本机依赖；不做第四类，每多一类就多一条执行路径。 */
+export interface PluginRequirement {
+  kind: PluginRequirementKind
+  /** 命令名 / 镜像引用 / `host:port`，含义由 `kind` 决定。 */
+  target: string
+  /** 插件页上显示的短名，缺省用 `target`。 */
+  label: string
+  /** 不满足时给用户的一条可执行下一步（命令或说明），可为空。 */
+  hint: string | null
 }
 
 function asRecord(value: unknown, what: string): Record<string, unknown> {
@@ -380,6 +410,54 @@ function parseSettings(value: unknown): PluginSetting[] {
   return settings
 }
 
+function parseRequirements(value: unknown): PluginRequirement[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) throw new PluginManifestError('requires must be an array')
+  if (value.length > MAX_REQUIREMENTS_PER_PLUGIN) {
+    throw new PluginManifestError(`requires has more than ${MAX_REQUIREMENTS_PER_PLUGIN} entries`)
+  }
+  const requirements: PluginRequirement[] = []
+  value.forEach((entry, index) => {
+    const record = asRecord(entry, `requires[${index}]`)
+    const kind = asString(record.kind, `requires[${index}].kind`, 16)
+    if (!REQUIREMENT_KINDS.has(kind)) {
+      throw new PluginManifestError(
+        `requires[${index}].kind must be one of command, dockerImage, tcp`,
+      )
+    }
+    const target = asString(record.target, `requires[${index}].target`, 200)
+    const pattern =
+      kind === 'command'
+        ? COMMAND_TARGET_PATTERN
+        : kind === 'dockerImage'
+          ? IMAGE_TARGET_PATTERN
+          : TCP_TARGET_PATTERN
+    if (!pattern.test(target)) {
+      throw new PluginManifestError(
+        kind === 'tcp'
+          ? `requires[${index}].target must look like "127.0.0.1:10095"`
+          : `requires[${index}].target "${target}" is not a valid ${kind} target`,
+      )
+    }
+    if (kind === 'tcp') {
+      const port = Number(target.slice(target.lastIndexOf(':') + 1))
+      if (!Number.isFinite(port) || port < 1 || port > 65_535) {
+        throw new PluginManifestError(`requires[${index}].target port must be 1-65535`)
+      }
+    }
+    requirements.push({
+      kind: kind as PluginRequirementKind,
+      target,
+      label:
+        typeof record.label === 'string' && record.label.trim()
+          ? record.label.trim().slice(0, 60)
+          : target,
+      hint: typeof record.hint === 'string' && record.hint.trim() ? record.hint.trim().slice(0, 300) : null,
+    })
+  })
+  return requirements
+}
+
 function parseTriggers(value: unknown): PluginTrigger[] {
   if (value === undefined) return []
   if (!Array.isArray(value)) throw new PluginManifestError('triggers must be an array')
@@ -472,6 +550,7 @@ export function parsePluginManifest(raw: unknown, expectedId?: string): PluginMa
     tools,
     settings: parseSettings(record.settings),
     triggers: parseTriggers(record.triggers),
+    requirements: parseRequirements(record.requires),
     limits: {
       timeoutMs: clampInt(limits.timeoutMs, DEFAULT_PLUGIN_TIMEOUT_MS, 200, 60_000),
       rateLimitPerMinute: clampInt(

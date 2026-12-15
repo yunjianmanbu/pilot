@@ -272,6 +272,39 @@ export function writeResourcesExpanded(
 }
 
 /**
+ * 任务资源抽屉右上角「打开文件夹」要交给系统文件管理器的目标。
+ *
+ * 三种情形：选中文件（文件预览开着）→ 定位这个文件，等于进入它所在文件夹；
+ * 在「文件」分类下进到了子目录 → 打开这个子目录；其余情形（根目录、其他分类）
+ * → 打开工作区本身。用 mode 而不是直接拼路径：文件要的是「打开所在文件夹并选中」，
+ * 目录要的是「进入目录」，两种系统调用不同。
+ */
+export interface SystemFolderTarget {
+  mode: 'reveal' | 'open'
+  /** 工作区相对路径；`.` 表示工作区根目录。 */
+  path: string
+}
+
+export function systemFolderTarget(input: {
+  tab: ResourceTab
+  cwd: string
+  filePath?: string | null
+  artifactPath?: string | null
+}): SystemFolderTarget {
+  const selectedFile =
+    input.tab === 'artifacts'
+      ? (input.artifactPath ?? null)
+      : input.tab === 'files'
+        ? (input.filePath ?? null)
+        : null
+  if (selectedFile) return { mode: 'reveal', path: selectedFile }
+  if (input.tab === 'files' && input.cwd && input.cwd !== '.') {
+    return { mode: 'open', path: input.cwd }
+  }
+  return { mode: 'open', path: '.' }
+}
+
+/**
  * 「会话记忆」选条目的规则住在 shared/memory.ts：手机端的任务资源页要用
  * 同一套规则，而渲染进程的这份模块带着 UI 依赖，手机端拿不到。
  */

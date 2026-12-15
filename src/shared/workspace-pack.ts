@@ -57,8 +57,8 @@ export interface WorkspacePackScope {
 }
 
 export const DEFAULT_PACK_SCOPE: WorkspacePackScope = {
-  settings: true,
-  secrets: true,
+  settings: false,
+  secrets: false,
   sessions: true,
   files: true,
   checkpoints: false,
@@ -74,10 +74,11 @@ export function normalizePackScope(input: unknown): WorkspacePackScope {
   const record = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
   const flag = (key: keyof WorkspacePackScope): boolean =>
     typeof record[key] === 'boolean' ? (record[key] as boolean) : DEFAULT_PACK_SCOPE[key]
-  const settings = flag('settings')
+  // 只允许工作区自身数据（会话、文件、检查点）。设置、密钥、快速指令、
+  // 反思报告属于本机系统参数，任何包（含旧包）都不再导出或导入。
   return {
-    settings,
-    secrets: settings && flag('secrets'),
+    settings: false,
+    secrets: false,
     sessions: flag('sessions'),
     files: flag('files'),
     checkpoints: flag('checkpoints'),
@@ -86,7 +87,7 @@ export function normalizePackScope(input: unknown): WorkspacePackScope {
 
 /** 勾选了至少一项才有意义；一项都没勾时界面直接禁用按钮。 */
 export function scopeIsEmpty(scope: WorkspacePackScope): boolean {
-  return !scope.settings && !scope.sessions && !scope.files && !scope.checkpoints
+  return !scope.sessions && !scope.files && !scope.checkpoints
 }
 
 export interface WorkspacePackCounts {
@@ -109,6 +110,133 @@ export const EMPTY_PACK_COUNTS: WorkspacePackCounts = {
   todos: 0,
   scheduled: 0,
   checkpoints: 0,
+}
+
+/**
+ * 导出包大小的预估。
+ *
+ * 压缩率来自实测：对本仓库 43 MB 源码跑 DEFLATE(level 6)，整体 ratio 0.319，
+ * 各文本类型在 0.23–0.61 之间。这里取 0.4（偏大）作为文本压缩率，宁可估高一点，
+ * 也不要让人以为包很小、结果写盘时才发现是几百 MB。
+ *
+ * 已压缩格式按原大小计入；认不出的扩展名取 0.75 而不是 0.4，同样是为了不虚报。
+ */
+export const PACK_TEXT_RATIO = 0.4
+export const PACK_UNKNOWN_RATIO = 0.75
+
+/** 会被 DEFLATE 明显压小的文本类扩展名（带点、小写）。 */
+export const PACK_TEXT_EXTS = new Set([
+  '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.jsonl', '.md', '.markdown',
+  '.css', '.scss', '.less', '.html', '.htm', '.xml', '.svg', '.txt', '.csv', '.tsv',
+  '.yml', '.yaml', '.toml', '.ini', '.cfg', '.conf', '.env', '.log', '.sql', '.sh',
+  '.ps1', '.bat', '.py', '.go', '.rs', '.java', '.kt', '.c', '.cc', '.cpp', '.h', '.hpp',
+  '.cs', '.php', '.rb', '.swift', '.vue', '.svelte', '.gradle', '.properties',
+])
+
+/** 本身已经是压缩格式，再压几乎没有收益（图片、音视频、zip、字体、模型权重等）。 */
+export const PACK_COMPRESSED_EXTS = new Set([
+  '.zip', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.rar', '.jar', '.apk', '.aab', '.wgt',
+  '.ipa', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.mp3', '.mp4',
+  '.m4a', '.aac', '.ogg', '.opus', '.flac', '.wav', '.webm', '.mov', '.mkv', '.pdf',
+  '.docx', '.xlsx', '.pptx', '.epub', '.ttf', '.otf', '.woff', '.woff2', '.so', '.dll',
+  '.exe', '.bin', '.wasm', '.node', '.sqlite', '.db', '.onnx', '.safetensors', '.gguf',
+])
+
+/** 只取扩展名，不引 node:path：共享层要能在渲染进程里跑。 */
+export function packPathExtension(relative: string): string {
+  const base = relative.split('/').pop() ?? relative
+  const dot = base.lastIndexOf('.')
+  if (dot <= 0) return ''
+  return base.slice(dot).toLowerCase()
+}
+
+/** 单个文件在 zip 里的压缩后占比（0–1）。 */
+export function packCompressRatio(relative: string): number {
+  const ext = packPathExtension(relative)
+  if (PACK_COMPRESSED_EXTS.has(ext)) return 1
+  if (PACK_TEXT_EXTS.has(ext)) return PACK_TEXT_RATIO
+  return PACK_UNKNOWN_RATIO
+}
+
+export interface WorkspacePackEstimate {
+  /** 会被打进包的工作区文件数（已扣掉超限与超 64 MB 的）。 */
+  files: number
+  /** 这些文件的未压缩字节。 */
+  fileBytes: number
+  /** 因单文件超限或超过 20000 个而被跳过的文件数。 */
+  skippedFiles: number
+  checkpoints: number
+  checkpointBytes: number
+  /** 会话、设置、记忆等 JSON 的未压缩字节。 */
+  dataBytes: number
+  /** 全部内容的未压缩字节合计。 */
+  rawBytes: number
+  /** 压缩后的预估字节，界面上显示的就是这个数。 */
+  estimatedBytes: number
+  /** 文件扫描被 `PACK_MAX_FILES` 截断：实际包会小一些。 */
+  truncated: boolean
+}
+
+export const EMPTY_PACK_ESTIMATE: WorkspacePackEstimate = {
+  files: 0,
+  fileBytes: 0,
+  skippedFiles: 0,
+  checkpoints: 0,
+  checkpointBytes: 0,
+  dataBytes: 0,
+  rawBytes: 0,
+  estimatedBytes: 0,
+  truncated: false,
+}
+
+export interface PackEstimateEntry {
+  path: string
+  size: number
+}
+
+export interface PackEstimateParts {
+  files: PackEstimateEntry[]
+  checkpoints: PackEstimateEntry[]
+  /** 会话/设置等 JSON 的未压缩字节，按文本压缩率折算。 */
+  dataBytes: number
+  skippedFiles?: number
+  truncated?: boolean
+}
+
+/**
+ * 把「发现到的文件 + JSON 字节」折算成预估的 zip 大小。
+ *
+ * 纯函数，不碰文件系统：扫描由 `main/workspace-pack.ts` 负责，这里只做算术，
+ * 这样估算口径能单独断言，不依赖某个真实工作区。
+ */
+export function estimatePackSize(parts: PackEstimateParts): WorkspacePackEstimate {
+  let fileBytes = 0
+  let filePacked = 0
+  for (const file of parts.files) {
+    fileBytes += file.size
+    filePacked += file.size * packCompressRatio(file.path)
+  }
+  let checkpointBytes = 0
+  let checkpointPacked = 0
+  for (const file of parts.checkpoints) {
+    checkpointBytes += file.size
+    checkpointPacked += file.size * packCompressRatio(file.path)
+  }
+  const dataBytes = Math.max(0, parts.dataBytes)
+  const rawBytes = fileBytes + checkpointBytes + dataBytes
+  // 空包也至少有个 manifest，界面上 0 B 比「无」更不像出错。
+  const estimatedBytes = Math.max(0, Math.round(filePacked + checkpointPacked + dataBytes * PACK_TEXT_RATIO))
+  return {
+    files: parts.files.length,
+    fileBytes,
+    skippedFiles: parts.skippedFiles ?? 0,
+    checkpoints: parts.checkpoints.length,
+    checkpointBytes,
+    dataBytes,
+    rawBytes,
+    estimatedBytes,
+    truncated: Boolean(parts.truncated),
+  }
 }
 
 export interface WorkspacePackManifest {
@@ -169,7 +297,7 @@ export function parseWorkspacePackManifest(value: unknown): WorkspacePackManifes
       scheduled: count('scheduled'),
       checkpoints: count('checkpoints'),
     },
-    includesSecrets: record['includesSecrets'] === true,
+    includesSecrets: false,
     origin: typeof record['origin'] === 'string' ? record['origin'] : '',
   }
 }
@@ -243,6 +371,39 @@ export function countWorkspaceSecrets(secrets: WorkspaceSecrets): number {
   return total
 }
 
+/** 模型资源相关的设置项：模型端点、评审通道、角色选择与旧版镜像。 */
+const PACK_MODEL_SETTING_KEYS = [
+  'modelResources',
+  'judgeProviders',
+  'baseUrl',
+  'sessionModelId',
+  'evaluationModelIds',
+  'reviewModelId',
+  'reviewModel',
+  'reflectModelId',
+  'classifierModel',
+  'model',
+  'apiKeyCipher',
+  'apiKeyPlain',
+] as const
+
+/**
+ * 导出包不带模型资源：模型端点、评审通道、角色选择都是本机配置，不随工作区走。
+ * 导入端遇到旧包里的这些字段也一律忽略。
+ */
+export function packExportSettings(settings: unknown): Record<string, unknown> {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return {}
+  const out = { ...(settings as Record<string, unknown>) }
+  for (const key of PACK_MODEL_SETTING_KEYS) delete out[key]
+  return out
+}
+
+/** 导出包的密钥只保留测试验证码与 SMTP 授权码；模型 / 评审 / 旧单通道密钥一律剥离。 */
+export function packExportSecrets(secrets: WorkspaceSecrets): WorkspaceSecrets {
+  const clean = sanitizeWorkspaceSecrets(secrets)
+  return { ...clean, modelResources: {}, judgeProviders: {}, apiKey: null }
+}
+
 export function workspaceSecretsIsEmpty(secrets: WorkspaceSecrets): boolean {
   return countWorkspaceSecrets(secrets) === 0
 }
@@ -308,6 +469,18 @@ export interface WorkspacePackExportResult {
   manifest: WorkspacePackManifest | null
   /** 包里带出去的密钥条数（`scope.secrets` 为假时是 0）。 */
   secretCount: number
+  /** 写出后的 zip 字节数；用户取消时为 0。 */
+  bytes: number
+}
+
+/** 导入/导出进度：主进程经 `pack.progress` 事件推给界面，用于进度条与当前明细。 */
+export interface WorkspacePackProgress {
+  direction: 'export' | 'import'
+  phase: 'scan' | 'files' | 'compress' | 'read' | 'extract' | 'merge'
+  message: string
+  /** 已处理的条目数；0 表示还没有可计数的总量。 */
+  current: number
+  total: number
 }
 
 export interface WorkspacePackImportResult {

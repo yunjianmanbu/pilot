@@ -1,0 +1,1436 @@
+/* ── 顶栏里「这条会话是谁的工作台」标识 ──────────────────────────────────
+   只出现在 chat 视图：专员页自带标题，不需要再重复一遍。
+   点一下回专员面板，所以做成按钮而不是纯文字。 */
+.topbar-specialist {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 160px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: calc(11.5px * var(--font-scale));
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--t-feedback) var(--ease-out);
+}
+
+.topbar-specialist:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.topbar-specialist:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.topbar-specialist svg {
+  flex: none;
+}
+
+.topbar-specialist-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── 专员页（左下角「专员」入口） ────────────────────────────────────────
+   左边一列是职责记录（一个专员一张卡），右边是详情或编辑表单。
+   版式对齐收藏页：标题区沿用 `.page-head`（左右 38px 边界一致），
+   下面两栏各自滚动，整页不跟着滚。 */
+
+.specialists-page {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 30px 38px 0;
+}
+
+.specialists-head {
+  flex: none;
+  padding-bottom: 16px;
+  margin-bottom: 0;
+}
+
+.specialists-head-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.specialists-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  border-top: 1px solid var(--line);
+}
+
+.specialists-list {
+  flex: none;
+  width: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px 12px 24px 0;
+  overflow-y: auto;
+  border-right: 1px solid var(--line);
+  scrollbar-gutter: stable;
+}
+
+.specialists-hint {
+  margin: 4px 8px;
+  color: var(--faint);
+  font-size: calc(12px * var(--font-scale));
+}
+
+.specialists-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  margin: 4px 0;
+  padding: 22px 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--muted);
+  text-align: center;
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.6;
+}
+
+/* 一张卡就是一条职责记录：名称 + 两个标签 + 可写根 + 工作台在哪条会话。 */
+.specialists-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  color: var(--text-soft);
+  cursor: pointer;
+  transition: background var(--t-feedback) var(--ease-out), color var(--t-feedback) var(--ease-out);
+}
+
+.specialists-card:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.specialists-card.is-active {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.specialists-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.specialists-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.specialists-card-name {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.specialists-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: calc(10.5px * var(--font-scale));
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+/* 「受托伙伴」是唯一会抬成全部自动的档位，用一个色块把它和普通标签区分开。 */
+.specialists-tag.is-partner {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.specialists-card-root {
+  min-width: 0;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: calc(10.5px * var(--font-scale));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.specialists-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.specialists-detail {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 18px 0 40px 22px;
+  scrollbar-gutter: stable;
+}
+
+.specialists-empty-detail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 100%;
+  color: var(--faint);
+  font-size: calc(12px * var(--font-scale));
+}
+
+/* ── 编辑表单 ──────────────────────────────────────────────── */
+
+.specialists-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 720px;
+}
+
+.specialists-form h2 {
+  margin: 0;
+  font-size: calc(19px * var(--font-scale));
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.specialists-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+}
+
+.specialists-field-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+.specialists-textarea {
+  min-height: 68px;
+  resize: vertical;
+  line-height: 1.6;
+}
+
+.specialists-form-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+/* ── 详情 ────────────────────────────────────────────────── */
+
+.specialists-view {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-width: 760px;
+}
+
+.specialists-view-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.specialists-view-head h2 {
+  margin: 0 0 5px;
+  font-size: calc(20px * var(--font-scale));
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+/* 首列必须能收缩：名称很长时要省略，而不是把右侧按钮挤出容器。 */
+.specialists-view-head-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.specialists-view-head-main h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.specialists-view-sub {
+  margin: 0;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+}
+
+.specialists-view-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.specialists-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.specialists-block h3 {
+  margin: 0;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.specialists-block-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.7;
+}
+
+/*
+ * 空态：一行居中弱提示。
+ *
+ * 分区里空的时候只留这一句，不再把「这块是干什么的」说明段也叠在上面 ——
+ * 没数据时两段话连在一起，读者要自己分辨哪句是解释、哪句是「还没东西」。
+ * 上下只给 8px（行内间距），不引入新数值。
+ */
+.specialists-empty-line {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 8px 0;
+  color: var(--faint);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.7;
+  text-align: center;
+}
+
+.specialists-block-meta {
+  margin: 0;
+  color: var(--faint);
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+.specialists-desk {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.specialists-desk-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.specialists-desk-title {
+  min-width: 0;
+  color: var(--text);
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.specialists-desk-path {
+  flex: none;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.specialists-bind {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.specialists-bind .text-input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 左标签定宽，几段值才在同一条竖线上对齐。 */
+.specialists-kv {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  color: var(--text-soft);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.7;
+}
+
+.specialists-kv > span:first-child {
+  flex: none;
+  width: 76px;
+  color: var(--faint);
+}
+
+.specialists-paths {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.specialists-path {
+  min-width: 0;
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: calc(11.5px * var(--font-scale));
+  overflow-wrap: anywhere;
+}
+
+.specialists-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.specialists-goals {
+  margin: 0;
+  padding-left: 16px;
+  min-width: 0;
+  color: var(--text-soft);
+}
+
+.specialists-goals li {
+  margin-bottom: 4px;
+}
+
+.specialists-goals code {
+  display: block;
+  margin-top: 2px;
+  color: var(--faint);
+}
+
+/* ── 资源调度台（专员工位） ───────────────────────────────── */
+
+.specialists-workbench {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  max-width: 880px;
+}
+
+/*
+ * 状态带：一行 chips，依次余量、在跑、待办、定时、范围。
+ *
+ * 不换行：右栅 360px 下五个 chip 装不下时就横向滚。之前是 flex-wrap: wrap，
+ * 「范围」会自己掉到第二行，把下边派活区再往下推一行；横向滚虽然也会藏住尾巴，
+ * 但高度固定，状态带的各行位置不会因为范围长短而变。
+ *
+ * 同高由 align-items: stretch 拉平：五条都是同一行的 flex item，不用逐个写像素高度。
+ */
+.specialists-status-band {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+/* 一条 chip：标签弱色 + 数值加粗，胶囊圆角，行内间隔 4px 只用于这两段之间。 */
+.specialists-status-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: calc(11.5px * var(--font-scale));
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.specialists-status-chip-label {
+  color: var(--faint);
+}
+
+/* 数字等宽且加粗：五条 chip 的数字对得上同一列，扫一眼先看到值。 */
+.specialists-status-chip-value {
+  color: var(--text);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 余量跑满：转警示色，读到 3/3 就知道再派只会排队。 */
+.specialists-status-chip.is-full {
+  border-color: var(--warn);
+}
+
+.specialists-status-chip.is-full .specialists-status-chip-label,
+.specialists-status-chip.is-full .specialists-status-chip-value {
+  color: var(--warn);
+}
+
+/* 范围那一条可能很长（「指定 12 个工作区」）：用 inline-block 才能吃到
+   text-overflow: ellipsis（inline-flex 里的文本节点不会省略），宽度封在容器内不推走别的格。 */
+.specialists-status-chip.is-scope {
+  display: inline-block;
+  flex: none;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+
+/*
+ * 分页区：四个分区一排，点一下切过去；条数换成角标跟在名字后面。
+ *
+ * 视觉上从「四个描边小卡片」改成页签条：容器底边一条细线，选中项用 2px 主色
+ * 下边线压在那条线上，未选中文字退到 --faint。这样一行的辨识度全给「当前在哪一区」，
+ * 而不是给四条边框——右栅里四个描边卡片会显得比正文还重。
+ */
+.specialists-workbench-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.specialists-tab {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 0;
+  /* 下边线永远占位：选中/未选中切换时文字不会上下跳一行。 */
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--faint);
+  text-align: left;
+  cursor: pointer;
+}
+
+.specialists-tab:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.specialists-tab.active {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+}
+
+/* 条数角标：11px 小胶囊，跟着页签名走，不再是概览位上的大数字。 */
+.specialists-tab-value {
+  flex: none;
+  min-width: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  font-weight: 650;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.specialists-tab.active .specialists-tab-value {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.specialists-tab-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(11px * var(--font-scale));
+}
+
+/*
+ * 目标条：一行说清「发到哪」——左边名字与路径、右边一个换目标按钮。
+ *
+ * 原来这里是一个下拉框加前缀字「派给」，右栅 360px 下框里只看得见半截路径；
+ * 现在平时只占一行，路径放不下就省略（完整值走 title），清单点开才展开。
+ */
+.specialists-goal-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.specialists-goal-bar-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.specialists-goal-bar-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+  font-size: calc(12px * var(--font-scale));
+}
+
+.specialists-goal-bar-path {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+}
+
+/* 展开的目标清单：工作区多时在块内滚动，不把下边的任务队列推出屏幕。 */
+.specialists-goal-picker {
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+/* 两块资源并排：左工作区、右远程；窄到这个宽度以下时单列堆叠。 */
+.specialists-workbench-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 1120px) {
+  .specialists-workbench-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.specialists-workbench-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.specialists-workbench-block-head h3 {
+  margin: 0;
+}
+
+.specialists-workbench-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* 可选的派活目标：整行可点，选中态用强调色描边（与侧栏选中同一套色）。 */
+.specialists-target {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: calc(12.5px * var(--font-scale));
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--t-feedback) var(--ease-out),
+    background var(--t-feedback) var(--ease-out);
+}
+
+/*
+ * 列表行的手感统一：可派目标 / 在手活儿 / 任务板三处都是「整行可点」，
+ * 悬停都提到 --hover 底 + --line-strong 描边。之前只有后两处描边变深，
+ * 可派目标停上去只换底色，同一列里两种行点起来的反馈不一样。
+ *
+ * 写在一处而不是三处各一份：三者的选择器特异度相同，分散写以后改一处忘两处。
+ */
+.specialists-target:hover,
+.specialists-handwork-row:hover,
+.specialist-board-task:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+
+/*
+ * 焦点环也统一一份：2px 主色、内缩 2px，不新造颜色也不改行高。
+ * 键盘走到哪一行都要看得出来，所以页签、右栅收起标签、任务板标题栏也在内。
+ */
+.specialists-target:focus-visible,
+.specialists-handwork-row:focus-visible,
+.specialist-board-task:focus-visible,
+.specialist-board-toggle:focus-visible,
+.specialists-tab:focus-visible,
+.chat-side-handle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.specialists-target.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.specialists-target > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+}
+
+/*
+ * 紧凑行：名字在左、统计在右，一行内讲完一个工作区。
+ *
+ * 原来每行还印一遍完整路径（`C:\Users\…\specialists\…`），在 360px 右栅里要折成
+ * 两三行，三四个工作区就把一屏占满，还得滚着找——路径改成 title，鼠标停上去才看。
+ */
+.specialists-target.is-compact {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+}
+
+.specialists-target-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+}
+
+.specialists-target.is-compact .specialists-target-meta {
+  flex: none;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.specialists-target-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: var(--faint);
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+/* 远程主机一行：状态点、名字、负载、两个按钮。 */
+.specialists-host {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  min-width: 0;
+}
+
+.specialists-host-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.specialists-host-head strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+/* 负载与状态文字占满剩余宽度：按钮被挤到最右，不会被长名字推走。 */
+.specialists-host-busy {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-soft);
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+.specialists-host-state {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--hover-strong);
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.specialists-host-state.online {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.specialists-host-state.connecting {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.specialists-host-state.error {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.specialists-host-error {
+  margin: 0;
+  color: var(--red);
+  font-size: calc(11.5px * var(--font-scale));
+  word-break: break-word;
+}
+
+.specialists-dispatch {
+  gap: 8px;
+}
+
+.specialists-goal-input {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: calc(12.5px * var(--font-scale));
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.specialists-goal-input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+
+/*
+ * 派活区底部：主操作单独一行紧跟输入框，其余三个 ghost 小按钮另起一行。
+ *
+ * 原来四个按钮同权排一行，360px 右栅里要靠 flex-wrap 折成两行；现在主次分开，
+ * toolbar 一行不换行，真放不下就横滑，不会顶出边界。
+ */
+.specialists-compose-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 两行按钮的共同父级：窄栅里就是竖着两行（与 B2 一样），宽栅才合成一行。 */
+.specialists-dispatch-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.specialists-form-actions.is-toolbar {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+
+.specialists-form-actions.is-toolbar .button {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* 一张任务卡：左侧色条表示状态（排队/运行中/已完成/失败）。 */
+.specialists-task {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--line-strong);
+  border-radius: 8px;
+  min-width: 0;
+}
+
+.specialists-task.live {
+  border-left-color: var(--accent);
+}
+
+.specialists-task.done {
+  border-left-color: var(--green);
+}
+
+.specialists-task.failed {
+  border-left-color: var(--red);
+}
+
+.specialists-task-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.specialists-task-status {
+  flex: none;
+  font-weight: 600;
+  font-size: calc(12px * var(--font-scale));
+}
+
+.specialists-task.live .specialists-task-status {
+  color: var(--accent);
+}
+
+.specialists-task.done .specialists-task-status {
+  color: var(--green);
+}
+
+.specialists-task.failed .specialists-task-status {
+  color: var(--red);
+}
+
+.specialists-task-target {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+.specialists-task-text {
+  margin: 0;
+  color: var(--text-soft);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.specialists-task-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+/*
+ * 派活区的任务卡：两行就够 —— 首行状态点 + 状态 + 目标名 + 图标按钮，
+ * 次行任务文本截两行。
+ *
+ * 色条留着（任务板那边还在复用它），这里多一个状态点是为了让人一眼扫出
+ * 「哪几条还在跑」；完整目标路径只进 title，不再占一行。
+ */
+.specialists-dispatch .specialists-task-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--line-strong);
+}
+
+.specialists-dispatch .specialists-task.live .specialists-task-dot {
+  background: var(--accent);
+}
+
+.specialists-dispatch .specialists-task.done .specialists-task-dot {
+  background: var(--green);
+}
+
+.specialists-dispatch .specialists-task.failed .specialists-task-dot {
+  background: var(--red);
+}
+
+/* 目标名占掉中间剩下的宽度，图标按钮贴右。 */
+.specialists-dispatch .specialists-task-target {
+  flex: 1;
+  min-width: 0;
+}
+
+.specialists-dispatch .specialists-task-actions {
+  flex: none;
+  padding-top: 0;
+}
+
+/* 文本两行截断：右栅里一条任务不该吃掉半屏，完整文字在会话里看。 */
+.specialists-dispatch .specialists-task-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+/* ------------------------------------------------------------------ 任务板 */
+
+/**
+ * 专员对话右侧的任务板：浮在 chat-view 上，不参与正文排版（正文宽度仍由
+ * .messages-inner 的 1080 决定），所以打开它不会把正在跑的对话挤窄。
+ * 右缘让位规则照抄 .session-index：10px 自定义滚动条 + 8px 间隙。
+ */
+.specialist-board {
+  position: absolute;
+  right: 18px;
+  top: 64px;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  width: 248px;
+  max-width: calc(100% - 36px);
+  /* 上方给顶栏与进程条留位，下方给 composer 留位：不盖住用户正在打字的地方。 */
+  max-height: calc(100% - 220px);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel-2) 94%, transparent);
+  box-shadow: var(--shadow-soft);
+  overflow: hidden;
+}
+
+/* 收起时只留一条胶囊：宽度由内容决定，不占正文的地方。 */
+.specialist-board:not(.is-open) {
+  width: auto;
+  cursor: pointer;
+}
+
+.specialist-board-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: calc(12px * var(--font-scale));
+  text-align: left;
+  cursor: grab;
+  /* 标题栏就是拖拽把手：不关掉手势，拖动会被当成文本选择/滚动。 */
+  touch-action: none;
+}
+
+.specialist-board-toggle:hover {
+  background: var(--hover);
+}
+
+/* 拖动中：光标变成抓紧，且整块不选文字。 */
+.specialist-board.is-dragging,
+.specialist-board.is-dragging .specialist-board-toggle {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.specialist-board-title {
+  flex: none;
+  font-weight: 600;
+}
+
+.specialist-board-count {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+.specialist-board-caret {
+  flex: none;
+  color: var(--faint);
+  font-size: calc(10px * var(--font-scale));
+}
+
+.specialist-board-body {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 10px 10px;
+}
+
+.specialist-board-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* 一行 = 一张任务卡，复用 .specialists-task 的色条与配色，只把它变成可点的按钮。 */
+.specialist-board-task {
+  width: 100%;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* 会话已被删掉：留一行记录让人知道派过，但点不开。 */
+.specialist-board-task:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.specialist-board-time {
+  flex: none;
+  margin-left: auto;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+}
+
+/* 正文只显示两行：点开能看到完整会话，这里够分辨是哪一单就行。 */
+.specialist-board-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: calc(12px * var(--font-scale));
+  white-space: pre-wrap;
+}
+
+/* 窄窗口：正文两侧没有余量，板子跟着缩，别把对话盖掉一半。 */
+@media (max-width: 1100px) {
+  .specialist-board {
+    width: 200px;
+  }
+}
+
+/* ── 专员会话页：左对话 + 右工作台 ─────────────────────────────── */
+
+/*
+ * `.chat-view` 默认是 flex 竖排（顶栏 / 正文 / 输入框）。挂上右栏时改成横排：
+ * 左半仍然竖排、右半固定宽度。不用 flex-wrap —— 窄到装不下时右栏改抽屉，
+ * 让行为可预测，而不是把两块内容“自动”排成上下两段。
+ */
+.chat-view.is-split {
+  flex-direction: row;
+}
+
+/* 左半：从进程条到输入框，完全是原来的会话面。
+   它同时是浮层（任务板 / 指令竖轴 / 回到底部）的定位参考 —— 不这样写，
+   `right: 18px` 会按整窗宽算，浮层就盖到右栏上去了。 */
+.chat-main {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 右栏：不跟着消息滚。宽度取自 ChatView 写在 style 上的 --chat-side-width
+   （拖拽 / 方向键 / 双击复位，存 localStorage）；默认 360px：工作台里的文字比侧栏长，
+   300px 下“哪些工作区可派”会被截成省略号。 */
+.chat-side {
+  position: relative;
+  /* 宽度查询容器：下面用 @container desk-side 把「宽栅要变两列」这类规则
+     挂在右栅自己的宽度上，而不是窗口宽度上——右栅可以拖到 720px 而窗口不变。 */
+  container-type: inline-size;
+  container-name: desk-side;
+  flex: 0 0 var(--chat-side-width);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+/* 左缘 4px 调宽把手：拖拽改宽（320–720px）、方向键 20px 步进、双击回 360px。
+   平时完全透明，不占视觉；hover / 键盘聚焦时现一条 accent 竖线，等于提示“这里能拉”。 */
+.chat-side-resize {
+  position: absolute;
+  top: 0;
+  right: auto;
+  bottom: 0;
+  left: 0;
+  z-index: 3;
+  width: 4px;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.chat-side-resize:hover,
+.chat-side-resize:focus-visible {
+  background: var(--accent);
+  outline: none;
+}
+
+/* 收起后只剩左缘一条竖排标签：点它把工作台放回来。 */
+.chat-side-handle {
+  flex: 0 0 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 0;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  letter-spacing: 0.08em;
+  writing-mode: vertical-rl;
+  cursor: pointer;
+}
+
+.chat-side-handle:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* 窗口窄到放不下两栏时，右栏改成盖在正文上的一道抽屉；
+   仍然可收起 —— 收起后那条竖排标签只占 26px。 */
+@media (max-width: 900px) {
+  .chat-side {
+    flex-basis: auto;
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 12;
+    width: min(var(--chat-side-width), 92%);
+    box-shadow: var(--shadow-soft);
+  }
+}
+
+/* 右栏内部：头部一行（名字 + 余量 + 收起）然后是可滚的工作台本体。 */
+.specialist-desk-side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+
+.specialist-desk-side-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.specialist-desk-side-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-size: calc(12.5px * var(--font-scale));
+  font-weight: 600;
+}
+
+/* 余量是个数字，用等比字体加底色；满了换成告警色，与看板里的「满」一致。 */
+.specialist-desk-capacity {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--green-soft);
+  color: var(--green);
+  font-size: calc(11px * var(--font-scale));
+  font-variant-numeric: tabular-nums;
+}
+
+.specialist-desk-capacity.is-full {
+  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+  color: var(--warn);
+}
+
+.specialist-desk-side-collapse {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--faint);
+  font-size: calc(15px * var(--font-scale));
+  line-height: 1;
+  cursor: pointer;
+}
+
+.specialist-desk-side-collapse:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.specialist-desk-side-hint {
+  flex: none;
+  margin: 0;
+  padding: 6px 12px 0;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.specialist-desk-side-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 12px;
+}
+
+/*
+ * 右栏里的工作台：它原本是整页里的一块（max-width 880、块间隔 18px），
+ * 到这里要按 360px 宽重排：不设上限、块间隔收到 14、资源两块从并排改上下。
+ */
+.specialists-workbench.is-embedded {
+  max-width: none;
+  gap: 14px;
+}
+
+.specialists-workbench.is-embedded .specialists-workbench-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* 右栅里任务输入框不必占三行高：一屏要留位置给队列与概览。 */
+.specialists-workbench.is-embedded .specialists-goal-input {
+  height: 68px;
+}
+
+/* 嵌入版工具栏三个小按钮缩横向内距而不是折行；主按钮单独一行不受影响。 */
+.specialists-workbench.is-embedded .specialists-form-actions.is-toolbar .button {
+  flex: none;
+  padding: 6px 8px;
+}
+
+/*
+ * 右栏里的任务板：不再浮着、不再拖 —— 它就是这一列里的一块。
+ * 高度也不封顶：外层 .specialist-desk-side-body 统一滚。
+ */
+.specialist-board.is-embedded {
+  position: static;
+  width: auto;
+  max-width: none;
+  max-height: none;
+  box-shadow: none;
+  flex: none;
+  cursor: default;
+}
+
+/*
+ * 工作台上的「一条在手活儿」：待办或定时任务。
+ *
+ * 与资源区的 .specialists-target 同一个视觉，差别是它不承担「设为任务目标」
+ * 的选中态，只负责跳回那条会话；右栏只有 360px 宽，所以内容压到两行以内。
+ */
+.specialists-handwork-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.specialists-handwork-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.35;
+}
+
+/* 暂停的定时任务：退到背景里，但仍然可点（进去才改得了）。 */
+.specialists-handwork-row.is-paused {
+  opacity: 0.62;
+}
+
+/*
+ * 宽栅（≥520px）：把窄栅里只能竖着排的东西改横向利用。
+ *
+ * 阈值 520 的由来：360px 下两列会各剩 170px 左右，卡片里的路径与标题会被截成
+ * 省略号；520px 减两侧边距与列间距后每列刚好跨过 220px——这是这类卡片一行
+ * 还读得下去的下限。上限 720px 也只落两列（auto-fill + minmax 决定的），
+ * 不再多切：三列会回到同样的截断问题。
+ */
+@container desk-side (min-width: 520px) {
+  /*
+    分页区列表改两列：一行一条时，工作区 / 待办 / 定时要滚好几屏。
+
+    只选「工作台直接子级的分页区块」：资源区在 .specialists-workbench-grid 里既有自己的
+    双列布局（窗口宽度驱动），其中的列表仍是单列——host 卡片里带设备名、忙碌行和按钮，
+    220px 一列会被截断。派活区（.specialists-dispatch）的队列也保持单列，那是按顺序读的。
+  */
+  .specialists-workbench > .specialists-block:not(.specialists-dispatch) > .specialists-workbench-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    align-items: start;
+  }
+
+  /* 两列时「还有 N 条没列出」这类提示不该只占一格：让它跨满整行。 */
+  .specialists-workbench > .specialists-block:not(.specialists-dispatch) > .specialists-workbench-list > .specialists-block-hint,
+  .specialists-workbench > .specialists-block:not(.specialists-dispatch) > .specialists-workbench-list > .specialists-empty-line {
+    grid-column: 1 / -1;
+  }
+
+  /* 派活区按钮组同行：主操作与三个 ghost 小按钮排在一行，不再是上下两行。 */
+  .specialists-dispatch-actions {
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+
+  /* 宽栅有地方：不再靠横滑抽按钮，真放不下才换行。 */
+  .specialists-dispatch .specialists-form-actions.is-toolbar {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+}

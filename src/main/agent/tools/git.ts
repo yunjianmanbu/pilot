@@ -7,24 +7,29 @@ import { autonomyPathDenial } from '../../../shared/autonomy'
 import { GIT_STATUS, GIT_DIFF, GIT_LOG } from './spec'
 import type { ToolHost } from './spec'
 import { rootFor } from './host'
+import { requireOwnWorkspace } from '../workspace-boundary'
 
 /**
  * git 工具在哪个仓库里跑。
  *
  * 完全自主档下 `repo` 可以是工作区外的绝对路径：git 工具全是只读命令，把它们放到
- * 别的仓库上跑不触碰写入边界；隐私路径仍拒。其余情况 `repo` 只是一个工作区别名。
+ * 别的仓库上跑不触碰写入边界；隐私路径仍拒（受托伙伴会话例外，见 `privatesOpen`）。
+ * 其余情况 `repo` 只是一个工作区别名。
  */
 async function repoRoot(host: ToolHost, args: Record<string, unknown>): Promise<string> {
   const raw = typeof args['repo'] === 'string' ? args['repo'].trim() : ''
   if (raw !== '' && isAbsolute(raw)) {
-    if (host.fullAutonomy !== true) {
+    const privates = { privatesOpen: host.privatesOpen === true }
+    if (host.fullAutonomy !== true && !privates.privatesOpen) {
       throw new Error(
         '没有开启完全自主档时，git 工具只能作用于工作区：请传已注册的 root 别名，不要传绝对路径。',
       )
     }
     const target = resolve(raw)
-    const denial = autonomyPathDenial(target)
+    const denial = autonomyPathDenial(target, privates)
     if (denial) throw new Error(denial)
+    // 只读 git 也把另一个工作区当成边界：那边的历史该在那边看。
+    requireOwnWorkspace(host, target, '仓库路径')
     return target
   }
   return raw === '' ? rootFor(host, args) : rootFor(host, { root: raw })

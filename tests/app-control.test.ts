@@ -18,6 +18,7 @@ vi.mock('electron', () => ({
   app: { getVersion: () => '0.0.0-test', isPackaged: false, getPath: () => tmpdir() },
 }))
 import {
+  describeDevToolsElsewhere,
   listAppTargets,
   normalizePort,
   pickTarget,
@@ -52,6 +53,40 @@ const targets: AppTarget[] = [
     webSocketDebuggerUrl: 'ws://127.0.0.1:1/devtools/worker/1',
   },
 ]
+
+describe('describeDevToolsElsewhere', () => {
+  it('names the port that actually answers instead of leaving the caller to guess', () => {
+    const sentence = describeDevToolsElsewhere(9333, [
+      { port: 9222, titles: ['Pilot Dev'] },
+      { port: 9333, titles: [] },
+    ])
+    expect(sentence).toContain('DevTools is answering on: 9222 (Pilot Dev)')
+    expect(sentence).toContain('Pass that port instead of scanning again')
+  })
+
+  it('separates "port silent" from "port answers but has no page yet"', () => {
+    expect(describeDevToolsElsewhere(9210, [{ port: 9210, titles: [] }])).toContain(
+      'answers but has no page target yet',
+    )
+  })
+
+  it('falls back to naming the scanned range when nothing answers at all', () => {
+    const sentence = describeDevToolsElsewhere(1, [])
+    expect(sentence).toMatch(/No DevTools endpoint on the scanned ports \(\d+-\d+\)/)
+    expect(sentence).toContain('PILOT_DEBUG_PORT')
+  })
+
+  it('is wired into the failed /json/list so one step is enough', async () => {
+    // 所有端口都不应答时才走「扫描」分支；把 fetch 打死，避免真的连本机端口。
+    const original = globalThis.fetch
+    globalThis.fetch = (() => Promise.reject(new Error('ECONNREFUSED'))) as typeof fetch
+    try {
+      await expect(listAppTargets(9333)).rejects.toThrow(/scanned ports \(\d+-\d+\)/)
+    } finally {
+      globalThis.fetch = original
+    }
+  })
+})
 
 describe('normalizePort', () => {
   it('defaults and validates the debugging port', () => {

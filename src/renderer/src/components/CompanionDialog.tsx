@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { CompanionPairing, CompanionStatus } from '../../../shared/types'
+import type { CompanionExpiredPhone, CompanionPairing, CompanionStatus } from '../../../shared/types'
 import {
   OFFICIAL_RELAY_URL,
   RELAY_DOWNLOADS,
@@ -50,6 +50,66 @@ function initial(name: string): string {
   return name.trim().slice(0, 1).toUpperCase() || 'P'
 }
 
+/** 9 位唯一码按 3-3-3 分组，方便逐段核对与口述。 */
+function spacedCode(code: string): string {
+  return code.replace(/(\d{3})(?=\d)/g, '$1 ')
+}
+
+/** 本地时区的 YYYY-MM-DD：墓碑里的时间要能跟用户日历对上。 */
+function dayLabel(value: string): string {
+  const time = new Date(value).getTime()
+  if (!Number.isFinite(time)) return t("未知")
+  const date = new Date(time)
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${date.getFullYear()}-${month}-${day}`
+}
+
+/** 快到期才提醒：还剩 2 天以内或已经超期时给一句话，其余情况保持安静。 */
+export function idleWarning(idleExpiresAt: string | undefined): string | null {
+  if (!idleExpiresAt) return null
+  const deadline = new Date(idleExpiresAt).getTime()
+  if (!Number.isFinite(deadline)) return null
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) return t("已过 7 天未连接，下次连接时这条记录会被移除")
+  const days = Math.ceil(remaining / 86_400_000)
+  if (days > 2) return null
+  return t("{v1} 天后将自动移除", { v1: String(days) })
+}
+
+/**
+ * 「已自动移除」：设备从主列表消失后，这里是唯一能回答「它怎么没了」的地方。
+ * 独立成组件只为了能直接静态渲染验收，行为与嵌在主弹框里完全一致。
+ */
+export function CompanionExpiredDevices({ records }: { records: CompanionExpiredPhone[] }) {
+  if (records.length === 0) return null
+  return (
+    <section className="companion-section">
+      <div className="companion-section-head">
+        <div>
+          <h3>{t("已自动移除")}</h3>
+          <p>{t("这些设备连续 7 天没有连接，配对记录已被自动清理；重新扫码即可恢复。")}</p>
+        </div>
+      </div>
+      <div className="companion-devices">
+        {records.map((record) => (
+          <div className="companion-device is-expired" key={record.phoneId}>
+            <span className="companion-device-avatar">{initial(record.name)}</span>
+            <div className="companion-device-body">
+              <strong>{record.name}</strong>
+              <span>
+                {t("最后一次连接 {v1}", { v1: relativeTime(record.lastSeen) })}
+                {' · '}
+                {t("已于 {v1} 移除", { v1: dayLabel(record.expiredAt) })}
+              </span>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
 export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps) {
   useEscapeClose(onClose, open)
   const [status, setStatus] = useState<CompanionStatus | null>(null)
@@ -58,6 +118,7 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
   const [loading, setLoading] = useState(false)
   const [pairingLoading, setPairingLoading] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [copiedCode, setCopiedCode] = useState<'code' | 'password' | ''>('')
   const [now, setNow] = useState(Date.now())
   const [relayInput, setRelayInput] = useState('')
   const [relaySaving, setRelaySaving] = useState(false)
@@ -144,6 +205,7 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
     if (!open) {
       setPairing(null)
       setCopied(false)
+      setCopiedCode('')
       setQrZoom(false)
       relayInitialized.current = false
       setRelaySaved(false)
@@ -365,6 +427,25 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
     return t("{v1}:{v2} 后过期", { v1: minutes, v2: String(seconds).padStart(2, '0') })
   }, [now, pairing])
 
+  const uniqueCode = status?.uniqueCode ?? null
+  const codeRemaining = useMemo(() => {
+    if (!uniqueCode) return 0
+    return Math.max(0, Math.ceil((new Date(uniqueCode.expiresAt).getTime() - now) / 1000))
+  }, [now, uniqueCode])
+
+  const copyUniqueCode = useCallback(
+    async (text: string, kind: 'code' | 'password') => {
+      try {
+        if (!(await copyText(text))) throw new Error(t("剪贴板不可用"))
+        setCopiedCode(kind)
+        window.setTimeout(() => setCopiedCode(''), 1800)
+      } catch (error) {
+        onError(t("复制失败：{v1}", { v1: errorMessage(error) }))
+      }
+    },
+    [onError],
+  )
+
   const cloudPhones = status?.cloudPhones ?? 0
   // Paired over the cloud but the desktop currently has no relay address: the
   // phones spin on "正在连接" until one is filled in again.
@@ -378,6 +459,9 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
   const running = status?.running ?? false
   const enabled = status?.enabled ?? false
   const phones = status?.phones ?? []
+  // 被自动移除的记录：列表里已经看不到它们，不给这一块用户就只能看到
+  // 「设备不见了」和「连不上」。
+  const expiredPhones = status?.expiredPhones ?? []
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
@@ -744,6 +828,55 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
                   {t("本机预览")}</button>
               </div>
 
+              {uniqueCode ? (
+                <section className="companion-section">
+                  <div className="companion-section-head">
+                    <div>
+                      <h3>
+                        <PhoneIcon width={15} height={15} />
+                        {t("唯一码直连")}</h3>
+                      <p>
+                        {t("在手机「添加电脑 → 唯一码直连」里输入下面的唯一码和当前密码即可连接，无需在电脑上确认。密码每 5 分钟自动更换。")}</p>
+                    </div>
+                  </div>
+                  <div className="companion-code-grid">
+                    <div className="companion-code-card">
+                      <small>{t("唯一码")}</small>
+                      <strong>{spacedCode(uniqueCode.code)}</strong>
+                      <button
+                        type="button"
+                        className="button ghost small"
+                        onClick={() => void copyUniqueCode(uniqueCode.code, 'code')}
+                      >
+                        <CopyIcon width={14} height={14} />
+                        {copiedCode === 'code' ? t("已复制") : t("复制唯一码")}
+                      </button>
+                    </div>
+                    <div className="companion-code-card">
+                      <small>{t("当前密码")}</small>
+                      <strong className="is-password">{uniqueCode.password}</strong>
+                      <span className="companion-code-countdown">
+                        {codeRemaining > 0
+                          ? t("{v1} 秒后更换", { v1: codeRemaining })
+                          : t("正在更新密码…")}
+                      </span>
+                      <button
+                        type="button"
+                        className="button ghost small"
+                        onClick={() => void copyUniqueCode(uniqueCode.password, 'password')}
+                      >
+                        <CopyIcon width={14} height={14} />
+                        {copiedCode === 'password' ? t("已复制") : t("复制密码")}
+                      </button>
+                    </div>
+                  </div>
+                  {!status?.relayUrl ? (
+                    <p className="companion-code-note">
+                      {t("当前没有配置中继地址：唯一码直连需要手机通过中继访问这台电脑，请在下方选择官方中继或填写自建地址。")}</p>
+                  ) : null}
+                </section>
+              ) : null}
+
               <section className="companion-section" ref={pairingRef}>
                 <div className="companion-section-head">
                   <div>
@@ -751,7 +884,7 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
                       <QrIcon width={15} height={15} />
                       {t("扫描二维码配对")}</h3>
                     <p>
-                      {t("用手机相机或浏览器扫描，会打开 Pilot Link 并确认配对。")}{pairing?.mode === 'cloud' ? t("当前通过自建中继器跨网络配对。") : ''}
+                      {t("用手机相机或浏览器扫描，会打开 Pilot Link 并自动完成配对。")}{pairing?.mode === 'cloud' ? t("当前通过自建中继器跨网络配对。") : ''}
                     </p>
                   </div>
                   <button
@@ -832,6 +965,9 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
                             {' · '}
                             {phone.platform || 'mobile'}
                           </span>
+                          {idleWarning(phone.idleExpiresAt) ? (
+                            <span className="is-warn">{idleWarning(phone.idleExpiresAt)}</span>
+                          ) : null}
                         </div>
                         <button
                           type="button"
@@ -847,6 +983,9 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
                   </div>
                 )}
               </section>
+
+              {/* 「它怎么没了」：过期清理后留下的记录只在这里能解释原因。 */}
+              <CompanionExpiredDevices records={expiredPhones} />
             </>
           ) : (
             <div className="companion-offline-card">

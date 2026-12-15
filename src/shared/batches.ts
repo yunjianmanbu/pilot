@@ -128,6 +128,57 @@ export function buildBatchPlan(
   }
 }
 
+/**
+ * 在已有计划末尾追加批次，不碰已有条目。
+ *
+ * 为什么需要它：`plan_batches` 是全量替换，而一次调用的参数受输出上限约束——
+ * 十几批的计划写成一次调用会被截断在 JSON 中间，于是「分几次提交」本应成立，
+ * 但全量替换语义下第二次提交会抹掉第一次。补充只追加的语义后，「每批少写一点、
+ * 分两次交」才是真的可行路径（jiangnanjinzu 会话 3d9ce94c 连撞六次截断）。
+ *
+ * 追加保留原有批次的 id / 序号 / 状态 / runId / 时间戳：正在跑的那一批不会
+ * 因为后面补了几批而丢失归属。没有旧计划时等同于新建。
+ */
+export function appendBatchPlan(
+  before: BatchPlan | null,
+  input: BatchPlanInput,
+  ids: string[],
+  planId: string,
+  at: string,
+): BatchPlan | null {
+  const existing = before?.items ?? []
+  if (existing.length === 0) return buildBatchPlan(input, ids, planId, at)
+  const appended: BatchItem[] = []
+  for (const entry of Array.isArray(input.items) ? input.items : []) {
+    if (existing.length + appended.length >= BATCH_LIMIT) break
+    const content = cleanText(entry?.content, CONTENT_MAX)
+    if (!content) continue
+    const pages = cleanPages(entry?.pages)
+    const index = existing.length + appended.length + 1
+    appended.push({
+      id: ids[appended.length] ?? `batch-${index}`,
+      index,
+      title: cleanText(entry?.title, TITLE_MAX) || `第 ${index} 批`,
+      content,
+      ...(pages ? { pages } : {}),
+      status: 'pending',
+    })
+  }
+  if (appended.length === 0) return null
+  // 已经开始跑的链条不再由这次调用决定何时起飞：settle 本来就会推进下一批，
+  // 再置一次 startOnSettle 只会让它提前动起来。
+  const started = existing.some((item) => Boolean(item.runId) || item.status === 'done')
+  const startOnSettle = started ? before?.startOnSettle === true : input.startOnSettle === true
+  return {
+    id: before?.id ?? planId,
+    createdAt: before?.createdAt ?? at,
+    autoAdvance:
+      input.autoAdvance === undefined ? before?.autoAdvance !== false : input.autoAdvance !== false,
+    ...(startOnSettle ? { startOnSettle: true } : {}),
+    items: [...existing, ...appended],
+  }
+}
+
 export interface BatchSettlement {
   plan: BatchPlan
   /** 是否真的改了东西：没匹配到批次时调用方不该广播、也不该推进。 */
@@ -201,6 +252,25 @@ export function nextPendingBatch(plan: BatchPlan | null): BatchItem | null {
   return plan.items.find((item) => item.status === 'pending') ?? null
 }
 
+/**
+ * 分批链是不是已经停住（再也没有 run 会自己结束来推进它）。
+ *
+ * 判据与服务端推进闸门对齐：
+ * - 还有批次在跑：它结束时会走 settle 推进，链没停。
+ * - 还有待跑批次且没有失败：autoAdvance 会把它接上，链也没停。
+ * - 有待跑但有失败：失败中止不自动跨过，链停在这一批。
+ *
+ * 用来决定「该不该把整份分批结果挂到最后一批下面」：只挂最后一批，链还在自
+ * 已往前走的时候不挂，否则十几批的任务每条结果下都挂一份越来越长的计划。
+ */
+export function batchChainStopped(plan: BatchPlan | null): boolean {
+  if (!plan || plan.items.length === 0) return false
+  if (plan.items.some((item) => item.status === 'running')) return false
+  const failed = plan.items.some((item) => item.status === 'failed')
+  if (failed) return true
+  return !plan.items.some((item) => item.status === 'pending')
+}
+
 export interface BatchProgress {
   total: number
   done: number
@@ -212,6 +282,8 @@ export interface BatchProgress {
   currentIndex: number
   /** 已完成比例 0..1，只算 done；失败与跳过不算完成。 */
   ratio: number
+  /** 已收尾的批数（done + skipped）：折叠行上的 `x/N`，与进度条口径不同。 */
+  finished: number
 }
 
 export function batchProgress(plan: BatchPlan | null): BatchProgress {
@@ -228,6 +300,7 @@ export function batchProgress(plan: BatchPlan | null): BatchProgress {
     running: count('running'),
     currentIndex: running?.index ?? 0,
     ratio: items.length > 0 ? done / items.length : 0,
+    finished: done + count('skipped'),
   }
 }
 
@@ -301,7 +374,8 @@ export function batchOverwriteRejection(
     return (
       `拒绝重写整份分批计划：第 ${running.index} 批「${running.title}」正在跑，` +
       `重写会把它连同后面 ${Math.max(0, before.items.length - running.index)} 批一起作废。` +
-      '这一轮只做本批指令里的内容；确实要整份重排，等它停下后带上 replace=true 再调一次。'
+      '这一轮只做本批指令里的内容；要往计划里补批次就用 append=true 只追加；' +
+      '确实要整份重排，等它停下后带上 replace=true 再调一次。'
     )
   }
   const recorded = before.items.filter(
@@ -321,13 +395,14 @@ export function batchOverwriteRejection(
     return (
       `拒绝重写整份分批计划：现有 ${before.items.length} 批里有 ${lost.length} 批已经有记录` +
       `（例如「${lost[0]?.title ?? '未命名'}」），这份 ${items.length} 批的新计划会把它们和进度一起作废。` +
-      '要调整就保留原有批次、只加不删；确实要整份重排时带上 replace=true 再调一次。'
+      '要往计划里补批次，带上 append=true 只追加（原有批次与进度都保留）；' +
+      '确实要整份重排时带上 replace=true 再调一次。'
     )
   }
   if (before.items.length >= 4 && items.length * 2 < before.items.length) {
     return (
       `拒绝重写整份分批计划：${before.items.length} 批被缩成 ${items.length} 批（不到一半），` +
-      '后面的批次会整段消失。保留原有批次、只加不删；确实要缩编时带上 replace=true 再调一次。'
+      '后面的批次会整段消失。要补批次就用 append=true 只追加；确实要缩编时带上 replace=true 再调一次。'
     )
   }
   return null
@@ -361,4 +436,39 @@ export function batchContextPreamble(plan: BatchPlan, item: BatchItem): string {
 export function batchPlanSettled(plan: BatchPlan | null): boolean {
   if (!plan || plan.items.length === 0) return true
   return plan.items.every((item) => item.status === 'done' || item.status === 'skipped')
+}
+
+/**
+ * 分批链没跑完时，用户的排队任务要不要让行。
+ *
+ * 判据要与 batches.settle 的推进闸门一致，否则会出现两种相反的坏结果：
+ * - 判得比 settle 宽（例如不看 autoAdvance）：用户关掉了自动推进，排队任务却被
+ *   一个永远不会自跑的链挡住，只能干等。
+ * - 判得比 settle 严：链已经停住（某一批失败、或 startNext 被会话忙拒掉后把那一批
+ *   退回 pending），排队任务还继续让行，队列与批次一起饿死：此时没有任何 run 能
+ *   结束来再次触发推进，界面上只剩一条永远不动的排队任务。
+ *
+ * 所以判据是：链已经启动（有 runId、有 running、刚武装、或「计划建好就等这一轮
+ * 收尾起飞」的 startOnSettle），且还有待跑批次。建好却一直没点开始的计划
+ * （全部 pending、无 runId）不算在跑，不能拿它搪塞用户的排队任务。
+ *
+ * 停住的出口不在这里猜，而在 batches.startNext：它真的没能把批次跑起来时
+ * 会把自动推进关掉（面板上看得到），本函数随之返回 false，队列接手。
+ *
+ * paused 同理：用户按了暂停，显式意图优先，队列与批次都不该自己跑。
+ */
+export function batchHoldsQueue(
+  plan: BatchPlan | null,
+  state: { paused: boolean; armed?: boolean },
+): boolean {
+  if (!plan || plan.items.length === 0) return false
+  if (plan.autoAdvance === false) return false
+  if (state.paused) return false
+  if (plan.items.some((item) => item.status === 'failed')) return false
+  if (!plan.items.some((item) => item.status === 'pending')) return false
+  const started =
+    state.armed === true ||
+    plan.startOnSettle === true ||
+    plan.items.some((item) => item.status === 'running' || Boolean(item.runId))
+  return started
 }

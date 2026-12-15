@@ -110,6 +110,12 @@ export function indexEntryFor(session: Session, counts: SessionCounts): SessionI
   // Carried in the index so a lazily loaded session knows what was already
   // compacted without reading its shard.
   if (session.summary) entry.summary = session.summary
+  // 专员的绑定关系也要进索引：提示词按它注入目标，而列表页不加载分片，
+  // 不进索引就等于重启后专员会话变成普通会话。
+  if (session.specialistId) entry.specialistId = session.specialistId
+  // 工作台记号同样只从索引读：会话分片是懒加载的，索引里没有它，重启后这条
+  // 老工作台就认不出来，也就不会被迁到专员的专属工位。
+  if (session.desk) entry.desk = true
   return entry
 }
 

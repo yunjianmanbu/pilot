@@ -78,6 +78,8 @@ export async function handleSessionRequest(
     }
     case 'sessions.delete':
       return host.deleteSession(params)
+    case 'sessions.clearFinished':
+      return host.clearFinishedSessions(params)
     case 'run.retry': {
       const sessionId = requireString(params['sessionId'], '会话', 80)
       await host.options.runner.retryRun(sessionId)
@@ -172,8 +174,20 @@ export async function handleSessionRequest(
     case 'queue.update': {
       const sessionId = requireString(params['sessionId'], '会话', 80)
       const taskId = requireString(params['taskId'], '排队消息', 80)
-      const content = requireString(params['content'], '排队消息', 4_000)
-      await host.options.runner.updateQueueItem(sessionId, taskId, content)
+      const rawContent = typeof params['content'] === 'string' ? params['content'] : ''
+      if (rawContent.length > 4_000) throw new Error('排队消息长度不能超过 4000 个字符')
+      // 手机端可能只给这条排队任务补图而不改文字，所以 content 允许为空（和 chat.send 一致）。
+      // 附件字段只有在请求里出现过才透传：电脑端没收到 attachments 就保留原有附件，
+      // 无脑传一个空对象会把排队项上已有的图片清掉。
+      const hasAttachmentField = params['images'] !== undefined || params['references'] !== undefined
+      const attachments = hasAttachmentField
+        ? {
+            images: sanitizeImages(params['images']),
+            references: sanitizeReferences(params['references']),
+          }
+        : undefined
+      if (!rawContent.trim() && !attachments) throw new Error('排队消息不能为空')
+      await host.options.runner.updateQueueItem(sessionId, taskId, rawContent, attachments)
       return { ok: true }
     }
     case 'queue.move': {

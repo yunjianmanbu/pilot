@@ -35,6 +35,7 @@ import {
 } from "../agent/hook-rules";
 import { loadHookConfig } from "../agent/hooks";
 import { evolutionEnabled } from "../evolution-gate";
+import { specialistsEnabled } from "../specialists-gate";
 import { processBuildChannel } from "../build-info";
 import type {
   HookRuleAction,
@@ -107,6 +108,8 @@ export function registerSettingsIpc(ctx: IpcContext): void {
       host: (app as unknown as { pilotHost?: HostKind }).pilotHost ?? "desktop",
       // 产品版关整套自进化：渲染层据此隐藏进化入口与进化类通知。
       evolution: evolutionEnabled(),
+      // 专员暂时只在开发版开放：渲染层据此隐藏专员入口、面板与顶栏标签。
+      specialists: specialistsEnabled(),
     };
   });
 

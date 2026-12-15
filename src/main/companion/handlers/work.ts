@@ -156,7 +156,10 @@ export async function handleWorkRequest(
       const todo = host.options.store.todo(sessionId, todoId)
       if (!todo) throw new Error('待办不存在')
       if (todo.status === 'sent') throw new Error('该待办已发送')
-      const result = await host.options.runner.sendMessage(sessionId, todo.text, 'queue')
+      const result = await host.options.runner.sendMessage(sessionId, todo.text, 'queue', {
+        images: todo.images,
+        references: todo.references,
+      })
       const updated = await host.options.store.markTodoSent(
         sessionId,
         todoId,
@@ -175,7 +178,10 @@ export async function handleWorkRequest(
       let failed = 0
       for (const todo of pending) {
         try {
-          await host.options.runner.sendMessage(sessionId, todo.text, 'queue')
+          await host.options.runner.sendMessage(sessionId, todo.text, 'queue', {
+            images: todo.images,
+            references: todo.references,
+          })
           await host.options.store.markTodoSent(
             sessionId,
             todo.id,

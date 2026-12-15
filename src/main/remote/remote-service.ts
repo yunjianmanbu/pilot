@@ -11,18 +11,106 @@
 import { randomUUID } from 'node:crypto'
 import { seal, unseal } from '../companion/helpers'
 import type { PersistedRemoteHost } from '../store-schema'
-import type { RemoteHostView } from '../../shared/types'
+import type {
+  RemoteHostLoad,
+  RemoteHostView,
+  RemoteSshTerminalResult,
+} from '../../shared/types'
 import type { Store } from '../store'
-import { pairRemoteDesktop, RemotePilotLink } from './remote-client'
-import { parseRemotePairingText } from './remote-pairing'
+import {
+  pairRemoteDesktop,
+  pairRemoteDesktopByCode,
+  RemotePilotLink,
+  type RemoteCredentials,
+} from './remote-client'
+import {
+  parseRemoteCodePairing,
+  parseRemotePairingText,
+  type RemotePairingTarget,
+} from './remote-pairing'
+import { normalizeHostLoad } from './remote-shape'
+import {
+  normalizeTunnelProbe,
+  openSystemSshTerminal,
+  resolveSshTerminalTarget,
+} from './ssh-terminal'
+import { runShellCommand } from '../companion/handlers/ssh'
 
 export type RemoteHostState = RemoteHostView['state']
+
+/** 在本机打开系统终端执行 ssh 的方法；测试里换成记录调用的假实现，避免真弹窗口。 */
+export type SshTerminalOpener = (target: string, port?: number) => Promise<void> | void
+
+/**
+ * 资源上报的间隔。
+ *
+ * 一分钟一次：调度需要看见「刚闲下来」，不需要看到毫秒级波动；每次采样在
+ * 对端要读两个 CPU tick 快照（约 200ms），太频会变成负担。
+ */
+export const LOAD_POLL_MS = 60_000
+
+/** 取一次资源最多等多久。超过就算一次上报失败，不让吊着的请求占着轮询。 */
+const LOAD_TIMEOUT_MS = 8_000
+
+/**
+ * 第一次取资源失败后隔多久补测一次。
+ *
+ * 正常节奏是一分钟一轮，那套间隔是为「看见机器刚闲下来」定的；可一旦某一轮
+ * 失败，就说明对端可能已经不在了，再等满一分钟才复查，用户这期间发出的请求
+ * 只能一条条等超时。这里改成失败即补测：正常时不增加任何请求。
+ */
+export const LOAD_RETRY_MS = 5_000
+
+/**
+ * 第一次失败之后快速补测的边界：只在前几次失败时插这个短间隔。
+ *
+ * 补测是为了尽快拿到「刚闲下来」的数字；一旦连续几次都没有回应，再 5 秒
+ * 一次也只是给对端加负担，改回正常的一分钟轮询即可。
+ */
+export const LOAD_FAILURES_TO_OFFLINE = 2
+
+/**
+ * 链路层还连着、但资源请求连续这么多次没有回应，才按「半开连接」重建。
+ *
+ * 为什么不沿用「两次就重连」：`system.load` 走的是同一条业务通道，对端跑满
+ * 会话时长任务会把这条请求排在后面直到超时，而 socket 与心跳都是好的。
+ * 原来那种判法会把一条能用的连接关掉、重连、再超时，侧栏就一直显示
+ * 「连接已断开，正在重连」，用户看到的就是远程段每分钟刷新一次。
+ * 真正的断开由链路的 onClose 与心跳判死立即上报（不经过这里），所以这里
+ * 只兜「socket 开着但应用层再也不回」这种情况，阈值按分钟轮询放宽到 8 轮。
+ */
+export const LOAD_MISSES_TO_REBUILD = 8
+
+/**
+ * 断线后自动重连的间隔。
+ *
+ * 前两次快一些：中继满载踢人、桌面端瞬时抖动这类断线，一两秒就能重新握手，
+ * 用户几乎看不到它掉过。之后逐步拉长，免得对端真的关机时一直在重试；用尽后
+ * 把状态交回给用户（`error` + 原因），不再无声地耗下去。
+ */
+const RECONNECT_DELAYS_MS = [1_000, 3_000, 6_000, 12_000, 20_000, 30_000]
 
 interface LinkEntry {
   link: RemotePilotLink
   state: RemoteHostState
   error?: string
   connectedAt?: string
+  /** 对端自报的最新一份资源状态。 */
+  load?: RemoteHostLoad
+  /** 上一次上报失败的原因。 */
+  loadError?: string
+  /** 连续失败次数，成功一次就清零。 */
+  loadMisses?: number
+  /** 轮询定时器；断线或断开时清掉。 */
+  timer?: ReturnType<typeof setInterval>
+  /** 上一次请求还没回来时不再叠一条。 */
+  polling?: boolean
+  /** 自动重连定时器；用户断开或重连成功时清掉。 */
+  retryTimer?: ReturnType<typeof setTimeout>
+  /** 已经自动重连过几次；成功一次就清零。 */
+  retries?: number
+  /** 资源请求失败后的补测定时器；成功一次或连接断开时清掉。 */
+  loadRetryTimer?: ReturnType<typeof setTimeout>
 }
 
 interface SealedKeys {
@@ -43,7 +131,40 @@ function relayHostOf(relayUrl: string): string {
 export class RemoteService {
   private readonly links = new Map<string, LinkEntry>()
 
-  constructor(private readonly store: Store) {}
+  /**
+   * `onChange` 在每次连接状态或资源上报变化后调一次：宿主用它把
+   * `remote.changed` 推给界面，否则界面要等到用户下一次点击才看到新数字。
+   */
+  private readonly loadTimeoutMs: number
+  private readonly loadRetryMs: number
+  private readonly loadPollMs: number
+  private readonly loadMissesToRebuild: number
+
+  constructor(
+    private readonly store: Store,
+    private readonly onChange: () => void = () => {},
+    timing: {
+      loadTimeoutMs?: number
+      loadRetryMs?: number
+      loadPollMs?: number
+      loadMissesToRebuild?: number
+    } = {},
+    /**
+     * 反控开启后，被控端经这条链路发来的非 SSH 请求（`sessions.list` / `chat.send`…）；
+     * 由宿主注入本机 CompanionServer 的方法表。缺失时只支持 `ssh.*`。
+     */
+    private readonly forwardReverse?: (
+      method: string,
+      params: Record<string, unknown>,
+    ) => Promise<unknown>,
+    /** 「打开 SSH 终端」在哪个系统上弹窗；默认调用系统终端。 */
+    private readonly openTerminal: SshTerminalOpener = openSystemSshTerminal,
+  ) {
+    this.loadTimeoutMs = timing.loadTimeoutMs ?? LOAD_TIMEOUT_MS
+    this.loadRetryMs = timing.loadRetryMs ?? LOAD_RETRY_MS
+    this.loadPollMs = timing.loadPollMs ?? LOAD_POLL_MS
+    this.loadMissesToRebuild = timing.loadMissesToRebuild ?? LOAD_MISSES_TO_REBUILD
+  }
 
   list(): RemoteHostView[] {
     return this.store.remoteHosts().map((host) => this.view(host))
@@ -58,17 +179,20 @@ export class RemoteService {
       relayHost: relayHostOf(host.relayUrl),
       addedAt: host.addedAt,
       kind: host.kind,
+      ...(host.reverse === true ? { reverse: true } : {}),
       state: entry?.state ?? 'idle',
       ...(entry?.error ? { error: entry.error } : {}),
       ...(entry?.connectedAt ? { connectedAt: entry.connectedAt } : {}),
+      ...(entry?.load ? { load: entry.load } : {}),
+      ...(entry?.loadError ? { loadError: entry.loadError } : {}),
     }
   }
 
   /**
    * 用 B 端生成的接入码完成一次配对，并把凭据加密后落盘。
    *
-   * 配对本轮只在 B 端点了「允许」之后才会返回；`pairRemoteDesktop` 内部已经
-   * 处理了 `pair.pending`，这里不重复实现等待逻辑。
+   * 配对本轮在 B 端校验通过后直接返回（不再等 B 端人工点「允许」）；
+   * `pairRemoteDesktop` 只等最终的 pair.accepted / pair.rejected。
    */
   async pair(linkText: string, name?: string): Promise<RemoteHostView> {
     return this.adopt(linkText, name, 'desktop')
@@ -87,6 +211,30 @@ export class RemoteService {
   ): Promise<RemoteHostView> {
     const target = parseRemotePairingText(linkText)
     const credentials = await pairRemoteDesktop(target, name ? { name } : {})
+    return this.storeCredentials(target, credentials, kind)
+  }
+
+  /** 唯一码直连：9 位唯一码 + 当前 6 位动态密码，不需要粘贴接入码。 */
+  async pairByCode(code: string, password: string, name?: string): Promise<RemoteHostView> {
+    const pairing = parseRemoteCodePairing({
+      code,
+      password,
+      relayUrl: this.store.settingsView().relayUrl,
+    })
+    const credentials = await pairRemoteDesktopByCode(
+      pairing.target,
+      pairing.code,
+      pairing.password,
+      name ? { name } : {},
+    )
+    return this.storeCredentials(pairing.target, credentials, 'desktop')
+  }
+
+  private async storeCredentials(
+    target: RemotePairingTarget,
+    credentials: RemoteCredentials,
+    kind: 'desktop' | 'cli',
+  ): Promise<RemoteHostView> {
     const keys: SealedKeys = {
       pcToPhone: credentials.pcToPhone,
       phoneToPc: credentials.phoneToPc,
@@ -150,14 +298,23 @@ export class RemoteService {
     }
     await this.dropLink(id)
     const credentials = this.credentialsFor(id)
-    const link = new RemotePilotLink(credentials)
-    const entry: LinkEntry = { link, state: 'connecting' }
+    const link = new RemotePilotLink(credentials, {
+      // 链路自己发现断了（或心跳判死）时回到这里，立刻进入自动重连，
+      // 而不是让界面继续显示一个已经不通的「已连接」。
+      onLost: (reason) => this.handleLost(id, reason),
+      // 反控：被控端（A）反向发来的请求在这台电脑上执行；开关以本机记录为准。
+      onRequest: (method, params) => this.handleReverseRequest(id, method, params),
+    })
+    const entry: LinkEntry = { link, state: 'connecting', retries: 0 }
     this.links.set(id, entry)
     try {
       await link.connect()
       entry.state = 'online'
       entry.connectedAt = new Date().toISOString()
       delete entry.error
+      // 一上线就先问一次：调度第一次调用 `remote_pilot list` 时就能看到数字，
+      // 不必等到一分钟后。
+      this.startLoadWatch(id)
     } catch (error) {
       entry.state = 'error'
       entry.error = error instanceof Error ? error.message : String(error)
@@ -179,8 +336,168 @@ export class RemoteService {
 
   private async dropLink(id: string): Promise<void> {
     const entry = this.links.get(id)
+    this.stopLoadWatch(id)
     this.links.delete(id)
+    if (entry?.retryTimer) clearTimeout(entry.retryTimer)
     await entry?.link.close().catch(() => undefined)
+  }
+
+  /**
+   * 链路断了：对端重启、中继踢人、网络切换、心跳判死都走这里。
+   *
+   * 立刻从「在线」退到「连接中」并按退避自动重连，用户不需要自己点断开
+   * 再连接。`retryConnect` 用尽次数后才落到 `error`，并带上最后一次原因。
+   */
+  private handleLost(id: string, reason: string): void {
+    const entry = this.links.get(id)
+    if (!entry || entry.state !== 'online') return
+    this.stopLoadWatch(id)
+    entry.state = 'connecting'
+    entry.error = `连接已断开，正在重连：${reason}`
+    entry.retries = 0
+    // 这条 link 可能还挂着一个已经假死的 socket：不先关掉，下一次
+    // `connect()` 会看到 channel 非空而直接返回，重连就成了空动作。
+    void entry.link.close().catch(() => undefined)
+    this.onChange()
+    this.scheduleReconnect(id, entry)
+  }
+
+  private scheduleReconnect(id: string, entry: LinkEntry): void {
+    const attempt = entry.retries ?? 0
+    if (attempt >= RECONNECT_DELAYS_MS.length) {
+      entry.state = 'error'
+      entry.error = entry.error ?? '重连失败，请稍后再试'
+      this.onChange()
+      return
+    }
+    if (entry.retryTimer) clearTimeout(entry.retryTimer)
+    const timer = setTimeout(() => {
+      entry.retryTimer = undefined
+      void this.retryConnect(id, entry).catch(() => undefined)
+    }, RECONNECT_DELAYS_MS[attempt])
+    timer.unref?.()
+    entry.retryTimer = timer
+  }
+
+  private async retryConnect(id: string, entry: LinkEntry): Promise<void> {
+    // 期间用户可能已经断开或删除了这台主机：旧定时器不得作用到新连接上。
+    if (this.links.get(id) !== entry) return
+    entry.retries = (entry.retries ?? 0) + 1
+    try {
+      await entry.link.connect()
+      if (this.links.get(id) !== entry) {
+        await entry.link.close().catch(() => undefined)
+        return
+      }
+      entry.state = 'online'
+      entry.connectedAt = new Date().toISOString()
+      delete entry.error
+      delete entry.loadError
+      entry.loadMisses = 0
+      entry.retries = 0
+      this.startLoadWatch(id)
+      this.onChange()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      entry.error = `重连失败：${message}`
+      this.onChange()
+      this.scheduleReconnect(id, entry)
+    }
+  }
+
+  /** 开始定时自报：对端每分钟报一次资源，本机缓存住供调度读取。 */
+  private startLoadWatch(id: string): void {
+    this.stopLoadWatch(id)
+    const entry = this.links.get(id)
+    if (!entry) return
+    const timer = setInterval(() => {
+      // 这一次请求失败不能变成未处理的拒绝：失败本身已经写进 entry.loadError。
+      void this.refreshLoad(id).catch(() => undefined)
+    }, this.loadPollMs)
+    // 别让一个只剩后台连接的进程吊着不退出。
+    timer.unref?.()
+    entry.timer = timer
+    void this.refreshLoad(id).catch(() => undefined)
+  }
+
+  private stopLoadWatch(id: string): void {
+    const entry = this.links.get(id)
+    if (!entry) return
+    if (entry.timer) {
+      clearInterval(entry.timer)
+      delete entry.timer
+    }
+    if (entry.loadRetryTimer) {
+      clearTimeout(entry.loadRetryTimer)
+      delete entry.loadRetryTimer
+    }
+  }
+
+  /** 失败后快速补测一次：正常间隔下要再等一分钟才知道对端不在了。 */
+  private scheduleLoadRetry(id: string, entry: LinkEntry): void {
+    if (entry.loadRetryTimer) clearTimeout(entry.loadRetryTimer)
+    const timer = setTimeout(() => {
+      entry.loadRetryTimer = undefined
+      void this.refreshLoad(id).catch(() => undefined)
+    }, this.loadRetryMs)
+    timer.unref?.()
+    entry.loadRetryTimer = timer
+  }
+
+  /**
+   * 问一次对端「你现在有多忙」。
+   *
+   * 返回值是这次刚拿到的快照（失败时是上一份）。失败不等于断线：链路是否
+   * 活着由 socket 与心跳决定（`link.connected` 为 false 就是真断了，走
+   * `handleLost` 立即重建）。socket 还连着时只记下 `loadError` 并继续轮询，
+   * 因为对端跑满会话时这条请求会排在长任务后面，一次超时什么也说明不了。
+   * 只有连续 `LOAD_MISSES_TO_REBUILD` 轮都没有任何回应，才按半开连接重建。
+   */
+  async refreshLoad(id: string): Promise<RemoteHostLoad | undefined> {
+    const entry = this.links.get(id)
+    if (!entry || entry.state !== 'online') return entry?.load
+    if (entry.polling) return entry.load
+    entry.polling = true
+    try {
+      const raw = await entry.link.request('system.load', {}, { timeoutMs: this.loadTimeoutMs })
+      const load = normalizeHostLoad(raw)
+      if (!load) throw new Error('对端没有返回可用的资源状态')
+      entry.load = load
+      delete entry.loadError
+      entry.loadMisses = 0
+      if (entry.loadRetryTimer) {
+        clearTimeout(entry.loadRetryTimer)
+        delete entry.loadRetryTimer
+      }
+      this.onChange()
+      return load
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      entry.loadError = message
+      entry.loadMisses = (entry.loadMisses ?? 0) + 1
+      // 链路已经没了：这时不必等满次数，直接重建。
+      if (!entry.link.connected) {
+        entry.loadMisses = 0
+        this.handleLost(id, `连接已断开：${message}`)
+        return entry.load
+      }
+      if (entry.loadMisses >= this.loadMissesToRebuild) {
+        // 保留最后一次数字：界面能看见「上次说它在忙，之后就没消息了」，
+        // 比直接清空更容易判断到底哪台机器失联了。
+        entry.loadMisses = 0
+        this.handleLost(id, `连续 ${this.loadMissesToRebuild} 次没有回应资源请求：${message}`)
+        return entry.load
+      }
+      // 前几次失败隔几秒补测，而不是等下一次一分钟轮询；再往后按正常节奏，
+      // 既不放弃这台机器，也不拿高频请求去打扰一个正忙的对端。
+      if (entry.loadMisses < LOAD_FAILURES_TO_OFFLINE) {
+        this.scheduleLoadRetry(id, entry)
+      }
+      this.onChange()
+      return entry.load
+    } finally {
+      entry.polling = false
+    }
   }
 
   private viewOf(id: string): RemoteHostView {
@@ -201,6 +518,83 @@ export class RemoteService {
   isOnline(id: string): boolean {
     const entry = this.links.get(id)
     return Boolean(entry && entry.state === 'online' && entry.link.connected)
+  }
+
+  /**
+   * 反控开关：控制端（B）请求被控端（A）写入 `reverse.set`。
+   *
+   * 以对端确认为准：请求成功才落盘，界面重开或进程重启后仍能回显；
+   * 对端拒绝或断线时直接抛错，本地记录不变。
+   */
+  /**
+   * 反控：控制端（B）把被控端（A）经配对通道反向发来的请求在本地执行。
+   *
+   * 只有本机记录里这台主机的 `reverse === true` 才处理：开关以本机（B）自己
+   * 同意为准，对端不能替它打开，关掉后立刻拒绝。SSH 用 companion 的本地实现，
+   * 其余方法交给宿主注入的 `forwardReverse`（本机 CompanionServer 方法表）。
+   */
+  private async handleReverseRequest(
+    hostId: string,
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<unknown> {
+    const host = this.store.remoteHosts().find((entry) => entry.id === hostId)
+    if (!host || host.reverse !== true) throw new Error('没有开启反控，拒绝反向请求')
+    if (method === 'ssh.tunnel') {
+      // 反向场景里对端要连的是这台电脑的对外 SSH 目标，只认显式配置的
+      // `PILOT_SSH_TUNNEL_TARGET`；不把 127.0.0.1 交给对端，否则它会连到自己。
+      const target = (process.env['PILOT_SSH_TUNNEL_TARGET'] ?? '').trim()
+      return target
+        ? { available: true, target }
+        : { available: false, reason: '反控端没有配置可对外连接的 SSH 隧道目标' }
+    }
+    if (method === 'ssh.exec') {
+      const command = typeof params['command'] === 'string' ? params['command'].trim() : ''
+      if (!command) throw new Error('缺少要执行的命令')
+      const rawCwd = typeof params['cwd'] === 'string' ? params['cwd'].trim() : ''
+      const rawTimeout = Number(params['timeoutMs'])
+      const timeoutMs =
+        Number.isFinite(rawTimeout) && rawTimeout > 0
+          ? Math.min(Math.floor(rawTimeout), 600_000)
+          : 60_000
+      return runShellCommand(command, {
+        ...(rawCwd ? { cwd: rawCwd } : {}),
+        timeoutMs,
+      })
+    }
+    if (!this.forwardReverse) throw new Error(`反控端不支持该操作：${method}`)
+    return this.forwardReverse(method, params)
+  }
+
+  /**
+   * 在这台电脑上打开一个系统终端窗口，ssh 到被控端。
+   *
+   * 目标由被控端的 `ssh.tunnel` 回答决定；回环地址会被拒绝（那会连到本机自己）。
+   * 返回实际使用的目标与端口，界面据此提示用户「已在新终端里打开」。
+   */
+  async openSshTerminal(id: string): Promise<RemoteSshTerminalResult> {
+    const link = this.link(id)
+    let raw: unknown
+    try {
+      raw = await link.request('ssh.tunnel', {}, { timeoutMs: 8_000 })
+    } catch (error) {
+      throw new Error(
+        `向对方查询 SSH 目标失败：${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    const probe = normalizeTunnelProbe(raw)
+    const target = resolveSshTerminalTarget(probe)
+    const port = probe.port
+    await this.openTerminal(target, port)
+    return { target, ...(port ? { port } : {}), transport: 'system-terminal' }
+  }
+
+  async setReverse(id: string, enabled: boolean): Promise<RemoteHostView> {
+    const link = this.link(id)
+    await link.request('reverse.set', { enabled }, { timeoutMs: 10_000 })
+    await this.store.setRemoteHostReverse(id, enabled)
+    this.onChange()
+    return this.viewOf(id)
   }
 
   async closeAll(): Promise<void> {

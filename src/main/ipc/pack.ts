@@ -13,8 +13,31 @@ import {
   scopeIsEmpty,
   type WorkspacePackScope,
 } from '../../shared/workspace-pack'
-import { writeWorkspacePack } from '../workspace-pack'
+import { writeWorkspacePack, estimateWorkspacePack } from '../workspace-pack'
 import { cancelledImport, importWorkspacePackFromFile } from '../workspace-pack-import'
+import type { WorkspacePackOverwriteOverview } from '../workspace-pack-import'
+
+/** 把覆盖预检结果写成确认框里的明细行。 */
+export function packOverwriteDetail(overview: WorkspacePackOverwriteOverview): string {
+  const lines: string[] = []
+  if (overview.overwrittenFiles > 0) {
+    const samples = overview.overwrittenSamples
+    const extra = overview.overwrittenFiles > samples.length ? ` 等 ${overview.overwrittenFiles} 个` : ''
+    lines.push(`· 覆盖目标目录里的 ${overview.overwrittenFiles} 个同名文件：${samples.join('、')}${extra}`)
+  }
+  if (overview.overwrittenCheckpoints > 0) {
+    lines.push(`· 覆盖 ${overview.overwrittenCheckpoints} 个同名检查点快照文件`)
+  }
+  if (overview.settings || overview.quickCommands) {
+    lines.push('· 包里的设置与快速指令属于本机系统参数，会被忽略，不改动本机')
+  }
+  lines.push('')
+  lines.push(
+    `不会覆盖：包里的 ${overview.incomingSessions} 个会话按 id 去重追加；本机的模型资源与密钥不会被替换（导出包不带模型资源）。`,
+  )
+  return lines.join('\n')
+}
+
 export function registerPackIpc(ctx: IpcContext): void {
   /**
    * 导出：范围由界面勾选后传入，缺省按 `DEFAULT_PACK_SCOPE`。
@@ -55,12 +78,36 @@ export function registerPackIpc(ctx: IpcContext): void {
         workspacePath,
         checkpointRoot: join(app.getPath('userData'), 'checkpoints'),
         target: picked.filePath,
+        onProgress: (progress) => ctx.broadcast({ type: 'pack.progress', ...progress }),
       })
       return {
         path: picked.filePath,
         manifest: written.manifest,
         secretCount: written.secretCount,
       }
+    },
+  )
+
+  /**
+   * 预估：只是为了在导出前告诉用户「这个包大概多大」。
+   *
+   * 不写任何文件、不弹对话框；范围与导出界面当前勾选一致，切勾选时重算。
+   * 工作区不存在时直接报错，界面据此显示「无法估算」。
+   */
+  ctx.handle(
+    'pilot:pack-estimate',
+    async (workspacePath: string, rawScope?: Partial<WorkspacePackScope>) => {
+      const detail = ctx.store.workspaceDetail(workspacePath)
+      const scope = normalizePackScope(rawScope)
+      // 全部取消勾选时 estimate 自己会短路返回 0，不必在这里另开一条分支。
+      const snapshot = ctx.store.workspacePackSnapshot(workspacePath, scope)
+      return estimateWorkspacePack({
+        snapshot,
+        scope,
+        workspacePath,
+        workspaceName: detail.workspace.name,
+        checkpointRoot: join(app.getPath('userData'), 'checkpoints'),
+      })
     },
   )
 
@@ -93,6 +140,22 @@ export function registerPackIpc(ctx: IpcContext): void {
         store: ctx.store,
         checkpointRoot: join(app.getPath('userData'), 'checkpoints'),
         broadcast: ctx.broadcast,
+        confirmOverwrite: async (overview) => {
+          const options = {
+            type: 'warning' as const,
+            title: '导入会覆盖已有内容',
+            message: '导入会覆盖目标工作区里的已有内容，是否继续？',
+            detail: packOverwriteDetail(overview),
+            buttons: ['继续导入', '取消'],
+            defaultId: 1,
+            cancelId: 1,
+            noLink: true,
+          }
+          const pickedChoice = ctx.mainWindow
+            ? await dialog.showMessageBox(ctx.mainWindow, options)
+            : await dialog.showMessageBox(options)
+          return pickedChoice.response === 0
+        },
       },
       picked.filePaths[0],
       async (incoming, current) => {

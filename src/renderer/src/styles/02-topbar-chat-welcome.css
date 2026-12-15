@@ -726,6 +726,63 @@ button.header-title:hover {
   color: var(--text);
 }
 
+/* 收起时引导只有一行：点这一行才展开三步详情。首屏的高度要让给下面那两行
+   竖排的字和三条只读示例，所以默认只留一个可点的标题。 */
+.onboarding-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.onboarding-toggle-icon {
+  display: inline-flex;
+  /* 箭头从「向右」转到「向下」就是展开，比多写一个词更省位置。 */
+  color: var(--text-soft);
+  transition: transform var(--t-feedback) var(--ease-out);
+}
+
+.onboarding-toggle[aria-expanded='true'] .onboarding-toggle-icon {
+  transform: rotate(90deg);
+}
+
+.onboarding-toggle:hover .onboarding-title {
+  color: var(--accent);
+}
+
+.onboarding-progress {
+  font-size: calc(11px * var(--font-scale));
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 标题和进度之间不加分隔时会读成「Pilot0/3」。 */
+.onboarding-progress::before {
+  content: '·';
+  margin-right: 7px;
+  color: var(--faint);
+}
+
+/* 收起时补一句「下一步是什么」：只写「三步开始使用」和 1/3，用户仍不知道
+   该点哪儿。 */
+.onboarding-next {
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 400;
+  color: var(--text-soft);
+}
+
+.onboarding-next::before {
+  content: '·';
+  margin-right: 7px;
+  color: var(--faint);
+}
+
 .onboarding-skip {
   display: inline-flex;
   align-items: center;
@@ -930,6 +987,8 @@ button.header-title:hover {
 
 .welcome {
   min-height: 55vh;
+  /* 竖排题款用绝对定位浮在右侧，参照系就是这个容器。 */
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -974,12 +1033,238 @@ button.header-title:hover {
   line-height: 1.72;
 }
 
-/* 空态的三条只读示例：点一下就在只读档位跑，是空态的主体内容。 */
+/* 初次启动的那句话：竖排，两列错开。
+   汉字是方形的，竖排才有一副旧式题头的分量：它占的是高度，不是横行宽度，
+   所以字号比正文大一号也不会抢标题。
+   两列从右往左读（上句在右），左列整体下沉一个字多，形成错落而不是两行并排。 */
+.welcome-slogan {
+  display: flex;
+  /* 竖排汉字传统从右往左：row-reverse 让第一句落在右列。 */
+  flex-direction: row-reverse;
+  align-items: flex-start;
+  justify-content: center;
+  /* 竖排占的是高度不是宽度：浮到右侧空白里，才不把下面三条示例顶出首屏
+     （定位规则见下方 .welcome-slogan:not(.is-horizontal)）。 */
+  align-self: flex-end;
+  /* 两列之间也要透气：0.6em 在 34px 字下是 20px，26px 下是 16px，
+     跟着字号缩放而不是写死一个 px。 */
+  gap: 0.6em;
+  margin: 0 32px 8px 0;
+  color: var(--faint);
+  /* 用楷体：竖排的汉字要能看出笔画起收与转折，黑体方块字大写上去只剩一排灰块，
+     而楷体自带手写笔意，竖着排读起来才像题款而不是标题。 */
+  font-family: var(--kai);
+  /* 24px 是窄一点窗口下竖排的基准字号，宽屏在下面提到 34px。 */
+  font-size: calc(24px * var(--font-scale));
+  line-height: 1;
+  /* 汉字是方形的，竖排只靠行距分开会黏成一条线：0.12em 在 34px 下约 4px，
+     刚好让每个字独立成形，又不至于读成逐字排版。 */
+  letter-spacing: 0.12em;
+}
 
+.welcome-slogan span {
+  writing-mode: vertical-rl;
+}
+
+.welcome-slogan:not(.is-horizontal) span + span {
+  /* 错开用 transform 而不是 padding/margin：位移不参与 flex 高度计算，
+     否则下沉的那列会把容器撑高一个字，把下面内容再顶下去一截。1.7em 在
+     34px 字下约 58px，接近两个字的落差：两列起收都错开半句，看得出是一前一后
+     的两句话，又不会沉到让整条题款高出一个字。 */
+  transform: translateY(1.7em);
+}
+
+/* 英文界面回到横排：一句 34 个字符的英文竖排会变成一条 600px 高的长条。
+   横排是整句读，贴右边会读起来别扭，这里回到居中。
+   英文这三拍短句和中文竖排是同一句题款，13px 常规体在副标题（14px 正文色）
+   下面看着像脚注，所以放大到 17px 并加粗，让它是「另一档东西」而不是正文残句。 */
+.welcome-slogan.is-horizontal {
+  flex-direction: column;
+  /* 两行各自居中：句长不等（Nothing. / Become. 差十来个像素），左对齐会
+     让右侧参差，居中后两行像一个居中的碑刻方块。 */
+  align-items: center;
+  align-self: center;
+  gap: 1px;
+  /* 底距从 18px 收到 12px：字号涨了 4px、两行多占 3px，从留白里还回去。 */
+  margin: 0 0 12px;
+  /* 英文原句没有汉字可用的楷体：楷体的气质是「起笔重、收笔轻、笔尾带锋」，
+     对应到西文就是带笔形对比的旧体衬线字（老祖父体）。本机实测的候选里，
+     Palatino 的衬线是斜切的笔尖形，粗细对比明确，最接近楷体的手写笔意；
+     Georgia 太重、Constantia 与 Sitka 太工业、Cambria 略僵。
+     Book Antiqua 是 Palatino 的度量兼容克隆，macOS 上叫 Palatino，
+     三者同栈：任何一台机器都能落到最接近的那一款。绝对不能落到 serif 默认的
+     Times：它在这个字号下显得又小又弱。 */
+  font-family: 'Palatino Linotype', Palatino, 'Book Antiqua', 'URW Palladio L', Georgia, serif;
+  /* 字号反而要比黑体那版（18px）再大一档：衬线的笔画本身细于黑体，
+     同样字号下看着会“缩小”一圈，20px 才在视觉重量上跟得上。 */
+  font-size: calc(20px * var(--font-scale));
+  /* 400 而不是 600：Palatino 只有 400/700 两个真实字重，600 会被合成加粗
+     而糊掉笔锋——楷体之所以好看就在笔锋，宁可靠字号换存在感。 */
+  font-weight: 400;
+  /* 衬线字自带笔画对比，行高与字距都要比黑体那版再放松一点：字距 0.06em
+     让句号彼此不贴着，行高 1.35 让两行成为一块而不是两行。 */
+  line-height: 1.35;
+  letter-spacing: 0.06em;
+  /* 颜色比竖排的 --faint 提亮一档：衬线的细笔画在深色底上容易发虚，
+     提到比正文略灰度一档，既不抢标题也看得见笔锋。 */
+  color: var(--muted);
+}
+
+.welcome-slogan.is-horizontal span {
+  writing-mode: horizontal-tb;
+  transform: none;
+  /* 两行各自不折行：窗口挤到内容区窄于句子时，宁可让它整体溢出居中区，
+     也不要折成四行打乱“三拍 + 三拍”的对仗。 */
+  white-space: nowrap;
+}
+
+/*
+ * 竖排浮在右侧空白里。
+ * 竖排的高度与字号成正比，字一放大就把下面三条示例顶出首屏；而居中的内容区
+ * （示例卡 720px）两侧本来就空着，右侧正好容得下两列竖排。
+ * 任何宽度都浮着，只在字号上分档：一旦退回内容流，它要占满 7 个字的高度，
+ * 比浮着更容易把示例卡挤出首屏。内容区窄到「720px 示例卡 + 两侧各 94px」
+ * 之前（约 1256px 视口），右侧都还放得下。
+ */
+.welcome-slogan:not(.is-horizontal) {
+  position: absolute;
+  /* 从 P 标记底边那一线起笔往下写（.welcome 内 62px），比标题顶略高，
+     右侧这段没有其他内容，不会压到任何文字。 */
+  top: 62px;
+  right: 32px;
+  align-self: auto;
+  margin: 0;
+}
+
+/* 空态的三条只读示例：点一下就在只读档位跑，是空态的主体内容。 */
 .welcome-samples {
   width: 100%;
   max-width: 720px;
   margin-bottom: 18px;
+}
+
+/*
+ * 常见笔记本屏（约 816px 高）里，竖排例句 + 三条只读示例 + 输入框会把首屏
+ * 撑出六七十像素，示例卡就被输入框压住一半（实测 samples bottom 715 而
+ * composer top 710）。只在矮窗口收紧留白：大屏上字与间距保持原样。
+ */
+@media (max-height: 900px) {
+  .welcome {
+    padding: 10px 10px 0;
+  }
+
+  .welcome-mark {
+    width: 50px;
+    height: 50px;
+    margin-bottom: 10px;
+  }
+
+  .welcome h1 {
+    margin-bottom: 5px;
+  }
+
+  .welcome-sub {
+    margin-bottom: 10px;
+  }
+
+  /* 竖排的 top 不在这里调：`.welcome-slogan:not(.is-horizontal)` 的选择器
+     级别比 `.welcome-slogan` 高，写在这里会被它盖掉（曾经就是这样失效的）。
+     矮窗口想再上提，改那条规则的 top。 */
+  .welcome-samples {
+    margin-bottom: 8px;
+  }
+}
+
+/*
+ * 中间内容整体左移 40px。
+ * 竖排题款占住右侧后，标题、副标题、示例卡仍停在内容区正中，页面重心就
+ * 偏右了。宽屏上把这一柱内容连同输入框一起左移，右侧留出的空白正好容纳
+ * 两列竖排。
+ * 门槛定在 1200px 而不是 1400px：1360 宽的笔记本窗口才是常态，在它上面
+ * 不左移、字也退回 24px，用户看到的就是“没改”。
+ * 必须写在 @media (max-height: 900px) 之后：那个块用 padding 简写重置了
+ * .welcome 的四边内边距，写在前面会被它盖掉。
+ * 高度门槛 741px 来自下面那条隐藏规则（≤740 题款 display:none）：题款不
+ * 显示时就不该再左移，否则标题与输入框白白偏离正中。
+ */
+@media (min-width: 1200px) and (min-height: 741px) {
+  .welcome-slogan:not(.is-horizontal) {
+    font-size: calc(30px * var(--font-scale));
+    /* 在这档宽度上，右侧空档不是“贴边 32px”那么简单：它从示例卡右边缘
+       一直延伸到容器内边距盒的右边缘。两列竖排应当骑在这条空档的中线上，
+       而不是赖在右边。
+       空档宽 = (内容区宽 - 720px) / 2 + 右内边距 90px，而 100% 就是内边距盒
+       宽，内容区宽 = 100% - 左右内边距 100px。所以空档中心距容器右边缘
+       = ((100% - 820px) / 2 + 90px) / 2 = (100% - 820px) / 4 + 45px。
+       定位先把这个距离当作“右列右边缘到容器右边缘”的距离，再用
+        translateX(50%) 把整个盒子右推自身一半宽，中线就落在空档中心上。
+       用 transform 而不是 margin：位移不参与布局，不撑高容器。 */
+    right: calc((100% - 820px) / 4 + 45px);
+    transform: translateX(50%);
+  }
+
+  /* 只有真渲染了竖排题款（中文空态）才左移：给题款让出右侧空档。
+     已开聊的会话欢迎页没有题款（panels.tsx 的 !hasSession 判定），英文界面
+     题款是横排（is-horizontal），这时再左移 40px 就只是把标题、示例卡和
+     输入框整体推离内容区正中（实测 1440×900 中心偏左 45px）。 */
+  .welcome:has(.welcome-slogan:not(.is-horizontal)) {
+    /* 基础右内边距 10px + 80px：flex 居中区间左移一半，正好 40px。 */
+    padding-right: 90px;
+  }
+
+  /* 输入框在 .welcome 之外，靠位移跟着走。用 transform 而不是右边距：
+     .composer-wrap 有 max-width，加右边距会把它压窄，输入框跟着变短。
+     位移条件与 .welcome 的 padding-right 相同：只有真存在竖排题款时，
+     标题与输入框才一起左移 40px，否则输入框保持在内容区正中。 */
+  .chat-view:has(.welcome-slogan:not(.is-horizontal)) .composer-wrap {
+    transform: translateX(-40px);
+  }
+}
+
+@media (min-width: 1400px) and (min-height: 741px) {
+  .welcome-slogan:not(.is-horizontal) {
+    font-size: calc(34px * var(--font-scale));
+  }
+
+  /* 宽屏档把「中间内容左移 40px」再写一遍，与 min-width:1200 那块同值。
+     为什么要重复：1200 块的注释说明了门槛为什么不能抬到 1400（1360 宽的
+     笔记本是常态），但那块的两条声明看着像窄屏补丁，容易被后来的人当特例
+     删掉；1400+ 是本项目实测/截图用的主档位，这里显式写出来，任何档位都不
+     依赖「另一块还留着」。两处同值，重复不会改变渲染结果。
+     左移同样以竖排题款存在为前提（同 1200 块）。 */
+  .welcome:has(.welcome-slogan:not(.is-horizontal)) {
+    /* 基础右内边距 10px + 80px：flex 居中区间左移一半，正好 40px。 */
+    padding-right: 90px;
+  }
+
+  /* 同 min-width:1200 那块：位移跟着竖排题款走，输入框与内容保持居中。 */
+  .chat-view:has(.welcome-slogan:not(.is-horizontal)) .composer-wrap {
+    transform: translateX(-40px);
+  }
+}
+
+/*
+ * 会遮挡就不显示。竖排只能活在示例卡右侧那条空档里，空档不够就别硬塞：
+ * 视口 1199px 以下，示例卡 720px 已吃掉整条内容区（实测 1151px 时两侧
+ * 各只剩八九像素），竖排浮上去会压住卡片右上角的“配置 API Key”提示。
+ * 早先试过这一档退成两行横排，会多占 63px 高、把示例卡顶出首屏，所以
+ * 直接隐藏：这是一句氛围句，不值得为它压掉首屏主体内容。
+ */
+@media (max-width: 1199px) {
+  .welcome-slogan:not(.is-horizontal) {
+    display: none;
+  }
+}
+
+/*
+ * 窗口也不够高时隐藏。竖排是从 .welcome 内 62px 往下写的七字，字大的档
+ * （xlarge 时 34px 变 42.5px）整列高约 334px；窗口一旦矮到 740px 以下，
+ * 列底就会撞进输入框——那里是真在敲字的地方，不是留白。
+ */
+@media (max-height: 740px) {
+  .welcome-slogan:not(.is-horizontal) {
+    display: none;
+  }
 }
 
 .welcome-samples-head {
@@ -2068,5 +2353,94 @@ button.header-title:hover {
 .process-detail-foot {
   display: flex;
   justify-content: flex-end;
+}
+
+/*
+ * 矮窗口的紧凑档统一放在文件末尾：示例卡、快捷指令卡与欢迎页子块的基础规则
+ * 都在本章后半段定义，媒体块写在前头会被同优先级的后者盖回去。
+ * 高度 ≤900：示例卡与快捷指令卡一起收紧，否则只压标题与标记省下的几十像素
+ * 会被四张卡的内边距吃掉（实测 1280×800 首屏仍溢出 51px）。
+ */
+@media (max-height: 900px) {
+  .welcome-samples-head {
+    margin-bottom: 6px;
+  }
+
+  .sample-card {
+    gap: 2px;
+    padding: 9px 11px 8px;
+  }
+
+  .quick-card {
+    padding: 9px 12px;
+  }
+
+  .quick-grid {
+    gap: 7px;
+  }
+
+  .quick-area {
+    gap: 6px;
+  }
+
+  .quick-manage {
+    padding: 2px 2px;
+  }
+
+  .welcome-features {
+    margin-top: 14px;
+  }
+}
+
+/*
+ * 高度 ≤800（1280×720、1366×768 这类 16:9 笔记本）再收一档：标记、标题、
+ * 副标题各降一级，装饰性的功能说明直接收起——它是氛围文案，不该逼用户滚首屏。
+ */
+@media (max-height: 800px) {
+  .welcome {
+    padding-top: 8px;
+  }
+
+  .welcome-mark {
+    width: 44px;
+    height: 44px;
+    margin-bottom: 8px;
+    border-radius: 12px;
+  }
+
+  .welcome h1 {
+    margin-bottom: 3px;
+    font-size: calc(22px * var(--font-scale));
+  }
+
+  .welcome-sub {
+    margin-bottom: 8px;
+    font-size: calc(13px * var(--font-scale));
+    line-height: 1.55;
+  }
+
+  .welcome-samples {
+    margin-bottom: 6px;
+  }
+
+  .sample-grid {
+    gap: 7px;
+  }
+
+  .quick-card {
+    padding: 8px 11px;
+  }
+
+  .quick-area {
+    gap: 4px;
+  }
+
+  .quick-manage {
+    padding: 1px 2px;
+  }
+
+  .welcome-features {
+    display: none;
+  }
 }
 

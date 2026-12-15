@@ -142,6 +142,9 @@ describe('same-run read dedupe visibility', () => {
     })
 
     expect(producedToolMessage(result.produced, 'r2')?.content).toContain('[重复读取已省略]')
+    // 同一个数必须能被 run 记录看见：否则「9 步里有 5 步在重复读同一份文件」
+    // 与「真的需要 9 步」在历史里长得一模一样。
+    expect(result.diagnostics.dedupedReads).toBe(1)
   })
 })
 
@@ -159,6 +162,7 @@ describe('cross-run read dedupe', () => {
     expect(model.requests[1]?.messages.map((message) => message.content).join('\n')).toContain(
       '[重复读取已省略]',
     )
+    expect(result.diagnostics.dedupedReads).toBe(1)
   })
 
   it('returns the fresh output when the file changed between runs', async () => {
@@ -168,6 +172,8 @@ describe('cross-run read dedupe', () => {
     const toolMessage = producedToolMessage(result.produced, 'new1')
     expect(toolMessage?.content).toContain('const one = 2')
     expect(toolMessage?.content).not.toContain('[重复读取已省略]')
+    // 文件变了就不算一次省略：这个计数不能把「没有去重」报成去重。
+    expect(result.diagnostics.dedupedReads).toBe(0)
   })
 
   it('does not reuse a prior result that was already compacted', async () => {

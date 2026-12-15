@@ -554,6 +554,13 @@ export async function removeWorkspace(
   return { ok: true }
 }
 
+/** 删掉一条会话本体、它的回退点，并让两端刷新列表。调用方负责判定能不能删。 */
+async function removeSessionRow(host: CompanionServer, sessionId: string): Promise<void> {
+  await host.options.store.deleteSession(sessionId)
+  await host.options.checkpoints?.removeSession(sessionId)
+  host.notify({ type: 'session.changed', sessionId, plan: null })
+}
+
 export async function deleteSession(
   host: CompanionServer,
   params: Record<string, unknown>,
@@ -563,10 +570,35 @@ export async function deleteSession(
   if (host.options.runner.isRunning(sessionId)) {
     throw new Error('请先停止正在运行的任务再删除会话')
   }
-  await host.options.store.deleteSession(sessionId)
-  await host.options.checkpoints?.removeSession(sessionId)
-  host.notify({ type: 'session.changed', sessionId, plan: null })
+  await removeSessionRow(host, sessionId)
   return { ok: true }
+}
+
+/** 一次最多清这么多条：手机端传上来的列表不该让这一轮请求跑成分钟级。 */
+const CLEAR_FINISHED_MAX = 200
+
+/**
+ * 兼容闸门：手机上「清空」现在只清本地提醒标记，一条会话记录都不删。
+ *
+ * 已经发出去的 1.4.1 版手机端仍会调这个方法并传一批 id。这里保留方法但把删除
+ * 彻底摘掉：回执里 deleted 恒为 0、deletedIds 恒为空，传上来的 id 全部计入
+ * skipped，于是旧版手机端只会提示「0 条清掉」，会话一条不少，任务记录、消息、
+ * 回退点都还在。
+ *
+ * 真删会话只有一条路：手机端会话行长按「删除」→ sessions.delete。
+ */
+export async function clearFinishedSessions(
+  host: CompanionServer,
+  params: Record<string, unknown>,
+): Promise<{ deleted: number; skipped: number; deletedIds: string[] }> {
+  void host
+  const raw = params['sessionIds']
+  if (!Array.isArray(raw)) throw new Error('缺少要清空的任务')
+  const ids = raw
+    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    .map((value) => value.trim().slice(0, 80))
+    .slice(0, CLEAR_FINISHED_MAX)
+  return { deleted: 0, skipped: new Set(ids).size, deletedIds: [] }
 }
 
 export async function createSession(

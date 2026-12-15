@@ -529,17 +529,11 @@ export function Composer({
       onOpenSettings()
       return
     }
-    // 插入当前任务只能带文本：附件进不了已跑起来的那一轮。这里直接把投递方式
-    // 改成排队并说清楚，而不是让主进程默默把附件丢掉或用弹窗拦下来。
-    const attach = images.length > 0 || references.length > 0
-    const effective = running && delivery === 'insert' && attach ? 'queue' : delivery
-    if (effective !== delivery) {
-      setDelivery('queue')
-      onNotice(t("带图片或参照的消息只能排队：当前任务结束后自动开始"))
-    }
+    // 插入当前任务带附件也没问题：图片走 vision、参照按 root 别名告诉模型去读，
+    // 主进程会把它们跟这条消息一起交给下一步。
     setSubmitting(true)
     try {
-      const sent = await onSend(text, effective, { images, references })
+      const sent = await onSend(text, delivery, { images, references })
       if (sent) {
         // 历史里记用户原话，不记上面拼出来的指令，否则上下键翻出来的都是提示词。
         // 记在**当前会话**那一格：上下键只翻本会话发过的指令。
@@ -867,7 +861,7 @@ export function Composer({
                   onClick={() => setDelivery('insert')}
                   title={t("在下一步将消息插入当前任务")}
                 >
-                  {t("插入当前任务")}</button>
+                  {t("插入")}</button>
               </div>
             ) : null}
             {/* 两颗圆点＋文字标题＝待办 / 定时任务两块面板的开关：开＝实心，关＝空心。
@@ -924,10 +918,17 @@ export function Composer({
 
           <div className="composer-right">
             {/* 快捷键说明只在「已经点进输入框、还没开始打字」时出现：常驻时它长
-                40 多个字符，正是这一排最宽的一段；知道快捷键的人永远不需要它。 */}
+                40 多个字符，正是这一排最宽的一段；知道快捷键的人永远不需要它。
+                两段文案按宽度切换（CSS 只管显隐，不做截断）：窄窗口里它加上
+                暂停/停止/发送和左组的「排队 / 面板」正好把这一排挤成两行，
+                所以 1300px 以下只留真正会被忘掉的两个键，附图与 @ 这两句在
+                标题、占位符和按钮 title 里都有。 */}
             {inputFocused && draft.trim() === '' ? (
               <span className="key-hint">
-                {t("Enter 发送 · Shift+Enter 换行 · 可附图/参照 · @ 调技能")}</span>
+                <span className="key-hint-full">
+                  {t("Enter 发送 · Shift+Enter 换行 · 可附图/参照 · @ 调技能")}</span>
+                <span className="key-hint-short">{t("Enter 发送 · Shift+Enter 换行")}</span>
+              </span>
             ) : null}
             {running ? (
               <>

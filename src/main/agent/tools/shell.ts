@@ -1,9 +1,28 @@
 // 进程与命令执行工具：一次性命令、shell、长驻进程。
 // 工具定义与执行放在一起：改一个工具只动这一个文件。
+import { realpath } from 'node:fs/promises'
 import type { AgentToolDefinition, ToolResult } from '../../../shared/types'
 import { runCommand, runShell } from '../../workspace'
 import { RUN_COMMAND, RUN_SHELL, START_PROCESS, READ_PROCESS_OUTPUT, STOP_PROCESS, LIST_PROCESSES, RUN_SHELL_DESCRIPTION } from './spec'
 import type { ToolHost } from './spec'
+import { commandBase, requireOwnCommand, requireOwnWorkspace } from '../workspace-boundary'
+
+/**
+ * 命令类工具共同的边界检查：cwd（含相对跳转与它的真实路径）不能是另一个工作区，
+ * 命令串里不能点名别的注册工作区。一次性命令与长驻进程走同一道。
+ */
+async function guardCommand(host: ToolHost, args: Record<string, unknown>): Promise<void> {
+  requireOwnWorkspace(host, args['cwd'], 'cwd')
+  const base = commandBase(host, args['cwd'])
+  requireOwnCommand(host, args['command'], '这条命令', base)
+  const extra = args['args']
+  if (Array.isArray(extra)) {
+    for (const item of extra) requireOwnWorkspace(host, item, '命令参数里的路径')
+  }
+  // cwd 存在时按真实路径再判一次：符号链接可能把本工作区里的名字指到别的工作区。
+  const real = await realpath(base).catch(() => null)
+  if (real) requireOwnWorkspace(host, real, 'cwd')
+}
 
 export const shellTools: AgentToolDefinition[] = [
 {
@@ -129,8 +148,10 @@ export async function runShellTool(
 ): Promise<ToolResult | null> {
   if (name === RUN_COMMAND) {
   {
+        await guardCommand(host, args)
         const result = await runCommand(host.root, args, signal, {
           fullAutonomy: host.fullAutonomy === true,
+          privatesOpen: host.privatesOpen === true,
         })
         return {
           ok: result.ok,
@@ -144,13 +165,14 @@ export async function runShellTool(
   }
   if (name === RUN_SHELL) {
   {
+        await guardCommand(host, args)
         const result = await runShell(
           host.root,
           args,
           signal,
           host.sandbox ?? null,
           host.shellInterpreter ?? 'auto',
-          { fullAutonomy: host.fullAutonomy === true },
+          { fullAutonomy: host.fullAutonomy === true, privatesOpen: host.privatesOpen === true },
         )
         return {
           ok: result.ok,
@@ -165,10 +187,11 @@ export async function runShellTool(
   if (name === START_PROCESS) {
   {
         if (!host.processes) throw new Error('Long-lived processes are not available in this context')
+        await guardCommand(host, args)
         return host.processes.start(
           host.root,
           args,
-          { fullAutonomy: host.fullAutonomy === true },
+          { fullAutonomy: host.fullAutonomy === true, privatesOpen: host.privatesOpen === true },
           { sessionId: host.sessionId },
         )
       }

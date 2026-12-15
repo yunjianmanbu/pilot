@@ -18,12 +18,22 @@ import {
   randomSecret,
   tokenProof,
 } from '../companion/crypto'
+import { PUBLIC_KEY_RE } from '../companion/constants'
 import type { RemotePairingTarget } from './remote-pairing'
 
 const CONNECT_TIMEOUT_MS = 15_000
 const HANDSHAKE_TIMEOUT_MS = 20_000
 const REQUEST_TIMEOUT_MS = 60_000
-const HEARTBEAT_MS = 25_000
+const DEFAULT_HEARTBEAT_MS = 25_000
+/**
+ * 连续这么多个心跳周期没收到 `pong` 就判定链路已假死。
+ *
+ * 中继收到 phone 的 `ping` 一定会回一行 `pong`（主机离线时由中继自己回），
+ * 所以连续三次收不到只剩一种解释：这条 TCP 事实上已经不通了。内核要等好
+ * 几分钟才报错，期间所有请求都只是超时，界面上看起来就是「连上了却什么都不
+ * 动」——用户只能自己去点断开再连接。
+ */
+const DEFAULT_HEARTBEAT_MISS_LIMIT = 3
 const CLOSE_GRACE_MS = 1_000
 const PROTOCOL_VERSION = 2
 
@@ -62,6 +72,9 @@ interface Waiter {
  */
 class RelayPhoneChannel {
   private socket: WebSocket | null = null
+  /** 心跳间隔与判死阈值；默认是经验值，测试会调小。 */
+  private readonly heartbeatMs: number
+  private readonly heartbeatMissLimit: number
   private readonly waiters: Waiter[] = []
   private failure: Error | null = null
   private closed = false
@@ -70,15 +83,28 @@ class RelayPhoneChannel {
   private readonly trace: string[] = []
   private heartbeat: ReturnType<typeof setInterval> | null = null
   private readonly listeners = new Set<(frame: Frame) => void>()
+  /** 从上次收到 `pong` 起发过几个心跳。收到 `pong` 即清零。 */
+  private missedPongs = 0
+  /** 本机主动关闭：上层不该把它当成断线去重连。 */
+  private manualClose = false
+  private readonly closeListeners = new Set<(error: Error | null) => void>()
   /**
    * 是否包一层 `relay.frame`。只有中继房间才需要：局域网直连就是被控端
    * 自己的 `/ws`，那边 `handleFrame` 读的是裸业务帧，包起来会被当成未知类型。
    */
   private relayed = true
 
+  constructor(timing: { heartbeatMs?: number; heartbeatMissLimit?: number } = {}) {
+    this.heartbeatMs = timing.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
+    this.heartbeatMissLimit = timing.heartbeatMissLimit ?? DEFAULT_HEARTBEAT_MISS_LIMIT
+  }
+
   /** 连上中继并完成 `relay.hello`，返回时房间已经就绪。 */
-  static async open(target: RemotePairingTarget): Promise<RelayPhoneChannel> {
-    const channel = new RelayPhoneChannel()
+  static async open(
+    target: RemotePairingTarget,
+    timing: { heartbeatMs?: number; heartbeatMissLimit?: number } = {},
+  ): Promise<RelayPhoneChannel> {
+    const channel = new RelayPhoneChannel(timing)
     await channel.connect(target)
     return channel
   }
@@ -154,6 +180,15 @@ class RelayPhoneChannel {
         this.earlyFail?.(error)
         this.failure = error
         for (const waiter of this.waiters.splice(0)) waiter.reject(error)
+        const reported = this.manualClose ? null : error
+        for (const listener of this.closeListeners) {
+          try {
+            listener(reported)
+          } catch {
+            // 一个订阅者出错不该影响其余清理。
+          }
+        }
+        this.closeListeners.clear()
       })
       socket.on('error', () => {
         // `close` 之后还会来一次；真正的信息在 close 上。
@@ -177,6 +212,11 @@ class RelayPhoneChannel {
     const type = typeof frame['type'] === 'string' ? frame['type'] : '?'
     this.trace.push(type)
     if (this.trace.length > 6) this.trace.shift()
+    if (type === 'pong') {
+      // 心跳回执只用于链路判活，不进业务等待队列。
+      this.missedPongs = 0
+      return
+    }
     if (type === 'relay.error') {
       const message =
         typeof frame['message'] === 'string' ? frame['message'] : '中继拒绝了这条连接'
@@ -250,13 +290,52 @@ class RelayPhoneChannel {
 
   private start(): void {
     this.heartbeat = setInterval(() => {
+      if (this.missedPongs >= this.heartbeatMissLimit) {
+        this.dropDead(
+          new Error(
+            `与中继的链路已连续 ${this.heartbeatMissLimit} 个心跳没有回应（约 ${Math.round(
+              (this.heartbeatMs * this.heartbeatMissLimit) / 1000,
+            )} 秒）`,
+          ),
+        )
+        return
+      }
       try {
         this.sendBusiness({ type: 'ping', t: Date.now() })
+        this.missedPongs += 1
       } catch {
         // 心跳失败由 close / 下一次请求暴露。
       }
-    }, HEARTBEAT_MS)
+    }, this.heartbeatMs)
     this.heartbeat.unref?.()
+  }
+
+  /**
+   * 链路假死：socket 还挂着，但对面已经不再回任何东西。
+   *
+   * 只标记原因并 terminate，清理统一走 `close` 事件——等待者与上层订阅者
+   * 都只在那一处被通知，避免出现两条清理路径。
+   */
+  private dropDead(error: Error): void {
+    this.failure ??= error
+    try {
+      this.socket?.terminate()
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * 连接关闭后通知一次；`error` 为 `null` 表示本机主动关闭。
+   *
+   * `RemotePilotLink` 用它把「断链」交给上层决定要不要重连。
+   */
+  onClose(listener: (error: Error | null) => void): void {
+    if (this.closed) {
+      listener(this.manualClose ? null : (this.failure ?? new Error('中继连接已关闭')))
+      return
+    }
+    this.closeListeners.add(listener)
   }
 
   /** 把帧交给第一个认领它的等待者；返回是否有人认领。 */
@@ -272,6 +351,7 @@ class RelayPhoneChannel {
   }
 
   async close(): Promise<void> {
+    this.manualClose = true
     if (this.heartbeat) clearInterval(this.heartbeat)
     this.heartbeat = null
     const socket = this.socket
@@ -311,6 +391,24 @@ export async function pairRemoteDesktop(
   target: RemotePairingTarget,
   options: { name?: string } = {},
 ): Promise<RemoteCredentials> {
+  return completeRemotePairing(target, options, null)
+}
+
+/** 唯一码直连配对：9 位唯一码 + 当前动态密码，不走一次性接入码。 */
+export async function pairRemoteDesktopByCode(
+  target: RemotePairingTarget,
+  code: string,
+  password: string,
+  options: { name?: string } = {},
+): Promise<RemoteCredentials> {
+  return completeRemotePairing(target, options, { code, password })
+}
+
+async function completeRemotePairing(
+  target: RemotePairingTarget,
+  options: { name?: string },
+  codeJoin: { code: string; password: string } | null,
+): Promise<RemoteCredentials> {
   const keyPair = createKeyPair()
   const phoneId = randomSecret(12)
   const channel = await RelayPhoneChannel.open(target)
@@ -318,34 +416,43 @@ export async function pairRemoteDesktop(
     const result = channel.waitFor(
       (frame) => frame['type'] === 'pair.accepted' || frame['type'] === 'pair.rejected',
       HANDSHAKE_TIMEOUT_MS,
-      '等待电脑确认配对超时',
+      '等待电脑完成配对超时',
     )
     channel.sendBusiness({
       type: 'pair.join',
-      lookup: target.lookup,
+      ...(codeJoin ? codeJoin : { lookup: target.lookup }),
       phoneId,
       name: options.name?.trim() || 'Pilot 桌面端',
       phonePub: keyPair.publicBase64,
       platform: 'desktop',
       protocol: PROTOCOL_VERSION,
     })
-    // B 端可能先把请求挂起等人在这台电脑上点确认（`pair.pending`）；
-    // 那条帧不影响结果，`waitFor` 会继续等最终裁决。
-    void channel
-      .waitFor((frame) => frame['type'] === 'pair.pending', HANDSHAKE_TIMEOUT_MS, 'pair.pending')
-      .catch(() => undefined)
+    // B 端校验通过后直接回 pair.accepted，不再有等待桌面确认的 pair.pending 帧。
     const frame = await result
     if (frame['type'] === 'pair.rejected') {
       throw new Error(
         typeof frame['reason'] === 'string' ? frame['reason'] : '电脑拒绝了这次配对',
       )
     }
-    const keys = derivePairKeys(keyPair.privateKey, target.hostPublicKey, target.secret)
+    // 唯一码模式下 B 端不在接入码里给公钥，从 pair.accepted 顶层的 hostPublicKey 取。
+    const hostPublicKey = codeJoin
+      ? typeof frame['hostPublicKey'] === 'string'
+        ? frame['hostPublicKey']
+        : ''
+      : target.hostPublicKey
+    if (codeJoin && !PUBLIC_KEY_RE.test(hostPublicKey)) {
+      throw new Error('电脑返回的公钥不正确')
+    }
+    const keys = derivePairKeys(keyPair.privateKey, hostPublicKey, target.secret)
     const opened = decryptPayload(keys.pcToPhone, frame['payload'])
     const value = opened.value as Record<string, unknown>
     const token = value['token']
     if (typeof token !== 'string' || !token) throw new Error('配对回应缺少令牌')
-    const deviceId = typeof value['deviceId'] === 'string' ? value['deviceId'] : target.deviceId
+    const deviceId =
+      (typeof value['deviceId'] === 'string' && value['deviceId']) ||
+      (typeof frame['deviceId'] === 'string' && frame['deviceId']) ||
+      target.deviceId
+    if (!deviceId) throw new Error('配对回应缺少设备标识')
     return {
       relayUrl: target.relayUrl,
       access: target.access,
@@ -367,11 +474,35 @@ export async function pairRemoteDesktop(
 }
 
 /** 已配对之后的常连通道：握手一次，之后按 `method` 收发。 */
+export interface RemoteLinkOptions {
+  /**
+   * 链路非本机主动断开时调一次。
+   *
+   * 上层据此决定要不要重连：中继满载踢人、被控端重启、网络切换都走这里，
+   * 而不是让界面一直显示「已连接」直到下一次请求超时。
+   */
+  onLost?: (reason: string) => void
+  /** 心跳间隔，默认 25 秒；调小仅用于测试。 */
+  heartbeatMs?: number
+  /** 连续多少个心跳无回执判定假死，默认 3。 */
+  heartbeatMissLimit?: number
+  /**
+   * 被控端反向发来的请求（反控开启后 A → B）。返回值作为 `data` 回给对端；
+   * 抛错时只把错误文本回给对端，不把异常带崩这条链路。
+   */
+  onRequest?: (
+    method: string,
+    params: Record<string, unknown>,
+  ) => Promise<unknown>
+}
+
 export class RemotePilotLink {
   private channel: RelayPhoneChannel | null = null
   private outSeq = 1
   private inSeq = 0
   private counter = 0
+  /** 本机正在主动关闭：此时 `close` 事件不是断线。 */
+  private closing = false
   /** 收到了几条加密业务帧、其中多少条解不开；只用于失败诊断。 */
   private messageFrames = 0
   private decryptFailed = 0
@@ -380,7 +511,10 @@ export class RemotePilotLink {
     { resolve: (value: unknown) => void; reject: (error: Error) => void }
   >()
 
-  constructor(private readonly credentials: RemoteCredentials) {}
+  constructor(
+    private readonly credentials: RemoteCredentials,
+    private readonly handlers: RemoteLinkOptions = {},
+  ) {}
 
   get connected(): boolean {
     return Boolean(this.channel)
@@ -388,6 +522,12 @@ export class RemotePilotLink {
 
   async connect(): Promise<void> {
     if (this.channel) return
+    this.closing = false
+    const timing: { heartbeatMs?: number; heartbeatMissLimit?: number } = {}
+    if (this.handlers.heartbeatMs !== undefined) timing.heartbeatMs = this.handlers.heartbeatMs
+    if (this.handlers.heartbeatMissLimit !== undefined) {
+      timing.heartbeatMissLimit = this.handlers.heartbeatMissLimit
+    }
     const channel = await RelayPhoneChannel.open({
       relayUrl: this.credentials.relayUrl,
       access: this.credentials.access,
@@ -398,7 +538,7 @@ export class RemotePilotLink {
       lookup: '',
       secret: '',
       hostPublicKey: '',
-    })
+    }, timing)
     this.channel = channel
     channel.onFrame((frame) => this.handleFrame(frame))
     try {
@@ -439,6 +579,14 @@ export class RemotePilotLink {
       if (welcome['type'] === 'error') {
         throw new Error(this.errorText(welcome, '电脑没有接受这次连接'))
       }
+      // 断链只在这一条 socket 真正关闭时上报：pending 请求立即失败，
+      // `connected` 也随之变成 false，不必等下一次请求超时才暴露。
+      channel.onClose((error) => {
+        if (this.channel === channel) this.channel = null
+        for (const entry of this.pending.values()) entry.reject(new Error('连接已断开'))
+        this.pending.clear()
+        if (error && !this.closing) this.handlers.onLost?.(error.message)
+      })
     } catch (error) {
       this.channel = null
       await channel.close()
@@ -502,6 +650,20 @@ export class RemotePilotLink {
     const value = opened.value
     if (!value || typeof value !== 'object') return
     const record = value as Record<string, unknown>
+    // 反控：被控端（A）反向发来的请求，在本机执行后把结果用 phoneToPc 回过去。
+    if (record['type'] === 'request') {
+      const id = typeof record['id'] === 'string' ? record['id'].slice(0, 80) : ''
+      if (!id) return
+      const method = typeof record['method'] === 'string' ? record['method'] : ''
+      const params =
+        record['params'] && typeof record['params'] === 'object'
+          ? (record['params'] as Record<string, unknown>)
+          : {}
+      void this.answerReverseRequest(id, method, params).catch(() => {
+        // 回包失败由对端的请求超时兜底；这里只保证没有未处理的 rejection。
+      })
+      return
+    }
     if (record['type'] !== 'response') return
     const id = record['id']
     if (typeof id !== 'string') return
@@ -513,6 +675,43 @@ export class RemotePilotLink {
       return
     }
     entry.reject(new Error(this.errorText(record, '电脑执行失败')))
+  }
+
+  /** 执行被控端反向发来的请求并回包；超时与断链由对端的等待方处理。 */
+  private async answerReverseRequest(
+    id: string,
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<void> {
+    const handler = this.handlers.onRequest
+    let answer: Record<string, unknown>
+    try {
+      if (!handler) throw new Error('本机没有开启反控处理')
+      const data = await handler(method, params)
+      answer = { type: 'response', id, ok: true, data }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      answer = { type: 'response', id, ok: false, error: message.slice(0, 4_000) }
+    }
+    const channel = this.channel
+    if (!channel) return
+    const seq = this.outSeq
+    this.outSeq += 1
+    let payload: ReturnType<typeof encryptPayload>
+    try {
+      payload = encryptPayload(
+        Buffer.from(this.credentials.phoneToPc, 'base64url'),
+        answer,
+        seq,
+      )
+    } catch {
+      return
+    }
+    try {
+      channel.sendBusiness({ type: 'message', payload })
+    } catch {
+      // 链路已断：对端会按请求超时处理。
+    }
   }
 
   /** 发一条加密请求；`method` 与手机端用的是同一份方法名表。 */
@@ -564,6 +763,7 @@ export class RemotePilotLink {
   }
 
   async close(): Promise<void> {
+    this.closing = true
     const channel = this.channel
     this.channel = null
     for (const entry of this.pending.values()) entry.reject(new Error('连接已关闭'))

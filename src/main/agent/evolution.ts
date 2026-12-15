@@ -39,6 +39,19 @@ import { BENCHMARK_SUITE_VERSION } from './profile-benchmark-suite'
 import { adaptedTaskId, planAdaptation, suiteWithAdaptations } from './profile-benchmark-adapt'
 import { comparisonVoidReason } from '../../shared/profile-evidence'
 import { isUserTaskTurn } from './context'
+import {
+  GLOBAL_SYNTHESIZER_SYSTEM,
+  SYNTHESIS_ANALYST_SYSTEM,
+  SYNTHESIS_REFLECTOR_SYSTEM,
+  buildDossier,
+  buildReport,
+  parseAnalysis,
+  parseReflection,
+  parseRuleSources,
+  rankSources,
+  reflectionBrief,
+  type SynthesisSource,
+} from './evolution/global-synthesis'
 import { extractJsonObject as extractJson } from './json'
 import {
   JUDGE_IDLE_TIMEOUT_MS,
@@ -57,6 +70,8 @@ import {
 } from './evolution/verdict'
 import type { JudgePanel, ProfileJudge, ReviewComparisonProvider } from './evolution/verdict'
 import {
+  CHINESE_OUTPUT_RULE,
+  EXPLANATION_RULE,
   cycleSummary,
   evidenceSummary,
   evidenceText,
@@ -76,21 +91,6 @@ export { applyComparison, applyActivationGate } from './evolution/verdict'
 export { formatToolFailures, reflectionTranscript } from './evolution/evidence'
 export type { ProfileJudge, ReviewComparisonProvider } from './evolution/verdict'
 
-const CHINESE_OUTPUT_RULE =
-  'Language: write every human-readable field (rules, rationale, notes, risks, lessons) in Simplified Chinese, even when the evidence, project memory or existing profile is in English. Keep file names, paths, commands, tool names, code and API identifiers exactly as written; never translate them. If you quote an error, keep the original text and explain it in Chinese.'
-/**
- * The explanation is what most users will actually read: it must stand on its
- * own for someone who never opens the rule text or knows what maxSteps means.
- */
-const EXPLANATION_RULE = [
-  'Also fill "explanation" for the person who owns this computer and does not read code, logs or prompt engineering:',
-  '- headline: one sentence naming the problem this change is about, in their words. No jargon, no version numbers, no metric names.',
-  '- changes: 1-4 short sentences, each starting with a verb, describing a behaviour change they would notice. Say “when X happens, Pilot will Y”, not “rules were strengthened”. Never mention promptAddendum, strategy, tokens, steps or scoring.',
-  '- impact: one or two sentences about what gets better in daily use.',
-  '- risks: 0-3 short sentences about what could get worse or cost more, and what they should watch. Be honest; an empty list is allowed only when the change is purely additive.',
-  '- recommend: "enable" if the change is low-risk and clearly worthwhile, otherwise "observe" (keep the current version for now).',
-  '- reason: one sentence explaining that recommendation in plain language.',
-].join('\n')
 
 export const OPTIMIZER_SYSTEM = [
   'You maintain the operating profile of Pilot, a coding agent that reads, analyses and edits repositories on the user\'s machine.',
@@ -1222,6 +1222,151 @@ export class EvolutionService {
       source: 'promoted',
       strategy: normalizeStrategy(parsed),
       evidence,
+    })
+  }
+
+  /**
+   * Merge the active profiles of several workspaces into one global candidate.
+   *
+   * 分三段调用模型，而不是一次直出 JSON：旧的实现只能把规则文本拼给模型，
+   * 模型就只能“合并相似句”，无法知道某条规则在真实运行里有没有起作用。
+   *   1. 分析：逐区把规则文本与真实运行记录（状态、步数、工具错误原文、
+   *      改完没验证的次数、反馈）放在一起读。
+   *   2. 反思：质疑第一段的结论，分清跨项目信号与单项目噪音，并点出证据缺口。
+   *   3. 成文：只按反思保留下来的信号写规则，并附一份人能读懂的完整报告。
+   * 产物永远是 draft：仍需独立评审与手动启用。
+   */
+  async synthesizeGlobal(sourcePaths: string[]): Promise<ProfileVersion> {
+    const paths = Array.from(
+      new Set((Array.isArray(sourcePaths) ? sourcePaths : []).map((path) => String(path).trim())),
+    ).filter(Boolean)
+    if (paths.length === 0) throw new Error('请至少选择一个工作区作为提炼来源')
+    const sources: SynthesisSource[] = []
+    for (const path of paths) {
+      let detail: ReturnType<Store['workspaceDetail']>
+      try {
+        detail = this.store.workspaceDetail(path)
+      } catch {
+        // A workspace removed after the user picked it must not fail the run.
+        continue
+      }
+      const active = detail.profiles.find(
+        (profile) => profile.status === 'active' && profile.promptAddendum.trim().length > 0,
+      )
+      if (!active) continue
+      sources.push({
+        name: detail.workspace.name,
+        version: active.version,
+        addendum: active.promptAddendum.trim(),
+        rationale: active.rationale.trim(),
+        evidence: this.store.evidence(detail.workspace.path),
+        runs: this.store.runs(detail.workspace.path).slice(0, 30),
+      })
+    }
+    if (sources.length === 0) {
+      throw new Error('所选工作区都没有已启用的运行规则，无法提炼全局画像')
+    }
+    const { selected, skipped } = rankSources(sources)
+    const activeGlobal = this.store.activeGlobalProfile()
+    const evidence = this.aggregateEvidence()
+    const outcomes = this.workspaceOutcomes()
+    const client = this.makeClient()
+    const model = this.modelName()
+    const dossier = buildDossier(selected, evidence, outcomes)
+
+    // 第一段：让模型逐区读真实运行记录并作答，不允许只看规则文本下结论。
+    const analysisReply = await client.complete({
+      messages: [
+        { role: 'system', content: SYNTHESIS_ANALYST_SYSTEM },
+        {
+          role: 'user',
+          content: [
+            dossier,
+            '',
+            skipped.length > 0
+              ? `Not analysed this time because of the source limit: ${skipped.join(', ')}`
+              : '',
+            '',
+            'Return the JSON analysis now.',
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        },
+      ],
+      tools: [],
+      temperature: 0.2,
+    })
+    const analysis = parseAnalysis(analysisReply.content)
+    if (!analysis) {
+      throw new Error('模型没有返回可解析的工作区分析，提炼已停止，请重试。')
+    }
+
+    // 第二段：深度反思，把第一段的结论驳一遍再决定哪些信号能进全局规则。
+    const reflectionReply = await client.complete({
+      messages: [
+        { role: 'system', content: SYNTHESIS_REFLECTOR_SYSTEM },
+        {
+          role: 'user',
+          content: [
+            dossier,
+            '',
+            'Analysis to review:',
+            JSON.stringify(analysis, null, 2),
+            '',
+            'Return the JSON reflection now.',
+          ].join('\n'),
+        },
+      ],
+      tools: [],
+      temperature: 0.2,
+    })
+    const reflection = parseReflection(reflectionReply.content)
+    if (!reflection) {
+      throw new Error('模型没有返回可解析的反思结论，提炼已停止，请重试。')
+    }
+
+    // 第三段：只按反思保留下来的信号成文，规则与报告一起落盘。
+    const articleReply = await client.complete({
+      messages: [
+        { role: 'system', content: GLOBAL_SYNTHESIZER_SYSTEM },
+        {
+          role: 'user',
+          content: [
+            reflectionBrief(analysis, reflection, activeGlobal),
+            '',
+            'Return the JSON proposal now.',
+          ].join('\n'),
+        },
+      ],
+      tools: [],
+      temperature: 0.2,
+    })
+    const parsed = extractJson(articleReply.content)
+    if (!parsed) throw new Error('模型没有返回可解析的全局提案，请重试。')
+    const promptAddendum =
+      typeof parsed['promptAddendum'] === 'string' ? parsed['promptAddendum'].trim() : ''
+    const rationale = typeof parsed['rationale'] === 'string' ? parsed['rationale'].trim() : ''
+    if (!promptAddendum || !rationale) {
+      throw new Error('模型返回了空的全局提案，请重试。')
+    }
+    return this.store.createGlobalProfileDraft({
+      promptAddendum,
+      rationale,
+      source: 'synthesized',
+      strategy: normalizeStrategy(parsed),
+      evidence,
+      report: buildReport({
+        analysis,
+        reflection,
+        ruleSources: parseRuleSources(parsed['ruleSources']),
+        coverage: {
+          workspaces: selected.length,
+          runs: selected.reduce((total, source) => total + source.evidence.runs, 0),
+          failures: selected.reduce((total, source) => total + source.evidence.failures, 0),
+          skipped,
+        },
+        model,
+      }),
     })
   }
 

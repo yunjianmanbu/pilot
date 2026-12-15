@@ -1,4 +1,4 @@
-import { detectEntryPoints, isVerificationCommand, looksLikeTestOutput } from './checks'
+import { detectEntryPoints, isVerificationCommand, looksLikeTestOutput, narrowVerificationHint } from './checks'
 import { isDeliverableText } from '../../shared/deliverable'
 import {
   COMPACTED_MARKER,
@@ -36,9 +36,12 @@ import type {
 } from './loop/types'
 import { MAX_USAGE_SAMPLES } from './loop/types'
 import { isReadOnlyShellCommand } from './permissions'
+import { unparsedArguments } from './tool-arguments'
 import { toolRisk } from './tools/risk'
 import {
   APPLY_PATCH,
+  CODE_INTEL,
+  PLAN_BATCHES,
   RUN_COMMAND,
   RUN_E2E,
   RUN_SHELL,
@@ -84,6 +87,18 @@ export type {
 
 const ZERO_USAGE: AgentUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
 const MAX_OUTPUT_CONTINUATIONS = 3
+/**
+ * 续写依然被截断时，换一种提示再救几次。
+ *
+ * 续写指令说的是「从断点接着写」，对把整份额度花在推理上的模型无效：它接着
+ * 写的还是推理，下一轮照样顶到上限。实测 epic/reserve-ledger 连续 8 步 8192
+ * token 全是推理、0 次工具调用，续写用尽后 loop 直接 completed，19 条隐藏断言
+ * 只过了 18 条——「没做完」被伪装成了正常收尾。
+ */
+const MAX_TRUNCATION_RESCUES = 2
+/** 续写用尽后的换招指令：停止长推理，立刻动手。 */
+export const TRUNCATION_RESCUE_PROMPT =
+  'Your last four messages were each cut off by the model output limit and none called a tool. Stop writing long reasoning. Make one concrete tool call now (write_file, apply_patch or run_command) for the smallest next piece of work, and keep prose under three lines.'
 /** 模型输出被长度上限切断后的续写指令；导出给「设置 → 提示词」。 */
 export const CONTINUE_OUTPUT_PROMPT =
   'Your previous message was cut off by the model output limit. Continue from the exact character where it stopped. Do not repeat anything you already wrote and do not add a preamble.'
@@ -130,6 +145,16 @@ function isReadOnlyShellCall(call: ToolCall): boolean {
  * 12 步以上又往往已经接近停滞判据，提示来得太晚。
  */
 const DRIFT_NUDGE_AT = 6
+
+/**
+ * 软目标提醒要求的最小 drift（连续没有写入或验证的步数）。
+ *
+ * 软目标原本按「这类任务实测多少步」到点就提醒收尾，而那条依据来自 hard 集的
+ * 改造题（读几个文件、改几处、跑一次测试）。套到出题、写文档、跑基准这类产出型
+ * 任务上就是误判：用户看到的是「计划才走到第一步就被催着交报告」。只有连续几步
+ * 既没写文件也没跑验证，才说明真的在自我确认，这时提醒才有意义。
+ */
+const SOFT_NUDGE_DRIFT = 3
 
 const REPLAYABLE_READS = new Set([
   'read_file',
@@ -199,6 +224,28 @@ function stable(value: unknown): string {
 
 function callKey(call: ToolCall): string {
   return `${call.name}:${stable(call.arguments ?? {})}`
+}
+
+/**
+ * 参数被输出上限截断时回给模型的错误。
+ *
+ * 关键在于把归因说对：工具报「缺 items」时，模型会去改字段名与结构，而真正的
+ * 问题是它一次写了 7 批计划、参数在输出上限处被切断。同时给出可执行的拆小
+ * 办法，并明确禁止原样重试；第二次起升级为强制换写法。
+ */
+function truncatedArgumentsError(name: string, raw: string, seen: number): string {
+  const head =
+    `${name} was NOT executed: its arguments are not valid JSON. ` +
+    `Only ${raw.length} characters were received, because the model's output was cut off at its limit.`
+  const advice =
+    name === PLAN_BATCHES
+      ? 'Submit at most 2-3 batches per call, keep each content under 1200 characters, and add the remaining batches in a later call with append=true (append keeps the batches you already saved); write the long content to a file on disk and reference that path.'
+      : 'Send smaller arguments: fewer items, shorter text per field, or write the long part to a file first and reference its path.'
+  const escalation =
+    seen >= 2
+      ? ` This is truncation #${seen} for ${name}: do not repeat the same shape - change the approach (several smaller calls with append=true, or write the content to disk).`
+      : ' Do not retry with the same arguments: it will be cut off in exactly the same place.'
+  return `${head} ${advice}${escalation}`
 }
 
 function toolMessage(
@@ -325,6 +372,14 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   // allowance, which grows as the run keeps producing new evidence. `stepCeiling`
   // is the real stop. Without a budget the old fixed behaviour is unchanged.
   const stepBudget: StepBudget | undefined = options.stepBudget
+  /**
+   * 分批门与分批提示只认「真正要做的事」的件数。
+   *
+   * stepBudget.taskCount 是为了把步数预算抬够而宁可多算的，拿它当工作量会
+   * 把一份需求的规格列表（含「不许改测试」这类约束）当成多件独立任务——
+   * `tax-per-line` 就这么被拦了一次。未提供时退回 taskCount，旧行为不变。
+   */
+  const subtaskCount = options.substantiveTasks ?? stepBudget?.taskCount ?? 1
   const stepCeiling = Math.max(
     1,
     stepBudget ? stepBudget.ceiling : (options.maxSteps ?? 200),
@@ -393,8 +448,8 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         '顺序按依赖而不是按收到的编号：别的项要等它的放前面，互不依赖的保持原顺序，顺序与指令不同就在 goal 里说明原因；' +
         '一次只推进一项，当前项验证通过就标记 done 再进入下一项；' +
         '不要在不同任务之间来回切换上下文。' +
-        (batchToolOffered && stepBudget.taskCount >= BATCH_HINT_TASKS
-          ? `任务数达到 ${stepBudget.taskCount} 项，超出一轮能交付的量：先用 ${batchTool} 把这批工作拆成多条批次（每条批次写成能独立执行的完整指令），再从第一批开始。`
+        (batchToolOffered && subtaskCount >= BATCH_HINT_TASKS
+          ? `任务数达到 ${subtaskCount} 项，超出一轮能交付的量：先用 ${batchTool} 把这批工作拆成多条批次（每条批次写成能独立执行的完整指令），再从第一批开始。`
           : '') +
         '全部任务都处理完后，收尾报告里逐项给出「已完成（怎么验证的）/ 未完成（缺什么）」。',
     })
@@ -485,6 +540,11 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   let step = 0
   let planSeen = options.hasPlan === true
   let planGateUsed = false
+  let mutationsSeen = 0
+  // 计划门只在第二次及以后才拦：最常见的单步任务
+  // （改一个文件、跑一次构建）本来就不需要计划，为它们拦一次要花掉一整个往返
+  // （运行周报里这是排第一的重复信号，7 天 68 次）；真正的多步任务到第二个改动
+  // 时仍会被提醒。
   // 分批门的两个状态：batchPlanSeen 见到成功建立的批次计划就永久放行；
   // batchGateUsed 保证这道门每轮最多拦一次，模型不建计划时也不会被卡死。
   let batchPlanSeen = options.hasBatchPlan === true
@@ -493,6 +553,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   let lastPlanReminderStep = 0
   let wrapUpSent = false
   let closeOutSent = false
+  let softWrapSent = false
   let dirty = false
   let checkRan = false
   const verification: NonNullable<LoopResult['verification']> = {
@@ -518,11 +579,18 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   // per-item verification reminders and the close-out check below both count
   // plan items. Track the plan the model actually submitted instead of trusting
   // the first "list every task" instruction to have been followed.
-  const batchTaskCount = stepBudget && stepBudget.taskCount >= 2 ? stepBudget.taskCount : 0
+  // Count starts from the instruction's requested tasks, but a single-task-looking
+  // instruction can still turn into a multi-item plan: the model writes several
+  // items itself, then stops after some of them with the rest still open. The
+  // plan it submitted is the only evidence of that, so the count is raised from
+  // the accepted plan below and every gate keyed on it follows. Without this a
+  // long unnumbered instruction stayed at taskCount=1 forever and no close-out
+  // was ever asked (real run: 7-item plan, 4 items left open, status=completed).
+  let batchTaskCount = stepBudget && stepBudget.taskCount >= 2 ? stepBudget.taskCount : 0
   // A split batch produces one final answer per task, so a single run is allowed
   // the same number of close-out attempts instead of one. Capped at three: a
   // model that refuses to update its plan gets a few chances, not a loop.
-  const itemCloseOutLimit = Math.min(batchTaskCount, 3)
+  let itemCloseOutLimit = Math.min(batchTaskCount, 3)
   let plannedItems: { text: string; status: string }[] = options.planState?.items ?? []
   // 上一次被接受的计划目标，只用于计划守卫比较（模型看到的是自己写的版本）。
   // 跨轮基线来自落库的计划：只在轮内比较的话，模型每开一轮就能把 done 条目
@@ -548,7 +616,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   // eat the pool after the second was rotated to. The allowance matches the
   // close-out asks, and a repeat is only allowed once the open-item count has
   // actually dropped — otherwise the notice would fire on every step.
-  const itemRotationLimit = Math.min(batchTaskCount, 3)
+  let itemRotationLimit = Math.min(batchTaskCount, 3)
   let itemRotationAsks = 0
   let itemRotationOpenAtAsk = Number.POSITIVE_INFINITY
   let itemCloseOutAsks = 0
@@ -557,6 +625,8 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   let lastSummaryText: string | undefined
   let summarizeFailures = 0
   const changedPaths = new Set<string>()
+  /** 本次运行里 code_intel 的真实执行次数（不含参数被截断而未执行）。 */
+  let codeIntelCalls = 0
   let modelMs = 0
   let toolMs = 0
   let approvalMs = 0
@@ -586,11 +656,21 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   const maxReflections = Math.max(0, Math.round(options.maxReflections ?? 2))
   const maxRepeatedFailures = Math.max(0, Math.round(options.maxRepeatedFailures ?? 2))
   const failureCounts = new Map<string, number>()
+  /**
+   * 每个工具的参数被模型输出上限截断过几次。第一次只需告知归因，第二次起
+   * 就必须要求换写法：否则模型会一遍遍写同样超长的参数，直到步数耗尽。
+   */
+  const truncatedArguments = new Map<string, number>()
   const failureLog: string[] = []
   let failureTotal = 0
   let stepFailures = 0
   let emptyResponses = 0
+  /** 续写用尽后换招重试的次数，见 MAX_TRUNCATION_RESCUES。 */
+  let truncationRescues = 0
   let reflections = 0
+  // Counted where the placeholder is substituted, so the number matches what the
+  // transcript shows rather than what the dedupe bookkeeping believes.
+  let dedupedReads = 0
   let reflectedAtFailure = 0
   let toolsmithHintSent = false
 
@@ -619,6 +699,8 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       firstTokenMsMax,
     },
     calls: { calls: modelCalls, attempts: callAttempts, reasoningChars, callsWithoutMetrics },
+    codeIntelCalls,
+    driftPeak: progress.driftPeak,
     diagnostics: {
       summarizeCalls,
       contextCompactions,
@@ -627,6 +709,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       // counter is read from there instead of duplicated here.
       stepExtensions: progress.extensions,
       reflections,
+      dedupedReads,
     },
     summarizeFailures,
     ...(lastSummaryText ? { summary: lastSummaryText } : {}),
@@ -862,7 +945,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
     // of an unchanged file yields the same signature, while a retry that fails
     // differently does not. Collected per step and folded in once, so one step
     // with eight parallel reads counts as one step, not eight stalls.
-    if (stepBudget && !result.interrupted) {
+    if (!result.interrupted) {
       let args = ''
       try {
         args = JSON.stringify(call.arguments ?? {})
@@ -883,7 +966,17 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       const rawGoal = call.arguments['goal']
       if (typeof rawGoal === 'string' && rawGoal.trim()) plannedGoal = rawGoal.trim()
       const parsed = parsePlanItems(call.arguments['items'])
-      if (parsed.length > 0) plannedItems = parsed
+      if (parsed.length > 0) {
+        plannedItems = parsed
+        // The model listed more items than the instruction looked like it asked
+        // for: the plan itself is now the task count. Raise it (never lower) so
+        // the per-item close-out and rotation gates below actually run.
+        if (parsed.length > batchTaskCount) {
+          batchTaskCount = parsed.length
+          itemCloseOutLimit = Math.min(batchTaskCount, 3)
+          itemRotationLimit = Math.min(batchTaskCount, 3)
+        }
+      }
     }
     if (call.name === batchTool) batchPlanSeen = true
     if (result.risk === 'write' || result.risk === 'exec') {
@@ -967,12 +1060,40 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
     const risk = toolRisk(tool, call.arguments ?? {})
     await emit({ type: 'tool.call', call, risk })
 
+    // 参数 JSON 没解析出来 = 这次输出在模型输出上限处被截断（或本身不是合法
+    // JSON）。交给工具执行只会得到「items 至少一条」这类假错误，模型据此以为
+    // 自己字段名写错，于是写一份同样超长的参数重试：2026-12-09 江南金租
+    // 「系统优化02」连续 6 次这样重试，40 步全部烧在 plan_batches 上，一个字
+    // 都没落地。这里不执行，把真正的归因与拆小办法回给模型，并把这一步计进
+    // 停滞，让它更早被要求收尾而不是默默撞到步数上限。
+    const truncated = unparsedArguments(call.arguments)
+    if (truncated !== null) {
+      const seen = (truncatedArguments.get(call.name) ?? 0) + 1
+      truncatedArguments.set(call.name, seen)
+      if (stepBudget) noteStallStep(progress)
+      const result: ToolResult = {
+        ok: false,
+        output: '',
+        error: truncatedArgumentsError(call.name, truncated, seen),
+        risk,
+      }
+      await appendFailure(call, result)
+      if (seen === 1) {
+        await emit({
+          type: 'notice',
+          level: 'warn',
+          message: `「${call.name}」的参数被模型输出上限截断，本次没有执行；已要求它把参数拆小后重试。`,
+        })
+      }
+      return
+    }
+
     // 分批门：规模由用户原话（整个项目 / 1:1 / 全部页面）或已经改过的文件数决定，
     // 两者都不依赖模型自己写的计划条目数——那正是它能改小的东西。同样是软门：
     // 每轮最多拦一次，模型据此建批次计划，或说明为什么不需要。
     const largeScale =
       options.largeFromPrompt === true ||
-      (stepBudget?.taskCount ?? 0) >= BATCH_HINT_TASKS ||
+      (subtaskCount ?? 0) >= BATCH_HINT_TASKS ||
       changedPaths.size >= BATCH_GATE_PATHS
     if (
       largeScale &&
@@ -986,8 +1107,8 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       const scale =
         options.largeFromPrompt === true
           ? '用户原话要求整摊落地'
-          : stepBudget && stepBudget.taskCount >= BATCH_HINT_TASKS
-            ? `约 ${stepBudget.taskCount} 个独立任务`
+          : subtaskCount >= BATCH_HINT_TASKS
+            ? `约 ${subtaskCount} 个独立任务`
             : `已改动 ${changedPaths.size} 个文件`
       const result: ToolResult = {
         ok: false,
@@ -1090,20 +1211,17 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       }
     }
 
-    // Soft plan gate: one blocked call, never a hard failure.
-    if (
-      options.requirePlan &&
-      !planSeen &&
-      !planGateUsed &&
-      (risk === 'write' || risk === 'exec') &&
-      !isReadOnlyShellCall(call)
-    ) {
+    // Soft plan gate: the first mutating call runs with a note in place of a
+    // blocked round trip; the second one blocks if no plan exists yet.
+    const mutating = (risk === 'write' || risk === 'exec') && !isReadOnlyShellCall(call)
+    if (mutating) mutationsSeen += 1
+    if (options.requirePlan && !planSeen && !planGateUsed && mutating && mutationsSeen >= 2) {
       planGateUsed = true
       const result: ToolResult = {
         ok: false,
         output: '',
         error:
-          '计划门：这是本轮第一次修改操作。请先调用 update_plan 列出 3-6 个步骤（包含验证步骤），然后再重试这个操作。若任务确实只需一步，可忽略本提示直接重试。',
+          '计划门：本轮已执行过一次改动但仍没有计划，任务不只一步。请先调用 update_plan 列出 3-6 个步骤（包含验证步骤），然后再重试这个操作。若任务确实只需一步，可忽略本提示直接重试。',
         risk,
       }
       await appendResult(call, result)
@@ -1113,6 +1231,14 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         message: '已提醒模型先建立任务计划。',
       })
       return
+    }
+    if (options.requirePlan && mutating && mutationsSeen === 1 && !planSeen) {
+      // 放行但让人看得见：否则没有计划的运行在界面上与有计划的长得一样。
+      await emit({
+        type: 'notice',
+        level: 'info',
+        message: '本轮尚未建立任务计划，先执行第一次改动；再有改动时会提醒规划。',
+      })
     }
 
     const rawDecision = await resolvePolicy(tool, call)
@@ -1213,6 +1339,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       // repeat as a stall step explicitly, or the progress detector sees a run
       // that reads the same path forever as one with no information at all.
       if (stepBudget) noteStallStep(progress)
+      dedupedReads += 1
       await appendResult(call, result)
       return
     }
@@ -1268,6 +1395,9 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
     }
     result.risk = risk
     result.durationMs ??= Date.now() - startedAt
+    // 按名字计一次 code_intel：它是唯一按符号解析而不是按文本搜索的工具，
+    // 命中率与重复调用量是判断「弱模型会不会用精确工具」的唯一数据源。
+    if (call.name === CODE_INTEL) codeIntelCalls += 1
     // 暂停/停止后工具报的失败按中断处理（与并行路径一致）。
     if (signal?.aborted && !result.ok) result.interrupted = true
     toolMs += result.durationMs
@@ -1284,6 +1414,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         rendered === priorContent &&
         seededReadStillVisible(seeded.messageIndex)
       ) {
+        dedupedReads += 1
         await appendResult(call, reusedReadResult(call, seeded.callId, tool))
         return
       }
@@ -1370,6 +1501,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
             metadata: { cached: true },
           },
         })
+        dedupedReads += 1
       } else if (
         maxRepeatedFailures > 0 &&
         (failureCounts.get(key) ?? 0) >= maxRepeatedFailures
@@ -1418,6 +1550,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
           ) {
             entry.result = reusedReadResult(entry.call, seeded.callId, entry.tool)
             entry.deduped = true
+            dedupedReads += 1
           }
         }
         entry.emitted = true
@@ -1549,7 +1682,9 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         })
       }
 
-      await emit({ type: 'step.started', step })
+      // `limit` 是当前允许的上限（动态预算会边跑边涨），随事件带出去：手机端
+      // 没有别的渠道知道本轮还剩多少步，只能把它转成「第 12 / 300 步」。
+      await emit({ type: 'step.started', step, limit: maxSteps })
       // The dynamic budget is settled at the start of a step, not at the end of
       // the previous one. Several branches below `continue` before the tail
       // (output continuation, empty response, verification gate, per-item
@@ -1560,15 +1695,18 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       // so the array cannot grow across a long run that has no budget.
       const observedResults = stepObservations
       stepObservations = []
+      // 进度与 drift 始终统计，不再只给动态预算用：软目标的门控（见下方
+      // `SOFT_NUDGE_DRIFT`）需要「究竟多久没写没验」这个证据，而 benchmark 这类
+      // 固定 maxSteps 的运行没有 stepBudget，以前 drift 在这类运行里恒为 0。
+      // A step that ran no tool says nothing about progress. Counting it as a
+      // stall step turned "the answer was cut off and continued" into
+      // "evidence stopped arriving".
+      const notedProgress =
+        observedResults.length > 0
+          ? noteStepObservations(progress, observedResults)
+          : { progress: false, streak: progress.streak, fresh: 0, drift: progress.drift }
       if (stepBudget) {
-        // A step that ran no tool says nothing about progress. Counting it as a
-        // stall step turned "the answer was cut off and continued" into
-        // "evidence stopped arriving".
-        const noted =
-          observedResults.length > 0
-            ? noteStepObservations(progress, observedResults)
-            : { progress: false, streak: progress.streak, fresh: 0, drift: progress.drift }
-        if (noted.progress) stallCloseOutSent = false
+        if (notedProgress.progress) stallCloseOutSent = false
         if (
           !stallCloseOutSent &&
           shouldStallCloseOut(progress, stepBudget) &&
@@ -1579,17 +1717,17 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
             role: 'user',
             internal: true,
             content:
-              `[停滞检测] 最近 ${noted.streak} 步没有产生新证据（反复读到相同内容或重复执行同一动作）。` +
+              `[停滞检测] 最近 ${notedProgress.streak} 步没有产生新证据（反复读到相同内容或重复执行同一动作）。` +
               '拆分执行时，这种时候你会换一轮重新提问；这里改用同一条规则：' +
               '1) 立刻给出当前子任务的结论（含已确认的事实与证据位置）；' +
               '2) 明确这一项是完成、被阻塞、还是需要你先回答一个问题；' +
               '3) 若还有未开始的任务项，直接进入下一项，不要留在原地重试。' +
-              `（已连续 ${noted.drift} 步没有写入或验证：如果还需要改代码，现在就动手，不要继续扩大阅读范围。）`,
+              `（已连续 ${notedProgress.drift} 步没有写入或验证：如果还需要改代码，现在就动手，不要继续扩大阅读范围。）`,
           })
           await emit({
             type: 'notice',
             level: 'warn',
-            message: `连续 ${noted.streak} 步没有新证据，已请模型收尾并推进下一项。`,
+            message: `连续 ${notedProgress.streak} 步没有新证据，已请模型收尾并推进下一项。`,
           })
         }
         // Extend before the cap arrives, not on the step that hits it. The last
@@ -1606,6 +1744,8 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
             await emit({
               type: 'notice',
               level: 'info',
+              // 内部进度提示：只在电脑端留痕，手机端不弹（见 shared/types.ts 的 desktopOnly）。
+              desktopOnly: true,
               message:
                 `步数预算自动延展到 ${next}/${stepCeiling} 步（接近原上限，且这次运行仍在推进）。` +
                 (progress.drift > 0 ? `最近 ${progress.drift} 步没有写入或验证。` : ''),
@@ -1617,7 +1757,8 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
                 role: 'user',
                 internal: true,
                 content:
-                  `[进度自检] 预算已延展到 ${next} 步，但最近 ${progress.drift} 步没有产生任何写入或验证。` +
+                  `[进度自检] 当前档位已延展到 ${next} 步——这是本步的可用额度，不是本次运行的总预算（最高可到 ${stepCeiling} 步，仍有进展时会继续延展），` +
+                  `但最近 ${progress.drift} 步没有产生任何写入或验证。` +
                   '调查已经足够就直接动手改并跑验证；还缺关键事实就只补那一个缺口，不要横向扩大阅读面。',
               })
             }
@@ -1956,6 +2097,24 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
           messages.push({ role: 'user', content: CONTINUE_OUTPUT_PROMPT, internal: true })
           continue
         }
+        // 续写用尽却仍被长度切断：这不是正常收尾，是输出预算耗尽。接着写没用
+        // （省下的额度照样被推理吃掉），换成「立刻动手」；限次让死循环变成两
+        // 次有方向的重试。
+        if (
+          response.finishReason === 'length' &&
+          truncationRescues < MAX_TRUNCATION_RESCUES &&
+          step < maxSteps
+        ) {
+          truncationRescues += 1
+          messages.push({ role: 'user', content: TRUNCATION_RESCUE_PROMPT, internal: true })
+          await emit({
+            type: 'notice',
+            level: 'warn',
+            message:
+              '模型连续几步把输出额度花在推理上、没有调用工具，已要求它停止长推理、立刻动手。',
+          })
+          continue
+        }
         // A turn with reasoning but no visible text and no tool call leaves
         // nothing to store. Ask once for a real answer instead of ending the
         // run silently with an empty result.
@@ -1987,9 +2146,11 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         ) {
           verificationReminders += 1
           const paths = [...changedPaths].slice(0, 6)
-          const hint = options.verificationHint
-            ? `\n建议运行的检查：${options.verificationHint}`
-            : ''
+          // The project-wide list names every check the repo can run; following it
+          // after each edit reruns the whole suite. Narrow it to what this change
+          // needs, and for visual files ask for one launch instead of one per tweak.
+          const narrow = narrowVerificationHint([...changedPaths], options.verificationHint ?? '')
+          const hint = narrow ? `\n建议运行的检查：${narrow}` : ''
           messages.push({
             role: 'user',
             internal: true,
@@ -2185,6 +2346,43 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         })
       }
 
+      // Soft target: the measured number of steps a task of this size normally
+      // needs. Unlike the budget reminder below it fires while there is still
+      // plenty of allowance left, because the waste it removes is *not* running
+      // out of steps — it is the extra self-confirmation after the work is done.
+      // The step-limit experiment (hard set, cap 12) finished all 7 tasks and
+      // every assertion in 64 steps, while the same tasks cost 108–151 steps
+      // unconstrained. Nudging is not cutting: the ceiling is unchanged and a
+      // model that genuinely still misses evidence keeps its remaining steps.
+      // `budgetWrapUp === false` runs (review sessions) have their own wrap-up
+      // and must not get an extra nudge.
+      if (
+        !softWrapSent &&
+        options.budgetWrapUp !== false &&
+        progress.drift >= SOFT_NUDGE_DRIFT
+      ) {
+        const softAt =
+          stepBudget?.soft !== undefined
+            ? Math.min(stepBudget.soft, maxSteps)
+            : Math.max(6, Math.round(maxSteps * 0.6))
+        if (softAt >= 2 && step >= softAt && step < maxSteps) {
+          softWrapSent = true
+          messages.push({
+            role: 'user',
+            internal: true,
+            content:
+              `[收尾检查点] 已用 ${step} 步（当前档位 ${maxSteps} 步，本次运行最高可到 ${stepCeiling} 步，有进展还会继续延展），最近 ${progress.drift} 步没有写入也没有验证。` +
+              '如果这轮已经做完，现在就给出最终结果，不要再做重复的确认性检查或复述；' +
+              '如果还在推进，说明当前卡在哪一步、下一步做什么，然后继续——额度没有用完。',
+          })
+          await emit({
+            type: 'notice',
+            level: 'info',
+            message: `已用 ${step}/${maxSteps} 步（软目标 ${softAt}），已提醒模型确认是否可以直接收尾。`,
+          })
+        }
+      }
+
       // Running out of steps is a budget event, not a crash. One turn before the
       // cap, ask for a normal-work close-out so the run ends with 已完成/未完成/
       // 下一步 instead of a bare step-limit error, and the auto-continue that
@@ -2321,7 +2519,9 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       ) {
         const open = plannedItems.filter((item) => item.status !== 'done')
         const progressed = open.length < itemRotationOpenAtAsk
-        if (progressed && needsItemRotation({ openItems: open.length, stepsLeft: maxSteps - step })) {
+        // 按「最高可到的额度」判断，不按当前档位：当前档位只是可延展的起点，
+        // 拿它算「剩余步数不够」会在有进展、还能延展时误发轮转提醒。
+        if (progressed && needsItemRotation({ openItems: open.length, stepsLeft: stepCeiling - step })) {
           itemRotationAsks += 1
           itemRotationOpenAtAsk = open.length
           const listed = open

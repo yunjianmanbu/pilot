@@ -81,6 +81,7 @@ export function scoreTone(score: number): string {
 export function sourceLabel(source: ProfileVersion['source']): string {
   if (source === 'self') return t("Pilot 提出")
   if (source === 'promoted') return t("由工作区提升")
+  if (source === 'synthesized') return t("多工作区提炼")
   return t("用户创建")
 }
 

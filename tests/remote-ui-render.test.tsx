@@ -59,8 +59,10 @@ function renderGroup(
 describe('RemoteHostsGroup：侧栏里的远程执行机分组', () => {
   it('已连接的机器按工作区分组的样式列出会话，并带 remote 徽标', () => {
     const html = renderGroup([host()], { 'host-1': [summary()] })
-    // 组头沿用本地工作区的类名，两边间距与 hover 才一致。
-    expect(html).toContain('session-group remote-group')
+    // 设备行不再是一张卡片组，而是本地段头那一行；卡片只留给工作区组。
+    expect(html).toContain('session-group remote-host')
+    expect(html).toContain('local-section-head remote-host-head')
+    expect(html).toContain('class="local-section-toggle"')
     expect(html).toContain('办公室 Mac')
     // 连上时组头不再多写「已连接」：本地工作区分组这里只有一个计数，多一个字
     // 就把设备名挤窄一截。在线状态由绿点与计数表达。
@@ -73,6 +75,25 @@ describe('RemoteHostsGroup：侧栏里的远程执行机分组', () => {
     // 连接/断开在这里，「移除这台电脑」移到组头右键菜单。
     expect(html).toContain('remote-group-toggle')
     expect(html).not.toContain('remote-group-remove')
+  })
+
+  it('设备行下面直接排工作区组，不再套一层 .session-group-items', () => {
+    // 这一层是「和本地分组样式一致」的根：`.session-group-items` 自带
+    // 9px margin + 13px padding + 左边框，设备组里再套一层，工作区组头就比本地
+    // 多缩进 22px、会话行多缩进 44px；用户看到的「分组不清晰」正是这两级缩进叠起来。
+    const html = renderGroup(
+      [host()],
+      {
+        'host-1': [
+          summary({ id: 's-1', workspacePath: '/home/me/project' }),
+          summary({ id: 's-2', workspacePath: '/home/me/site', title: '官网文案' }),
+        ],
+      },
+    )
+    expect(html).toContain('remote-host-body"><div class="session-group remote-workspace-group')
+    // 两个工作区各一个缩进容器，设备层不再贡献第三个。
+    expect(html.match(/session-group-items/g)).toHaveLength(2)
+    expect(html.match(/session-group remote-workspace-group/g)).toHaveLength(2)
   })
 
   it('未连接时只给占位说明，不显示对方的会话列表', () => {
@@ -93,7 +114,7 @@ describe('RemoteHostsGroup：侧栏里的远程执行机分组', () => {
       hostId: 'host-1',
       sessionId: 'session-1',
     })
-    expect(html).toContain('remote-group is-current')
+    expect(html).toContain('remote-workspace-group is-current')
     expect(html).toContain('session-item is-active')
   })
 })
@@ -106,6 +127,7 @@ describe('RemotePairDialog：三个方向的入口都在同一个弹框里', () 
       error=""
       onClose={() => {}}
       onSubmit={() => {}}
+      onSubmitCode={() => {}}
       onEnrollInvite={() => Promise.reject(new Error('unused'))}
       onEnrollPending={() => Promise.resolve(null)}
       onEnrollDecide={() => Promise.resolve(null)}
@@ -120,6 +142,12 @@ describe('RemotePairDialog：三个方向的入口都在同一个弹框里', () 
     expect(html).toContain('粘接入码')
     expect(html).toContain('命令行节点')
     expect(html).toContain('remote-pair-tabs')
+  })
+
+  it('唯一码直连是第四个页签：没有接入码时凭 9 位唯一码 + 动态密码也能接入', () => {
+    expect(html).toContain('唯一码直连')
+    // 默认停在粘接入码那页，唯一码输入框只在切到该页签后才出现。
+    expect(html).not.toContain('9 位唯一码')
   })
 
   it('默认停在粘接入码那一页，不会把本机误交给对方', () => {

@@ -1,25 +1,41 @@
 /**
- * 侧栏里的「远程执行机」区块：每台已配对的远程电脑是一个工作区组，
- * 组内是那台机器上的会话。
+ * 侧栏里的「远程执行机」区块，三层：设备 → 工作区 → 会话。
  *
- * 分组、折叠和会话行都复用本地工作区那套 `session-group-*` / `session-item`
- * 类名，所以两边的间距、hover、当前项高亮保持一致；差异只用一处 `remote`
- * 徽标和组头上的连接状态点表达——「这台机器的活儿在哪执行」是靠着色和
- * 文案说的，不是靠另开一个界面。
+ * 中间那层是后补的。此前每台机器只有一个组头（设备名），机器上的会话平铺在
+ * 下面，工作区只能由会话行自己用一行小字说明；对方开着好几个项目时，那一列
+ * 小字就是唯一的区分，扫一眼看不出哪些会话属于同一个项目。现在机器组内部再按
+ * 工作区收一层组，组头与本地工作区组同形（`session-group-header` +
+ * `session-group-head` + 计数），行内那行小字因此去掉。
  *
- * 与本地那一段的对齐在这里是硬要求：块头直接套 `local-section-head` /
- * `local-section-toggle`，组头里只留一个按钮（本地是「＋」，这里是插头）——
- * 多摆一个按钮就会把设备名提前截断一截，两段列表合起来看就像两种控件。
- * 低频且破坏性的「移除这台电脑」因此移到组头右键菜单里。
+ * 三层的缩进必须只有一层：设备行本身直接借用本地段头那套 `local-section-head` /
+ * `local-section-toggle`（小字、muted、整行可点），它下面**直接**排工作区组，
+ * 中间不再套 `.session-group-items`。此前设备组是一张卡片组、内部又是一层
+ * `.session-group-items`（9px margin + 13px padding + 左边框），工作区组头和
+ * 会话行因此比本地多缩进 22px 和 44px——「和本地分组样式一致」就不成立。
+ * 现在远程工作区组的左边缘、组头高度、会话行缩进都等于本地那一段。
+ *
+ * 一级（段头「远程执行机」）与设备行都是本地那套 muted 小字行，层级靠字号与
+ * 颜色区分；卡片只留给工作区组，也就是本地唯一的「组」。差异只用一处 `remote`
+ * 徽标和设备行上的连接状态点表达。
+ *
+ * 设备行里只留一个按钮（本地段头是「＋」，这里是插头）——多摆一个按钮就会把
+ * 设备名提前截断一截。低频且破坏性的「移除这台电脑」因此移到右键菜单里。
  */
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import type { RemoteHostView, RemoteSessionSummary } from '../../../shared/types'
+import type { RemoteHostView, RemoteHostLoad, RemoteSessionSummary } from '../../../shared/types'
+import { hostPressure } from '../../../shared/remote-load'
 import { ChevronDownIcon, PlugIcon, TrashIcon } from '../icons'
 import { t } from '../i18n'
 import { Highlighted } from '../search-highlight'
+import { buildRemoteWorkspaceGroups, type RemoteWorkspaceGroup } from '../remote-workspace-groups'
 import { SessionRow } from './SessionRow'
 
 const COLLAPSED_KEY = 'pilot.remote-groups.v1'
+/**
+ * 机器组内部「工作区组」的折叠状态。与机器折叠分开存：换了版本、清了机器状态
+ * 也不该把用户手收起来的项目一起展开。
+ */
+const WORKSPACE_COLLAPSED_KEY = 'pilot.remote-workspace-groups.v1'
 const SECTION_COLLAPSED_KEY = 'pilot.remote-section-collapsed.v1'
 
 interface RemoteHostsGroupProps {
@@ -40,16 +56,27 @@ interface RemoteHostsGroupProps {
   onSelectSession: (hostId: string, session: RemoteSessionSummary) => void
   /** 删除对方电脑上的一条会话。与本地会话行的删除按钮同一个控件、同一条链路。 */
   onDeleteSession: (hostId: string, session: RemoteSessionSummary) => void
+  /** 反控开关：开启后对方（被控端）也能反过来控制/SSH 回本机。仅在已连接时可用。 */
+  onSetReverse?: (hostId: string, enabled: boolean) => void
 }
 
-function readCollapsed(): Set<string> {
+/** 折叠状态都存成字符串数组；读坏了就当没折叠，不让侧栏因为一段脏数据不渲染。 */
+function readSet(key: string): Set<string> {
   try {
-    const raw = window.localStorage.getItem(COLLAPSED_KEY)
+    const raw = window.localStorage.getItem(key)
     if (!raw) return new Set()
     const parsed: unknown = JSON.parse(raw)
     return new Set(Array.isArray(parsed) ? parsed.filter((item) => typeof item === 'string') : [])
   } catch {
     return new Set()
+  }
+}
+
+function writeSet(key: string, value: Set<string>): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify([...value]))
+  } catch {
+    // 存储不可用时只留内存里的折叠状态，不影响使用。
   }
 }
 
@@ -68,6 +95,22 @@ function stateLabel(host: RemoteHostView): string {
   return t('未连接')
 }
 
+/**
+ * 对方自己报的资源里，值得在侧栏占一行的部分。
+ *
+ * 只在「派过去会排队」时才显示：空闲的机器多写一行字，只是把会话列表往下推。
+ * 阈值与专员调度共用一份（`shared/remote-load.ts`），界面说忙就是调度说的忙。
+ */
+function loadNote(load: RemoteHostLoad | undefined): string | null {
+  if (!load) return null
+  const { level } = hostPressure(load)
+  if (level !== 'busy' && level !== 'overloaded') return null
+  return t('对方也在忙：运行 {v1} 个会话、排队 {v2} 条', {
+    v1: load.activeRuns,
+    v2: load.queuedMessages,
+  })
+}
+
 export function RemoteHostsGroup({
   hosts,
   sessions,
@@ -81,20 +124,28 @@ export function RemoteHostsGroup({
   onRemove,
   onSelectSession,
   onDeleteSession,
+  onSetReverse,
 }: RemoteHostsGroupProps): ReactElement | null {
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => readCollapsed())
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => readSet(COLLAPSED_KEY))
+  /**
+   * 工作区组的折叠状态。键由「机器 id + 组键」拼成：两台电脑都有
+   * `E:\code\agent` 时，收起来的不该是两边那一个。
+   */
+  const [workspaceCollapsed, setWorkspaceCollapsed] = useState<Set<string>>(() =>
+    readSet(WORKSPACE_COLLAPSED_KEY),
+  )
   const [sectionCollapsed, setSectionCollapsed] = useState<boolean>(() => readSectionCollapsed())
   /** 组头右键菜单：设备级动作（连接/断开、移除）都在这里，组头本身只留一个按钮。 */
   const [menu, setMenu] = useState<{ x: number; y: number; host: RemoteHostView } | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsed]))
-    } catch {
-      // 存储不可用时只留内存里的折叠状态，不影响使用。
-    }
+    writeSet(COLLAPSED_KEY, collapsed)
   }, [collapsed])
+
+  useEffect(() => {
+    writeSet(WORKSPACE_COLLAPSED_KEY, workspaceCollapsed)
+  }, [workspaceCollapsed])
 
   useEffect(() => {
     try {
@@ -122,6 +173,19 @@ export function RemoteHostsGroup({
     () => hosts.filter((host) => host.state === 'online').length,
     [hosts],
   )
+  /**
+   * 每台机器上的会话按工作区收成组。
+   *
+   * 在这里一次算完而不是渲染时逐台算：`hosts.map` 的回调里不能调 hooks，
+   * 而这个结果只依赖 `sessions` 整张表。
+   */
+  const workspaceGroups = useMemo(() => {
+    const table: Record<string, RemoteWorkspaceGroup[]> = {}
+    for (const [hostId, list] of Object.entries(sessions)) {
+      table[hostId] = buildRemoteWorkspaceGroups(list)
+    }
+    return table
+  }, [sessions])
 
   // 一台机器都没有时整个区块不占位置：入口行由侧栏自己渲染，
   // 这样搜索、按工作区筛选时不会冒出一条空行。
@@ -132,6 +196,15 @@ export function RemoteHostsGroup({
       const next = new Set(previous)
       if (next.has(id)) next.delete(id)
       else next.add(id)
+      return next
+    })
+  }
+
+  const toggleWorkspace = (key: string): void => {
+    setWorkspaceCollapsed((previous) => {
+      const next = new Set(previous)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
       return next
     })
   }
@@ -190,12 +263,13 @@ export function RemoteHostsGroup({
             return (
               <div
                 key={host.id}
-                className={`session-group remote-group${isCollapsed ? ' collapsed' : ''}${
-                  active?.hostId === host.id ? ' is-current' : ''
-                }`}
+                className={`session-group remote-host${isCollapsed ? ' collapsed' : ''}`}
               >
+                {/* 设备行就是本地段头那一行：同样的字号、内边距与右对齐计数。
+                    它不再是卡片组头，否则设备（一台电脑）与工作区（一个项目）
+                    会长成同一个控件，层级靠缩进才分得出来。 */}
                 <div
-                  className="session-group-header"
+                  className="local-section-head remote-host-head"
                   onContextMenu={(event) => {
                     event.preventDefault()
                     setMenu({ x: event.clientX, y: event.clientY, host })
@@ -203,10 +277,25 @@ export function RemoteHostsGroup({
                 >
                   <button
                     type="button"
-                    className="session-group-head"
+                    className="local-section-toggle"
                     disabled={forceExpand}
                     aria-expanded={!isCollapsed}
-                    title={`${host.deviceName}\n${host.relayHost}\n${stateLabel(host)}`}
+                    // 悬浮说明把「连上没」与「还有多大力气」一次说完：侧栏宽度不够
+                    // 把两份信息都摆在行内，而挑哪台机器时恰好需要一起看。
+                    title={[
+                      host.deviceName,
+                      host.relayHost,
+                      stateLabel(host),
+                      online && host.load
+                        ? t('运行 {v1} 个会话、排队 {v2} 条（共 {v3} 条）', {
+                            v1: host.load.activeRuns,
+                            v2: host.load.queuedMessages,
+                            v3: host.load.sessions,
+                          })
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join('\n')}
                     onClick={() => toggle(host.id)}
                   >
                     <ChevronDownIcon width={12} height={12} className="session-group-chevron" />
@@ -242,9 +331,15 @@ export function RemoteHostsGroup({
                   </button>
                 </div>
 
-                <div className="session-group-items">
+                {/* 这里不再包 `.session-group-items`：那一层是「卡片组里的内容」，
+                    自带 9px margin + 13px padding + 左边框。设备行已经是一条 muted
+                    标签行，它下面直接就是工作区组（与本地那个卡片组同级同 x）。 */}
+                <div className="remote-host-body">
                   {host.state === 'error' && host.error ? (
                     <div className="remote-group-error">{host.error}</div>
+                  ) : null}
+                  {online && loadNote(host.load) ? (
+                    <div className="remote-group-load">{loadNote(host.load)}</div>
                   ) : null}
                   {!online ? (
                     <div className="remote-group-placeholder">
@@ -255,18 +350,64 @@ export function RemoteHostsGroup({
                   ) : list.length === 0 ? (
                     <div className="remote-group-placeholder">{t('这台电脑上还没有会话。')}</div>
                   ) : (
-                    list.map((session) => (
-                      <SessionRow
-                        key={session.id}
-                        session={session}
-                        active={active?.hostId === host.id && active.sessionId === session.id}
-                        query={query}
-                        remote
-                        workspaceName={session.workspaceName}
-                        onSelect={() => onSelectSession(host.id, session)}
-                        onDelete={() => onDeleteSession(host.id, session)}
-                      />
-                    ))
+                    (workspaceGroups[host.id] ?? []).map((group) => {
+                      const groupKey = `${host.id}\u0000${group.key}`
+                      const groupCollapsed = !forceExpand && workspaceCollapsed.has(groupKey)
+                      const groupCurrent =
+                        active?.hostId === host.id &&
+                        group.sessions.some((session) => session.id === active.sessionId)
+                      return (
+                        <div
+                          key={group.key}
+                          className={`session-group remote-workspace-group${
+                            groupCollapsed ? ' collapsed' : ''
+                          }${groupCurrent ? ' is-current' : ''}`}
+                        >
+                          <div className="session-group-header">
+                            <button
+                              type="button"
+                              className="session-group-head"
+                              disabled={forceExpand}
+                              aria-expanded={!groupCollapsed}
+                              // 组头只放工作区名，完整路径进悬浮说明：对方两个项目
+                              // 同名时，光看名字分不出来。
+                              title={`${group.name}\n${group.path}`}
+                              onClick={() => toggleWorkspace(groupKey)}
+                            >
+                              <ChevronDownIcon
+                                width={12}
+                                height={12}
+                                className="session-group-chevron"
+                              />
+                              <span className="session-group-name">
+                                <Highlighted text={group.name} query={query} />
+                              </span>
+                              <span className="session-group-count">
+                                {group.sessions.length}
+                              </span>
+                            </button>
+                          </div>
+                          {groupCollapsed ? null : (
+                            <div className="session-group-items">
+                              {group.sessions.map((session) => (
+                                <SessionRow
+                                  key={session.id}
+                                  session={session}
+                                  active={
+                                    active?.hostId === host.id &&
+                                    active.sessionId === session.id
+                                  }
+                                  query={query}
+                                  remote
+                                  onSelect={() => onSelectSession(host.id, session)}
+                                  onDelete={() => onDeleteSession(host.id, session)}
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })
                   )}
                 </div>
               </div>
@@ -298,6 +439,22 @@ export function RemoteHostsGroup({
             <PlugIcon width={13} height={13} />
             {menu.host.state === 'online' ? t('断开') : t('连接')}
           </button>
+          {onSetReverse && menu.host.state === 'online' ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="sidebar-context-item"
+              onClick={() => {
+                onSetReverse(menu.host.id, menu.host.reverse !== true)
+                setMenu(null)
+              }}
+            >
+              <PlugIcon width={13} height={13} />
+              {menu.host.reverse === true
+                ? t('关闭反控（对方不能再控制本机）')
+                : t('开启反控（允许对方控制本机）')}
+            </button>
+          ) : null}
           <button
             type="button"
             role="menuitem"

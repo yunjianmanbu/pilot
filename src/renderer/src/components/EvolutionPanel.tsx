@@ -64,6 +64,7 @@ export function EvolutionPanel({
   onRollback,
   onDelete,
   onPromote,
+  onSynthesizeGlobal,
   onLocalize,
   onExplainProfile,
   onBenchmarkGlobal,
@@ -105,6 +106,8 @@ export function EvolutionPanel({
   onRollback: () => Promise<void>
   onDelete: (profileId: string) => Promise<void>
   onPromote: (profileId: string) => Promise<ProfileVersion>
+  /** Merge the active profiles of every workspace into one global draft; never activates it. */
+  onSynthesizeGlobal: () => Promise<ProfileVersion>
   onLocalize: (profileId: string, scope: 'workspace' | 'global') => Promise<ProfileVersion>
   onExplainProfile: (profileId: string, scope: 'workspace' | 'global') => Promise<ProfileVersion>
   onBenchmarkGlobal: (profileId: string) => Promise<ProfileBenchmarkReport>
@@ -432,6 +435,26 @@ export function EvolutionPanel({
     try {
       const draft = await onPromote(profile.id)
       window.alert(t("已生成全局候选 v{v1}。请先做独立评审，再手动启用。", { v1: draft.version }))
+    } catch (caught) {
+      onError(caught instanceof Error ? caught.message : String(caught))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const synthesizeGlobal = async () => {
+    if (
+      !window.confirm(
+        t("从所有工作区提炼通用规则？\n\nPilot 会分三步做：先逐个工作区读已启用的画像和真实运行记录（成败、步数、工具报错原文、改完有没有验证），再让模型反思哪些经验真的跨项目、哪些只是单个项目的噪音，最后才写出规则和一份可以核对的报告。\n\n产物仍然只是全局草稿：不会自动启用，仍需你手动开启。没有启用画像的工作区会自动跳过。这个动作会调用三次模型，通常需要一到两分钟。"),
+      )
+    ) {
+      return
+    }
+    const key = 'synthesize:global'
+    setBusy(key)
+    try {
+      const draft = await onSynthesizeGlobal()
+      window.alert(t("已生成全局草稿 v{v1}。它不会自动启用：请先做独立评审，再手动开启。", { v1: draft.version }))
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : String(caught))
     } finally {
@@ -852,6 +875,18 @@ export function EvolutionPanel({
                 )}
                 {t("回滚全局版本")}</button>
             ) : null}
+            <button
+              type="button"
+              className="button ghost small"
+              onClick={() => void synthesizeGlobal()}
+              disabled={busy === 'synthesize:global'}
+            >
+              {busy === 'synthesize:global' ? (
+                <i className="spinner" />
+              ) : (
+                <SparkIcon width={14} height={14} />
+              )}
+              {t("提炼所有工作区的通用规则")}</button>
             <span className="section-count">{globalDrafts.length} {t("份全局候选")}</span>
           </div>
         </div>

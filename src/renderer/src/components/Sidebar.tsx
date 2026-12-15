@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode, UIEvent } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, UIEvent } from 'react'
 import type {
   MessageSearchHit,
   RemoteHostView,
@@ -14,6 +14,7 @@ import {
   BrainIcon,
   ChevronDownIcon,
   ClockIcon,
+  DownloadIcon,
   FeedbackIcon,
   FilesIcon,
   StarIcon,
@@ -26,6 +27,7 @@ import {
   SearchIcon,
   TodoIcon,
   TrashIcon,
+  UsersIcon,
   WrenchIcon,
 } from '../icons'
 import { formatRelative, type MainView } from '../ui'
@@ -36,12 +38,18 @@ import { UpdatePanel } from './UpdatePanel'
 import { t } from '../i18n'
 import { Highlighted } from '../search-highlight'
 import { workspaceKey } from '../session-merge'
+import { nextFooterNavIndex } from '../footer-nav-grid'
 import {
   buildSessionGroups,
   groupPathOf,
+  keyboardSessionOrder,
+  nextSessionId,
+  nextSessionKind,
   projectName,
+  SESSION_KIND_TABS,
   stamp,
   type SessionGroup,
+  type SessionKindFilter,
 } from '../sidebar-groups'
 
 // PlanMarks 住在会话行里（本地与远程共用那一行），这里只保留旧的导出路径：
@@ -76,6 +84,8 @@ interface SidebarProps {
   update: UpdateState
   updateOpen: boolean
   onPickWorkspace: () => void
+  /** 右键某个工作区 → 「导出工作区…」。不给就不显示这一项。 */
+  onPackExportWorkspace?: (workspacePath: string) => void
   onNewSession: (workspacePath?: string) => void
   onSelectSession: (session: SessionSummary) => void
   /** 顶部「N 个任务已完成」那条提示被点击：跳到那个待查看的会话。 */
@@ -101,6 +111,13 @@ interface SidebarProps {
   /** 「改默认工作区…」：关掉菜单并跳到设置 → 工作区。 */
   onOpenWorkspaceSettings: () => void
   memoryCount: number
+  /**
+   * 专员工位会话的 id。侧栏只做一件事：让用户把「跟专员说话」和「干活的工作区
+   * 会话」分开看。归属判定在主进程，这里只吃 id，不自己猜。
+   */
+  specialistSessionIds: string[]
+  /** 专员功能是否开放：产品版暂时隐藏底栏的「专员」入口。 */
+  specialistsEnabled?: boolean
   /** 所有会话里还没发送的待办总数，显示在左下角「待办」按钮上。 */
   todoCount: number
   /** 所有会话里启用中的定时任务总数，显示在左下角「定时」按钮上。 */
@@ -117,6 +134,8 @@ interface SidebarProps {
   onConnectRemote: (hostId: string) => void
   onDisconnectRemote: (hostId: string) => void
   onRemoveRemote: (host: RemoteHostView) => void
+  /** 反控开关：把右键菜单里的切换动作交回上层（App 负责调主进程并刷新列表）。 */
+  onSetRemoteReverse?: (hostId: string, enabled: boolean) => void
   onSelectRemoteSession: (hostId: string, session: RemoteSessionSummary) => void
   onDeleteRemoteSession: (hostId: string, session: RemoteSessionSummary) => void
 }
@@ -285,17 +304,60 @@ export function FooterNavFold({ open, onToggle }: { open: boolean; onToggle: () 
  * 底部入口网格：所有入口一次性铺开，不再有「更多 / 收起」这一层。
  * 收起整块底栏由版本行最左那颗把手（FooterNavFold）负责，所以这里不需要
  * 第二种展开态：一个入口只藏一层，用户不用先点「更多」再找页面。
+ *
+ * 键盘：整组只用一颗 Tab 站（roving tabindex），进出底栏不会一格一格地穿过去；
+ * 进来之后用上下左右在 4 列网格里移动选中，Home / End 直达首尾，回车/空格才是
+ * 真正打开。方向键只移动选中、不自动跳页面——最后那个入口是「反馈」，一按方向键
+ * 路过就弹面板会盖住整个界面。落点算在 footer-nav-grid.ts 里，可以单测。
  */
 export function FooterNav({ items }: { items: FooterNavItem[] }) {
+  const buttonRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const activeIndex = items.findIndex((item) => item.active)
+  const [cursor, setCursor] = useState(() => (activeIndex >= 0 ? activeIndex : 0))
+
+  // 切了页面（点了别的入口，或外部命令改了 view）就让选中跟过去：
+  // 下次 Tab 进底栏落在「我现在在哪」，而不是上次手停过的那一格。
+  useEffect(() => {
+    if (activeIndex >= 0) setCursor(activeIndex)
+  }, [activeIndex])
+
+  // 入口数量会在运行中变化（按权限隐藏、插件装好），越界的旧下标要钳回来，
+  // 否则没有任何一格是 tabIndex=0，整组从 Tab 序列里消失。
+  const gridCursor = items.length === 0 ? -1 : Math.min(cursor, items.length - 1)
+
+  const moveTo = (event: ReactKeyboardEvent<HTMLButtonElement>, from: number) => {
+    const next = nextFooterNavIndex(from, items.length, event.key)
+    if (next === null) return
+    event.preventDefault()
+    setCursor(next)
+    // ref 里可能还是已卸载的旧节点（入口数量变化、热更重建 DOM 都会造成）。
+    // 对脱离文档的节点调 focus() 会静默失败、焦点留在原格——"按了键但没动"
+    // 就是这么来的。ref 不可用时就按位置从当前 DOM 里现找一颗。
+    const cached = buttonRefs.current[next]
+    const target =
+      cached && cached.isConnected
+        ? cached
+        : (event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+            '.footer-nav-item',
+          )[next] ?? null)
+    target?.focus()
+  }
+
   return (
     <>
-      {items.map((item) => (
+      {items.map((item, index) => (
         <button
           key={item.key}
+          ref={(node) => {
+            buttonRefs.current[index] = node
+          }}
           type="button"
           className={`footer-nav-item${item.active ? ' is-active' : ''}`}
           title={item.title}
+          tabIndex={index === gridCursor ? 0 : -1}
           onClick={item.onClick}
+          onFocus={() => setCursor(index)}
+          onKeyDown={(event) => moveTo(event, index)}
         >
           {item.icon}
           <span className="footer-nav-label">
@@ -319,6 +381,7 @@ export function Sidebar({
   update,
   updateOpen,
   onPickWorkspace,
+  onPackExportWorkspace,
   onNewSession,
   onSelectSession,
   onDeleteSession,
@@ -347,9 +410,12 @@ export function Sidebar({
   onConnectRemote,
   onDisconnectRemote,
   onRemoveRemote,
+  onSetRemoteReverse,
   onSelectRemoteSession,
   onDeleteRemoteSession,
   onOpenUnreadSession,
+  specialistSessionIds,
+  specialistsEnabled = true,
 }: SidebarProps) {
   const [query, setQuery] = useState('')
   const [project, setProject] = useState('')
@@ -357,6 +423,10 @@ export function Sidebar({
   const [collapsed, setCollapsed] = useState<Set<string>>(readCollapsed)
   const [localCollapsed, setLocalCollapsed] = useState(readLocalSectionCollapsed)
   const [runningOnly, setRunningOnly] = useState(false)
+  const [kind, setKind] = useState<SessionKindFilter>('all')
+  const specialistIds = useMemo(() => new Set(specialistSessionIds), [specialistSessionIds])
+  // 一个专员都没有时不显示这排按钮：三个选项里有两个永远筛出空列表。
+  const kindNow: SessionKindFilter = specialistIds.size > 0 ? kind : 'all'
   const [hits, setHits] = useState<MessageSearchHit[]>([])
   const [searching, setSearching] = useState(false)
   /** 整块底部菜单的展开态：收起后只剩版本行，把高度还给会话列表。 */
@@ -482,7 +552,8 @@ export function Sidebar({
   const activeProject = projectOptions.some((option) => pathKey(option.path) === pathKey(project))
     ? project
     : ''
-  const forceExpanded = Boolean(query.trim() || activeProject)
+  // 按类别筛选也要展开：收起来的时候筛「专员」会得到一片空白，看起来像没生效。
+  const forceExpanded = Boolean(query.trim() || activeProject || kindNow !== 'all')
   // 渲染期要用同一个归一化后的查询词：过滤在 groups 的 useMemo 里做，行内高亮
   // 和「这一行为什么被留下」的判断要跟它一致。
   const searchNeedle = query.trim().toLowerCase()
@@ -496,8 +567,10 @@ export function Sidebar({
         query,
         runningOnly,
         sort,
+        kind: kindNow,
+        specialistSessionIds: specialistIds,
       }),
-    [activeProject, query, runningOnly, sessions, sort, workspaceByKey, workspaces],
+    [activeProject, kindNow, query, runningOnly, sessions, sort, specialistIds, workspaceByKey, workspaces],
   )
 
   /**
@@ -554,6 +627,63 @@ export function Sidebar({
 
   // 搜索或按工作区筛选时必须让本地可见，否则搜到了却看不见结果。
   const localCollapsedNow = localCollapsed && !forceExpanded
+
+  /**
+   * 上下键移动用的顺序：与屏幕上的行从上到下一致，折叠组不算。
+   * 和渲染走同一个 `groups`/`collapsed`/`forceExpanded`，两处不会各算一套。
+   */
+  const navOrder = useMemo(
+    () =>
+      localCollapsedNow ? [] : keyboardSessionOrder(groups, collapsed, forceExpanded),
+    [collapsed, forceExpanded, groups, localCollapsedNow],
+  )
+
+  /**
+   * 键盘切换后要把焦点交给新行：选择会话会重排一次列表，必须等这一帧画完再找节点，
+   * 否则拿到的还是旧行。`seq` 让同一个 id 连着来两次也能重新执行。
+   */
+  const [navFocus, setNavFocus] = useState<{ id: string; seq: number } | null>(null)
+  const navSeq = useRef(0)
+
+  useLayoutEffect(() => {
+    if (!navFocus) return
+    const list = listRef.current
+    if (!list) return
+    // 只找本地行：远程行不传 data-session-id，不会被这里抢走焦点。
+    const button = [...list.querySelectorAll<HTMLButtonElement>('.session-main[data-session-id]')].find(
+      (node) => node.dataset.sessionId === navFocus.id,
+    )
+    if (!button) return
+    button.focus({ preventScroll: true })
+    button.scrollIntoView({ block: 'nearest' })
+  }, [navFocus])
+
+  /**
+   * 会话行上的上下键：切换选中的会话（并进入聊天视图）。
+   *
+   * 只在焦点落在某一行会话上时接管——焦点在搜索框或聊天输入框里时，上下键
+   * 各有各的用处（输入框还要翻指令历史），不能被侧栏抢走。
+   */
+  const onSessionListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented) return
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const row = (event.target as HTMLElement | null)?.closest<HTMLElement>(
+      '.session-main[data-session-id]',
+    )
+    if (!row) return
+    const nextId = nextSessionId(navOrder, row.dataset.sessionId ?? activeSession, event.key)
+    if (!nextId) {
+      // 已经在头/尾：吃掉按键，免得浏览器顺手把列表滚过去一屏。
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') event.preventDefault()
+      return
+    }
+    const next = sessions.find((session) => session.id === nextId)
+    if (!next) return
+    event.preventDefault()
+    setNavFocus({ id: nextId, seq: ++navSeq.current })
+    onSelectSession(next)
+    onView('chat')
+  }
 
   const changeSort = (value: SortMode) => {
     setSort(value)
@@ -645,6 +775,26 @@ export function Sidebar({
       active: view === 'accounts',
       icon: <GlobeIcon width={16} height={16} />,
       onClick: () => onView('accounts'),
+    },
+    ...(specialistsEnabled
+      ? [
+          {
+            key: 'specialists',
+            label: t("专员"),
+            title: t("专员：每个专员一份职责记录和一条独立的工作台会话"),
+            active: view === 'specialists',
+            icon: <UsersIcon width={16} height={16} />,
+            onClick: () => onView('specialists'),
+          },
+        ]
+      : []),
+    {
+      key: 'remote',
+      label: t("远程"),
+      title: t("远程 Pilot：接入、连接、反控开关与远程会话入口"),
+      active: view === 'remote',
+      icon: <PlugIcon width={16} height={16} />,
+      onClick: () => onView('remote'),
     },
     {
       key: 'scheduled',
@@ -772,9 +922,56 @@ export function Sidebar({
             {running > 0 ? running : t("执行中")}
           </button>
         </div>
+
+        {/*
+         * 类别筛选单独占一行：上面那一行已经放了工作区下拉、排序和「执行中」，
+         * 侧栏 300px 再塞三个按钮会把工作区名挤成省略号。只在真的有专员会话时
+         * 出现——没有专员时这一行全是废按钮。
+         * 三档是互斥视图，所以按 tab 组织（选中项底下有指示条），不再是按钮组。
+         */}
+        {specialistIds.size > 0 ? (
+          <div
+            className="filter-kinds"
+            role="tablist"
+            aria-label={t("按类别筛选")}
+            /* 既然按 tab 语义声明了，就得支持左右方向键：ARIA 的 tablist 约定
+               方向键在当前这组 tab 之间移动并同时选中，Tab 键则是整组进出一次
+               （roving tabindex 在下面的按钮上）。 */
+            onKeyDown={(event) => {
+              const next = nextSessionKind(kindNow, event.key)
+              if (!next) return
+              event.preventDefault()
+              setKind(next)
+              event.currentTarget
+                .querySelectorAll<HTMLButtonElement>('[role="tab"]')
+                [SESSION_KIND_TABS.indexOf(next)]?.focus()
+            }}
+          >
+            {(
+              [
+                ['all', t("全部")],
+                ['specialist', t("专员")],
+                ['normal', t("标准")],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                className={`filter-kind${kindNow === value ? ' is-active' : ''}`}
+                onClick={() => setKind(value)}
+                aria-selected={kindNow === value}
+                tabIndex={kindNow === value ? 0 : -1}
+                title={t("只看{name}会话", { name: label })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        ) : null}
       </div>
 
-      <div className="session-list" ref={listRef} onScroll={trackScroll}>
+      <div className="session-list" ref={listRef} onScroll={trackScroll} onKeyDown={onSessionListKeyDown}>
         {query.trim().length >= 2 && (hits.length > 0 || searching) ? (
           <div className="search-hits">
             <div className="search-hits-head">
@@ -898,6 +1095,7 @@ export function Sidebar({
                       session={session}
                       active={session.id === activeSession && view === 'chat'}
                       query={query}
+                      dataSessionId={session.id}
                       onSelect={() => {
                         onSelectSession(session)
                         onView('chat')
@@ -920,12 +1118,17 @@ export function Sidebar({
             sessions={remoteSessions}
             active={activeRemote}
             busyId={remoteBusyId}
-            forceExpand={forceExpanded}
+            /* 远程机器不属于任何一个本地工作区，所以「只执行中 / 专员」这类筛选
+               对它没有意义：远程段的会话不参与本地筛选。此时不该像本地组那样
+               强制展开——那样会把段头和设备行的开关全部 disabled，用户点了没
+               反应，也就收不起来。只在搜索时强制展开，让命中行可见。 */
+            forceExpand={Boolean(query.trim())}
             query={query}
             onPair={onPairRemote}
             onConnect={onConnectRemote}
             onDisconnect={onDisconnectRemote}
             onRemove={onRemoveRemote}
+            onSetReverse={onSetRemoteReverse}
             onSelectSession={onSelectRemoteSession}
             onDeleteSession={onDeleteRemoteSession}
           />
@@ -1002,6 +1205,15 @@ export function Sidebar({
             setWorkspaceMenu(null)
             void onRemoveWorkspace(target)
           }}
+          onExport={
+            onPackExportWorkspace
+              ? () => {
+                  const target = workspaceMenu.path
+                  setWorkspaceMenu(null)
+                  onPackExportWorkspace(target)
+                }
+              : undefined
+          }
         />
       ) : null}
     </aside>
@@ -1022,6 +1234,7 @@ export function WorkspaceContextMenu({
   onEditDefault,
   onReveal,
   onRemove,
+  onExport,
 }: {
   path: string
   x: number
@@ -1031,6 +1244,8 @@ export function WorkspaceContextMenu({
   onEditDefault?: () => void
   onReveal: () => void
   onRemove: () => void
+  /** 打开导出对话框（范围勾选 + 预估大小），不必先把这个工作区切过去。 */
+  onExport?: () => void
 }) {
   return (
     <div
@@ -1053,6 +1268,18 @@ export function WorkspaceContextMenu({
         <FolderIcon width={13} height={13} />
         {t("在文件夹中打开")}
       </button>
+      {onExport ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="sidebar-context-item"
+          title={t("导出这个工作区（可勾选范围，含密钥）")}
+          onClick={onExport}
+        >
+          <DownloadIcon width={13} height={13} />
+          {t("导出工作区…")}
+        </button>
+      ) : null}
       {isDefault ? (
         // 默认工作区不给移除项：它是「新建任务」的落点，移掉之后下次开工
         // 就落回 Pilot 自己的目录。要换地方，只能改成别的工作区。

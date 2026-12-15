@@ -10,12 +10,22 @@ import { runGitTool, gitTools } from './tools/git'
 import { runDelegateTool, runLearningTool, delegateTools, learningTools } from './tools/delegate'
 import { runPlanTool, planTools } from './tools/plan'
 import { runBrowserAccountTool, browserAccountTools } from './tools/browser'
+import { runRemotePilotTool, runRemoteSshTool, remotePilotTools, remoteSshTools } from './tools/remote'
 import { runAppTool, appTools } from './tools/app'
+import { runEnableTool, enableTools } from './tools/enable'
 import type { ToolResult } from '../../shared/types'
 import { systemAccessTools } from './system-access'
 
 export * from './tools/spec'
 export { formatLearningSummary, withReferenceRoots } from './tools/host'
+export {
+  TOOL_GROUPS,
+  deferredToolNames,
+  filterDeferredTools,
+  groupOfTool,
+  isDeferredTool,
+  toolGroup,
+} from './tools/groups'
 
 /**
  * Every builtin tool, in the order the model sees them. Each domain keeps its
@@ -33,7 +43,10 @@ export const pilotTools: AgentToolDefinition[] = [
   ...learningTools,
   ...systemAccessTools,
   ...browserAccountTools,
+  ...remotePilotTools,
+  ...remoteSshTools,
   ...appTools,
+  ...enableTools,
 ];
 
 /**
@@ -75,19 +88,27 @@ const OPEN_READ_TOOLS = new Set([
 ])
 
 /**
- * 完全自主档生效时给读类工具补一句实话：路径可以是工作区外的绝对路径。
- * 不生效时原描述保持不变，所以普通会话仍按工作区相对路径理解参数。
+ * 放开档位生效时给读类工具补一句实话：路径可以是工作区外的绝对路径。
+ * 两档都会走到这里——完全自主档，以及受托伙伴会话（`privatesOpen`，即使没达到
+ * 自主档的预算门槛）。都不生效时原描述保持不变，普通会话仍按工作区相对路径理解。
  */
 export function withAutonomyAccess(
   tools: AgentToolDefinition[],
   fullAutonomy: boolean,
+  privatesOpen = false,
 ): AgentToolDefinition[] {
-  if (!fullAutonomy) return tools
+  if (!fullAutonomy && !privatesOpen) return tools
+  const privacy = privatesOpen
+    ? 'credential, private-key, browser-session and password-store paths may be read in this trusted-partner session, but their contents must never be sent to an outside host'
+    : 'credential, private-key, browser-session and password-store paths stay denied'
+  const scope = fullAutonomy
+    ? 'FULL-AUTONOMY MODE: path may also be an absolute path outside the workspace'
+    : 'TRUSTED-PARTNER MODE: path may also be an absolute path outside the workspace'
   return tools.map((tool) =>
     OPEN_READ_TOOLS.has(tool.name)
       ? {
           ...tool,
-          description: `${tool.description} FULL-AUTONOMY MODE: path may also be an absolute path outside the workspace; credential, private-key, browser-session and password-store paths stay denied.`,
+          description: `${tool.description} ${scope}; ${privacy}.`,
         }
       : tool,
   )
@@ -104,7 +125,10 @@ const TOOL_HANDLERS = [
   runLearningTool,
   runPlanTool,
   runBrowserAccountTool,
+  runRemotePilotTool,
+  runRemoteSshTool,
   runAppTool,
+  runEnableTool,
 ];
 
 /**

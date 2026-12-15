@@ -40,9 +40,21 @@ export function registerRemoteIpc(ctx: IpcContext): void {
     return service().pair(text, typeof name === 'string' ? name : undefined)
   })
 
+  // 唯一码直连：9 位唯一码 + 60 秒内都有效的 6 位动态密码，不走一次性接入码。
+  ctx.handle('pilot:remote-pair-code', async (code: string, password: string, name?: string) =>
+    service().pairByCode(
+      typeof code === 'string' ? code : '',
+      typeof password === 'string' ? password : '',
+      typeof name === 'string' ? name : undefined,
+    ),
+  )
+
   ctx.handle('pilot:remote-connect', (id: string) => service().connect(id))
   ctx.handle('pilot:remote-disconnect', (id: string) => service().disconnect(id))
   ctx.handle('pilot:remote-remove', (id: string) => service().remove(id))
+  ctx.handle('pilot:remote-reverse', (id: string, enabled: boolean) =>
+    service().setReverse(id, enabled === true),)
+  ctx.handle('pilot:remote-open-ssh-terminal', (id: string) => service().openSshTerminal(id))
 
   /**
    * 远程会话列表。`sessions.list` 是手机端与 A 端共用的方法名，B 端不做区分，

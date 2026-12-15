@@ -6,7 +6,29 @@ import { applyPatch, getFileInfo, listDirectoryTree, projectMap, readFileSlice, 
 import { LIST_DIRECTORY, PROJECT_MAP, READ_FILE, GET_FILE_INFO, SEARCH_FILES, WRITE_FILE, APPLY_PATCH } from './spec'
 import type { ToolHost } from './spec'
 import { rootFor } from './host'
+import { requireOwnWorkspace } from '../workspace-boundary'
 import { shouldStampPilotFooter, withPilotFooter } from '../../../shared/pilot-markdown'
+
+/**
+ * 批量读取的上限。
+ *
+ * 「先读十来个文件才敢动手」是本仓最常见的排查，一次只能读一个文件会把同一件
+ * 事摊成十来个往返。一次调用能读的字节仍有上限：整段输出还要过 loop 的
+ * `maxToolOutputChars`，超出会被从中间截断，模型反而拿不到完整内容。所以这里
+ * 比工具输出上限（16 000 字符）略低，超出的文件明确回报「未读取」并给出续读
+ * 办法，而不是静默吞掉。
+ */
+const MAX_BATCH_PATHS = 24
+const MAX_BATCH_CHARS = 15_000
+
+/**
+ * 一次 `apply_patch` 能改的文件数上限。
+ *
+ * 实测一题要改 2–4 个文件，一次只改一个就把「改完这个文件」拆成同样多的往返；
+ * 2026-12-13 的 hard 基准里写类调用 4.28 次/题，而同一批题 claude 只用了 1.64 次。
+ * 上限压在 8：再多就该拆成几次，否则一条参数太长、失败时也难定位是哪个文件。
+ */
+const MAX_BATCH_FILES = 8
 
 /**
  * 读类工具的目标根与相对路径。
@@ -20,12 +42,178 @@ async function readTarget(
   args: Record<string, unknown>,
 ): Promise<{ root: string; path: string | undefined }> {
   const raw = typeof args['path'] === 'string' ? args['path'] : ''
-  if (host.fullAutonomy === true && raw !== '' && isAbsolute(raw)) {
+  // 受托伙伴会话（privatesOpen）也要能按绝对路径读工作区外文件：私钥、凭据本来
+  // 就不在工作区里，只收窄到工作区等于这条授权用不上。写入面不受影响——
+  // 边界仍由下面的 writeTarget 把住。
+  const openPath = host.fullAutonomy === true || host.privatesOpen === true
+  if (openPath && raw !== '' && isAbsolute(raw)) {
+    // 放开的只是「工作区之外的系统路径」，不是别的注册工作区：那里有自己的会话。
+    requireOwnWorkspace(host, raw, '读取路径')
     return { root: dirname(raw), path: basename(raw) }
   }
   return {
     root: await rootFor(host, args),
     path: typeof args['path'] === 'string' ? args['path'] : undefined,
+  }
+}
+
+/**
+ * 一次调用读多个文件。
+ *
+ * 逐路径处理：每个路径可能带自己的 root / 绝对路径（自主档），所以复用单文件那条
+ * 路径解析，而不是把一组路径硬塞进一个 root。单个文件失败只影响它自己那一段：
+ * 十个文件里有一个不存在时，模型仍能拿到其余九个并当场改掉错路径。
+ *
+ * 总字符超上限的文件不是截断后放进结果，而是改成「未读取」并告知怎么续读：
+ * 半个文件比一次额外的往返更容易误导模型。
+ */
+async function applyPatchBatch(
+  host: ToolHost,
+  files: unknown[],
+): Promise<ToolResult> {
+  const entries: Array<Record<string, unknown>> = []
+  for (const raw of files) {
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) entries.push(raw as Record<string, unknown>)
+  }
+  const valid = entries.filter(
+    (entry) => typeof entry['path'] === 'string' && (entry['path'] as string).trim() !== '',
+  )
+  if (valid.length === 0) throw new Error('files must contain at least one { path, edits } entry')
+  const limited = valid.slice(0, MAX_BATCH_FILES)
+  const overLimit = valid.length - limited.length
+  const sections: string[] = []
+  const patched: string[] = []
+  const failed: { path: string; error: string }[] = []
+  const diffs: string[] = []
+  for (const entry of limited) {
+    const rawPath = String(entry['path']).trim()
+    try {
+      // 逐文件解析目标根：自主档下每个文件可能各自是工作区外的绝对路径，
+      // 复用单文件那条边界检查，不把整批压到一个 root 上。
+      const target = await writeTarget(host, { path: rawPath })
+      const result = await applyPatch(target.root, { ...entry, path: target.path })
+      const rel = typeof result.metadata['path'] === 'string' ? result.metadata['path'] : rawPath
+      patched.push(rel)
+      sections.push(`===== ${rel} =====\n${result.output}`)
+      if (result.diff) diffs.push(result.diff)
+    } catch (error) {
+      failed.push({ path: rawPath, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  if (patched.length === 0) {
+    const detail = failed.map((one) => `${one.path}: ${one.error}`).join('; ')
+    return { ok: false, output: '', error: `No file could be patched. ${detail}` }
+  }
+  const notes: string[] = []
+  if (failed.length > 0) {
+    // 一个文件失败不让其余文件白改：已改的照实回报，失败的那个给出原因。
+    // 这与批量读同一个口径，区别是这里已经落盘，重发时只需补失败的那几个。
+    notes.push(
+      `未改动 ${failed.length} 个文件（其他文件已写入）：${failed
+        .map((one) => `${one.path} → ${one.error}`)
+        .join('; ')}`,
+    )
+  }
+  if (overLimit > 0) {
+    notes.push(`一次最多改 ${MAX_BATCH_FILES} 个文件，其余 ${overLimit} 个请另发一次调用。`)
+  }
+  return {
+    ok: true,
+    output: `${sections.join('\n\n')}${notes.length > 0 ? `\n\n${notes.join('\n')}` : ''}`,
+    metadata: {
+      paths: patched,
+      totalFiles: valid.length,
+      patchedFiles: patched.length,
+      ...(failed.length > 0 ? { failed } : {}),
+      ...(diffs.length > 0 ? { diff: diffs.join('\n') } : {}),
+    },
+  }
+}
+
+async function readFileBatch(
+  host: ToolHost,
+  paths: string[],
+  root: unknown,
+  startLine: unknown,
+  endLine: unknown,
+): Promise<ToolResult> {
+  const unique: string[] = []
+  for (const raw of paths) {
+    if (typeof raw !== 'string') continue
+    const one = raw.trim()
+    if (one && !unique.includes(one)) unique.push(one)
+  }
+  if (unique.length === 0) throw new Error('paths must contain at least one non-empty path')
+  const limited = unique.slice(0, MAX_BATCH_PATHS)
+  const overLimit = unique.length - limited.length
+  const sections: string[] = []
+  const readPaths: string[] = []
+  const failed: { path: string; error: string }[] = []
+  const deferred: string[] = []
+  let used = 0
+  let truncated = overLimit > 0
+  for (const one of limited) {
+    if (used >= MAX_BATCH_CHARS) {
+      deferred.push(one)
+      continue
+    }
+    try {
+      const target = await readTarget(host, {
+        path: one,
+        ...(root === undefined ? {} : { root }),
+      })
+      const { output, metadata } = await readFileSlice(
+        target.root,
+        target.path ?? one,
+        startLine,
+        endLine,
+      )
+      const rel = typeof metadata['path'] === 'string' ? metadata['path'] : one
+      if (readPaths.length > 0 && used + output.length > MAX_BATCH_CHARS) {
+        deferred.push(rel)
+        continue
+      }
+      used += output.length
+      sections.push(`===== ${rel} =====\n${output}`)
+      readPaths.push(rel)
+      if (metadata['truncated'] === true) truncated = true
+    } catch (error) {
+      failed.push({ path: one, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  if (readPaths.length === 0) {
+    const detail = failed.map((entry) => `${entry.path}: ${entry.error}`).join('; ')
+    return { ok: false, output: '', error: `No file could be read. ${detail}` }
+  }
+  const notes: string[] = []
+  if (failed.length > 0) {
+    notes.push(
+      `未读到 ${failed.length} 个文件（其他文件已返回）：${failed
+        .map((entry) => `${entry.path} → ${entry.error}`)
+        .join('; ')}`,
+    )
+  }
+  if (deferred.length > 0) {
+    notes.push(
+      `另有 ${deferred.length} 个文件本次未读取（已到单次上限，避免整段结果被截断）：${deferred.join(
+        ', ',
+      )}。用 path 单独读它们，或用 startLine/endLine 分段读。`,
+    )
+    truncated = true
+  }
+  if (overLimit > 0) {
+    notes.push(`一次最多读 ${MAX_BATCH_PATHS} 个文件，其余 ${overLimit} 个请分另一次调用读。`)
+  }
+  return {
+    ok: true,
+    output: `${sections.join('\n\n')}${notes.length > 0 ? `\n\n${notes.join('\n')}` : ''}`,
+    metadata: {
+      paths: readPaths,
+      totalFiles: unique.length,
+      readFiles: readPaths.length,
+      truncated,
+      ...(failed.length > 0 ? { failed } : {}),
+    },
   }
 }
 
@@ -44,6 +232,7 @@ async function writeTarget(
   if (host.fullAutonomy !== true || raw === '' || !isAbsolute(raw)) {
     return { root: host.root, path: raw }
   }
+  requireOwnWorkspace(host, raw, '写入路径')
   const target = resolve(raw)
   const allowed = [host.root, host.selfSourceRoot]
     .filter((value): value is string => typeof value === 'string' && value !== '')
@@ -95,15 +284,19 @@ export const fileTools: AgentToolDefinition[] = [
 {
     name: READ_FILE,
     description:
-      'Read a UTF-8 text file from the workspace. Returns at most ~2000 numbered lines. Provide startLine/endLine (1-based, inclusive) to read a slice. Read a file before editing it, and do not repeat a read you already performed unless the file changed.',
+      'Read UTF-8 text files from the workspace. Returns numbered lines so the model can cite precisely. When you already know which files matter, pass `paths` — one call reads several files instead of one call per file — otherwise pass `path`. Provide startLine/endLine (1-based, inclusive) to read a slice; in a batch it applies to every file. Read a file before editing it, and do not repeat a read you already performed unless the file changed.',
     inputSchema: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Relative file path.' },
+        paths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: `Several files in one call (max ${MAX_BATCH_PATHS}); takes precedence over path. Use this instead of many single-file reads once you know which files matter.`,
+        },
         startLine: { type: 'number' },
         endLine: { type: 'number' },
       },
-      required: ['path'],
       additionalProperties: false,
     },
     risk: 'read',
@@ -168,11 +361,11 @@ export const fileTools: AgentToolDefinition[] = [
 {
     name: APPLY_PATCH,
     description:
-      'Edit an existing file. Pass edits with several {oldText, newText} hunks to change many places in one call. Each oldText must occur exactly once unless replaceAll is true; include enough surrounding context to make it unique. Matching tolerates CRLF/LF and trailing-whitespace drift and reports nearby lines when a match fails.',
+      'Edit existing files with {oldText, newText} hunks. One file: pass path + edits. Several files in the same call: pass files: [{path, edits}] — use that instead of one call per file when you already know every hunk, since each separate call costs a full model round trip. Each oldText must occur exactly once unless replaceAll is true; include enough surrounding context to make it unique. Matching tolerates CRLF/LF and trailing-whitespace drift and reports nearby lines when a match fails. A file that fails does not roll back the ones already written: the result lists which files changed and which did not.',
     inputSchema: {
       type: 'object',
       properties: {
-        path: { type: 'string' },
+        path: { type: 'string', description: 'Single-file form: the file to edit.' },
         edits: {
           type: 'array',
           description: 'Hunks applied in order.',
@@ -186,11 +379,34 @@ export const fileTools: AgentToolDefinition[] = [
             required: ['oldText', 'newText'],
           },
         },
+        files: {
+          type: 'array',
+          description:
+            'Several files in one call: [{path, edits: [{oldText, newText, replaceAll}]}]. Max 8 files; use this when the same change touches more than one file.',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string' },
+              edits: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    oldText: { type: 'string' },
+                    newText: { type: 'string' },
+                    replaceAll: { type: 'boolean' },
+                  },
+                  required: ['oldText', 'newText'],
+                },
+              },
+            },
+            required: ['path'],
+          },
+        },
         oldText: { type: 'string', description: 'Single-hunk shorthand.' },
         newText: { type: 'string', description: 'Single-hunk shorthand.' },
         replaceAll: { type: 'boolean' },
       },
-      required: ['path'],
       additionalProperties: false,
     },
     risk: 'write',
@@ -229,6 +445,12 @@ export async function runFileTool(
   }
   if (name === READ_FILE) {
   {
+        const batch = Array.isArray(args['paths'])
+          ? (args['paths'] as unknown[]).filter((one): one is string => typeof one === 'string')
+          : []
+        if (batch.length > 0) {
+          return await readFileBatch(host, batch, args['root'], args['startLine'], args['endLine'])
+        }
         const path = typeof args['path'] === 'string' ? args['path'] : ''
         if (!path) throw new Error('path must be a non-empty string')
         const target = await readTarget(host, args)
@@ -296,6 +518,8 @@ export async function runFileTool(
   }
   if (name === APPLY_PATCH) {
   {
+        const batch = Array.isArray(args['files']) ? (args['files'] as unknown[]) : []
+        if (batch.length > 0) return await applyPatchBatch(host, batch)
         const target = await writeTarget(host, args)
         const result = await applyPatch(target.root, { ...args, path: target.path })
         return {

@@ -39,6 +39,37 @@ export function estimateTokens(text: string): number {
  */
 export const IMAGE_TOKEN_COST = 1_600
 
+/**
+ * Cut that never lands inside a surrogate pair.
+ *
+ * `slice(0, n)` counts UTF-16 code units, so a cut between the two halves of an
+ * emoji leaves a lone high surrogate. That string is legal in JavaScript, but
+ * `JSON.stringify` writes it as `\ud83d` and the provider rejects the whole
+ * body before it reads a single message: DeepSeek answers "Failed to parse the
+ * request body as JSON", GLM "no low surrogate in string". That is not a
+ * transient upstream error — one session failed every step because its
+ * 320-character turn digest happened to end on 🟡, and the same content is
+ * re-sent on each retry.
+ */
+export function cutAt(text: string, limit: number): string {
+  if (limit <= 0) return ''
+  if (text.length <= limit) return text
+  const last = text.charCodeAt(limit - 1)
+  // 0xD800-0xDBFF is the high half; its partner sits past the cut.
+  if (last >= 0xd800 && last <= 0xdbff) return text.slice(0, limit - 1)
+  return text.slice(0, limit)
+}
+
+/** Tail counterpart of `cutAt`: never starts on the low half of a pair. */
+export function cutTail(text: string, limit: number): string {
+  if (limit <= 0) return ''
+  if (text.length <= limit) return text
+  const start = text.length - limit
+  const first = text.charCodeAt(start)
+  // 0xDC00-0xDFFF is the low half: keep it only together with its high half.
+  return first >= 0xdc00 && first <= 0xdfff ? text.slice(start - 1) : text.slice(start)
+}
+
 interface TokenCacheEntry {
   content: string
   callsRef: AgentMessage['toolCalls']
@@ -210,7 +241,7 @@ export function declarationSkeleton(content: string, maxChars: number): string[]
     // A declaration line is short; anything longer is prose or minified code.
     if (line.length < 6 || line.length > 200) continue
     if (!DECLARATION_LINE.test(line)) continue
-    all.push(line.length > 140 ? `${line.slice(0, 140)}…` : line)
+    all.push(line.length > 140 ? `${cutAt(line, 140)}…` : line)
   }
   // Two or fewer lines is not a skeleton, it is a coincidence; keep the plain
   // head/tail form so the output stays predictable.
@@ -251,8 +282,8 @@ export function elidedContent(content: string, options: ElideOptions): string {
   const hasSkeleton = skeleton.length > 0
   // With a skeleton the head only has to carry the header and the import block,
   // so it can give up characters to the part that carries real structure.
-  const head = content.slice(0, hasSkeleton ? Math.min(options.headChars, 600) : options.headChars)
-  const tail = content.slice(-(hasSkeleton ? Math.min(options.tailChars, 400) : options.tailChars))
+  const head = cutAt(content, hasSkeleton ? Math.min(options.headChars, 600) : options.headChars)
+  const tail = cutTail(content, hasSkeleton ? Math.min(options.tailChars, 400) : options.tailChars)
   const omitted = content.length - head.length - tail.length
   const sourceLine = options.source
     ? `\n[来源] ${options.source} · 需要完整内容时请重新读取该路径`
@@ -363,9 +394,9 @@ function toolSources(messages: AgentMessage[]): Map<string, string> {
             : typeof args['query'] === 'string'
               ? args['query']
               : typeof args['command'] === 'string'
-                ? args['command'].slice(0, 120)
+                ? cutAt(args['command'], 120)
                 : Array.isArray(args['args'])
-                  ? args['args'].map(String).join(' ').slice(0, 120)
+                  ? cutAt(args['args'].map(String).join(' '), 120)
                   : ''
       sources.set(call.id, `${call.name}${target ? ` ${target}` : ''}`)
     }
@@ -570,7 +601,7 @@ export const DIGEST_MAX_CHARS = 4_000
 
 function clipForDigest(text: string, limit: number): string {
   const flat = text.replace(/\s+/g, ' ').trim()
-  return flat.length > limit ? `${flat.slice(0, limit)}…` : flat
+  return flat.length > limit ? `${cutAt(flat, limit)}…` : flat
 }
 
 /**
@@ -804,7 +835,7 @@ export function trimMessages(
       ? pinned.content.slice(CURRENT_TASK_HEADER.length + 1)
       : pinned.content
     const fullTask =
-      bareTask.length > 4_000 ? `${bareTask.slice(0, 4_000)}…` : bareTask
+      bareTask.length > 4_000 ? `${cutAt(bareTask, 4_000)}…` : bareTask
     const wrapped = (task: string): AgentMessage =>
       closedByNewerTask
         ? isUserTaskTurn(current)
@@ -829,15 +860,15 @@ export function trimMessages(
       let best = 0
       while (low <= high) {
         const middle = Math.floor((low + high) / 2)
-        if (fits(fullTask.slice(0, middle))) {
+        if (fits(cutAt(fullTask, middle))) {
           best = middle
           low = middle + 1
         } else {
           high = middle - 1
         }
       }
-      while (best > 0 && !fits(`${fullTask.slice(0, best)}…`)) best -= 1
-      task = best > 0 ? `${fullTask.slice(0, best).trimEnd()}…` : ''
+      while (best > 0 && !fits(`${cutAt(fullTask, best)}…`)) best -= 1
+      task = best > 0 ? `${cutAt(fullTask, best).trimEnd()}…` : ''
     }
     if (task) {
       trimmed = dropsCurrent ? [wrapped(task), ...trimmed.slice(1)] : [wrapped(task), ...trimmed]
@@ -885,9 +916,9 @@ export function toolOutputCharsFor(
 /** Keep both ends of long output: the tail usually carries the failure. */
 export function truncateMiddle(text: string, limit: number): string {
   if (text.length <= limit) return text
-  if (limit < 256) return text.slice(0, limit)
+  if (limit < 256) return cutAt(text, limit)
   const head = Math.floor(limit * 0.62)
   const tail = Math.floor(limit * 0.3)
   const omitted = text.length - head - tail
-  return `${text.slice(0, head)}\n…（已截断 ${omitted} 字符，保留结尾）…\n${text.slice(-tail)}`
+  return `${cutAt(text, head)}\n…（已截断 ${omitted} 字符，保留结尾）…\n${cutTail(text, tail)}`
 }

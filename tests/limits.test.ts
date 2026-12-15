@@ -19,9 +19,10 @@ describe('model limits', () => {
   })
 
   it('keeps DeepSeek within its real provider envelope', () => {
+    // 16_384：8K 预算会被推理模型整份花在推理上，见 modelLimits.ts 的注释。
     expect(modelLimits('deepseek-chat')).toEqual({
       contextTokens: 128_000,
-      outputTokens: 8_192,
+      outputTokens: 16_384,
     })
     expect(modelLimits('deepseek-reasoner').outputTokens).toBe(64_000)
   })
@@ -61,7 +62,8 @@ describe('model limits', () => {
 
   it('clamps output tokens to the model ceiling', () => {
     expect(effectiveOutputTokens(64_000, 'claude-opus-4-6')).toBe(64_000)
-    expect(effectiveOutputTokens(64_000, 'deepseek-chat')).toBe(8_192)
+    // 16_384：8_192 会把推理模型的整份额度耗在推理上，见 modelLimits.ts 的注释。
+    expect(effectiveOutputTokens(64_000, 'deepseek-chat')).toBe(16_384)
     expect(effectiveOutputTokens(0, 'deepseek-chat')).toBe(0)
   })
 })

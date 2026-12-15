@@ -299,7 +299,9 @@ describe('接入链路', () => {
     const preview = read('src', 'renderer', 'src', 'components', 'FilePreviewBody.tsx')
     // 会话气泡多传一个 sections（顶部目录条），文档预览不带：两者必须是同一个
     // 组件，而不是各写一份渲染器。
-    expect(rows).toContain('<Markdown content={message.content} sections />')
+    // 会话气泡还可能多传行内路径回调（onOpenPath）等 prop，所以只断言「同一个
+    // 组件 + content 之后紧跟 sections」，不锁死 props 列表。
+    expect(rows).toMatch(/<Markdown content=\{message\.content\} sections[^\n]*\/>/)
     expect(preview).toContain("from './Markdown'")
   })
 })

@@ -71,14 +71,17 @@ describe('settlePlan', () => {
     expect(settlePlan(finished, 'completed', '2026-01-02T00:00:00.000Z')).toBeNull()
   })
 
-  it('keeps the active item pending when a batch run must not infer done', () => {
+  it('keeps the active item active when a batch run must not infer done', () => {
     // Five tasks in one turn: answering after finishing two of them is a real
     // outcome, and marking the third done would report work that never happened.
+    // 但不能把它降成 pending：面板按 settled 才能把 in_progress 画成完成，降级
+    // 之后那个勾再也回不来，读者看到的就是「计划总停在一半」。保留 in_progress
+    // 既没虚报完成，也让结束时能显示成完成、重载时由 settleStalePlans 落成 done。
     const result = settlePlan(plan(), 'completed', '2026-01-02T00:00:00.000Z', {
       inferDone: false,
     })
 
-    expect(result?.items.map((item) => item.status)).toEqual(['done', 'pending', 'pending'])
+    expect(result?.items.map((item) => item.status)).toEqual(['done', 'in_progress', 'pending'])
   })
 
   it('still infers done when inferDone is left at its default', () => {

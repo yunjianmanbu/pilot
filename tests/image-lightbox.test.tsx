@@ -114,8 +114,10 @@ describe('Markdown 正文图片', () => {
   )
 
   it('正文图片带 zoomable，说明能点开', () => {
-    expect(body).toContain('md-image zoomable')
-    expect(body).toContain('chart.png')
+    // 图片先占位、尺寸到手才插 `<img>`（见 Markdown.tsx 的 MediaImage），所以
+    // 静态首帧看到的是占位；引用地址记在 data-md-src 上，导出靠它还原图片。
+    expect(body).toContain('md-image-frame zoomable')
+    expect(body).toContain('data-md-src="https://example.com/chart.png"')
   })
 
   /**
@@ -127,8 +129,8 @@ describe('Markdown 正文图片', () => {
     const media = renderToStaticMarkup(
       <Markdown content={'![](pilot-media://local/Y2hhcnQucG5n)'} />,
     )
-    expect(media).toContain('src="pilot-media://local/Y2hhcnQucG5n"')
-    expect(media).toContain('md-image zoomable')
+    expect(media).toContain('data-md-src="pilot-media://local/Y2hhcnQucG5n"')
+    expect(media).toContain('md-image-frame zoomable')
 
     const evil = renderToStaticMarkup(<Markdown content={'![x](javascript:alert(1))'} />)
     expect(evil).not.toContain('javascript:')

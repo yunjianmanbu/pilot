@@ -1,4 +1,5 @@
 import type {
+  BatchPlan,
   Plan,
   SessionProcessSummary,
   StoredMessage,
@@ -28,6 +29,10 @@ export type MainView =
   | 'favorites'
   /** 浏览器多账号登录态：每个账号一份独立 profile 加一个固定调试端口。 */
   | 'accounts'
+  /** 专员：职责记录 + 每个专员一条独立工作台会话，面板里新建/编辑/进入。 */
+  | 'specialists'
+  /** 远程 Pilot 管理：接入、连接、反控开关与远程会话入口。 */
+  | 'remote'
 
 /**
  * 除会话页之外，左下角入口打开的每一页都隐藏会话顶栏。
@@ -100,6 +105,8 @@ export type UIMessage =
       createdAt: string
       /** Plan snapshot produced by this turn, if any. */
       plan?: Plan
+      /** 分批计划终态快照：只挂在分批链最后一批的结果上。 */
+      batches?: BatchPlan
     }
   | {
       kind: 'process'
@@ -194,8 +201,13 @@ export function summarizeTool(tool: ToolView): string {
   const text = (value: unknown): string =>
     typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value)
   switch (tool.name) {
-    case 'read_file':
+    case 'read_file': {
+      const batch = Array.isArray(args['paths'])
+        ? (args['paths'] as unknown[]).filter((one): one is string => typeof one === 'string')
+        : []
+      if (batch.length > 0) return t("{v1} 个文件", { v1: batch.length })
       return text(args['path'])
+    }
     case 'write_file':
       return text(args['path'])
     case 'apply_patch': {
@@ -459,6 +471,7 @@ export function buildTranscript(messages: StoredMessage[]): UIMessage[] {
             ...(message.reasoning ? { reasoning: message.reasoning } : {}),
             ...(message.runId ? { runId: message.runId } : {}),
             ...(message.plan ? { plan: message.plan } : {}),
+            ...(message.batches ? { batches: message.batches } : {}),
             createdAt: message.createdAt,
           })
         }

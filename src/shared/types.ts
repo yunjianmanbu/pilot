@@ -39,9 +39,11 @@ import type {
 } from "./supervisor";
 import type {
   WorkspacePackCounts,
+  WorkspacePackEstimate,
   WorkspacePackExportResult,
   WorkspacePackImportResult,
   WorkspacePackManifest,
+  WorkspacePackProgress,
   WorkspacePackScope,
 } from "./workspace-pack";
 
@@ -61,6 +63,7 @@ export type {
 export type { NotifyEventDef, NotifyEventId } from "./notify-events";
 export type {
   WorkspacePackCounts,
+  WorkspacePackEstimate,
   WorkspacePackExportResult,
   WorkspacePackImportResult,
   WorkspacePackManifest,
@@ -242,7 +245,7 @@ export interface DiskSpace {
 export interface ResourceUsage {
   /** Whole-machine busy share of all cores over a short sample window. */
   cpuPercent: number | null;
-  /** Used = total − free, exactly as the OS reports it (cache included). */
+  /** Memory in use as the OS counts it; reclaimable file cache is excluded where the OS exposes it. */
   memoryUsedBytes: number | null;
   memoryTotalBytes: number | null;
   /** Volume holding the workspace (or the process cwd). */
@@ -417,6 +420,13 @@ export interface Checkpoint {
   /** Files restored from the workspace index without re-hashing. */
   reused?: number;
   /**
+   * Which scan path produced this snapshot: a full walk, the watcher's dirty
+   * set, or a byte-identical snapshot reused outright. Absent in records
+   * written before this field; it is what tells a slow run apart from a
+   * workspace that simply is large, without reading the index by hand.
+   */
+  scan?: CheckpointScanKind;
+  /**
    * Top-level directories that stayed out of the snapshot because of the size
    * budget, a per-file limit or an unreadable file. Lets the UI say what the
    * snapshot does not cover instead of only greying out the restore buttons.
@@ -434,6 +444,8 @@ export interface Checkpoint {
    */
   baseline?: boolean;
 }
+
+export type CheckpointScanKind = 'full' | 'fast' | 'reuse';
 
 export interface CheckpointRestoreResult {
   checkpoint: Checkpoint;
@@ -455,6 +467,14 @@ export type UpdateStatus =
   | "ready"
   | "installing"
   | "error";
+
+/**
+ * 升级中用户去关窗口时，主进程拦下关闭后推给界面的一次提醒。
+ * 界面据此把进度弹框重新打开——否则关窗口这个动作看起来就像把升级一起关掉了。
+ */
+export interface UpdateAttention {
+  phase: "downloading" | "installing";
+}
 
 export interface UpdateRelease {
   version: string;
@@ -660,6 +680,14 @@ export interface StoredMessage extends AgentMessage {
    * the session-level plan is replaced by a later turn.
    */
   plan?: Plan;
+  /**
+   * 分批计划的终态快照，挂在分批链最后一批的结果消息上。
+   *
+   * 与 plan 不同，它不在生成消息时写入：分批跨多个 run，一轮结束时只知道
+   * 「这一批」的结局，整份计划的结局（哪批失败、还剩几批）要等批次结算后才知道，
+   * 所以由 runner 在链停住以后补写这一条消息。
+   */
+  batches?: BatchPlan;
 }
 
 /** Optional attachments sent with one user message. */
@@ -714,8 +742,8 @@ export interface QueuedTask {
   createdAt: string;
   /**
    * 附件随队列项一起存：任务跑着的时候用户补一张截图说明问题，是最常见的
-   * 一次输入，不该被「先停下当前任务」拦回去。图片与参照都只属于「下一轮」
-   * 的输入（steering 只带文本），所以带附件的消息一律排队。
+   * 一次输入，不该被「先停下当前任务」拦回去。插入当前任务时附件也一并交给
+   * 下一步（参照转成说明块，图片走 vision）。
    */
   images?: string[];
   references?: string[];
@@ -733,10 +761,21 @@ export interface TodoItem {
   priority?: TodoPriority;
   /** Who created the item: the desktop user, the phone, or the agent itself. */
   source: "user" | "phone" | "agent";
+  /**
+   * 哪位专员的活：只有记在专员常驻会话里（或派给它）的待办才带这个标记。
+   * 专员工作台按它认领，普通工作区会话的待办没有这个字段，因此不会串过去。
+   */
+  specialistId?: string;
   clientId?: string;
   createdAt: string;
   sentAt?: string;
   sentRunId?: string;
+  /**
+   * 附件：排队任务转成待办时原样带过来，发送时随消息一起发出。
+   * 没有这两个字段就说明这条待办是纯文本的（老数据、界面新建）——不是没读。
+   */
+  images?: string[];
+  references?: string[];
 }
 
 /**
@@ -779,6 +818,11 @@ export interface BatchPlanInput {
    * 重写会连进度一起作废，所以必须由调用方明确说「我知道在重排」。
    */
   replace?: boolean;
+  /**
+   * 只把 items 追加到已有计划末尾，不碰已有批次与进度。与 replace 互斥。
+   * 计划一次写不完（输出上限截断）时分几次交，靠它保住前几次的结果。
+   */
+  append?: boolean;
   items: { title?: string; content: string; pages?: string[] }[];
 }
 
@@ -1223,6 +1267,11 @@ export interface ScheduledRunEntry {
 export interface ScheduledTask {
   id: string;
   sessionId: string;
+  /**
+   * 派给某个专员时记下它的 id：任务到点是在这个专员的常驻会话里执行，
+   * 而不是创建者会话。空值表示「本会话自己干」。
+   */
+  specialistId?: string;
   content: string;
   kind: ScheduleKind;
   /** 五段式 cron 表达式（本地时间）for kind=cron，规范化后的形态。 */
@@ -1259,6 +1308,13 @@ export interface ScheduledTaskGroup {
 export interface ScheduledTaskInput {
   content: string;
   kind: ScheduleKind;
+  /**
+   * 目标专员（id 或名字）。给定时任务会落在该专员的常驻会话里执行；
+   * 省略则由调用方按内容自动匹配，匹配不到就留在当前会话。
+   */
+  specialistId?: string;
+  /** 关掉自动匹配：显式要求「就当前会话干」，不要替用户改派。 */
+  autoAssignSpecialist?: boolean;
   /** For kind=cron: 五段式 cron 表达式，如 "0 9 * * 1-5"。 */
   cron?: string;
   /** For kind=once: minutes from now before the single run. */
@@ -1472,12 +1528,305 @@ export interface SessionSummary {
   reviewReport: ReviewReport | null;
 }
 
+/** 专员的一条目标：文字 + 一条能跑的判据命令（空串 = 人工判据）。 */
+export interface SpecialistGoal {
+  text: string;
+  /** 退出码约定：0 达标 / 1 未达标 / 其他无法判定 / 空串由人判断。 */
+  check: string;
+}
+
+/** 证据类型决定它交给下游哪一类专员，是四类专员闭环的交接介质。 */
+export type SpecialistEvidenceKind = "issue" | "change" | "release" | "publish" | "signal";
+
+export interface SpecialistEvidence {
+  kind: SpecialistEvidenceKind;
+  status: "open" | "taken" | "done";
+  conclusion: string;
+  ref?: string;
+  at: string;
+}
+
+/**
+ * 专员的归属形态。`product` = 服务一个具体产品；`scenario` = 负责一类跨产品的
+ * 重复工作；`general` = 无归属的全能员工，不绑定任何仓库——用户手上有什么资源
+ * （工作区、任务、远程机器、定时、技能）就调度什么。
+ *
+ * 缺省是 `general`：新建专员不该先逼它认领一个产品，否则它天生只能当一个产品的
+ * 专员；要收窄成专岗时再显式写 product / scenario。
+ */
+export type SpecialistKind = "product" | "scenario" | "general";
+
+export type SpecialistStage = "learn" | "build" | "release" | "grow" | "idle";
+
+/**
+ * 开放给一个专员的资源清单。面板里这一组就是「资源开关」：新建时默认全开，
+ * 用户可以逐项关掉。关掉的那一路不只是一句提示词——`agent/tools/resource-gate.ts`
+ * 会在工具执行前拒绝并说明缺的是哪一项，提示词也只列出开启的资源。
+ *
+ * 它不替代权限层：真正的权限仍由会话（工具集、技能、MCP 连接）与审批门禁决定，
+ * 这里多开一项不会凭空给出权限，只是不再主动限制。
+ */
+export type SpecialistCapability =
+  | "tools"
+  | "skills"
+  | "mcp"
+  | "schedule"
+  | "spawn"
+  | "self-improve"
+  /** 可开到任意工作区去执行：pilot_app 的 list-workspaces / open-workspace。 */
+  | "workspace"
+  /** 可把任务派给受控的远程 Pilot（remote_pilot）。 */
+  | "remote"
+  /** 可把一大摊活拆成多批并行推进（plan_batches）。 */
+  | "batch"
+  /** 可把任务交给其他专员：specialist 的 route、schedule_task 的 dispatch。 */
+  | "delegate"
+  /** 可写跨会话的长期记忆：remember / remember_preference。 */
+  | "memory";
+
+/**
+ * 工作区范围。写入仍受当次 run 打开的工作区约束（路径 jail 在 harness 里，
+ * 不在这条记录里），这里只说「哪些工作区算在职责范围内」。
+ *
+ * `all` = 应用已知的每个工作区都能看，**并且以后新增的工作区自动也在范围内**。
+ * 这一档不往记录里存清单：一旦把当前工作区列表快照进记录，用户下次新开的工作区
+ * 就会被静默排除，跟他勾的「全部」不符。
+ * `selected` = 只看 `workspacePaths` 里勾选的那几个；之后新增的工作区需要用户回来
+ * 单独勾选，这是用户明确选的边界，不能自动放宽。
+ * `roots` = 旧存档语义（只看主仓库 / 成员仓库）。新记录不再写这个值，读侧仍认。
+ */
+export type SpecialistScope = "all" | "roots" | "selected";
+
+/**
+ * 远程 Pilot 的范围，与工作区同构，但没有 `roots` 这一档：远程机器没有主仓库。
+ * `all` = 现在已配对的和以后新配对的都能派；`selected` 只允许 `remoteHostIds` 里那几台。
+ */
+export type SpecialistRemoteScope = "all" | "selected";
+
+/**
+ * 干活方式。`partner` = 用户已把这个岗位交给它，不逐事回问「要不要我做」，
+ * 自己选下一步、直接做、事后给证据；只有不可逆的外部动作（发布、推送生产、
+ * 删数据）先告一行。`assisted` = 每一步先问。
+ *
+ * 它只描述「行为上要不要问」，不改审批层：工具调用会不会弹审批卡，仍由会话的
+ * `Session.approvalMode`（types.ts:1487）与 permissionRules 决定。
+ */
+export type SpecialistAutonomy = "partner" | "assisted";
+
+/**
+ * 一条专员的职责记录。它不新增 agent 类型：`sessionId` 指向的那条常驻会话
+ * 就是执行者，记录只回答「负责什么、怎么判断完成」。
+ */
+export interface Specialist {
+  id: string;
+  kind: SpecialistKind;
+  name: string;
+  /**
+   * 默认可写根。空串 = 无归属的全能员工：工作台落在当前活动工作区，要改别的
+   * 仓库时用 open-workspace 在那边开会话（一次 run 仍只写一个仓库）。
+   */
+  primaryRoot: string;
+  memberRoots: string[];
+  goals: SpecialistGoal[];
+  stage: SpecialistStage;
+  evidence: SpecialistEvidence[];
+  /** 常驻会话；空串表示还没绑定。 */
+  sessionId: string;
+  /** 负责范围；见 SpecialistScope。范围之外的工作区，工具层会直接拒绝。 */
+  scope: SpecialistScope;
+  /**
+   * `scope === 'selected'` 时勾选的工作区（绝对路径）；其余两档一律为空。
+   * selected 但数组为空 = 一个工作区都不给，不偷偷按 all 处理。
+   */
+  workspacePaths?: string[];
+  /** 远程 Pilot 范围；见 SpecialistRemoteScope。缺省 all，含以后新配对的机器。 */
+  remoteScope: SpecialistRemoteScope;
+  /** `remoteScope === 'selected'` 时勾选的远程主机 id；其余情况一律为空。 */
+  remoteHostIds?: string[];
+  /** 派生来源；空串 = 顶层专员。父子各有独立会话，互不顶替。 */
+  parentId: string;
+  /** 能自己调用的能力门类；缺省全给，收窄时删项即可。 */
+  capabilities: SpecialistCapability[];
+  /**
+   * 这个专员管的业务词（如「支付」「发票」「部署」「公众号」）。派任务时
+   * 按它做匹配：用户说的事命中谁的关键词，就派给谁。缺省为空 → 只按名字匹配。
+   */
+  keywords?: string[];
+  /** 受托伙伴还是逐步确认；见 SpecialistAutonomy。 */
+  autonomy: SpecialistAutonomy;
+  /**
+   * 同时允许跑几条派单。省略 = `SPECIALIST_PARALLEL_LIMIT`（2）。
+   *
+   * 这是专员手里唯一的「预算」：槽位用完就不再往执行会话里塞活，而是记一条
+   * `pending` 派单排队，等某条跑完再自动补位。写死在这里而不是做成全局设置，
+   * 因为不同专员承担的负载本来就不同（发版专员和文档专员不该抢同一个额度）。
+   */
+  maxParallel?: number;
+  updatedAt: string;
+}
+
+/**
+ * 一个专员的工作台：记录 + 常驻会话 + 这条会话所在的目录。
+ *
+ * `workspacePath` 是渲染层切界面用的：会话可能就在可写根上，也可能因为历史
+ * 存档落在别处，所以不让界面自己用 `primaryRoot` 猜。
+ */
+export interface SpecialistDesk {
+  specialist: Specialist;
+  sessionId: string;
+  workspacePath: string;
+}
+
+/**
+ * 专员面板的一份快照：全部职责记录 + 各自工作台落在哪。
+ *
+ * 面板每次新建/保存/删除/绑定后都拿回整份快照，而不是在渲染层拼增量：
+ * 一条记录的改动会牵动另一条（绑定同一条会话时会先给原专员解绑），增量容易
+ * 拼错。`desks` 只包含「记录里写了 sessionId 且这条会话还在」的那些。
+ */
+export interface SpecialistsSnapshot {
+  specialists: Specialist[];
+  /** 没有条目 = 还没有工作台（新建时自动建好，只有旧存档会缺），面板上显示「准备工作台」。 */
+  desks: { specialistId: string; sessionId: string; workspacePath: string }[];
+}
+
+/** 新建/更新专员记录的入参：只传要改的字段，其余保持原值。 */
+export interface SpecialistInput {
+  id?: string;
+  kind?: SpecialistKind;
+  name?: string;
+  primaryRoot?: string;
+  memberRoots?: string[];
+  goals?: SpecialistGoal[];
+  stage?: SpecialistStage;
+  evidence?: SpecialistEvidence[];
+  sessionId?: string;
+  scope?: SpecialistScope;
+  /** 传给空数组即清空；范围不是 selected 时读侧会把它清掉，不留在记录里。 */
+  workspacePaths?: string[];
+  remoteScope?: SpecialistRemoteScope;
+  /** 同上：远程范围不是 selected 时读侧清空。 */
+  remoteHostIds?: string[];
+  parentId?: string;
+  capabilities?: SpecialistCapability[];
+  /** 这个专员管的业务词，派任务时按它匹配。传空数组即清空。 */
+  keywords?: string[];
+  autonomy?: SpecialistAutonomy;
+}
+
+/**
+ * 专员派出去的一条任务：只记「谁派的、派了什么、落在哪条会话」这几个静态事实。
+ *
+ * 运行状态一律由界面现场查会话列表算出来——状态每次 run 都在变，写进状态文件
+ * 只会让磁盘跟着抖，而且重启后那份「运行中」立刻就是错的。所以这里没有 status
+ * 字段：要判断跑没跑完，用 sessionId 去问会话本身。
+ */
+export interface SpecialistDispatch {
+  id: string;
+  /** 派单的专员。专员记录被删后这条历史仍保留，看板上标「专员已删除」。 */
+  specialistId: string;
+  /** 落点会话：打开会话与查询运行状态都靠它。 */
+  sessionId: string;
+  /** 落点所在工作区；远程派单为空串（那边的工作区不在本机）。 */
+  workspacePath: string;
+  /** 远程主机 id；本机派单为空串。 */
+  hostId: string;
+  /** 落点的人类可读名字：工位 / 工作区名 / 远程主机名。 */
+  targetName: string;
+  /** 派出去的任务正文；保存时截断，看板只显示前几行。 */
+  content: string;
+  /** workbench = 在工位上手动派；agent = 专员在对话或工具里自动派。 */
+  source: SpecialistDispatchSource;
+  /**
+   * true = 还没投进任何会话：专员没有余量，这条任务在排队等槽位。
+   *
+   * 与「状态」不同，这是一个**静态事实**（发没发出去），所以必须存盘：重启后
+   * 还排着的任务要能被重新捡起来。运行状态仍然现算，不写进这里。
+   */
+  pending?: boolean;
+  /**
+   * 结果已经作为一条消息送回专员的时刻（ISO）。
+   *
+   * 同样是静态事实：派单监控靠它判断「这一份结果汇报过了没有」，所以必须存盘——
+   * 只放内存的话重启后会把同一条结果再报一次。
+   */
+  reportedAt?: string;
+  createdAt: string;
+}
+
+export type SpecialistDispatchSource = 'workbench' | 'agent'
+
+/**
+ * 派单落到的那条会话此刻怎么样。
+ *
+ * 这是主进程在**读取时现算**的，不存盘：跑没跑完每一刻都在变，存下来就一定
+ * 和真实情况对不上。`remote` 表示落在另一台 Pilot 上，本机只知道它派出去了。
+ */
+export type SpecialistDispatchState =
+  | 'running'
+  | 'paused'
+  | 'done'
+  | 'failed'
+  | 'idle'
+  | 'missing'
+  | 'remote'
+  /** 还没投出去：专员没有余量，指令在队里等槽位，所以它还没有落点会话。 */
+  | 'queued'
+
+/** 看板上一行：派单记录 + 落点会话的当下状态与标题。 */
+export interface SpecialistDispatchView extends SpecialistDispatch {
+  state: SpecialistDispatchState
+  /** 落点会话的标题；会话已不存在（或落在远程）时为空串。 */
+  sessionTitle: string
+};
+
+/** 新建一条派单记录的入参：id 与时间由 store 补。 */
+export interface SpecialistDispatchInput {
+  specialistId: string;
+  /** 排队中的派单还没有落点会话，传空串。 */
+  sessionId: string;
+  workspacePath?: string;
+  hostId?: string;
+  targetName: string;
+  content: string;
+  source: SpecialistDispatchSource;
+  /** true = 只登记排队，还没有投进会话。 */
+  pending?: boolean;
+}
+
+/**
+ * 一个专员此刻的资源余量。
+ *
+ * 专员的活是「调度」而不是「执行」，所以它必须先知道自己还剩多少槽位：满额时
+ * 再来的指令要明确告知用户余量并把指令排队，而不是硬塞进某条正在跑的会话。
+ * 四个数字都由调用方现算，不存盘——每轮 run 结束都会变。
+ */
+export interface SpecialistCapacity {
+  /** 并发上限（专员记录的 maxParallel，缺省 2）。 */
+  limit: number;
+  /** 正在跑的派单数（落点会话此刻在运行）。 */
+  running: number;
+  /** 本专员排队中的派单数。 */
+  queued: number;
+  /** 还能立刻派出去的条数 = max(0, limit - running - queued)。 */
+  free: number;
+  /** 本机此刻跑着的会话总数；只用于向用户解释「机器也在忙」，不参与拒绝。 */
+  machineActiveRuns?: number;
+}
+
 export interface Session extends SessionSummary {
   messages: StoredMessage[];
   queue: QueuedTask[];
   todos: TodoItem[];
   /** 分批计划；没有计划时为 null。面板靠它显示「第几批/共几批」。 */
   batches?: BatchPlan | null;
+  /** 这条会话是哪个专员的工作台；没有绑定时不写这个键。 */
+  specialistId?: string;
+  /**
+   * 这条会话是不是专员工作台（由 `ensureSpecialistDesk` 建出）。用户自己把一条
+   * 项目会话认领给专员时不带这个记号：那种会话是用户的工作区，不该被自动搬走。
+   */
+  desk?: boolean;
   plan: Plan | null;
   /**
    * Line-level review comments left on this session's change diff. Stored in
@@ -1636,6 +1985,21 @@ export interface RunRecord {
   approvalMs?: number;
   /** Time spent in pre-shell and pre-run workspace snapshots. */
   checkpointMs?: number;
+  /**
+   * How those snapshots were produced: a full walk, the watcher's dirty set, or
+   * a byte-identical snapshot reused outright. Absent when no snapshot ran or in
+   * records written before this field; it is what separates a slow run from a
+   * workspace that simply is large.
+   */
+  checkpointScans?: { full: number; fast: number; reused: number };
+  /** `code_intel` executions: precise symbol lookups instead of text search. */
+  codeIntelCalls?: number;
+  /**
+   * Longest stretch of steps with no write or verification. Recorded so the
+   * question "should a drifty run get less budget?" can be answered from real
+   * runs instead of from intuition; recorded only, it changes no behaviour.
+   */
+  driftPeak?: number;
   /** Time spent writing context summaries. */
   summarizeMs?: number;
   /** Model requests issued in this run (one per step, plus output continuations). */
@@ -1666,6 +2030,14 @@ export interface RunRecord {
   stepExtensions?: number;
   /** In-run reflection prompts injected after tool failures. */
   reflections?: number;
+  /**
+   * Tool calls whose result was replaced by a "重复读取已省略" placeholder.
+   *
+   * Read beside `steps`: a 40-step run with 0 deduped reads is thorough, the
+   * same run with 12 is looping over the same file, and the two need opposite
+   * fixes. Absent in records written before this field existed.
+   */
+  dedupedReads?: number;
   /** Best-effort count of files changed by write tools in this run. */
   filesChanged?: number;
   /** True when a verification-like command succeeded after the last change. */
@@ -1996,6 +2368,41 @@ export interface ProfileExplanation {
   at: string;
 }
 
+/**
+ * 多工作区提炼的完整报告。三段提炼里模型的结论都落在这里，而不是只稀释成
+ * 一段 rationale：先分析各区真实运行记录，再反思哪些真跨项目，最后成文。
+ * 每个字段都限长了，防止一个模糊的模型回复把 pilot-core.json 写胖。
+ */
+export interface GlobalSynthesisReport {
+  /** 逐区分析：运行记录支持什么、没支持什么。 */
+  workspaces: Array<{ workspace: string; version: number; findings: string[]; gaps: string[] }>;
+  /** 反思后保留的跨项目信号；confidence 低的不足以单独支撑一条硬规则。 */
+  kept: Array<{
+    signal: string;
+    workspaces: string[];
+    confidence: "high" | "medium" | "low";
+    why: string;
+  }>;
+  /** 被判为单项目噪音而剔除的候选。 */
+  dropped: Array<{ signal: string; why: string }>;
+  /** 证据不足、这次不能据此下结论的地方。 */
+  evidenceGaps: string[];
+  /** 每条最终规则来自哪些工作区。 */
+  ruleSources: Array<{
+    rule: string;
+    workspaces: string[];
+    confidence: "high" | "medium" | "low";
+  }>;
+  /** 分析阶段对证据强度的自述。 */
+  analysisNotes: string;
+  /** 反思阶段对自身判断的质疑：最可能错在哪里。 */
+  reflection: string;
+  /** 这次实际看了多少数据，以及是否因上限跳过了某些工作区。 */
+  coverage: { workspaces: number; runs: number; failures: number; skipped: string[] };
+  model: string;
+  at: string;
+}
+
 export interface ProfileVersion {
   id: string;
   version: number;
@@ -2007,13 +2414,21 @@ export interface ProfileVersion {
   explanation?: ProfileExplanation;
   /**
    * `promoted` means the rules were generalized from a workspace profile at
-   * the user's request. Older stores only contain `user` and `self`.
+   * the user's request; `synthesized` means they were merged from the active
+   * profiles of several workspaces at once. Older stores only contain `user`
+   * and `self`.
    */
-  source: "user" | "self" | "promoted";
+  source: "user" | "self" | "promoted" | "synthesized";
   /** Missing in older stores; those profiles belong to a workspace. */
   scope?: "workspace" | "global";
   evidence: ProfileEvidence;
   review?: ProfileReview;
+  /**
+   * 多工作区提炼的完整报告：逐区分析、反思后的取舍、证据缺口与每条规则的
+   * 来源工作区。只有 `source: "synthesized"` 的画像会带它；旧库与单工作区
+   * 画像没有这个字段。
+   */
+  report?: GlobalSynthesisReport;
   /** Version this draft was derived from, when the lineage is known. */
   basedOnVersion?: number;
   createdAt: string;
@@ -2736,6 +3151,10 @@ export interface BootstrapData {
    */
   evolution: boolean;
   /**
+   * 专员功能是否开放：暂时只在开发版开放，产品版隐藏专员入口、面板与顶栏标签。
+   */
+  specialists: boolean;
+  /**
    * `desktop` draws its own window controls; `server` is the panel in a browser
    * tab, which has none — see `HostKind`.
    */
@@ -2850,12 +3269,42 @@ export interface CompanionPhone {
   online: boolean;
   pairedAt: string;
   lastSeen: string | null;
+  /**
+   * 闲置多久之后这条配对会被自动移除（绝对时间，由主进程按 PAIR_EXPIRY_MS 算）。
+   * 界面用它提前提示「再过几小时就失效」，而不是等设备连不上才知道。
+   */
+  idleExpiresAt?: string;
   /** Source address of a browser session (`web-*` records); absent for a phone. */
   address?: string;
   /** How the device got in: a scanned QR code or a browser page (`/bridge/ticket`). */
   via?: "qr" | "browser";
   /** Identity granted to a browser visitor; absent for a scanned phone. */
   role?: "host" | "client";
+}
+
+/**
+ * 一条已自动移除的配对记录。
+ *
+ * 设备连续 7 天未连接时记录会被删掉，列表里就少了一台；没有这条墓碑，用户
+ * 只能看到「设备不见了」和「连不上」，说不出原因。只带身份与时间，不含凭据。
+ */
+export interface CompanionExpiredPhone {
+  phoneId: string;
+  name: string;
+  lastSeen: string | null;
+  expiredAt: string;
+  reason: "idle";
+}
+
+/**
+ * 远程连接直连凭据：9 位数字唯一码 + 每 5 分钟轮换的 6 位字母数字密码。
+ * 只出现在桌面本机界面，不发给手机。
+ */
+export interface CompanionUniqueCode {
+  code: string;
+  password: string;
+  expiresAt: string;
+  remainingMs: number;
 }
 
 export interface CompanionStatus {
@@ -2866,8 +3315,12 @@ export interface CompanionStatus {
   deviceId: string;
   deviceName: string;
   phones: CompanionPhone[];
+  /** 最近自动移除的配对记录，由近到远；界面据此解释「那台设备怎么没了」。 */
+  expiredPhones: CompanionExpiredPhone[];
   pairingActive: boolean;
   pairingExpiresAt: string | null;
+  /** 远程连接直连码：唯一码与当前 5 分钟时间片的密码。 */
+  uniqueCode: CompanionUniqueCode | null;
   /** A phone that scanned the QR code and is waiting for the desktop to confirm. */
   pairingRequest: CompanionPairRequest | null;
   /** Public PWA URL shown in the app-download QR code. */
@@ -2898,6 +3351,27 @@ export interface CompanionStatus {
  * safeStorage 加密存放，永不出现在这个结构里。`state` 是进程内连接状态，
  * 重启后回到 `idle`。
  */
+/**
+ * 一台远程执行机自报的资源状态。
+ *
+ * A 端连上之后每分钟问一次 `system.load`，回包就是这份形状。它是「派不派给
+ * 这台机器」的唯一依据：`activeRuns` / `queuedMessages` 表示它手上还压着多少活，
+ * `resource` 表示整机还剩多少力气。取不到的项保持 null，和顶栏的资源表同一口径
+ * ——把读失败画成 0 会让人以为机器空闲。
+ */
+export interface RemoteHostLoad {
+  /** 采样时间（对端时钟），ISO。用来判断这份数字是不是已经放旧了。 */
+  sampledAt: string;
+  /** 对端同时跑着的会话数。 */
+  activeRuns: number;
+  /** 这些会话后面排着的消息数。 */
+  queuedMessages: number;
+  /** 对端会话总数（含空闲），给「这台机器一共压了多少活」一个尺度。 */
+  sessions: number;
+  /** 整机 CPU / 内存与工作区所在卷；对端没采到某项时为 null。 */
+  resource: ResourceUsage | null;
+}
+
 export interface RemoteHostView {
   id: string;
   deviceId: string;
@@ -2913,9 +3387,18 @@ export interface RemoteHostView {
    * 靠 `pilot remote enroll` 登记过来的节点——它没有界面，所有确认都回到这里。
    */
   kind: "desktop" | "cli";
+  /** 反控开关：允许这台被控端反向控制/SSH 回本机。默认关闭。 */
+  reverse?: boolean;
   /** 上一次连接失败的原因。 */
   error?: string;
   connectedAt?: string;
+  /**
+   * 最近一次资源上报。只有 `online` 且至少成功问过一次时才有；断线后旧的
+   * 数字仍留在界面上，由 `sampledAt` 标出它已经过期。
+   */
+  load?: RemoteHostLoad;
+  /** 最近一次资源上报失败的原因（连接可能已经断了）。 */
+  loadError?: string;
 }
 
 /**
@@ -2956,6 +3439,13 @@ export interface RemoteHostSnapshot {
 export interface RemoteWorkspaceSnapshot {
   workspaces: RemoteWorkspaceSummary[];
   roots: string[];
+}
+
+/** 「打开 SSH 终端」的结果：实际 ssh 的目标与端口。 */
+export interface RemoteSshTerminalResult {
+  target: string;
+  port?: number;
+  transport: "system-terminal";
 }
 
 /** 在远程电脑上建好的一条会话。 */
@@ -3164,7 +3654,7 @@ export type RunEvent =
       profileVersion: number | null;
       mode: ApprovalMode;
     }
-  | { type: "step.started"; sessionId: string; runId: string; step: number }
+  | { type: "step.started"; sessionId: string; runId: string; step: number; limit?: number }
   | { type: "message.started"; sessionId: string; runId: string }
   | { type: "message.delta"; sessionId: string; runId: string; text: string }
   | { type: "reasoning.delta"; sessionId: string; runId: string; text: string }
@@ -3246,6 +3736,13 @@ export type RunEvent =
    */
   | { type: "sessions.changed"; workspacePath: string }
   /**
+   * 专员的派单记录新增或删除：看板重读这一份列表。
+   *
+   * 不带 workspacePath，因为派单可能落在这台机器上的任何工作区或远程主机上，
+   * 与会话列表那次「某个工作区变了」的刷新不是一件事。
+   */
+  | { type: "specialists.changed"; specialistId?: string }
+  /**
    * 「把界面切到这个会话」。会话工具（`pilot_app` 的 open-session/open-workspace）
    * 与手机端都可能触发；只改主进程 activeSession 时窗口是看不到反应的。
    */
@@ -3255,6 +3752,8 @@ export type RunEvent =
   | { type: "user-profile.changed" }
   /** 手机端新建了工作区，电脑端侧栏需要刷新工作区列表。 */
   | { type: "workspace.changed"; workspacePath: string }
+  /** 工作区包导入/导出的进度：界面据此显示进度条与当前明细。 */
+  | ({ type: "pack.progress" } & WorkspacePackProgress)
   | { type: "profile.changed"; workspacePath: string }
   /** A system-evolution cycle or the evolution policy itself changed. */
   | { type: "evolution.changed"; workspacePath: string }
@@ -3318,10 +3817,21 @@ export type RunEvent =
    * 进程条是 Pilot 级别的，一条会话关了进程仍在。
    */
   | { type: "process.changed"; processes: RunningProcessSummary[] }
+  /**
+   * 远程执行机的在线状态或资源上报变了（连上、断开、到达新一次采样）。
+   * 没有 sessionId：远程主机是 Pilot 级别的资源，和当前打开哪条会话无关。
+   */
+  | { type: "remote.changed" }
   | {
       type: "notice";
       level: "info" | "warn" | "error";
       message: string;
+      /**
+       * 只给电脑端看：companion 的 publish 不把这条提示推给手机。
+       * 运行过程中的内部进度提示（如步数预算自动延展）在手机上只会变成一条
+       * 打断输入的吐司，用户不需要知道。
+       */
+      desktopOnly?: boolean;
       /**
        * 谁发出的提示。后台任务（反思/定时/自检/自主优化）的提示原本只能靠
        * 文案区分，邮件通知需要结构化来源才能按事件映射，不解析字符串。
@@ -3644,12 +4154,30 @@ export interface PluginInstallInput {
   label?: string;
 }
 
+/** 本机依赖的三种探针；与 main/plugins/manifest.ts 的 PluginRequirementKind 保持一致。 */
+export type PluginRequirementKind = "command" | "dockerImage" | "tcp";
+
+/** 安装后宿主替插件检查到的一条本机依赖。nil 字段不会出现，null 表示“没有提示”。 */
+export interface PluginRequirementCheck {
+  kind: PluginRequirementKind;
+  /** 命令名 / 镜像引用 / `host:port`。 */
+  target: string;
+  label: string;
+  /** 不满足时该执行的下一步。 */
+  hint: string | null;
+  ok: boolean;
+  /** 不满足的原因，满足时为 null。 */
+  detail: string | null;
+}
+
 export interface PluginInstallResult {
   id: string;
   /** Where the plugin was copied to. */
   dir: string;
   signature: PluginSignatureView;
   trustedKey: PluginTrustedKeyView | null;
+  /** 装完立刻探测的本机依赖；插件没声明就是空数组。 */
+  requires?: PluginRequirementCheck[];
 }
 
 /** 资源包里要带走的一条：插件或应用，按 id 指认。 */
@@ -3912,6 +4440,8 @@ export interface PilotBridge {
    */
   remoteHosts(): Promise<RemoteHostView[]>;
   pairRemoteHost(linkText: string, name?: string): Promise<RemoteHostView>;
+  /** 唯一码直连：9 位唯一码 + 当前 6 位动态密码。 */
+  pairRemoteHostByCode(code: string, password: string, name?: string): Promise<RemoteHostView>;
   /**
    * 给一台没有界面的被控端（`pilot serve`）出一张登记码。
    *
@@ -3935,6 +4465,10 @@ export interface PilotBridge {
   connectRemoteHost(id: string): Promise<RemoteHostView>;
   disconnectRemoteHost(id: string): Promise<RemoteHostView>;
   removeRemoteHost(id: string): Promise<RemoteHostView[]>;
+  /** 反控开关：请求被控端写入 `reverse.set`，成功后一并落盘用于重启回显。 */
+  setRemoteReverse(id: string, enabled: boolean): Promise<RemoteHostView>;
+  /** 在本机打开系统终端，ssh 到这台已连接的远程电脑。 */
+  openRemoteSshTerminal(id: string): Promise<RemoteSshTerminalResult>;
   /** 远程会话 + 工作区快照（与手机端用同一个 `sessions.list`，这里已收窄形状）。 */
   remoteSessions(id: string): Promise<RemoteHostSnapshot>;
   remoteWorkspaces(id: string): Promise<RemoteWorkspaceSnapshot>;
@@ -3969,6 +4503,16 @@ export interface PilotBridge {
     workspacePath: string,
     scope?: Partial<WorkspacePackScope>,
   ): Promise<WorkspacePackExportResult>;
+  /**
+   * 预估导出包有多大：只扫目录、不写文件，按当前勾选范围算。
+   *
+   * 压缩率是实测后的估值（文本 0.4、已压缩格式按原大），只用于界面提示，
+   * 不是精确值；真实字节数在导出完成后由 `exportWorkspacePack` 的 manifest 给出。
+   */
+  estimateWorkspacePack(
+    workspacePath: string,
+    scope?: Partial<WorkspacePackScope>,
+  ): Promise<WorkspacePackEstimate>;
   /**
    * 导入一个 `.pilotpack.zip`：先选包，再选落地目录（`targetPath` 传了就不再问）。
    * 密钥由主进程重新用 safeStorage 加密，包内明文不会留在磁盘上。
@@ -4205,6 +4749,7 @@ export interface PilotBridge {
     sessionId: string,
     taskId: string,
     content: string,
+    attachments?: { images?: unknown; references?: unknown },
   ): Promise<void>;
   convertQueueItemToTodo(
     sessionId: string,
@@ -4334,6 +4879,36 @@ export interface PilotBridge {
   addFavoriteFile(input: FavoriteFileInput): Promise<FavoriteFile[]>;
   removeFavoriteFile(id: string): Promise<FavoriteFile[]>;
 
+  /** 专员面板：全部职责记录 + 各自工作台会话；每次改动都拿回整份快照。 */
+  specialists(): Promise<SpecialistsSnapshot>;
+  /** 新建或按 `id` 合并更新一条记录（没传的字段保持原值）。 */
+  saveSpecialist(input: SpecialistInput): Promise<SpecialistsSnapshot>;
+  removeSpecialist(id: string): Promise<SpecialistsSnapshot>;
+  /** 打开（必要时建出）专员工作台，返回要切过去的工作区与会话。 */
+  openSpecialistDesk(id: string): Promise<SpecialistDesk>;
+  /** 把专员挂到指定会话（传空串解绑）。 */
+  bindSpecialist(id: string, sessionId: string): Promise<SpecialistsSnapshot>;
+
+  /**
+   * 专员派出去的任务，新的在前；不传 specialistId 则返回全部。
+   *
+   * 每条都带落点会话此刻的状态（跑着/暂停/跑完/失败），主进程现算，
+   * 所以看板不需要再去每个工作区拉一遍会话列表。
+   */
+  specialistDispatches(specialistId?: string): Promise<SpecialistDispatchView[]>;
+  /** 记一条已发出去的派单，返回该专员的最新列表。 */
+  recordSpecialistDispatch(input: SpecialistDispatchInput): Promise<SpecialistDispatchView[]>;
+  removeSpecialistDispatch(id: string, specialistId?: string): Promise<SpecialistDispatchView[]>;
+  /** 清空某个专员的派单历史。 */
+  clearSpecialistDispatches(specialistId: string): Promise<SpecialistDispatchView[]>;
+  /**
+   * 专员此刻的资源余量：上限 / 在跑 / 排队 / 余量。
+   *
+   * 不存盘、由主进程现算（判据是 `agent/specialist-capacity.ts`）：渲染层自己
+   * 数一遍派单状态，两边算法迟早跑偏。
+   */
+  specialistCapacity(specialistId: string): Promise<SpecialistCapacity>;
+
   listScheduledTasks(sessionId: string): Promise<ScheduledTask[]>;
   /** 所有会话的定时任务，用于左下角「定时」总览。 */
   allScheduledTasks(): Promise<ScheduledTaskGroup[]>;
@@ -4388,12 +4963,14 @@ export interface PilotBridge {
     text: string,
     clientId?: string,
     priority?: TodoPriority,
+    attachments?: { images?: unknown; references?: unknown },
   ): Promise<TodoItem>;
   updateTodo(
     sessionId: string,
     todoId: string,
     text: string,
     priority?: TodoPriority,
+    attachments?: { images?: unknown; references?: unknown },
   ): Promise<TodoItem>;
   /** 只改优先级，不动内容。 */
   setTodoPriority(
@@ -4457,6 +5034,11 @@ export interface PilotBridge {
 
   /** Generalize a workspace profile into a global candidate. */
   promoteProfile(path: string, profileId: string): Promise<ProfileVersion>;
+  /**
+   * Merge the active profiles of several workspaces into one global candidate.
+   * The result is a draft; nothing is enabled automatically.
+   */
+  synthesizeGlobalProfile(paths: string[]): Promise<ProfileVersion>;
   /**
    * Create a Simplified-Chinese draft copy of a workspace or global profile.
    * The active version is left untouched; the copy must be reviewed again.
@@ -4719,6 +5301,8 @@ export interface PilotBridge {
     /** 取消已排定的空闲重启，更新仍留在待安装状态。 */
     cancelInstallWhenIdle(): Promise<UpdateState>;
     onState(listener: (state: UpdateState) => void): () => void;
+    /** 升级中关窗被拦下时的提醒：界面要把进度弹框重新放到最前面。 */
+    onAttention(listener: (attention: UpdateAttention) => void): () => void;
   };
 
   onEvent(listener: (event: RunEvent) => void): () => void;

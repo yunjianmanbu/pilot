@@ -134,6 +134,29 @@ describe('运行记录外置（runs/*.jsonl）', () => {
     expect(run?.feedback?.note).toBe('跑偏了')
   })
 
+  it('检查点扫描原因与 codeIntel 调用数重启后仍在（不是只写内存）', async () => {
+    const { store, sessionId } = await openWorkspace()
+    await store.startRun(workspacePath, makeRun(1, sessionId))
+    await store.finishRun(workspacePath, 'run-1', {
+      status: 'completed',
+      finishedAt: '2026-01-01T00:00:30.000Z',
+      checkpointMs: 8_123,
+      checkpointScans: { full: 1, fast: 7, reused: 4 },
+      codeIntelCalls: 9,
+    })
+
+    // 先看磁盘字节：只改内存或只让同一个 Store 实例读得到，重启就丢了。
+    const disk = await readFile(runsFile(), 'utf8')
+    expect(disk).toContain('"checkpointScans"')
+    expect(disk).toContain('"codeIntelCalls":9')
+
+    const restarted = await open()
+    const run = restarted.runs(workspacePath)[0]
+    expect(run?.checkpointScans).toEqual({ full: 1, fast: 7, reused: 4 })
+    expect(run?.codeIntelCalls).toBe(9)
+    expect(run?.checkpointMs).toBe(8_123)
+  })
+
   it('旧记录没有续跑和验证字段时原样读取，不伪造已验证事实', async () => {
     const { store, sessionId } = await openWorkspace()
     await store.startRun(workspacePath, makeRun(1, sessionId))

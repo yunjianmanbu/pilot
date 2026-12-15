@@ -206,11 +206,14 @@ import {
   processBuildChannel,
   processEvolutionEnabled,
   processProductName,
+  processSpecialistsEnabled,
 } from "./build-info";
 import { setEvolutionEnabled } from "./evolution-gate";
+import { setSpecialistsEnabled } from "./specialists-gate";
 import { BackgroundScheduler } from "./background";
 import { LagMonitor } from "./runtime-health";
 import { RemoteService } from "./remote/remote-service";
+import { runRemoteSshAuto } from "./remote/remote-ssh";
 import { scheduleCheckpointMaintenance } from "./checkpoint-maintenance";
 import {
   personalService,
@@ -265,6 +268,12 @@ if (buildChannel === "dev") app.setName(processProductName());
  */
 const evolution = processEvolutionEnabled();
 setEvolutionEnabled(evolution);
+
+/**
+ * 专员暂时只在开发版开放；产品化版从这里开始隐藏专员入口、面板与相关工具
+ * （见 `specialists-gate`）。
+ */
+setSpecialistsEnabled(processSpecialistsEnabled());
 
 if (userDataOverride) {
   app.setPath(
@@ -822,6 +831,17 @@ app
         broadcast(event);
         appState.companion?.publish(event);
       },
+      // 收尾（clean / cancel / revert）已经把候选目录整棵删了：顺手把登记也摘掉，
+      // 否则手机上那几条空工作区要等到下次重启才消失。
+      pruneWorkspaces: async () => {
+        const gone = await appState.store.pruneVanishedEvolveWorktrees();
+        if (gone.length === 0) return;
+        log({ area: "evolve", event: "prune-worktrees", detail: { count: gone.length } });
+        // 事件带一个路径（类型要求）：手机收到后整表重拉，不依赖具体哪一条。
+        const event: RunEvent = { type: "workspace.changed", workspacePath: gone[0] ?? "" };
+        broadcast(event);
+        appState.companion?.publish(event);
+      },
       startSession: (workspacePath, prompt) =>
         startSelfModifySession(workspacePath, prompt),
       // 流水线的「写改动」要等会话跑完才能跑闸门：不让用户盯、也不只靠多按钮，
@@ -1031,7 +1051,99 @@ app
     });
     await appState.companion.init();
     // A 端连接远程执行机的登记表：只做凭据与连接管理，业务帧直通对方中继握手。
-    appState.remote = new RemoteService(appState.store);
+    // 资源上报（每分钟一次）变了就推一条 `remote.changed`：界面自己去拉列表，
+    // 事件里不带数字，以后加字段也不用改协议。
+    appState.remote = new RemoteService(
+      appState.store,
+      () => {
+        broadcast({ type: "remote.changed" });
+      },
+      undefined,
+      // 反控开启后，对端（A）反向发来的非 SSH 请求交给本机被控端方法表执行。
+      (method, params) => {
+        const companion = appState.companion;
+        if (!companion) throw new Error("被控端服务还没有启动完成，请稍后再试");
+        return companion.handleReverseRequest(method, params);
+      },
+    );
+    // 远程 Pilot 也是会话与专员可以调度的资源：工具只拿到「谁在线、怎么发
+    // 一句话」，本地忙不忙由 runner 自己算（它才知道有几个会话同时跑着）。
+    // 反控对端：本机配对的设备里已打开反控且在线的，作为可调用的远程 Pilot 列出。
+    // id 带 `reverse:` 前缀，与上面直连的远程主机区分；它复用同一条配对通道反向发请求。
+    const REVERSE_PREFIX = "reverse:";
+    const reversePeers = () => {
+      const companion = appState.companion;
+      if (!companion) return [];
+      return Object.values(companion.state.phones)
+        .filter((phone) => phone.reverse === true && companion.byPhone.has(phone.phoneId))
+        .map((phone) => ({
+          id: `${REVERSE_PREFIX}${phone.phoneId}`,
+          name: phone.name || "已配对设备",
+          state: "online" as const,
+          kind: "desktop" as const,
+        }));
+    };
+    appState.runner.useRemotePilots({
+      hosts: () => [
+        ...(appState.remote?.list() ?? []).map((host) => ({
+          id: host.id,
+          name: host.deviceName,
+          state: host.state,
+          kind: host.kind,
+          ...(host.error ? { error: host.error } : {}),
+          // 调度靠这份快照决定把活派给哪台：少了它，`remote_pilot` 永远
+          // 认为对方「资源未知」，降权规则一条也不会生效。
+          ...(host.load ? { load: host.load } : {}),
+        })),
+        ...reversePeers(),
+      ],
+      request: (hostId, method, params) => {
+        if (hostId.startsWith(REVERSE_PREFIX)) {
+          const companion = appState.companion;
+          if (!companion) throw new Error("被控端服务还没有启动完成，请稍后再试");
+          return companion.requestPhone(
+            hostId.slice(REVERSE_PREFIX.length),
+            method,
+            params ?? {},
+          );
+        }
+        const remote = appState.remote;
+        if (!remote) throw new Error("远程连接服务还没有启动完成，请稍后再试");
+        return remote.link(hostId).request(method, params ?? {});
+      },
+      load: () => appState.runner.loadSnapshot(),
+      // 远程 SSH：先问被控端「能不能当 SSH 隧道目标」，能就先打隧道，
+      // 隧道连接层不通自动回落 companion 中继（见 remote/remote-ssh.ts）。
+      ssh: (hostId, options) => {
+        if (hostId.startsWith(REVERSE_PREFIX)) {
+          const companion = appState.companion;
+          if (!companion) throw new Error("被控端服务还没有启动完成，请稍后再试");
+          const phoneId = hostId.slice(REVERSE_PREFIX.length);
+          return runRemoteSshAuto({
+            link: {
+              request: (method, params, requestOptions) =>
+                companion.requestPhone(
+                  phoneId,
+                  method,
+                  params ?? {},
+                  requestOptions?.timeoutMs ?? 30_000,
+                ),
+            },
+            command: options.command,
+            ...(options.cwd ? { cwd: options.cwd } : {}),
+            ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+          });
+        }
+        const remote = appState.remote;
+        if (!remote) throw new Error("远程连接服务还没有启动完成，请稍后再试");
+        return runRemoteSshAuto({
+          link: remote.link(hostId),
+          command: options.command,
+          ...(options.cwd ? { cwd: options.cwd } : {}),
+          ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+        });
+      },
+    });
     // 「网页服务」与「手机连接」共用一个实例：任一个开关为真就监听，端口按网页
     // 服务的设置来。真正的 `init()` 在 IPC 注册之后（见 `registerIpc()` 后面），
     // 否则浏览器标签页可能先于处理器就绪接上来。

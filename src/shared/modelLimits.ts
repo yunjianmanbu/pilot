@@ -50,7 +50,18 @@ export const SETTING_OUTPUT_MAX = 64_000
 
 /** Fresh-install defaults: the widest window, clamped per model at request time. */
 export const DEFAULT_CONTEXT_TOKENS = SETTING_CONTEXT_MAX
-export const DEFAULT_OUTPUT_TOKENS = 8_192
+/**
+ * Completion budget a fresh install asks for.
+ *
+ * 8K was the pre-2.4.18 value and it starved reasoning models: a deepseek turn
+ * that reasons spends the whole allowance on reasoning, gets `finishReason:
+ * length` with zero tool calls, and the loop's three continuations then all
+ * truncate the same way. Measured over 16 long-task runs: 25 such steps ate
+ * 34% of all output tokens and one epic task ended 11 steps in with 18/19
+ * assertions. The ask is still clamped per model by `effectiveOutputTokens`,
+ * so an endpoint with an 8K ceiling pays nothing for this.
+ */
+export const DEFAULT_OUTPUT_TOKENS = 16_384
 
 const MODEL_TABLE: ReadonlyArray<{ pattern: RegExp; limits: ModelLimits }> = [
   { pattern: /claude|anthropic/i, limits: CLAUDE_LIMITS },
@@ -58,7 +69,12 @@ const MODEL_TABLE: ReadonlyArray<{ pattern: RegExp; limits: ModelLimits }> = [
   { pattern: /gpt-5|gpt-4\.1|gpt-4o|o3|o4/i, limits: { contextTokens: 1_000_000, outputTokens: 32_000 } },
   // deepseek-reasoner accepts a much larger completion than deepseek-chat.
   { pattern: /deepseek-(reasoner|r1)/i, limits: { contextTokens: 128_000, outputTokens: 64_000 } },
-  { pattern: /deepseek/i, limits: { contextTokens: 128_000, outputTokens: 8_192 } },
+  // deepseek-chat/flash accept 8K per the public docs, but the gateway in front
+  // of them honours 16K and a reasoning-heavy turn needs the headroom: at 8K the
+  // reasoning alone fills the budget and the step ends with `length` and no tool
+  // call. Keeping 16K here lets `DEFAULT_OUTPUT_TOKENS` actually reach the
+  // request instead of being clamped back to 8K.
+  { pattern: /deepseek/i, limits: { contextTokens: 128_000, outputTokens: 16_384 } },
   // Qwen3.8-Max and GLM-5.3 both expose a 1M window with a large completion
   // budget. Keep the completion cap conservative so a thinking model cannot
   // spend the whole answer budget on reasoning.

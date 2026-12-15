@@ -1099,6 +1099,145 @@
   line-height: 1.5;
 }
 
+/* ── 升级进度弹框（下载 / 安装） ──────────────────────────────────────── */
+
+/* 盖在设置弹框（100）、看图与划词（220 以下是遮罩本身）之上：安装一开始
+   就没有第二次机会解释「窗口为什么会消失」，这一层必须是最上面的。 */
+.update-dialog-backdrop {
+  z-index: 260;
+}
+
+.update-dialog {
+  width: 100%;
+  max-width: 440px;
+  gap: 14px;
+  padding: 16px;
+  cursor: default;
+}
+
+.update-dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.update-dialog-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.update-dialog-icon.installing {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+.update-dialog-titles {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.update-dialog-titles strong {
+  color: var(--text);
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 600;
+}
+
+.update-dialog-version {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.update-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.update-dialog-track {
+  height: 8px;
+}
+
+/* 安装阶段拿不到百分比：进度条改成来回滑动的确定态替身，让人知道还在动。 */
+.update-dialog-track.indeterminate i {
+  width: 38%;
+  animation: update-dialog-slide 1.15s ease-in-out infinite;
+}
+
+@keyframes update-dialog-slide {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(290%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* 降级不是「放慢」：来回滑动的色块对前庭敏感的人照样晃眼，直接停掉，
+     进度条的百分比文字仍在更新，信息不丢。 */
+  .update-dialog-track.indeterminate i {
+    width: 100%;
+    animation: none;
+    opacity: 0.6;
+  }
+}
+
+.update-dialog-stats {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.update-dialog-stats strong {
+  color: var(--text);
+  font-size: calc(17px * var(--font-scale));
+  font-weight: 600;
+}
+
+.update-dialog-rate {
+  margin-left: auto;
+}
+
+.update-dialog-note {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.6;
+}
+
+.update-dialog-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.update-dialog-foot p {
+  flex: 1;
+  margin: 0;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.55;
+}
+
+.update-dialog-foot .button {
+  flex: none;
+}
+
 @media (max-width: 640px) {
   .update-actions {
     width: 100%;
@@ -1541,6 +1680,57 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.companion-code-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  padding: 0 15px 14px;
+}
+
+.companion-code-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.companion-code-card small {
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.companion-code-card strong {
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: calc(20px * var(--font-scale));
+  letter-spacing: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.companion-code-card strong.is-password {
+  letter-spacing: 4px;
+}
+
+.companion-code-countdown {
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.companion-code-card .button {
+  align-self: flex-start;
+}
+
+.companion-code-note {
+  margin: 0;
+  padding: 0 15px 14px;
+  color: var(--amber);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.55;
 }
 
 .companion-section {
@@ -2027,6 +2217,19 @@
 
 .companion-empty svg {
   opacity: 0.65;
+}
+
+.companion-device-body span.is-warn {
+  color: var(--warn);
+}
+
+.companion-device.is-expired .companion-device-avatar {
+  filter: grayscale(1);
+  opacity: 0.6;
+}
+
+.companion-device.is-expired strong {
+  color: var(--muted);
 }
 
 .companion-devices {

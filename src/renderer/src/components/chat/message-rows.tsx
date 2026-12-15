@@ -22,6 +22,7 @@ import { ImageLightbox } from '../ImageLightbox'
 import { FileChangeBar } from '../FileChangeBar'
 import { ReasoningSection } from '../ReasoningBlock'
 import { TurnPlan } from './plan'
+import { TurnBatches } from './batches'
 
 function RunBadge({ run }: { run?: RunRecord }) {
   if (!run || run.status === 'completed' || run.status === 'running') return null
@@ -46,6 +47,7 @@ function AssistantMessage({
   files,
   onOpenFile,
   onOpenAll,
+  onOpenPath,
   onFeedback,
   onReflect,
   onRegenerate,
@@ -59,6 +61,8 @@ function AssistantMessage({
   files: SessionArtifact[]
   onOpenFile: (artifact: SessionArtifact) => void
   onOpenAll: () => void
+  /** 正文里的本机路径被点中：打开任务资源的文件分类并落到那个目录。 */
+  onOpenPath?: (raw: string) => void
   onFeedback: (runId: string, rating: 'up' | 'down') => void
   onReflect: (runId: string) => Promise<number>
   onRegenerate: () => void
@@ -109,12 +113,13 @@ function AssistantMessage({
         ) : null}
 
         {message.content.trim() ? (
-          <Markdown content={message.content} sections />
+          <Markdown content={message.content} sections onOpenPath={onOpenPath} />
         ) : (
           <p className="empty-answer">{t("模型没有返回可见内容。")}</p>
         )}
 
         {message.plan ? <TurnPlan plan={message.plan} /> : null}
+        {message.batches ? <TurnBatches plan={message.batches} /> : null}
 
         <FileChangeBar files={files} onOpenFile={onOpenFile} onOpenAll={onOpenAll} />
 

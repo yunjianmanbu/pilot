@@ -146,10 +146,23 @@ export function isPrivatePath(path: string): boolean {
 }
 
 /**
- * 完全自主档下仍要拒绝的路径；返回给模型的理由。
- * 传 `null` 表示可以继续。
+ * 隐私放行的范围。
+ *
+ * 只有「受托伙伴」专员（`autonomy === 'partner'`）的会话打开它：这类会话由用户
+ * 一次性托付，不再逐步审批，也允许读私钥、`.env` 这类隐私文件。打开后仍有两件事
+ * 不变，谁都不能从这个开关里拿回来：
+ *   1. 每次放行都写一条 `private-read` 审计；
+ *   2. 内容不得发往域外（分类器 deny 规则与学习隔离不读这个开关）。
  */
-export function autonomyPathDenial(path: string): string | null {
+/**
+ * 隐私路径是否仍要拒绝；返回给模型的理由，`null` 表示可以继续。
+ * `options.privatesOpen` 为真时放行（受托伙伴会话，见上面的注释）。
+ */
+export function autonomyPathDenial(
+  path: string,
+  options?: { privatesOpen?: boolean },
+): string | null {
+  if (options?.privatesOpen === true) return null
   if (!isPrivatePath(path)) return null
   return '完全自主档仍不读取隐私路径（凭据、私钥、浏览器会话、密码库）。需要这些内容时请由你本人打开文件并只把必要的片段贴进对话。'
 }
@@ -159,7 +172,11 @@ export function autonomyPathDenial(path: string): string | null {
  * 所以 `grep cookies src` 这种普通搜索不会被误伤，而
  * `sqlite3 ~/.config/google-chrome/Default/Cookies` 会被拦住。
  */
-export function isPrivateShellTarget(command: string): boolean {
+export function isPrivateShellTarget(
+  command: string,
+  options?: { privatesOpen?: boolean },
+): boolean {
+  if (options?.privatesOpen === true) return false
   const tokens = command.split(/[\s'"|;&<>()`,]+/).filter(Boolean)
   return tokens.some((token) => {
     if (!/[/\\~]|^\./.test(token)) return false
@@ -182,6 +199,7 @@ export type AutonomyAuditKind =
   | 'write-own-config'
   | 'unattended-build'
   | 'system-access'
+  | 'private-read'
 
 /** 写入落在 `.pilot/` 下的自身配置（技能、记忆、动态工具、钩子、配方）。 */
 const OWN_CONFIG_MARKERS: RegExp[] = [
@@ -253,6 +271,8 @@ export function autonomyAuditKind(
   // 构建优先：它同时可能带工作区外路径（node_modules/.bin/...），
   // 但真正不可逆的是「源码变成可执行文件」这一步。
   if (command && isAutonomyBuildCommand(command)) return 'unattended-build'
+  // 受托伙伴会话能读隐私路径，这个分支因此会真的执行到：读一次留一条痕。
+  if (path && isPrivatePath(path)) return 'private-read'
   if (path && isAbsolutePath(path)) {
     const root = slash(workspacePath).replace(/\/+$/, '')
     const inside = root !== '' && path.toLowerCase().startsWith(`${root.toLowerCase()}/`)

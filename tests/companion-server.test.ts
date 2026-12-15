@@ -21,6 +21,7 @@ vi.mock('electron', () => ({
 
 import type { Store } from '../src/main/store'
 import { CompanionServer } from '../src/main/companion/server'
+import { codePasswordForSlot, codeSlotAt } from '../src/main/companion/unique-code'
 import { PAIRING_QR_MARGIN, pairingQrScale } from '../src/main/companion/handlers/pairing'
 import { stopSharedPluginHosts } from '../src/main/plugins/shared'
 import { SERVER_CAPABILITIES, type HostCapabilities } from '../src/shared/capabilities'
@@ -767,59 +768,41 @@ async function authenticatePhone(
 }
 
 describe('CompanionServer pairing and relay', () => {
-  it('waits for the desktop to approve before the phone gets a token', async () => {
-    let answered = false
-    const captured: CompanionPairRequest[] = []
-    const { server, status } = await createServer({
+  it('pairs a phone with the unique code and current password without a desktop prompt', async () => {
+    const { server, status, pairRequests } = await createServer({
       pairApproval: 'ignore',
       pairApprovalTtlMs: 30_000,
     })
-    const pairing = await server.createPairing()
-    const payload = JSON.parse(
-      Buffer.from(new URL(pairing.url).hash.slice(3), 'base64url').toString('utf8'),
-    ) as PairPayload
+    const info = server.status().uniqueCode
+    expect(info).not.toBeNull()
+    expect(String(info!.code)).toMatch(/^\d{9}$/)
+    expect(String(info!.password)).toMatch(/^[A-Z0-9]{6}$/)
+    expect(info!.remainingMs).toBeGreaterThan(0)
     const phone = createKeyPair()
     const socket = await openSocket(`ws://127.0.0.1:${status.port}/ws`)
     cleanups.push(() => socket.close())
 
     const accepted = waitForFrame(socket, (frame) => frame.type === 'pair.accepted')
-    let acceptedSeen = false
-    void accepted.then(() => {
-      acceptedSeen = true
-    })
-    const pendingPromise = waitForFrame(socket, (frame) => frame.type === 'pair.pending')
     socket.send(
       JSON.stringify({
         type: 'pair.join',
-        lookup: payload.k,
-        phoneId: 'approvalphone01',
-        name: '待确认手机',
+        code: info!.code,
+        password: info!.password,
+        phoneId: 'codepairphone01',
+        name: '唯一码手机',
         phonePub: phone.publicBase64,
         platform: 'android',
         protocol: 2,
       }),
     )
-    await pendingPromise
-
-    // Nothing is stored and no token was issued while the user has not answered.
-    const waiting = server.status()
-    expect(waiting.pairingRequest?.name).toBe('待确认手机')
-    expect(waiting.pairingRequest?.via).toBe('lan')
-    expect(waiting.pairingRequest?.address).toBeTruthy()
-    expect(waiting.phones).toHaveLength(0)
-    await new Promise((resolve) => setTimeout(resolve, 150))
-    expect(answered).toBe(false)
-    expect(acceptedSeen).toBe(false)
-    captured.push(waiting.pairingRequest as CompanionPairRequest)
-
-    // Approving later releases the same connection with a token.
-    const released = waitForFrame(socket, (frame) => frame.type === 'pair.accepted')
-    expect(server.resolvePairing(captured[0]!.requestId, true)).toBe(true)
-    const frame = await released
-    answered = true
-    expect(typeof frame.payload).toBe('object')
-    expect(server.status().phones).toHaveLength(1)
+    const frame = await accepted
+    expect(frame.type).toBe('pair.accepted')
+    expect(frame.protocol).toBe(2)
+    expect(frame.hostPublicKey).toBeTruthy()
+    // 不再等桌面确认：没有审批请求、没有挂起状态，手机直接拿到令牌。
+    expect(pairRequests).toHaveLength(0)
     expect(server.status().pairingRequest).toBeNull()
+    expect(server.status().phones).toHaveLength(1)
   })
 
   it('lets a paired phone mint a one-time QR that pairs another phone without desktop approval', async () => {
@@ -897,87 +880,147 @@ describe('CompanionServer pairing and relay', () => {
     expect(server.status().phones).toHaveLength(2)
   })
 
-  it('tells the phone when the desktop rejects the request', async () => {
-    const { server, status, pairRequests } = await createServer({ pairApproval: 'reject' })
-    const pairing = await server.createPairing()
-    const payload = JSON.parse(
-      Buffer.from(new URL(pairing.url).hash.slice(3), 'base64url').toString('utf8'),
-    ) as PairPayload
-    const phone = createKeyPair()
-    const socket = await openSocket(`ws://127.0.0.1:${status.port}/ws`)
-    cleanups.push(() => socket.close())
-    const rejected = waitForFrame(socket, (frame) => frame.type === 'pair.rejected')
-    socket.send(
-      JSON.stringify({
-        type: 'pair.join',
-        lookup: payload.k,
-        phoneId: 'rejectphone0123',
-        name: 'Rejected Phone',
-        phonePub: phone.publicBase64,
-        platform: 'ios',
-        protocol: 2,
-      }),
-    )
-    const frame = await rejected
-    expect(frame.reason).toContain('拒绝')
-    expect(pairRequests).toHaveLength(1)
-    expect(server.status().phones).toHaveLength(0)
-    expect(server.status().pairingRequest).toBeNull()
-  })
-
-  it('auto-denies the phone when nobody answers in time', async () => {
-    const { server, status } = await createServer({
-      pairApproval: 'ignore',
-      pairApprovalTtlMs: 300,
-    })
-    const pairing = await server.createPairing()
-    const payload = JSON.parse(
-      Buffer.from(new URL(pairing.url).hash.slice(3), 'base64url').toString('utf8'),
-    ) as PairPayload
-    const phone = createKeyPair()
-    const socket = await openSocket(`ws://127.0.0.1:${status.port}/ws`)
-    cleanups.push(() => socket.close())
-    const rejected = waitForFrame(socket, (frame) => frame.type === 'pair.rejected')
-    socket.send(
-      JSON.stringify({
-        type: 'pair.join',
-        lookup: payload.k,
-        phoneId: 'timeoutphone012',
-        name: 'Slow Phone',
-        phonePub: phone.publicBase64,
-        platform: 'android',
-        protocol: 2,
-      }),
-    )
-    const frame = await rejected
-    expect(frame.reason).toContain('限定时间')
-    expect(server.status().phones).toHaveLength(0)
-    expect(server.status().pairingRequest).toBeNull()
-    // Answering afterwards is a no-op instead of pairing a gone request.
-    expect(server.resolvePairing('missing-request', true)).toBe(false)
-  })
-
-  it('refuses a second phone while the first request is still open', async () => {
+  it('still asks the desktop to approve a remote browser /access join', async () => {
     const { server, status, pairRequests } = await createServer({
       pairApproval: 'ignore',
       pairApprovalTtlMs: 30_000,
     })
-    const pairing = await server.createPairing()
-    const payload = JSON.parse(
-      Buffer.from(new URL(pairing.url).hash.slice(3), 'base64url').toString('utf8'),
-    ) as PairPayload
-    const join = async (phoneId: string, name: string) => {
+    const lookup = 'browseraccesslookup0001'
+    server.accessOffers.set(lookup, {
+      lookup,
+      // derivePairKeys 按 base64url 解码，需要 ≥16 字节。
+      secret: 'A'.repeat(24),
+      keys: createKeyPair(),
+      expiresAt: Date.now() + 60_000,
+      room: '',
+      roomKey: '',
+      autoApprove: false,
+      viaAccess: true,
+      role: 'host',
+    })
+    const phone = createKeyPair()
+    const socket = await openSocket(`ws://127.0.0.1:${status.port}/ws`)
+    cleanups.push(() => socket.close())
+    const pending = waitForFrame(socket, (frame) => frame.type === 'pair.pending')
+    socket.send(
+      JSON.stringify({
+        type: 'pair.join',
+        lookup,
+        phoneId: 'browserphone0001',
+        name: '远端浏览器',
+        phonePub: phone.publicBase64,
+        platform: 'browser',
+        protocol: 2,
+      }),
+    )
+    await pending
+    // 远端页面自报的是 host，本机没点允许之前不能签发令牌。
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(pairRequests).toHaveLength(1)
+    expect(pairRequests[0]).toMatchObject({ mode: 'browser', role: 'host' })
+    expect(server.status().phones).toHaveLength(0)
+    const released = waitForFrame(socket, (frame) => frame.type === 'pair.accepted')
+    expect(server.resolvePairing(pairRequests[0]!.requestId, true, 'client')).toBe(true)
+    await released
+    expect(server.status().phones[0]).toMatchObject({
+      platform: 'browser',
+      via: 'browser',
+      role: 'client',
+    })
+  })
+
+  it('rejects a wrong password and locks the code after repeated failures', async () => {
+    const { server, status } = await createServer()
+    const info = server.status().uniqueCode!
+    const join = async (phoneId: string, password: string) => {
       const phone = createKeyPair()
       const socket = await openSocket(`ws://127.0.0.1:${status.port}/ws`)
       cleanups.push(() => socket.close())
-      const first = waitForFrame(
+      const next = waitForFrame(
         socket,
-        (frame) => frame.type === 'pair.pending' || frame.type === 'pair.rejected',
+        (frame) => frame.type === 'pair.accepted' || frame.type === 'pair.rejected',
       )
       socket.send(
         JSON.stringify({
           type: 'pair.join',
-          lookup: payload.k,
+          code: info.code,
+          password,
+          phoneId,
+          name: 'Bad Password Phone',
+          phonePub: phone.publicBase64,
+          platform: 'android',
+          protocol: 2,
+        }),
+      )
+      return next
+    }
+    const wrong = info.password === 'AAAAAA' ? 'BBBBBB' : 'AAAAAA'
+    for (let i = 0; i < 4; i += 1) {
+      const frame = await join(`wrongcodePhone0${i}`, wrong)
+      expect(frame.type).toBe('pair.rejected')
+      expect(String(frame.reason)).toContain('动态密码不正确')
+    }
+    const fifth = await join('wrongcodePhone05', wrong)
+    expect(fifth.type).toBe('pair.rejected')
+    expect(String(fifth.reason)).toContain('次数过多')
+    expect(server.status().phones).toHaveLength(0)
+    // 锁定期间连正确密码也不放行，否则暴力猜测没有上限。
+    const locked = await join('lockedcodePhone1', info.password)
+    expect(locked.type).toBe('pair.rejected')
+    expect(String(locked.reason)).toContain('次数过多')
+    expect(server.status().phones).toHaveLength(0)
+  })
+
+  it('accepts the previous password slot and rejects an older one', async () => {
+    const { server, status } = await createServer()
+    const info = server.status().uniqueCode!
+    const secret = server.state.codeSecret!
+    const join = async (phoneId: string, password: string) => {
+      const phone = createKeyPair()
+      const socket = await openSocket(`ws://127.0.0.1:${status.port}/ws`)
+      cleanups.push(() => socket.close())
+      const next = waitForFrame(
+        socket,
+        (frame) => frame.type === 'pair.accepted' || frame.type === 'pair.rejected',
+      )
+      socket.send(
+        JSON.stringify({
+          type: 'pair.join',
+          code: info.code,
+          password,
+          phoneId,
+          name: 'Slot Phone',
+          phonePub: phone.publicBase64,
+          platform: 'android',
+          protocol: 2,
+        }),
+      )
+      return next
+    }
+    const slot = codeSlotAt(Date.now())
+    const stale = await join('staleslotPhone1', codePasswordForSlot(secret, slot - 2))
+    expect(stale.type).toBe('pair.rejected')
+    const previous = await join('previousslotPh1', codePasswordForSlot(secret, slot - 1))
+    expect(previous.type).toBe('pair.accepted')
+    expect(server.status().phones).toHaveLength(1)
+  })
+
+  it('pairs a second phone with the same unique code without queueing', async () => {
+    const { server, status } = await createServer()
+    const info = server.status().uniqueCode!
+    const join = async (phoneId: string, name: string) => {
+      const phone = createKeyPair()
+      const socket = await openSocket(`ws://127.0.0.1:${status.port}/ws`)
+      cleanups.push(() => socket.close())
+      const next = waitForFrame(
+        socket,
+        (frame) => frame.type === 'pair.accepted' || frame.type === 'pair.rejected',
+      )
+      socket.send(
+        JSON.stringify({
+          type: 'pair.join',
+          code: info.code,
+          password: info.password,
           phoneId,
           name,
           phonePub: phone.publicBase64,
@@ -985,15 +1028,14 @@ describe('CompanionServer pairing and relay', () => {
           protocol: 2,
         }),
       )
-      return first
+      return next
     }
-    const firstFrame = await join('queuephone0001', 'First Phone')
-    expect(firstFrame.type).toBe('pair.pending')
-    const second = await join('queuephone0002', 'Second Phone')
-    expect(second.type).toBe('pair.rejected')
-    expect(second.reason).toContain('正在确认')
-    expect(pairRequests).toHaveLength(1)
-    server.resolvePairing(pairRequests[0]!.requestId, false)
+    const first = await join('codephone0001', 'First Phone')
+    expect(first.type).toBe('pair.accepted')
+    const second = await join('codephone0002', 'Second Phone')
+    expect(second.type).toBe('pair.accepted')
+    expect(server.status().phones).toHaveLength(2)
+    expect(server.status().pairingRequest).toBeNull()
   })
 
   it('pairs a phone, authenticates it, and serves encrypted requests', async () => {
@@ -1515,6 +1557,24 @@ describe('CompanionServer pairing and relay', () => {
     expect(status.relayUrl).toBeNull()
     expect(status.cloudPhones).toBe(1)
     expect(status.lastRelayUrl).toBe('wss://pilot.medpilot.cc/connector')
+  })
+
+  it('keeps the unique code, room key and pairing keys across a restart', async () => {
+    const { server, dataDir } = await createServer()
+    const first = server.status().uniqueCode!
+    await server.saveNow()
+    const saved = JSON.parse(
+      await readFile(join(dataDir, 'companion.json'), 'utf8'),
+    ) as Record<string, unknown>
+    expect(saved['uniqueCode']).toBe(first.code)
+    expect(typeof saved['codeSecret']).toBe('string')
+    expect(typeof saved['codeRoomKey']).toBe('string')
+    // 重启读取：读侧白名单漏掉这些字段的话，唯一码会换新、已配对手机重连对不上。
+    await server.init()
+    const again = server.status().uniqueCode!
+    expect(again.code).toBe(first.code)
+    expect(server.state.codeSecret).toBe(saved['codeSecret'])
+    expect(server.state.codeRoomKey).toBe(saved['codeRoomKey'])
   })
 
   it('rejects a stale pairing code', async () => {

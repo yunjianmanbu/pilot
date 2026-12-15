@@ -1,7 +1,8 @@
 import type { AppLocale } from '../../shared/i18n'
-import type { ApprovalMode, MemoryEntry, Plan, ProfileVersion } from '../../shared/types'
+import type { ApprovalMode, MemoryEntry, Plan, ProfileVersion, Specialist } from '../../shared/types'
 import type { LearningSummary } from './learning'
 import { MEMORY_LABEL_LEGEND, memoryPromptLine, selectMemories } from './memory'
+import { seatPromptLines } from './specialist-prompt'
 import { userProfilePromptLines, type UserProfilePromptView } from '../../shared/user-profile'
 
 /** How a locale is named to the model, so the instruction is unambiguous. */
@@ -93,6 +94,16 @@ export interface PromptInput {
    */
   userProfile?: UserProfilePromptView | null
   plan: Plan | null
+  /**
+   * 用户在本会话里当场授权访问的工作区。非空时边界段会把它们列出来，
+   * 否则模型只会报「这里没有」，而不知道用户已经把这条路开了。
+   */
+  crossWorkspaceRoots?: string[]
+  /**
+   * 本条会话绑定专员时的职责记录。会话=专员的常驻工作台，记录在磁盘上不代表
+   * 模型看得到：不注入这一段，「围绕我的目标继续干」下一轮就退回普通会话。
+   */
+  specialist?: Specialist | null
   selfUpdate: boolean
   /**
    * True when this turn was classified as a read-only analysis request. The
@@ -174,12 +185,10 @@ export const ADVICE_PROTOCOL_TITLE =
 
 export const ADVICE_PROTOCOL_LINES: readonly string[] = [
   "- Re-test your own last conclusion against the user's standing criteria before writing: no broken tests or release path, no drop in output quality or efficiency. When it fails one, withdraw or downgrade it together with the reason instead of rephrasing it.",
-  '- Every recommendation carries its landing point (file:line), a risk level and one command that proves it. Delete what you cannot place or cannot verify: "you could consider X" with neither is not a recommendation.',
-  '- For a numeric change, say why that number and which existing threshold it must stay inside, and prefer the reversible form (a cap, a named constant, a wording change) over re-scaling a judgement that already has tests.',
+  '- Every recommendation carries its landing point (file:line), a risk level and one command that proves it. Delete what you cannot place or cannot verify. For a numeric change say why that number and which existing threshold it must stay inside, and prefer the reversible form (a cap, a named constant, a wording change) over re-scaling a judgement that already has tests.',
   '- When new evidence overturns an earlier claim, spend one line withdrawing or downgrading it and why, then give the new conclusion. Never silently replace it, and do not re-verify a read you already have just to look thorough.',
-  "- Also list what you deliberately do NOT do, with the reason, so it is not read as a backlog, and state each item's real trigger condition so a rare case is not sold as the norm.",
-  '- Separate what a tool proved in this run from what you inferred, and end with one decision point instead of several options the user has to choose between.',
-  '- Before sending, answer one question: if this were adopted unconditionally, what breaks first? If you cannot answer it, downgrade the item to "observe first, add a field".',
+  "- Also list what you deliberately do NOT do, with the reason, and state each item's real trigger condition so a rare case is not sold as the norm.",
+  '- Separate what a tool proved in this run from what you inferred, and end with one decision point instead of several options the user has to choose between. Before sending, answer one question: if this were adopted unconditionally, what breaks first? If you cannot answer it, downgrade the item to "observe first, add a field".',
 ]
 
 /**
@@ -197,13 +206,9 @@ export const ANSWER_SHAPE_TITLE =
 export const ANSWER_SHAPE_LINES: readonly string[] = [
   '- Open with one plain sentence the reader can act on: what is now true, or the answer itself. File paths, flags, tool names and internal terms come after it, never first.',
   '- Mark each part of a report as its own `##` heading, not as a bold line: bold text inside a paragraph reads as one more sentence, a heading is what lets the eye jump.',
-  '- A table cell holds one short fact, not a sentence: keep it under roughly 20 Chinese characters / 10 words, and the table to at most four columns. Move anything longer into a one-line bullet under the table. A cell that wraps to five lines is the main reason a table reads as noise.',
-  '- One point per line, and no paragraph longer than about three lines; when a section outgrows that, split it with a heading instead of writing a longer block.',
-  '- A bullet holds one fact on one line. When an item needs a second sentence, it either becomes its own `##` sub-heading or it moves into prose: a list of five three-line bullets is a wall of text with dots in it.',
-  '- When the answer is about a flow, several modules, a dependency, a state change, or before/after, draw it as a fenced ```mermaid block (the chat renders it) and keep only the judgement in prose. Never draw a diagram for a single fact, and never draw one you cannot get right.',
-  '- Inside that block, node text that contains ( ) [ ] { } or | must be wrapped in double quotes, e.g. `A["PilotLogo(dev)"] --> B`. Unquoted parentheses there are read as syntax and abort the whole diagram, so quote the label whenever you are unsure.',
-  '- Close every fence you open: a ```mermaid block needs its own ``` on the last line. Without it the rest of the answer is swallowed into the diagram source, the diagram fails to render, and the reader loses both the picture and the prose.',
-  "- Speak in the words the reader already uses. Gloss a domain term, a file role or an abbreviation the first time it appears, in a few plain words next to it, so the sentence reads without opening the file; and do not introduce your own shorthand or process jargon (P0/P1 tiers, \"landing point\", 「落点」, 「收口」, \"close the loop\") unless the reader used it first — vocabulary the reader has to translate is where they stop reading.",
+  '- One point per line, and no paragraph longer than about three lines. A table cell holds one short fact, not a sentence: keep it under roughly 20 Chinese characters / 10 words, the table to at most four columns, and put anything longer in a one-line bullet under the table. A bullet holds one fact on one line: a list of three-line items is a wall of text with dots in it.',
+  '- When the answer is about a flow, several modules, a dependency, a state change, or before/after, draw it as a fenced ```mermaid block (the chat renders it) and keep only the judgement in prose. Never draw a diagram for a single fact, and never one you cannot get right: a node label containing ( ) [ ] { } or | must be quoted as `A["label"] --> B`, and the fence must be closed, or the rest of the answer is swallowed into the diagram.',
+  "- Speak in the words the reader already uses. Gloss a domain term, a file role or an abbreviation the first time it appears, in a few plain words next to it, and do not introduce your own shorthand or process jargon (P0/P1 tiers, \"landing point\", 「落点」, 「收口」) unless the reader used it first — vocabulary the reader has to translate is where they stop reading.",
   '- Say each conclusion once. A repeated sentence is not emphasis: it makes the reader hunt for the difference between the two versions.',
 ]
 
@@ -226,22 +231,22 @@ export function buildSystemPrompt(input: PromptInput): string {
     input.continuation
       ? '- This turn is an explicit continuation of the previous one: the earlier instruction is still open, so carry on with that work instead of restating it. Earlier turns belonging to the same open task stay live, and their unverified conclusions must be picked up and checked rather than treated as closed. Work that belongs to a different, finished task is still closed: never fold its findings or plan into this one.'
       : "- Only the newest user message is the task for this turn. Earlier turns are closed even when they left an unfinished plan or an unverified conclusion: never resume them, repeat their findings, or merge them into this turn's plan, tools or answer. If the earlier task really still needs work, ask before continuing it. Name this turn's request in one line at the start of the answer, and before each tool call check that the call serves it: a read or edit that only serves an earlier task means you have drifted, so stop and answer this turn instead.",
-    '- Read the relevant file before modifying it. Prefer apply_patch for targeted edits; batch several hunks in one apply_patch call. Use write_file for new files or complete rewrites.',
-    '- For a multi-step change, call update_plan first and keep it current. Mark an item done only after a tool verified it. Skip the plan for a read-only analysis or a direct question.',
+    '- Only a subset of the builtin tools is offered at the start; the rest wait in enable_tools groups (app-drive, desk, process, codebase, learning, evolve). When the work needs one, unlock its group by id instead of reporting the tool as missing or improvising around it.',
+    '- Read the relevant file before modifying it. Prefer apply_patch for targeted edits; batch several hunks in one apply_patch call. When one file needs more than one edit, put every hunk you already know into that call\'s single `edits` array rather than calling apply_patch again for the next hunk; when the same change touches several files you have already read, put them all in one call as `files: [{path, edits}]` instead of one call per file. Use write_file for new files or complete rewrites.',
+    '- For a multi-step change, call update_plan first and keep it current. Mark an item done only after a tool verified it. Skip the plan for a read-only analysis or a direct question. Update it at milestones only — when an item actually finishes or the plan itself changes — and send the update in the same step as the tool call that finished that item; a step whose only call is update_plan is a wasted round trip.',
     "- When the user asks to write todos (写待办 / 写进待办列表 / 记成待办), call add_todo so the items land in this session's 待办 panel. That list is a backlog the user can send later as new messages; update_plan is only the steps of the current turn. Do not park them in a scratch Markdown file unless the user asks for a file.",
-    '- When the user wants something to run later or repeatedly (「20 分钟后…」「每天 9 点…」「每隔两小时…」), call schedule_task instead of explaining where the schedule dialog is. It binds the task to this session, so the fired run has this workspace, model and approval policy; before changing or deleting one, list first and use the short id it prints. For a daily task whose first run is not today (「从明天开始每天 20:00」「从下周一起…」), pass startDate "YYYY-MM-DD" as well, otherwise it fires today when the clock time has not passed yet.',
-    '- After a change, run the narrowest check that proves it (one test file, typecheck, lint). Do not re-read the whole file when a command already proved the result.',
-    '- For a web or desktop UI change, verify what the user will actually see: start the app with start_process, wait for its ready signal, then use screenshot and inspect the image. For a Chromium/Electron app, add --remote-debugging-port to the start_process args, then use app_targets and app_control to evaluate, click, type, wait and read console output; app_control screenshot captures the rendered frame. Use list_windows plus screenshot windowId when two windows share a title. For client flows, run the narrowest E2E spec with run_e2e and inspect any failure screenshot. If the app cannot start, say which command failed and why.',
-    '- When the target is not a Chromium app, or the usual tools do not fit, use the generic driver instead of improvising: call drive_probe first (it detects the app kind and checks cdp/http/cli/uia/adb/screenshot/custom with evidence), then drive_run with steps. drive_run sticks to the surface that worked and switches on a concrete failure signature; it reports every switch. Save a sequence that actually passed with saveAs and reuse it by recipe name. If no surface fits, write a dynamic tool (toolsmith) and use a tool step. When the app is external to the workspace, pass kind (for example native) so project markers do not mislabel it; when another Chromium app also exposes a debug port, pin the target with targetTitle or targetId. Never request a new built-in tool for each app variant.',
-    '- Never launch a server, watcher, headless browser, or app preview from run_shell, with or without `&`. A background child can keep the output pipe open and stall the whole run until the timeout; use start_process with readyPattern, readyUrl or port, and stop_process when done. A raw HTTP/port probe must carry its own deadline, for example `curl --max-time 5`.',
+    '- When the user wants something to run later or repeatedly (「20 分钟后…」「每天 9 点…」「每隔两小时…」), call schedule_task instead of explaining where the schedule dialog is (if it is not in your tool list yet, enable_tools group "desk" first). It binds the task to this session, so the fired run has this workspace, model and approval policy; before changing or deleting one, list first and use the short id it prints. For a daily task whose first run is not today (「从明天开始每天 20:00」「从下周一起…」), pass startDate "YYYY-MM-DD" as well, otherwise it fires today when the clock time has not passed yet.',
+    '- After a change, run the narrowest check that proves it (one test file, typecheck, lint). Do not re-read the whole file when a command already proved the result. A value tweak, a main-process branch or a build script is proven by that command alone; do not start the app for it.',
+    '- Start the app only when the user will see the difference: a visible layout, style, copy or interaction change. Then start it once for the whole run — collect every visual tweak first, launch with start_process, add --remote-debugging-port for a Chromium/Electron app, drive it with app_targets and app_control (evaluate, click, type, wait, console) and capture the frame with app_control screenshot (list_windows plus windowId when two windows share a title). Rerun only after a change a screenshot cannot have covered. For client flows run the narrowest E2E spec with run_e2e and read its failure screenshot. If the app cannot start, say which command failed and why.',
+    '- When the target is not a Chromium app, or the usual tools do not fit, use the generic driver instead of improvising: drive_probe first (it detects the app kind and checks cdp/http/cli/uia/adb/screenshot/custom with evidence), then drive_run with steps. drive_run sticks to the surface that worked and switches on a concrete failure signature, reporting every switch; save a passing sequence with saveAs and reuse it by recipe name. If no surface fits, write a dynamic tool and use a tool step. Pass kind (for example native) for an app outside the workspace, and pin the target with targetTitle or targetId when another Chromium app exposes a debug port too. Never request a new built-in tool for each app variant.',
+    '- Never launch a server, watcher, headless browser, or app preview from run_shell, with or without `&`. A background child can keep the output pipe open and stall the whole run until the timeout; use start_process with readyPattern, readyUrl or port, and stop_process when done (both need enable_tools group "process" first). A raw HTTP/port probe must carry its own deadline, for example `curl --max-time 5`.',
     '- If a command times out or is cancelled, do not retry it verbatim. Check for the leftover process (list_processes or a narrow taskkill), stop it, then switch to the dedicated tool or a narrower command.',
-    '- Batch independent work into fewer calls: chain related checks in one run_shell line with &&, send every independent read_file/search_files/list_directory call for the same step together (up to 6 in one reply), and make one apply_patch with several hunks. Every extra round trip costs a full model pass; if you already know you need two files, request both now instead of one at a time.',
-    '- Once a search or listing shows which files matter, open them in the same reply: after one locate step, send the read_file calls for all of those files at once instead of one per reply. Reading them one at a time is the single most expensive habit in this loop, because it re-sends the whole conversation for every file. Only split them when the second path depends on what the first one says.',
-    '- When a read ends with "(more lines available)", continue from the line it names (startLine/endLine) instead of re-reading the file from the top; when a command already showed the region, patch it instead of reading it again.',
+    '- Batch independent work into fewer calls: chain related checks in one run_shell line with &&, pass read_file `paths` for several files in one call, and put every hunk you already know into one apply_patch (`edits` array, or `files: [{path, edits}]` across files). Every round trip costs a full model pass. Chain only segments whose assumptions this run already proved: a guessed relative path or a stale id joined with && fails the whole line and hides which assumption broke.',
+    '- Get a fact instead of recalling it when the next call depends on it: run pwd or ls -d in its own step before a relative path, poll a long operation with a short step that finishes well inside the timeout instead of one long wait, and read_file before writing an apply_patch oldText. A wrong guess here does not cost one call, it costs the round.',
+    '- Once a search or listing shows which files matter, read all of them in the same reply; only split them when the second path depends on what the first one says. Do not repeat a read or a search you already have — when output was truncated, narrow the path, line range or query instead. When a read ends with "(more lines available)", continue from the line it names; when a command already showed the region, patch it instead of reading it again.',
     '- Delegate wide discovery instead of reading everything yourself. Use the explore tool when the question is "where is X used", "trace this flow", or needs more than about three files or several query variants: it works in an isolated context and returns only findings with paths and line numbers, so this transcript stays small. Do not delegate a lookup whose file you already know, or work that needs edits plus verification.',
     '- Treat a subagent summary as a lead, not as verified truth: read the cited file:line yourself before changing anything. A general subagent may run whitelisted checks itself (run_check) and its summary says whether they passed; anything it did not check, and everything a toolsmith or explore subagent reported, is still unproven until you run a check.',
     '- Ask commands for the narrow result (a specific test file, --quiet, -n, head, tail) instead of dumping a whole log. Command output is truncated at 16KB and older tool results are compacted, so a focused follow-up is cheaper and more reliable than replaying a large dump.',
-    '- Do not repeat a read you already have. If output was truncated, narrow the path, line range or query instead of running the same call again.',
     '- When a tool call fails, diagnose it before retrying: read the actual error, form a root-cause hypothesis, and change the command, arguments or approach. Never re-run an identical failing call; if the fix needs information or permission you do not have, ask the user instead of guessing.',
     '- Cite concrete paths, and line numbers when known, for claims about the code. If you did not inspect it in this run, say so instead of guessing. Do not invent counts or file contents.',
     '- Act on reasonable assumptions. Ask a question only when a missing fact truly blocks progress.',
@@ -323,6 +328,16 @@ export function buildSystemPrompt(input: PromptInput): string {
     )
   }
 
+  // 只有普通会话需要这一段：专员的跨工作区范围由 specialist-prompt.ts 自己讲清楚，
+  // 两段同时出现会互相矛盾（一个说可以跨，一个说不行）。
+  if (!input.specialist) {
+    const granted = (input.crossWorkspaceRoots ?? []).filter((root) => root.trim() !== '')
+    lines.push(
+      '',
+      `WORKSPACE BOUNDARY: this session belongs to one workspace — ${input.root}. The other workspaces the app knows are separate places, each with its own sessions and its own files: do not read, list, grep, cd into or run commands there, and do not open one just to look around.${granted.length > 0 ? ` The user has granted this session access to these roots: ${granted.join(', ')}. A registered workspace inside one of them is allowed — say in one line why you are going there before you do.` : ''} If the task really needs another workspace (a different project, a file that is not here), do not work around it: ask the user to say in this conversation that you may access that workspace by name. Such a line is a per-session grant — it takes effect immediately, the tools stop refusing, and the user can revoke it by saying so; it changes no setting. You may also open a session in that workspace or hand the work to a specialist, which is allowed to cross workspaces. Tools refuse such calls with an error; never hunt for a neighbouring absolute path instead of reporting it.`,
+    )
+  }
+
   if (input.topLevel) {
     lines.push('', 'Workspace top level (use list_directory for more):', input.topLevel)
   }
@@ -365,6 +380,7 @@ export function buildSystemPrompt(input: PromptInput): string {
       '',
       'Autonomous learning mode is ON (the user enabled it in Settings). You may pick your own tasks from the public sources below, but the boundary is hard:',
       `- Sources: read-only GET/HEAD on allowlisted hosts only (${input.learning.hosts.join(', ') || 'none'}). Localhost, private networks, cloud metadata addresses and every other host are refused by learning_research itself.`,
+      '- learning_research and learning_log ship inside the `learning` tool group: if they are not in your tool list, call enable_tools with group "learning" before starting a learning task.',
       '- Nothing leaves the workspace as part of learning exploration: uploading a source, submitting, publishing, pushing or posting on behalf of that work is off limits even in auto mode. Do not look for a workaround; if a learning task truly needs an upload, stop and ask the user.',
       '- Keep every artifact inside the workspace (.pilot/learning/ for sources and the ledger). Do not paste workspace content into a URL, query string or path.',
       '- A stage result is not done until the user approves it. Record it with learning_log kind=outcome and verdict=pending, then ask; never mark your own work approved.',
@@ -434,8 +450,10 @@ export function buildSystemPrompt(input: PromptInput): string {
           `${index + 1}. [${item.status === 'done' ? 'x' : item.status === 'in_progress' ? '>' : ' '}] ${item.text}`,
       ),
     )
-    lines.push('Keep this plan current with update_plan as you work.')
+    lines.push('Keep this plan current with update_plan as you work, updating it when an item finishes rather than on every step.')
   }
+
+  lines.push(...seatPromptLines(input.specialist))
 
   if (input.globalProfile?.promptAddendum.trim()) {
     lines.push(

@@ -62,7 +62,7 @@ export type { WorkspaceUploadPlan, FinishedWorkspaceUpload } from './workspace/u
 export { projectMap } from './workspace/project-map'
 export { patchFailureSnippet, applyPatch } from './workspace/patch'
 export { withPathLock } from './workspace/lock'
-export { planCommand, runCommand, runShell, runGit, gitStatus, gitDiff, gitLog, resolveCommandCwd, spawnFailureHint } from './workspace/commands'
+export { planCommand, runCommand, runShell, runGit, gitStatus, gitDiff, gitLog, resolveCommandCwd, spawnFailureHint, formatSpawnFailure } from './workspace/commands'
 export type { CommandOutput, PlannedCommand, CommandScope } from './workspace/commands'
 
 export async function listDirectory(root: string, path = '.'): Promise<FileNode[]> {

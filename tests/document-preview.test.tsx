@@ -276,6 +276,8 @@ describe('FilePreviewBody', () => {
 
   it('leaves a chat answer without a base dir untouched', () => {
     const html = renderToStaticMarkup(<Markdown content={'![shot](img/shot.png)'} />)
-    expect(html).toContain('src="img/shot.png"')
+    // 图片先占位、尺寸到手才插 `<img>`（见 Markdown.tsx 的 MediaImage），
+    // 所以首帧里能看到的是占位，引用本身记在 data-md-src 上。
+    expect(html).toContain('data-md-src="img/shot.png"')
   })
 })

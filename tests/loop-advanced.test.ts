@@ -101,7 +101,11 @@ describe('agent loop token budget', () => {
 })
 
 describe('agent loop plan gate', () => {
-  it('blocks the first mutating call once until update_plan runs', async () => {
+  it('lets the first mutating call run and gates the second one until update_plan runs', async () => {
+    // 第一次改动不再花一个往返：单步任务（改一个文件）本来不需要计划。
+    // 本次改动使这个用例的期望从 ['p1','w2'] 变为 ['w1','p1','w2']，
+    // 门槛后移到第二个写操作；同轮新增的 loop-plan-gate-readonly-shell 用例
+    // 覆盖「第二次仍会被拦」。
     const model = scripted([
       response('', [call('w1', 'write_file', { path: 'src/a.ts', content: 'x' })]),
       response('', [
@@ -128,7 +132,42 @@ describe('agent loop plan gate', () => {
     })
 
     expect(result.status).toBe('completed')
-    expect(executed).toEqual(['p1', 'w2'])
+    expect(executed).toEqual(['w1', 'p1', 'w2'])
+    const gateMessage = result.produced.find(
+      (message) => message.role === 'tool' && message.content.includes('计划门'),
+    )
+    expect(gateMessage).toBeUndefined()
+  })
+
+  it('gates the second mutating call when still no plan exists', async () => {
+    const model = scripted([
+      response('', [call('w1', 'write_file', { path: 'src/a.ts', content: 'x' })]),
+      response('', [call('w2', 'write_file', { path: 'src/b.ts', content: 'y' })]),
+      response('', [
+        call('p1', 'update_plan', {
+          items: [{ text: 'Implement', status: 'in_progress' }],
+        }),
+      ]),
+      response('', [call('w3', 'write_file', { path: 'src/b.ts', content: 'y' })]),
+      response('done'),
+    ])
+    const executed: string[] = []
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'Implement the feature' }],
+      tools,
+      maxSteps: 10,
+      requirePlan: true,
+      verificationGate: false,
+      policy: () => 'auto',
+      executeTool: async ({ call: current }) => {
+        executed.push(current.id)
+        return { ok: true, output: `${current.name} ok` }
+      },
+    })
+
+    expect(result.status).toBe('completed')
+    expect(executed).toEqual(['w1', 'p1', 'w3'])
     const gateMessage = result.produced.find(
       (message) => message.role === 'tool' && message.content.includes('计划门'),
     )
@@ -583,6 +622,32 @@ describe('agent loop verification gate', () => {
     expect(result.timings.approvalMs).toBe(0)
     expect(messagesFor(model.requests[2]!)).toContain('验证检查')
     expect(messagesFor(model.requests[2]!)).toContain('pnpm test')
+  })
+
+  it('narrows the project check list and asks for one merged launch for visual work', async () => {
+    // `pnpm typecheck；pnpm test` is what the repo defines, but a renderer edit
+    // is proven by a typecheck plus a single look at the running window. Replaying
+    // the whole chain after every tweak is what made runs spend minutes on checks.
+    const model = scripted([
+      response('', [call('w1', 'write_file', { path: 'src/renderer/src/App.tsx', content: 'x' })]),
+      response('done without check'),
+      response('done after reminder'),
+    ])
+    await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'change the layout' }],
+      tools,
+      maxSteps: 6,
+      verificationGate: true,
+      verificationHint: 'pnpm typecheck；pnpm test',
+      policy: () => 'auto',
+      executeTool: async () => ({ ok: true, output: 'ok' }),
+    })
+
+    const reminder = messagesFor(model.requests[2]!)
+    expect(reminder).toContain('建议运行的检查：pnpm typecheck')
+    expect(reminder).not.toContain('pnpm test')
+    expect(reminder).toContain('合并一次启动验收')
   })
 
   it('does not re-ask once the answer is already a delivered report', async () => {

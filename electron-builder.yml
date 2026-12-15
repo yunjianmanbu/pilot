@@ -70,6 +70,27 @@ win:
     - target: nsis
       arch: [x64]
   artifactName: Pilot-${version}-${arch}-setup.${ext}
+  # No code signing certificate, so SmartScreen shows "Windows protected your PC"
+  # and the user has to pick "More info" -> "Run anyway".
+  #
+  # Two ways to sign, mutually exclusive (electron-builder rejects both at once).
+  # Since CA/B Forum 2023-06 the private key must live in hardware or a cloud HSM,
+  # so a plain .pfx + CSC_LINK no longer works for newly issued certificates.
+  #
+  # A. Azure Trusted Signing (~$9.99/mo, needs an organization that passes verification):
+  #    env AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET, then
+  #    pnpm package:win -- -c.win.azureSignOptions.publisherName="<org legal name>"
+  #      -c.win.azureSignOptions.endpoint="https://eus.codesigning.azure.net"
+  #      -c.win.azureSignOptions.certificateProfileName="<profile>"
+  #      -c.win.azureSignOptions.codeSigningAccountName="<account>"
+  #
+  # B. signtool with the certificate in the store (EV token plugged in):
+  #    pnpm package:win -- -c.win.signtoolOptions.certificateSubjectName="<org legal name>"
+  #      -c.win.signtoolOptions.rfc3161TimeStampServer="http://timestamp.acs.microsoft.com"
+  #
+  # Always keep a timestamp server: without it every already-signed build turns
+  # into an invalid signature the moment the certificate expires.
+  # Setup, cost and verification: docs/desktop-signing.md §3.
 
 nsis:
   oneClick: false
@@ -94,10 +115,14 @@ mac:
       arch: [x64, arm64]
     - target: zip
       arch: [x64, arm64]
-  # No Apple Developer ID: electron-builder ad-hoc signs universal/arm64 builds
-  # (required on Apple Silicon) and skips notarization, so macOS shows the usual
-  # "unidentified developer" prompt on first open.
-  notarize: false
+  # Signing / notarization: leave `notarize` unset. When the Apple credentials are
+  # present (APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID, or the
+  # APPLE_API_KEY trio, or APPLE_KEYCHAIN_PROFILE) electron-builder notarizes
+  # automatically; without them it only logs "skipped macOS notarization" and the
+  # ad-hoc signature from afterPack below still applies. Setting this to `false`
+  # would make that skip permanent, which is why it is no longer written here.
+  # Being notarized requires hardened runtime, which is on by default — do not disable it.
+  # Setup and cost: docs/desktop-signing.md §2.
   # Electron 44 links SMAppService (macOS 13+), so a 44-era dmg dies in dyld on
   # Monterey with "Symbol not found: _OBJC_CLASS_$_SMAppService". The mac target is
   # built with the newest Electron that still starts on macOS 12: pass
@@ -105,6 +130,22 @@ mac:
   # LSMinimumSystemVersion 12.0. Windows/Linux stay on the Electron version in
   # pilot/package.json; app.asar is identical either way.
   artifactName: Pilot-${version}-mac-${arch}.${ext}
+
+# Mac App Store 通道：产出 .pkg，走 Transporter 上传。与上面的 dmg/zip 并行，
+# 不是替代关系——MAS 版受沙箱限制，功能必须裁剪，详见 docs/desktop-signing.md §8。
+# 沙箱 entitlement 是上传阶段的硬门槛，没有它 Transporter 直接拒收。
+mas:
+  category: public.app-category.developer-tools
+  icon: build/icon.png
+  target:
+    - target: mas
+      arch: [x64, arm64]
+  entitlements: build/entitlements.mas.plist
+  entitlementsInherit: build/entitlements.mas.inherit.plist
+  # MAS 靠沙箱而不是 hardened runtime，也不参与公证；这两项保持关闭。
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  artifactName: Pilot-${version}-mas-${arch}.${ext}
 
 # 钩子写在顶层，因为 mac 段下的钩子字段在不同 electron-builder 版本里行为不一。
 # 脚本内部只在 darwin 上动手，Windows / Linux 打包时直接返回。

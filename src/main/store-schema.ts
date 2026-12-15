@@ -16,7 +16,7 @@ import { isLocaleSetting, LocaleSetting } from '../shared/i18n'
 import { isFontSizePreference, isThemeMode, isUiMode } from '../shared/theme'
 import { normalizeTodoPriority } from '../shared/todos'
 import { sanitizeBatchPlan } from '../shared/batches'
-import type { ApprovalMode, ChangeComment, CheckpointGranularity, CheckpointScope, EvolutionCycle, EvolutionPolicy, EvolutionPolicyVersion, EvolutionStage, JudgeProviderInput, MemoryCategory, MemoryEntry, ModelResourceInput, PermissionRules, Plan, ProfileEvidence, ProfileExplanation, ProfileReview, ProfileVersion, QualityPublishTarget, QualityState, QuickCommand, ReviewEvidenceRef, ReviewFinding, ReviewReport, ReviewScope, ReviewScores, ReviewSessionScope, RunRecord, SandboxMode, ScheduleKind, ScheduledRunEntry, ScheduledTask, SelfSourceMode, Session, SessionKind, ShellInterpreter, StoredMessage, TestCaptchaMode, ThemeMode, FontSizePreference, UiMode } from '../shared/types'
+import type { ApprovalMode, BatchPlan, ChangeComment, CheckpointGranularity, CheckpointScope, EvolutionCycle, EvolutionPolicy, EvolutionPolicyVersion, EvolutionStage, JudgeProviderInput, MemoryCategory, MemoryEntry, ModelResourceInput, PermissionRules, Plan, GlobalSynthesisReport, ProfileEvidence, ProfileExplanation, ProfileReview, ProfileVersion, QualityPublishTarget, QualityState, QuickCommand, ReviewEvidenceRef, ReviewFinding, ReviewReport, ReviewScope, ReviewScores, ReviewSessionScope, RunRecord, SandboxMode, ScheduleKind, ScheduledRunEntry, ScheduledTask, SelfSourceMode, Session, SessionKind, ShellInterpreter, Specialist, SpecialistCapability, SpecialistDispatch, SpecialistEvidence, SpecialistGoal, SpecialistRemoteScope, SpecialistScope, StoredMessage, TestCaptchaMode, ThemeMode, FontSizePreference, UiMode } from '../shared/types'
 import type { FavoriteFile } from '../shared/types'
 import { DEFAULT_CONTEXT_TOKENS, DEFAULT_OUTPUT_TOKENS, SETTING_CONTEXT_MAX, SETTING_CONTEXT_MIN, SETTING_OUTPUT_MAX, SETTING_OUTPUT_MIN } from '../shared/modelLimits'
 import { normalizeRelayUrl } from '../shared/relay'
@@ -346,6 +346,15 @@ export interface PersistedState {
   quality: QualityState
   sessions: Session[]
   scheduled: ScheduledTask[]
+  /** 专员的职责记录；一条记录 + 它绑定的会话才是一个可长期负责的实体。 */
+  specialists: Specialist[]
+  /**
+   * 专员派出去的任务（新的在前，上限 MAX_SPECIALIST_DISPATCHES）。
+   *
+   * 单独成表而不是挂在 Specialist 上：派单每一次都写，而职责记录是低频编辑的，
+   * 混在一起会让「记一条派单」变成重写一份专员配置。
+   */
+  specialistDispatches: SpecialistDispatch[]
   /** 反思报告历史（新的在前，上限 MAX_REFLECTION_REPORTS）。 */
   reflectionReports: ReflectionReport[]
   /** 自愈记录（新的在前，上限 MAX_SELF_HEAL_RECORDS）。进化的素材之一。 */
@@ -396,6 +405,77 @@ export const WEAKEN_PATTERN =
 export function now(): string {
   return new Date().toISOString()
 }
+
+/**
+ * 待办附件的白名单清洗。
+ *
+ * 排队任务转成待办时图片和参照要原样跟过去（`store.addTodo`），重启后还要
+ * 能原样读回（`sanitizeSession` 的 todos 段）。两个方向用同一个函数，才不会
+ * 出现「写进去三张、读回来零张」这类只在重启后暴露的差异。
+ *
+ * 这里选择过滤而不是抛错：转换发生在用户点「转待办」的那一刻，历史脏数据
+ * 不该让这一步直接失败、把排队项卡在原地。数量上限与 `agent/attachments.ts`
+ * 的单条消息限制保持一致（3 张图 / 8 个参照）。
+ */
+export const TODO_MAX_IMAGES = 3
+export const TODO_MAX_REFERENCES = 8
+
+export function cleanTodoImages(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((entry): entry is string => typeof entry === 'string' && /^data:image\//i.test(entry))
+    .slice(0, TODO_MAX_IMAGES)
+}
+
+export function cleanTodoReferences(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const references: string[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'string') continue
+    const path = entry.trim().replace(/\\/g, '/')
+    if (!path || seen.has(path) || references.length >= TODO_MAX_REFERENCES) continue
+    seen.add(path)
+    references.push(path)
+  }
+  return references
+}
+
+export const MAX_SPECIALISTS = 20
+export const MAX_SPECIALIST_ROOTS = 16
+export const MAX_SPECIALIST_GOALS = 12
+export const MAX_SPECIALIST_EVIDENCE = 60
+export const MAX_SPECIALIST_PATH_CHARS = 1_024
+/** 派任务时用来匹配的业务词上限：词数与单词长度都要有上限，否则一次匹配会很慢。 */
+export const MAX_SPECIALIST_KEYWORDS = 24
+export const MAX_SPECIALIST_KEYWORD_CHARS = 40
+/**
+ * 范围清单的上限。工作区与远程机器都是「用户手动勾的有限集合」，不是全量索引：
+ * 一次 run 里判范围要遍历它，无上限就等于给了一条能拖慢每个工具调用的路。
+ */
+export const MAX_SPECIALIST_WORKSPACE_PATHS = 32
+export const MAX_SPECIALIST_REMOTE_HOSTS = 16
+/** 派生层级上限：父 → 子 → 孙，再往下就不许派生，否则一条链能顶满 20 条记录。 */
+export const MAX_SPECIALIST_DEPTH = 2
+/**
+ * 资源清单的完整枚举，也是读盘时的白名单与默认值。
+ *
+ * 默认全开：记录里没有 `capabilities` 字段（旧存档、手工新建）时按这里全部开放，
+ * 与「创建了专员就能用」一致；用户关掉某一项才会出现缺项。
+ */
+export const SPECIALIST_CAPABILITIES: SpecialistCapability[] = [
+  'tools',
+  'skills',
+  'mcp',
+  'schedule',
+  'spawn',
+  'self-improve',
+  'workspace',
+  'remote',
+  'batch',
+  'delegate',
+  'memory',
+]
 
 export function defaults(): PersistedState {
   const primaryBaseUrl = process.env['PILOT_BASE_URL'] ?? 'https://api.deepseek.com'
@@ -539,6 +619,8 @@ export function defaults(): PersistedState {
     quality: emptyQualityState(),
     sessions: [],
     scheduled: [],
+    specialists: [],
+    specialistDispatches: [],
     reflectionReports: [],
     selfHealRecords: [],
     reflectLastScheduledAt: null,
@@ -736,6 +818,11 @@ export interface PersistedRemoteHost {
    * 早于这个字段的记录一律当 `desktop`：那时只有客户端能当被控端。
    */
   kind: 'desktop' | 'cli'
+  /**
+   * 反控开关：允许被控端反向控制/SSH 回本机。默认关闭；开启后对端记录里
+   * 也有一位 `reverse`，两边以对端为准，这里只留一份给重启后界面回显。
+   */
+  reverse?: boolean
 }
 
 export const MAX_REMOTE_HOSTS = 8
@@ -780,6 +867,7 @@ export function normalizeRemoteHosts(value: unknown): PersistedRemoteHost[] {
       keysSealed,
       addedAt: text('addedAt', 40) || new Date().toISOString(),
       kind: text('kind', 16) === 'cli' ? 'cli' : 'desktop',
+      ...(record['reverse'] === true ? { reverse: true } : {}),
     })
     if (out.length >= MAX_REMOTE_HOSTS) break
   }
@@ -953,7 +1041,9 @@ export function sanitizeProfile(value: unknown): ProfileVersion | null {
         ? 'user'
         : record['source'] === 'promoted'
           ? 'promoted'
-          : 'self',
+          : record['source'] === 'synthesized'
+            ? 'synthesized'
+            : 'self',
     scope: record['scope'] === 'global' ? 'global' : 'workspace',
     evidence: {
       runs: clampNumber(evidence['runs'], 0, 0, 10_000),
@@ -970,6 +1060,10 @@ export function sanitizeProfile(value: unknown): ProfileVersion | null {
       const review = sanitizeProfileReview(reviewRaw)
       return review ? { review } : {}
     })(),
+    ...(() => {
+      const report = sanitizeGlobalSynthesisReport(record['report'])
+      return report ? { report } : {}
+    })(),
     ...(typeof record['basedOnVersion'] === 'number'
       ? { basedOnVersion: Math.max(0, Math.round(record['basedOnVersion'])) }
       : {}),
@@ -977,6 +1071,69 @@ export function sanitizeProfile(value: unknown): ProfileVersion | null {
     ...(typeof record['activatedAt'] === 'string' ? { activatedAt: record['activatedAt'] } : {}),
     ...(typeof record['retiredAt'] === 'string' ? { retiredAt: record['retiredAt'] } : {}),
     ...(record['autoActivated'] === true ? { autoActivated: true } : {}),
+  }
+}
+
+/**
+ * 多工作区提炼报告的读侧白名单。与 sanitizeProfile 里其他字段同理：没有这一步，
+ * 报告能写进内存、重启就丢。每项都限长，旧库没有 report 时返回 undefined。
+ */
+export function sanitizeGlobalSynthesisReport(
+  value: unknown,
+): GlobalSynthesisReport | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  const text = (input: unknown, limit: number): string =>
+    typeof input === 'string' ? input.slice(0, limit) : ''
+  const list = (input: unknown, limit: number, perItem = 240): string[] =>
+    Array.isArray(input)
+      ? input
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .slice(0, limit)
+          .map((item) => item.slice(0, perItem))
+      : []
+  const rows = (input: unknown, limit: number): Record<string, unknown>[] =>
+    Array.isArray(input)
+      ? input
+          .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
+          .slice(0, limit)
+      : []
+  const confidence = (input: unknown): 'high' | 'medium' | 'low' =>
+    input === 'high' || input === 'medium' ? input : 'low'
+  const coverage = (record['coverage'] ?? {}) as Record<string, unknown>
+  return {
+    workspaces: rows(record['workspaces'], 12).map((entry) => ({
+      workspace: text(entry['workspace'], 80),
+      version: clampNumber(entry['version'], 0, 0, 10_000),
+      findings: list(entry['findings'], 4, 240),
+      gaps: list(entry['gaps'], 3, 240),
+    })),
+    kept: rows(record['kept'], 10).map((entry) => ({
+      signal: text(entry['signal'], 240),
+      workspaces: list(entry['workspaces'], 6, 80),
+      confidence: confidence(entry['confidence']),
+      why: text(entry['why'], 300),
+    })),
+    dropped: rows(record['dropped'], 10).map((entry) => ({
+      signal: text(entry['signal'], 240),
+      why: text(entry['why'], 300),
+    })),
+    evidenceGaps: list(record['evidenceGaps'], 6, 240),
+    ruleSources: rows(record['ruleSources'], 8).map((entry) => ({
+      rule: text(entry['rule'], 240),
+      workspaces: list(entry['workspaces'], 6, 80),
+      confidence: confidence(entry['confidence']),
+    })),
+    analysisNotes: text(record['analysisNotes'], 600),
+    reflection: text(record['reflection'], 900),
+    coverage: {
+      workspaces: clampNumber(coverage['workspaces'], 0, 0, 100),
+      runs: clampNumber(coverage['runs'], 0, 0, 100_000),
+      failures: clampNumber(coverage['failures'], 0, 0, 100_000),
+      skipped: list(coverage['skipped'], 20, 80),
+    },
+    model: text(record['model'], 120),
+    at: text(record['at'], 40),
   }
 }
 
@@ -1493,6 +1650,241 @@ export function storedCount(value: unknown, fallback: number): number {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : fallback
 }
 
+/**
+ * 专员的职责记录。磁盘上的路径一律存绝对路径：相对路径在换工作区、换机器
+ * 后会指向另一个目录。主仓库可以为空（无归属的全能员工），非空时它就是该专员
+ * 默认的写入落点；写错成相对路径则读回空串，而不是丢掉整条记录。
+ * 目标缺少判据（`check`）仍然保留，因为「由人判断」是明确的一档，不是错误。
+ */
+export function sanitizeSpecialist(value: unknown): Specialist | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  const name = typeof record['name'] === 'string' ? record['name'].trim().slice(0, 120) : ''
+  const primaryRaw = typeof record['primaryRoot'] === 'string' ? record['primaryRoot'].trim() : ''
+  // 名称必填，主仓库可留空：留空 = 无归属的全能员工，工作台在它自己的专属目录（`<文档>/Pilot/specialists/spec-<id>`，见 store.specialistDeskRoot）。
+  // 非空但不是绝对路径时置空而不是丢弃整条记录——用户填错一个目录，不该把这条
+  // 职责连同目标、证据、绑定会话一起弄丢。
+  if (!name) return null
+  const primaryRoot =
+    primaryRaw && isAbsolute(primaryRaw) ? resolve(primaryRaw).slice(0, MAX_SPECIALIST_PATH_CHARS) : ''
+  const memberRoots: string[] = []
+  const seen = new Set<string>(primaryRoot ? [primaryRoot.toLowerCase()] : [])
+  for (const entry of Array.isArray(record['memberRoots']) ? record['memberRoots'] : []) {
+    if (typeof entry !== 'string' || !entry.trim() || !isAbsolute(entry.trim())) continue
+    const root = resolve(entry.trim()).slice(0, MAX_SPECIALIST_PATH_CHARS)
+    const key = root.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    memberRoots.push(root)
+    if (memberRoots.length >= MAX_SPECIALIST_ROOTS) break
+  }
+  const goals: SpecialistGoal[] = []
+  for (const entry of Array.isArray(record['goals']) ? record['goals'] : []) {
+    if (!entry || typeof entry !== 'object') continue
+    const goal = entry as Record<string, unknown>
+    const text = typeof goal['text'] === 'string' ? goal['text'].trim().slice(0, 500) : ''
+    if (!text) continue
+    goals.push({
+      text,
+      check: typeof goal['check'] === 'string' ? goal['check'].trim().slice(0, 500) : '',
+    })
+    if (goals.length >= MAX_SPECIALIST_GOALS) break
+  }
+  const evidence: SpecialistEvidence[] = []
+  for (const entry of Array.isArray(record['evidence']) ? record['evidence'] : []) {
+    if (!entry || typeof entry !== 'object') continue
+    const item = entry as Record<string, unknown>
+    const kind = item['kind']
+    if (kind !== 'issue' && kind !== 'change' && kind !== 'release' && kind !== 'publish' && kind !== 'signal') {
+      continue
+    }
+    const conclusion =
+      typeof item['conclusion'] === 'string' ? item['conclusion'].trim().slice(0, 1_000) : ''
+    if (!conclusion) continue
+    const status = item['status'] === 'taken' ? 'taken' : item['status'] === 'done' ? 'done' : 'open'
+    const ref = typeof item['ref'] === 'string' ? item['ref'].trim().slice(0, 500) : ''
+    const at = typeof item['at'] === 'string' && Number.isFinite(Date.parse(item['at'])) ? item['at'] : now()
+    evidence.push({ kind, status, conclusion, ...(ref ? { ref } : {}), at })
+  }
+  const id =
+    typeof record['id'] === 'string' && record['id'].trim().startsWith('sp-')
+      ? record['id'].trim().slice(0, 80)
+      : `sp-${randomUUID()}`
+  // 能力按固定顺序输出：同一份记录读两次得到同一个数组，测试可以直接比对。
+  const capabilities: SpecialistCapability[] = []
+  for (const capability of SPECIALIST_CAPABILITIES) {
+    if (!Array.isArray(record['capabilities']) || record['capabilities'].includes(capability)) {
+      capabilities.push(capability)
+    }
+  }
+  // 业务词：派任务时的匹配依据。只做去重与长度裁剪，不猜词——猜错词比没词更糟。
+  const keywords: string[] = []
+  const seenKeywords = new Set<string>()
+  for (const entry of Array.isArray(record['keywords']) ? record['keywords'] : []) {
+    if (typeof entry !== 'string') continue
+    const word = entry.trim().slice(0, MAX_SPECIALIST_KEYWORD_CHARS)
+    if (!word) continue
+    const key = word.toLowerCase()
+    if (seenKeywords.has(key)) continue
+    seenKeywords.add(key)
+    keywords.push(word)
+    if (keywords.length >= MAX_SPECIALIST_KEYWORDS) break
+  }
+  const parentRaw = typeof record['parentId'] === 'string' ? record['parentId'].trim() : ''
+  const stage = record['stage']
+  // 范围三档。旧存档只有 all / roots，新记录用 selected + 清单。
+  const scope: SpecialistScope =
+    record['scope'] === 'roots' ? 'roots' : record['scope'] === 'selected' ? 'selected' : 'all'
+  // 只有 selected 才留清单：其余两档把清单清掉，避免「范围已改成全部，清单却还
+  // 躺在记录里」被后面的判据误读成仍然收窄。路径要求绝对路径，相对路径直接丢——
+  // 换工作区后它会指向另一个目录，留着比丢掉更危险。
+  const workspacePaths: string[] = []
+  if (scope === 'selected') {
+    const seenPaths = new Set<string>()
+    for (const entry of Array.isArray(record['workspacePaths']) ? record['workspacePaths'] : []) {
+      if (typeof entry !== 'string' || !entry.trim() || !isAbsolute(entry.trim())) continue
+      const path = resolve(entry.trim()).slice(0, MAX_SPECIALIST_PATH_CHARS)
+      const key = path.toLowerCase()
+      if (seenPaths.has(key)) continue
+      seenPaths.add(key)
+      workspacePaths.push(path)
+      if (workspacePaths.length >= MAX_SPECIALIST_WORKSPACE_PATHS) break
+    }
+  }
+  // 远程范围缺省 all：远程开关（capabilities.remote）已经管“能不能用”，这里只
+  // 管“能用哪几台”，多一个默认关闭会让新配对的机器静默不可达。
+  const remoteScope: SpecialistRemoteScope = record['remoteScope'] === 'selected' ? 'selected' : 'all'
+  const remoteHostIds: string[] = []
+  if (remoteScope === 'selected') {
+    const seenHosts = new Set<string>()
+    for (const entry of Array.isArray(record['remoteHostIds']) ? record['remoteHostIds'] : []) {
+      if (typeof entry !== 'string') continue
+      const hostId = entry.trim().slice(0, 80)
+      if (!hostId || seenHosts.has(hostId)) continue
+      seenHosts.add(hostId)
+      remoteHostIds.push(hostId)
+      if (remoteHostIds.length >= MAX_SPECIALIST_REMOTE_HOSTS) break
+    }
+  }
+  return {
+    id,
+    // 缺省 general：旧存档里没有 kind 的记录也不该被当成某个产品的专员。
+    kind:
+      record['kind'] === 'product' || record['kind'] === 'scenario' ? record['kind'] : 'general',
+    name,
+    primaryRoot,
+    memberRoots,
+    goals,
+    stage:
+      stage === 'learn' || stage === 'build' || stage === 'release' || stage === 'grow' || stage === 'idle'
+        ? stage
+        : 'idle',
+    // 证据只留最近的：它回答「最近发生过什么」，全量历史在运行记录里。
+    evidence: evidence.slice(-MAX_SPECIALIST_EVIDENCE),
+    sessionId: typeof record['sessionId'] === 'string' ? record['sessionId'].slice(0, 80) : '',
+    // 旧存档没有 scope/capabilities：默认「全部工作区可看 + 全部能力」，因为用户
+    // 要的专员就是一个能自己干活的员工；收窄要显式写 roots / selected / 删能力项。
+    scope,
+    // 只有 selected 才带清单；空数组不写，跟「没这个键」同义（selected 且为空
+    // 表示一个都没勾，判据会全部拒绝，不回退成 all）。
+    ...(workspacePaths.length > 0 ? { workspacePaths } : {}),
+    remoteScope,
+    ...(remoteHostIds.length > 0 ? { remoteHostIds } : {}),
+    parentId: parentRaw.startsWith('sp-') && parentRaw !== id ? parentRaw.slice(0, 80) : '',
+    capabilities,
+    ...(keywords.length > 0 ? { keywords } : {}),
+    // 默认受托伙伴：用户把岗位交给它，就是为了不必逐事点头。要逐步确认就显式写 assisted。
+    autonomy: record['autonomy'] === 'assisted' ? 'assisted' : 'partner',
+    // 并发槽位：缺省不写这个键（读侧回退到 SPECIALIST_PARALLEL_LIMIT）。
+    // 存盘前先收进 1..MAX_SPECIALIST_PARALLEL，0 或负数会让专员永远派不出去。
+    ...parallelPatch(record['maxParallel']),
+    updatedAt:
+      typeof record['updatedAt'] === 'string' && Number.isFinite(Date.parse(record['updatedAt']))
+        ? record['updatedAt']
+        : now(),
+  }
+}
+
+/** 一个专员最多能同时跑几条派单：与 `SPECIALIST_PARALLEL_LIMIT`（缺省值）同一个量级。 */
+export const MAX_SPECIALIST_PARALLEL = 8
+
+/** 并发槽位的读侧收敛：不合法的值当作没写（回退到默认），而不是存成 0。 */
+function parallelPatch(value: unknown): { maxParallel?: number } {
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed) || parsed < 1) return {}
+  return { maxParallel: Math.min(MAX_SPECIALIST_PARALLEL, Math.round(parsed)) }
+}
+
+/** 顶层数组的读侧入口：去掉重复 id，防止同一专员被写两次后界面出现两行。 */
+export function sanitizeSpecialists(value: unknown): Specialist[] {
+  const out: Specialist[] = []
+  const seen = new Set<string>()
+  for (const entry of Array.isArray(value) ? value : []) {
+    const specialist = sanitizeSpecialist(entry)
+    if (!specialist || seen.has(specialist.id)) continue
+    seen.add(specialist.id)
+    out.push(specialist)
+    if (out.length >= MAX_SPECIALISTS) break
+  }
+  return out
+}
+
+/** 派单记录只留最近这么多条：它是控制面看板，不是审计账本。 */
+export const MAX_SPECIALIST_DISPATCHES = 200
+const MAX_DISPATCH_CONTENT_CHARS = 4_000
+
+/**
+ * 一条派单记录。缺 specialistId 或 sessionId 的直接丢掉：看板靠这两样定位
+ * 「谁派的、跑到哪了」，缺一样都无法展示，留着只会在列表里占一个空行。
+ * 落点路径必须是绝对路径（与专员记录同一个理由：相对路径换工作区就指错）。
+ */
+export function sanitizeSpecialistDispatch(value: unknown): SpecialistDispatch | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  const pick = (key: string, limit: number): string =>
+    typeof record[key] === 'string' ? (record[key] as string).trim().slice(0, limit) : ''
+  const specialistId = pick('specialistId', 80)
+  const sessionId = pick('sessionId', 120)
+  // 排队中的派单还没有落点会话（等专员腾出槽位才选），所以 pending 允许空 sessionId；
+  // 其它记录缺 sessionId 仍然丢掉——看板无法定位它们。
+  const pending = record['pending'] === true
+  if (!specialistId || (!sessionId && !pending)) return null
+  const workspaceRaw = pick('workspacePath', MAX_SPECIALIST_PATH_CHARS)
+  const hostId = pick('hostId', 80)
+  const workspacePath = workspaceRaw && isAbsolute(workspaceRaw) ? resolve(workspaceRaw) : ''
+  const fallbackName = hostId || (workspacePath ? basename(workspacePath) : '')
+  return {
+    id: pick('id', 80) || randomUUID(),
+    specialistId,
+    sessionId,
+    workspacePath,
+    hostId,
+    targetName: pick('targetName', 120) || fallbackName,
+    content: typeof record['content'] === 'string' ? record['content'].slice(0, MAX_DISPATCH_CONTENT_CHARS) : '',
+    source: record['source'] === 'workbench' ? 'workbench' : 'agent',
+    // 只在排队时写这个键：已投递的记录不该带一个 false，界面判存在就得判两次。
+    ...(pending ? { pending: true } : {}),
+    // 派单监控的幂等标记：没回报过就不写，回报过才带时间。
+    ...(pick('reportedAt', 40) ? { reportedAt: pick('reportedAt', 40) } : {}),
+    // 时间缺失不补当前时间：那会让一条旧记录看起来像刚派的，干脆留空，界面写「时间未知」。
+    createdAt: pick('createdAt', 40),
+  }
+}
+
+/** 派单列表：去重、按时间新的在前、截到上限。 */
+export function sanitizeSpecialistDispatches(value: unknown): SpecialistDispatch[] {
+  const out: SpecialistDispatch[] = []
+  const seen = new Set<string>()
+  for (const entry of Array.isArray(value) ? value : []) {
+    const dispatch = sanitizeSpecialistDispatch(entry)
+    if (!dispatch || seen.has(dispatch.id)) continue
+    seen.add(dispatch.id)
+    out.push(dispatch)
+  }
+  out.sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+  return out.slice(0, MAX_SPECIALIST_DISPATCHES)
+}
+
 export function sanitizeSession(value: unknown): Session | null {
   if (!value || typeof value !== 'object') return null
   const record = value as Record<string, unknown>
@@ -1524,6 +1916,12 @@ export function sanitizeSession(value: unknown): Session | null {
       ...(message['control'] === true ? { control: true } : {}),
       ...(sanitizePlan(message['plan'])
         ? { plan: sanitizePlan(message['plan']) as Plan }
+        : {}),
+      // 分批计划的终态快照：链不会自己往前跑，running 归回 pending 的规则也
+      // 适用（重启后没有人还在跑那一批）。这条是字段白名单，不放行的话
+      // 快照落盘后重启即丢，最后一批下面就不再显示分批结果。
+      ...(sanitizeBatchPlan(message['batches'])
+        ? { batches: sanitizeBatchPlan(message['batches']) as BatchPlan }
         : {}),
       ...(Array.isArray(message['images'])
         ? {
@@ -1659,9 +2057,22 @@ export function sanitizeSession(value: unknown): Session | null {
               ? ('agent' as const)
               : ('user' as const),
         ...(typeof item['clientId'] === 'string' ? { clientId: item['clientId'] } : {}),
+        // 归属标记同样只写不读就等于丢：重启后专员工作台的「待办」会整块空掉。
+        ...(typeof item['specialistId'] === 'string' && item['specialistId'].trim()
+          ? { specialistId: item['specialistId'].trim() }
+          : {}),
         createdAt: typeof item['createdAt'] === 'string' ? item['createdAt'] : now(),
         ...(typeof item['sentAt'] === 'string' ? { sentAt: item['sentAt'] } : {}),
         ...(typeof item['sentRunId'] === 'string' ? { sentRunId: item['sentRunId'] } : {}),
+        // 待办也可能带附件：排队任务转待办时连图一起转过来，发送时要一起发。
+        // 与 queue[].images 同一份白名单（只认 data:image/），漏读就等于用户
+        // 转完待办、重启一次，图又没了。
+        ...(cleanTodoImages(item['images']).length > 0
+          ? { images: cleanTodoImages(item['images']) }
+          : {}),
+        ...(cleanTodoReferences(item['references']).length > 0
+          ? { references: cleanTodoReferences(item['references']) }
+          : {}),
       }))
       .filter((item) => item.text)
       .slice(0, 200),
@@ -1678,6 +2089,14 @@ export function sanitizeSession(value: unknown): Session | null {
     ...(typeof record['summary'] === 'string' && record['summary'].trim()
       ? { summary: record['summary'].trim().slice(0, CONTEXT_SUMMARY_MAX_CHARS) }
       : {}),
+    // 这条会话是哪个专员的常驻工作台。字段白名单：不放行的话，重启后专员
+    // 丢了工作台，提示词里也不再注入它的目标，等于每轮都从零开始。
+    ...(typeof record['specialistId'] === 'string' && record['specialistId'].trim()
+      ? { specialistId: record['specialistId'].trim().slice(0, 80) }
+      : {}),
+    // 「这条会话是专员工作台」的记号。字段白名单：不放行的话重启后认不出工作台，
+    // 老的工作台会话就不会被迁到专员的专属工位。
+    ...(record['desk'] === true ? { desk: true } : {}),
   }
 }
 
@@ -1888,9 +2307,16 @@ export function sanitizeScheduledTask(value: unknown): ScheduledTask | null {
   const watchDebounceMs =
     kind === 'watch' ? Math.round(clampNumber(record['watchDebounceMs'], 2_000, 300, 600_000)) : undefined
   const runs = sanitizeScheduledRuns(record['runs'])
+  // 派给专员的任务：id 先只做形态校验，是否真存在、会话是否还在由 store 层
+  // （topLevelState 的 specialists 集合）再校一次——这里拿不到兄弟数组。
+  const specialistId =
+    typeof record['specialistId'] === 'string' && record['specialistId'].trim().startsWith('sp-')
+      ? record['specialistId'].trim().slice(0, 80)
+      : ''
   return {
     id: record['id'],
     sessionId: record['sessionId'],
+    ...(specialistId ? { specialistId } : {}),
     content,
     kind,
     ...(cron ? { cron } : {}),
@@ -2161,11 +2587,18 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
       fallback.settings.maxContextTokens,
     ),
     maxTokens: Math.round(clampNumber(settingsRaw['maxTokens'], 0, 0, 20_000_000)),
-    maxOutputTokens: clampNumber(
-      settingsRaw['maxOutputTokens'],
-      fallback.settings.maxOutputTokens,
-      SETTING_OUTPUT_MIN,
-      SETTING_OUTPUT_MAX,
+    // 8_192 曾是出厂默认，也是推理模型被截断的来源：一个 deepseek 回合只把
+    // 推理写完就用满额度，返回 `length` 且零工具调用。老设置里存的就是这个
+    // 旧默认，不迁移的话 `DEFAULT_OUTPUT_TOKENS` 改了也到不了请求。
+    maxOutputTokens: migrateLimit(
+      clampNumber(
+        settingsRaw['maxOutputTokens'],
+        fallback.settings.maxOutputTokens,
+        SETTING_OUTPUT_MIN,
+        SETTING_OUTPUT_MAX,
+      ),
+      8_192,
+      DEFAULT_OUTPUT_TOKENS,
     ),
     temperature: clampNumber(settingsRaw['temperature'], fallback.settings.temperature, 0, 1),
     autoReflect: settingsRaw['autoReflect'] !== false,
@@ -2385,12 +2818,46 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
       .map(sanitizeSession)
       .filter((session): session is Session => Boolean(session))
   const sessionIds = new Set(sessions.map((session) => session.id))
+  // 专员挂在会话上：它引用的会话不存在时清空引用，但保留记录本身，否则
+  // 删掉一条会话会把「这个专员负责什么」一起删掉。
+  const specialists = sanitizeSpecialists(record['specialists']).map((specialist) =>
+    specialist.sessionId && !sessionIds.has(specialist.sessionId)
+      ? { ...specialist, sessionId: '' }
+      : specialist,
+  )
+  /**
+   * 专员归属：工作台按 `specialistId` 认领待办与定时任务，不按工作区范围捞。
+   * 升级前记在专员会话里的项没有这个标记，读侧按「会话正是该专员当前常驻会话」
+   * 补一次（下一次 save 落盘）；换过工作台的旧会话不跟着走，那已经是历史。
+   */
+  const owners = new Map<string, string>()
+  for (const specialist of specialists) {
+    if (specialist.sessionId) owners.set(specialist.sessionId, specialist.id)
+  }
+  for (const session of sessions) {
+    const ownerId = owners.get(session.id)
+    if (!ownerId) continue
+    for (const todo of session.todos) {
+      if (!todo.specialistId) todo.specialistId = ownerId
+    }
+  }
   const scheduled = (Array.isArray(record['scheduled']) ? record['scheduled'] : [])
     .map(sanitizeScheduledTask)
     .filter(
       (task): task is ScheduledTask =>
         task !== null && sessionIds.has(task.sessionId),
     )
+    // 专员被删或换过工作台后，旧标记不可信：落在某专员当前常驻会话上的改按
+    // 会话认领，两者都没有就丢掉标记（任务本身保留，它仍绑在一份合法会话上）。
+    .map((task) => {
+      const declared = task.specialistId
+      if (declared && specialists.some((entry) => entry.id === declared)) return task
+      const ownerId = owners.get(task.sessionId)
+      const next = { ...task }
+      if (ownerId) next.specialistId = ownerId
+      else delete next.specialistId
+      return next
+    })
     .slice(0, 500)
   settleStalePlans(workspaces, sessions)
   const activeWorkspaceRaw =
@@ -2489,6 +2956,9 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
         : null,
     sessions,
     scheduled,
+    specialists,
+    // 派单记录的读侧白名单：漏掉这一行，重启后看板会变成空的（只写不读＝重启即丢）。
+    specialistDispatches: sanitizeSpecialistDispatches(record['specialistDispatches']),
     quickCommands,
     favoriteFiles,
     activeWorkspace,

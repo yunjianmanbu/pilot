@@ -207,7 +207,7 @@ const GLYPHS: Array<{ match: RegExp; kind: ToolKind; glyph: (size: number) => Re
   {
     // 进程类工具也算“跑东西”：起进程、读进程输出、停进程都是终端里的动作。
     match:
-      /^(run_command|run_shell|run_e2e|bash|powershell|shell|terminal|start_process|read_process_output|stop_process|list_processes)/,
+      /^(run_command|run_shell|run_e2e|bash|powershell|shell|terminal|start_process|read_process_output|stop_process|list_processes|remote_ssh)/,
     kind: 'exec',
     glyph: PromptGlyph,
   },
@@ -255,7 +255,9 @@ const GLYPHS: Array<{ match: RegExp; kind: ToolKind; glyph: (size: number) => Re
     glyph: (s) => <CursorIcon width={s} height={s} />,
   },
   {
-    match: /^(explore|subagent|delegate|agent)/,
+    // specialist 是把任务交给一位专责同事：和 explore/subagent 同一类手势。
+    // remote_pilot 是同一手势，只是同事在另一台机器上。
+    match: /^(explore|subagent|delegate|agent|specialist|remote_pilot)/,
     kind: 'delegate',
     glyph: (s) => <UsersIcon width={s} height={s} />,
   },
@@ -282,7 +284,8 @@ const GLYPHS: Array<{ match: RegExp; kind: ToolKind; glyph: (size: number) => Re
     glyph: (s) => <SparkIcon width={s} height={s} />,
   },
   {
-    match: /^(mcp__|plugin|use_skill|run_tool)/,
+    // enable_tools 是「把一组工具放出来」，和查看 / 注册 / 跑一个工具同一手势。
+    match: /^(mcp__|plugin|use_skill|run_tool|enable_tools)/,
     kind: 'tool',
     glyph: (s) => <WrenchIcon width={s} height={s} />,
   },
@@ -301,6 +304,18 @@ export function toolKind(name: string): ToolKind {
 /** 一个工具名 → 它的图标。未知工具兜底为扳手。 */
 export function toolGlyph(name: string, size = 16): ReactNode {
   const entry = entryFor(name)
+  return entry ? entry.glyph(size) : <WrenchIcon width={size} height={size} />
+}
+
+/**
+ * 一个类别 → 该类别的图标，不需要具体的工具名。
+ *
+ * 执行过程框的类型筛选条按类别列出步骤，手上只有 kind（不是工具名），用它取
+ * 同一套形状：筛选条上的「命令」和工具卡上的 `run_shell` 必须是同一个图标，
+ * 否则读者要在两处分别认一遍。
+ */
+export function kindGlyph(kind: ToolKind, size = 16): ReactNode {
+  const entry = GLYPHS.find((item) => item.kind === kind)
   return entry ? entry.glyph(size) : <WrenchIcon width={size} height={size} />
 }
 

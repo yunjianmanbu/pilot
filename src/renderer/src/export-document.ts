@@ -22,6 +22,20 @@ export function documentHtmlFrom(node: HTMLElement | null): string {
   if (!node) return ''
   const clone = node.cloneNode(true) as HTMLElement
   for (const extra of Array.from(clone.querySelectorAll(UI_ONLY))) extra.remove()
+  /*
+   * 还没加载完的图停在占位上（见 Markdown.tsx 的 MediaImage）：屏幕上不该为此
+   * 提前下载整篇的图，但导出里缺一张图是实打实的丢内容。占位记着原始 src，
+   * 在这里还原成 `<img>`，主进程再把它内联成 data URL。
+   */
+  for (const placeholder of Array.from(clone.querySelectorAll('[data-md-src]'))) {
+    const src = placeholder.getAttribute('data-md-src')
+    if (!src) continue
+    const image = document.createElement('img')
+    image.setAttribute('src', src)
+    const alt = placeholder.getAttribute('data-md-alt')
+    if (alt) image.setAttribute('alt', alt)
+    placeholder.replaceWith(image)
+  }
   for (const image of Array.from(clone.querySelectorAll('img'))) {
     image.removeAttribute('loading')
     image.removeAttribute('decoding')

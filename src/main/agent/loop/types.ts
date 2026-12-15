@@ -89,7 +89,7 @@ export interface ToolExecution {
 }
 
 export type LoopEvent =
-  | { type: 'step.started'; step: number }
+  | { type: 'step.started'; step: number; limit?: number }
   | { type: 'message.started' }
   | { type: 'message.delta'; text: string }
   | { type: 'reasoning.delta'; text: string }
@@ -118,7 +118,13 @@ export type LoopEvent =
   | { type: 'tool.result'; call: ToolCall; result: ToolResult }
   | { type: 'context.compacted'; droppedMessages: number; compactedResults: number; estimatedTokens: number }
   | { type: 'usage'; usage: AgentUsage }
-  | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string }
+  | {
+      type: 'notice'
+      level: 'info' | 'warn' | 'error'
+      message: string
+      /** 运行内部的进度提示（如步数预算自动延展）：只给电脑端，不推手机。 */
+      desktopOnly?: boolean
+    }
 
 export type LoopStatus = 'completed' | 'cancelled' | 'max_steps' | 'token_limit' | 'failed'
 
@@ -183,6 +189,14 @@ export interface LoopOptions {
    * 1:1, all pages). Set from the prompt, never from the plan.
    */
   largeFromPrompt?: boolean
+  /**
+   * 用户原话里「真正要做的事」有几件（约束/验收条款不计）。
+   *
+   * 与 stepBudget.taskCount 分开：那个数宁可多算以抬高步数预算，而分批门用它
+   * 会把一份需求的规格列表当成多件独立任务（`tax-per-line` 的 5 条编号就这么
+   * 被拦了一次）。不传时退回 taskCount，保持旧行为。
+   */
+  substantiveTasks?: number
   /**
    * The step plan saved for this session before this run started.
    *
@@ -333,6 +347,16 @@ export interface LoopDiagnostics {
   stepExtensions: number
   /** In-run reflection prompts injected after tool failures. */
   reflections: number
+  /**
+   * Tool calls whose result was replaced by a "重复读取已省略" placeholder because
+   * the same call with the same arguments had already succeeded.
+   *
+   * It is the one number that separates "the model needed 19 steps" from "the
+   * model spent 9 of them re-reading the same file": both leave the same step
+   * count in the run record, so without this a step-heavy run cannot be told
+   * apart from a wasteful one.
+   */
+  dedupedReads: number
 }
 
 export interface LoopResult {
@@ -361,6 +385,19 @@ export interface LoopResult {
   timings: AgentTimings
   /** Model-call counters (calls, attempts, reasoning volume). */
   calls: AgentCallStats
+  /**
+   * `code_intel` executions this run. Recorded separately because it is the one
+   * tool that resolves symbols instead of matching text: its count is what tells
+   * a cheap model's precise-tool usage apart from blind grepping.
+   */
+  codeIntelCalls: number
+  /**
+   * Longest run of steps with no write or verification. `drift` returns to zero
+   * on every write, so only the peak survives to the run record; it is the
+   * number that decides later whether a drifty run deserves a smaller budget
+   * extension, and there is no other place to learn it from.
+   */
+  driftPeak: number
   /** In-run compaction and budget events worth attributing after the fact. */
   diagnostics: LoopDiagnostics
   /**

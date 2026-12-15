@@ -66,24 +66,25 @@ describe('scope checkboxes', () => {
     const scope = initialPackScope()
     scope.sessions = false
     expect(DEFAULT_PACK_SCOPE.sessions).toBe(true)
-    expect(PACK_SCOPE_KEYS).toContain('secrets')
+    expect(PACK_SCOPE_KEYS).not.toContain('secrets')
+    expect(PACK_SCOPE_KEYS).not.toContain('settings')
   })
 
-  it('drops secrets when the settings box is cleared', () => {
-    const scope = togglePackScope({ ...DEFAULT_PACK_SCOPE, secrets: true }, 'settings', false)
+  it('never lets settings or secrets back into the scope', () => {
+    const scope = normalizePackScope({ settings: true, secrets: true })
     expect(scope.settings).toBe(false)
     expect(scope.secrets).toBe(false)
+    const toggled = togglePackScope({ ...DEFAULT_PACK_SCOPE }, 'sessions', false)
+    expect(toggled.settings).toBe(false)
+    expect(toggled.secrets).toBe(false)
   })
 
-  it('needs a plaintext acknowledgement only while secrets are in', () => {
-    expect(packScopeNeedsSecretAck({ ...DEFAULT_PACK_SCOPE, secrets: true })).toBe(true)
-    expect(packScopeNeedsSecretAck({ ...DEFAULT_PACK_SCOPE, secrets: false })).toBe(false)
-    expect(
-      packScopeNeedsSecretAck({ ...DEFAULT_PACK_SCOPE, settings: false, secrets: true }),
-    ).toBe(false)
+  it('never requires a plaintext acknowledgement', () => {
+    expect(packScopeNeedsSecretAck({ ...DEFAULT_PACK_SCOPE, secrets: true })).toBe(false)
+    expect(packScopeNeedsSecretAck(normalizePackScope({ settings: true, secrets: true }))).toBe(false)
   })
 
-  it('blocks export until the scope is non-empty and secrets are acknowledged', () => {
+  it('blocks export only when the workspace scope is empty or busy', () => {
     const empty: WorkspacePackScope = {
       settings: false,
       secrets: false,
@@ -92,10 +93,8 @@ describe('scope checkboxes', () => {
       checkpoints: false,
     }
     expect(canStartPackExport(empty, false, false)).toBe(false)
-    expect(canStartPackExport({ ...DEFAULT_PACK_SCOPE, secrets: true }, false, false)).toBe(false)
-    expect(canStartPackExport({ ...DEFAULT_PACK_SCOPE, secrets: true }, true, false)).toBe(true)
-    expect(canStartPackExport({ ...DEFAULT_PACK_SCOPE, secrets: false }, false, false)).toBe(true)
-    expect(canStartPackExport({ ...DEFAULT_PACK_SCOPE, secrets: true }, true, true)).toBe(false)
+    expect(canStartPackExport({ ...DEFAULT_PACK_SCOPE, secrets: true }, false, false)).toBe(true)
+    expect(canStartPackExport({ ...DEFAULT_PACK_SCOPE }, false, true)).toBe(false)
   })
 })
 
@@ -134,9 +133,7 @@ describe('pack result formatting', () => {
       'scheduled',
       'files',
       'checkpoints',
-      'secrets',
     ])
-    expect(segments.find((segment) => segment.key === 'secrets')?.count).toBe(4)
   })
 })
 
@@ -144,7 +141,7 @@ describe('manifest parsing', () => {
   it('accepts a well-formed manifest', () => {
     const parsed = parseWorkspacePackManifest(manifest())
     expect(parsed?.workspace).toEqual({ name: 'demo', path: 'E:\\demo' })
-    expect(parsed?.includesSecrets).toBe(true)
+    expect(parsed?.includesSecrets).toBe(false)
     expect(parsed?.counts.files).toBe(3)
   })
 

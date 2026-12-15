@@ -3,6 +3,7 @@ import type {
   PluginCreateResult,
   PluginDraftMessage,
   PluginDraftView,
+  PluginInstallResult,
   PluginOverview,
   PluginRecordView,
   PluginSignaturePolicy,
@@ -35,6 +36,25 @@ import { PluginFacts, triggerLabel } from './PluginFacts'
  */
 
 type Tab = 'market' | 'installed' | 'assistant'
+
+/**
+ * 安装完成后的提示。依赖有缺就先说缺什么：插件装上了、但还差 docker 或镜像，
+ * 用户以为能用了才是真正的坑，所以这里把缺项和下一步命令一起带出来。
+ */
+function installNotice(result: PluginInstallResult, base: string): string {
+  const missing = (result.requires ?? []).filter((item) => !item.ok)
+  if (!missing.length) return base
+  const lines = missing.map((item) => {
+    const reason = item.detail ? `（${item.detail}）` : ''
+    const next = item.hint ? ` → ${item.hint}` : ''
+    return `${item.label}${reason}${next}`
+  })
+  return t("{v1} 但还差 {v2} 项本机依赖：{v3}", {
+    v1: base,
+    v2: missing.length,
+    v3: lines.join('；'),
+  })
+}
 
 /** One line of the authoring conversation; drafts ride on the assistant turn. */
 interface AssistantTurn {
@@ -261,13 +281,15 @@ export function PluginsPanel({
   const installCreated = async (): Promise<void> => {
     if (!workspace || !created) return
     await act('install-created', async () => {
-      await window.pilot.plugins.install(workspace.path, {
+      const result = await window.pilot.plugins.install(workspace.path, {
         sourceDir: created.dir,
         trust: created.publicKey !== null,
         publicKey: created.publicKey ?? undefined,
         label: `${pluginName}（本机创建）`,
       })
-      setNotice(t("已安装并启用授权流程。回到「已安装」标签勾选启用。"))
+      setNotice(
+        installNotice(result, t("已安装并启用授权流程。回到「已安装」标签勾选启用。")),
+      )
       setTab('installed')
       await refresh()
     })
@@ -276,8 +298,10 @@ export function PluginsPanel({
   const installMarket = async (id: string): Promise<void> => {
     if (!workspace) return
     await act(`market:${id}`, async () => {
-      await window.pilot.plugins.installMarket(workspace.path, id)
-      setNotice(t("已安装 {v1}，并用本机密钥签名、加入信任库。", { v1: id }))
+      const result = await window.pilot.plugins.installMarket(workspace.path, id)
+      setNotice(
+        installNotice(result, t("已安装 {v1}，并用本机密钥签名、加入信任库。", { v1: id })),
+      )
       await refresh()
     })
   }
@@ -287,8 +311,13 @@ export function PluginsPanel({
   const installBuiltin = async (id: string): Promise<void> => {
     if (!workspace) return
     await act(`builtin:${id}`, async () => {
-      await window.pilot.plugins.installBuiltin(workspace.path, id)
-      setNotice(t("已安装内置插件 {v1}，到「已安装」里勾选启用就能用。", { v1: id }))
+      const result = await window.pilot.plugins.installBuiltin(workspace.path, id)
+      setNotice(
+        installNotice(
+          result,
+          t("已安装内置插件 {v1}，到「已安装」里勾选启用就能用。", { v1: id }),
+        ),
+      )
       setTab('installed')
       await refresh()
     })
@@ -604,7 +633,7 @@ export function PluginsPanel({
 
       {error ? <div className="tools-error plugins-alert">{error}</div> : null}
       {notice ? (
-        <div className="tools-note plugins-notice">
+        <div className="tools-note plugins-notice" title={notice}>
           <CheckIcon width={13} height={13} /> {notice}
         </div>
       ) : null}

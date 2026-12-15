@@ -107,6 +107,8 @@ import {
   emitTodos,
   emitScheduled,
 } from './handlers/runtime'
+import { readExpiredPhones } from './expiry'
+import { readCodeIdentity } from './unique-code'
 import {
   pluginHost,
   appPluginHost,
@@ -186,6 +188,7 @@ import {
   openWorkspace,
   removeWorkspace,
   deleteSession,
+  clearFinishedSessions,
   createSession,
   renameSession,
   setSessionModel,
@@ -244,6 +247,12 @@ export class CompanionServer {
   pairApprovalTimer: NodeJS.Timeout | null = null
   connections = new Set<ClientConnection>()
   byPhone = new Map<string, ClientConnection>()
+  /** 反向请求（被控端 → 控制端）的等待表，按请求 id 存；见 `requestPhone`。 */
+  readonly reverseWaiters = new Map<
+    string,
+    { resolve: (value: unknown) => void; reject: (error: Error) => void }
+  >()
+  private reverseCounter = 0
   readonly phoneSockets = new Set<string>()
   readonly relayRooms = new Map<string, RelayRoom>()
   readonly pendingUploads = new Map<string, PendingUpload>()
@@ -331,6 +340,12 @@ export class CompanionServer {
           ),
           port: clampInt(parsed.port, DEFAULT_PORT, 1024, 65_535),
           phones: parsed.phones,
+          // 读侧白名单：墓碑不写进这里就会「重启即丢」，被删设备的提示也就
+          // 退化成一句无法解释的「配对已失效」。
+          expiredPhones: readExpiredPhones(parsed.expiredPhones),
+          // 唯一码身份同理：唯一码、动态密码密钥、房间密钥与配对密钥必须跨重启
+          // 保持不变，否则重启后就换了唯一码，已配对手机的重连凭据也对不上。
+          ...readCodeIdentity(parsed),
         }
       }
     } catch (error) {
@@ -802,6 +817,11 @@ export class CompanionServer {
     return sendEncrypted(this, phoneId, value)
   }
 
+  /** 反向请求：把对端回的响应交给等待者（见 `handlers/handshake.ts`）。 */
+  settleEncryptedResponse(value: Record<string, unknown>): void {
+    this.settleReverseResponse(value)
+  }
+
   /**
    * 手机请求分发：具体 case 按域放在 handlers/ 下，这里只做转交。
    * 错误文案仍由各域的 default 分支给出，和拆分前一致。
@@ -818,6 +838,87 @@ export class CompanionServer {
     return withCompanionScope(this.scopeFor(access), () =>
       routePhoneRequest(this, method, params, phone, access),
     )
+  }
+
+  /**
+   * 反控：向已开启反控的对端（控制端）发一条请求并等它回结果。
+   *
+   * 与手机→电脑方向共用同一对密钥，只是方向反过来（电脑用 `pcToPhone` 加密请求，
+   * 对端用 `phoneToPc` 回响应）。只有 `phone.reverse === true` 且连接在线时才允许。
+   */
+  async requestPhone(
+    phoneId: string,
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = 30_000,
+  ): Promise<unknown> {
+    const phone = this.state.phones[phoneId]
+    if (!phone) throw new Error('这台反向设备已经不在配对列表里')
+    if (phone.reverse !== true) throw new Error('没有开启反控，不能向这台设备反向发请求')
+    const connection = this.byPhone.get(phoneId)
+    if (!connection || connection.socket.readyState !== WebSocket.OPEN) {
+      throw new Error('这台反向设备当前不在线')
+    }
+    this.reverseCounter += 1
+    const id = `r${this.reverseCounter}`
+    const answer = new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.reverseWaiters.delete(id)) {
+          reject(new Error(`等待反控端回应超时（${method}）`))
+        }
+      }, timeoutMs)
+      timer.unref?.()
+      this.reverseWaiters.set(id, {
+        resolve: (value) => {
+          clearTimeout(timer)
+          resolve(value)
+        },
+        reject: (error) => {
+          clearTimeout(timer)
+          reject(error)
+        },
+      })
+    })
+    await this.sendEncrypted(phoneId, { type: 'request', id, method, params })
+    return answer
+  }
+
+  /** 收到反控端回的 `{type:'response'}` 时调用，按 id 唤醒等待者。 */
+  settleReverseResponse(value: Record<string, unknown>): void {
+    const id = typeof value['id'] === 'string' ? value['id'] : ''
+    const entry = this.reverseWaiters.get(id)
+    if (!entry) return
+    this.reverseWaiters.delete(id)
+    if (value['ok'] === true) {
+      entry.resolve(value['data'])
+      return
+    }
+    const error = value['error']
+    entry.reject(new Error(typeof error === 'string' && error ? error : '反控端执行失败'))
+  }
+
+  /**
+   * 让已开启反控的对端（控制端）通过同一条配对通道执行本机方法。
+   *
+   * 开关是否开启由调用方（`RemoteService`）按本机记录校验；这里用一条合成的
+   * 主机身份进同一张方法表，不再另造一套处理逻辑。
+   */
+  async handleReverseRequest(method: string, params: Record<string, unknown>): Promise<unknown> {
+    const synthetic: StoredPhone = {
+      phoneId: 'reverse-peer',
+      name: '反控对端',
+      platform: 'desktop',
+      tokenHash: '',
+      pcToPhone: '',
+      phoneToPc: '',
+      outSeq: 1,
+      inSeq: 0,
+      via: 'browser',
+      role: 'host',
+      pairedAt: new Date().toISOString(),
+      lastSeen: null,
+    }
+    return this.handleRequest(method, params, synthetic, 'paired')
   }
 
   /** 这条连接该用哪一套数据面。 */
@@ -931,6 +1032,10 @@ export class CompanionServer {
     return removeWorkspace(this, params)
   }async deleteSession(params: Record<string, unknown>): Promise<{ ok: true }> {
     return deleteSession(this, params)
+  }async clearFinishedSessions(
+    params: Record<string, unknown>,
+  ): Promise<{ deleted: number; skipped: number; deletedIds: string[] }> {
+    return clearFinishedSessions(this, params)
   }async toolRegistry(workspacePath: string): Promise<DynamicToolRegistry> {
     return toolRegistry(this, workspacePath)
   }async phoneDirectory(

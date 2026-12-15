@@ -3,6 +3,7 @@ import {
   evolutionEnabledFor,
   productNameOf,
   resolveBuildChannel,
+  specialistsEnabledFor,
   type BuildChannel,
 } from '../shared/build-channel'
 
@@ -36,4 +37,12 @@ export function processProductName(): string {
  */
 export function processEvolutionEnabled(): boolean {
   return evolutionEnabledFor(processBuildChannel())
+}
+
+/**
+ * 本进程是否开放专员功能：暂时只在开发版开放，产品化版隐藏入口与相关工具
+ * （见 `specialists-gate`）。
+ */
+export function processSpecialistsEnabled(): boolean {
+  return specialistsEnabledFor(processBuildChannel())
 }

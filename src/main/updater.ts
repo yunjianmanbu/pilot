@@ -1,6 +1,7 @@
 import { app, net } from 'electron'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { accessSync, constants, createReadStream, createWriteStream } from 'node:fs'
 import { access, copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -40,8 +41,16 @@ const MANIFEST_LIMIT_BYTES = 64 * 1024
 const MANIFEST_TIMEOUT_MS = 20_000
 const DOWNLOAD_IDLE_TIMEOUT_MS = 45_000
 const PROGRESS_INTERVAL_MS = 150
+/** 本机复制安装包的分块大小：小到能推出平滑进度，大到不至于几千次 syscall。 */
+const LOCAL_COPY_CHUNK_BYTES = 1024 * 1024
 /** 「空闲重启」排队时的检查间隔：任务结束后最多 2 秒就开始安装。 */
 const IDLE_RESTART_POLL_MS = 2_000
+/**
+ * Windows 安装器是静默运行的（`/S`），Pilot 一退出就没有任何窗口能显示进度。
+ * 这里多留一点时间，让渲染层的「正在安装」遮罩真正画出来再退出；
+ * 否则界面在遮罩出现前就没了，用户只会看到窗口凭空消失。
+ */
+export const INSTALL_EXIT_DELAY_MS = 1_500
 const MAX_BLOCKMAP_BYTES = 8 * 1024 * 1024
 const MAX_BLOCKMAP_UNCOMPRESSED_BYTES = 32 * 1024 * 1024
 
@@ -622,7 +631,7 @@ export class UpdaterService {
     try {
       await mkdir(this.updateDir, { recursive: true })
       await rm(temporary, { force: true })
-      await copyFile(source, temporary)
+      await this.copyLocalInstaller(source, temporary, release)
       const info = await stat(temporary)
       if (!info.isFile() || info.size !== release.size) {
         throw new Error(
@@ -661,6 +670,50 @@ export class UpdaterService {
       })
     }
     return this.stateSnapshot()
+  }
+
+  /**
+   * 把本机更新目录里的安装包分块复制进 `updates/`，边拷边报进度。
+   *
+   * 原来用的 `copyFile` 在一次系统调用里做完：拷 170 MB 期间主进程发不出任何
+   * `progress`，弹框只能从 0% 直接跳到 100%，看上去就是「点了没反应」。
+   * 改成 1 MB 分块读写、每 `PROGRESS_INTERVAL_MS` 推一次，进度才有真实位移。
+   * 进度封顶 0.99：校验通过前不能显示 100%，否则紧接着的 SHA-256 失败会显得像回退。
+   */
+  private async copyLocalInstaller(
+    source: string,
+    target: string,
+    release: UpdateRelease,
+  ): Promise<void> {
+    const input = createReadStream(source, { highWaterMark: LOCAL_COPY_CHUNK_BYTES })
+    const output = createWriteStream(target)
+    const total = release.size
+    let transferred = 0
+    let lastEmit = 0
+    try {
+      for await (const chunk of input) {
+        const buffer = chunk as Buffer
+        transferred += buffer.length
+        if (!output.write(buffer)) await once(output, 'drain')
+        const now = Date.now()
+        if (now - lastEmit < PROGRESS_INTERVAL_MS) continue
+        lastEmit = now
+        this.publish({
+          status: 'downloading',
+          release,
+          progress: total > 0 ? Math.min(0.99, transferred / total) : 0,
+          transferred,
+          total,
+          message: `正在从本机更新目录取 v${release.version}…`,
+        })
+      }
+      output.end()
+      await finished(output)
+    } catch (error) {
+      input.destroy()
+      output.destroy()
+      throw error
+    }
   }
 
   private async runDownload(release: UpdateRelease): Promise<UpdateState> {
@@ -1391,7 +1444,9 @@ export class UpdaterService {
     if (this.state.relocatingToUserDir) {
       // A per-user install never elevates; quit so the installer can relaunch
       // the new copy without fighting this process for the instance lock.
-      setTimeout(() => app.quit(), 300)
+      // 这条路径同样要留出「正在安装」遮罩的显示时间，否则重定位升级时窗口
+      // 会在 300ms 内消失，用户看到的还是「点了一下就没了」。
+      setTimeout(() => app.quit(), INSTALL_EXIT_DELAY_MS)
       return
     }
 
@@ -1412,7 +1467,7 @@ export class UpdaterService {
       return
     }
 
-    setTimeout(() => app.quit(), 300)
+    setTimeout(() => app.quit(), INSTALL_EXIT_DELAY_MS)
   }
 
   /**

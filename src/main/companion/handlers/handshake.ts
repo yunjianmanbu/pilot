@@ -18,14 +18,151 @@ import {
   ID_RE,
   LOOKUP_RE,
   PAIRING_MAX_ATTEMPTS,
-  PAIR_EXPIRY_MS,
   PROTOCOL_VERSION,
   PUBLIC_KEY_RE,
+  UNIQUE_CODE_LOCK_MS,
+  UNIQUE_CODE_MAX_FAILURES,
+  UNIQUE_CODE_RE,
 } from '../constants'
+import {
+  codePairSecret,
+  ensureCodeIdentity,
+  normalizeCodePassword,
+  verifyCodePassword,
+} from '../unique-code'
 import { asRecord, cleanText, nowIso, seal, unseal } from '../helpers'
+import { expiredOf, expiredReconnectMessage, forgetExpired, idleExpired, idleExpiredMessage, lostPairNotice, rememberExpired } from '../expiry'
 import { accessLevelOf } from '../access-level'
 import type { ClientConnection, StoredPhone } from '../types'
 import type { CompanionServer } from '../server'
+
+interface CodeFailureState {
+  count: number
+  lockedUntil: number
+}
+
+const CODE_FAILURES = new WeakMap<CompanionServer, Map<string, CodeFailureState>>()
+
+function codeFailureMap(host: CompanionServer): Map<string, CodeFailureState> {
+  let map = CODE_FAILURES.get(host)
+  if (!map) {
+    map = new Map<string, CodeFailureState>()
+    CODE_FAILURES.set(host, map)
+  }
+  return map
+}
+
+/**
+ * 唯一码直连配对：手机只凭 9 位数字唯一码 + 当前 5 分钟密码加入。
+ * 密码校验通过直接放行，不需要电脑前的人点确认；连续输错会按唯一码锁定。
+ */
+async function handleCodePairJoin(
+  host: CompanionServer,
+  connection: ClientConnection,
+  frame: Record<string, unknown>,
+): Promise<void> {
+  const code = String(frame['code'] ?? '')
+  const phoneId = frame['phoneId']
+  const name = cleanText(frame['name'], '手机', 80)
+  const platform = cleanText(frame['platform'], 'mobile', 40)
+  const phonePub = frame['phonePub']
+  if (typeof phoneId !== 'string' || !ID_RE.test(phoneId)) {
+    host.sendRaw(connection.socket, { type: 'pair.rejected', reason: '手机标识不正确' })
+    return
+  }
+  if (typeof phonePub !== 'string' || !PUBLIC_KEY_RE.test(phonePub)) {
+    host.sendRaw(connection.socket, { type: 'pair.rejected', reason: '手机公钥不正确' })
+    return
+  }
+  const { identity, changed } = ensureCodeIdentity(host)
+  if (changed) await host.saveNow()
+  if (!UNIQUE_CODE_RE.test(code) || code !== identity.code) {
+    host.sendRaw(connection.socket, { type: 'pair.rejected', reason: '唯一码不正确' })
+    return
+  }
+  const failures = codeFailureMap(host)
+  const now = Date.now()
+  const record = failures.get(code)
+  if (record && record.lockedUntil > now) {
+    const minutes = Math.max(1, Math.ceil((record.lockedUntil - now) / 60_000))
+    host.sendRaw(connection.socket, {
+      type: 'pair.rejected',
+      reason: `密码错误次数过多，请 ${minutes} 分钟后再试`,
+    })
+    return
+  }
+  const password = frame['password']
+  if (!verifyCodePassword(identity.secret, password, now)) {
+    const count = ((record && record.lockedUntil <= now ? record.count : 0) || 0) + 1
+    if (count >= UNIQUE_CODE_MAX_FAILURES) {
+      failures.set(code, { count: 0, lockedUntil: now + UNIQUE_CODE_LOCK_MS })
+      host.sendRaw(connection.socket, {
+        type: 'pair.rejected',
+        reason: '密码错误次数过多，请 5 分钟后再试',
+      })
+    } else {
+      failures.set(code, { count, lockedUntil: 0 })
+      host.sendRaw(connection.socket, {
+        type: 'pair.rejected',
+        reason: '动态密码不正确或已过期',
+      })
+    }
+    return
+  }
+  failures.delete(code)
+  let keys
+  try {
+    keys = derivePairKeys(
+      identity.privateKey,
+      phonePub,
+      codePairSecret(code, normalizeCodePassword(password)),
+    )
+  } catch {
+    host.sendRaw(connection.socket, { type: 'pair.rejected', reason: '配对密钥不正确' })
+    return
+  }
+  if (connection.socket.readyState !== WebSocket.OPEN) return
+  const token = randomToken()
+  const pairedAt = nowIso()
+  const protocol = frame['protocol'] === 2 ? 2 : 1
+  const relayUrl = host.relayUrl()
+  const relayEnabled = Boolean(relayUrl)
+  host.state.phones[phoneId] = {
+    phoneId,
+    name,
+    platform,
+    tokenHash: hashToken(token),
+    tokenSealed: seal(token),
+    pcToPhone: seal(keys.pcToPhone.toString('base64url')),
+    phoneToPc: seal(keys.phoneToPc.toString('base64url')),
+    outSeq: 1,
+    inSeq: 0,
+    via: 'qr',
+    pairedAt,
+    lastSeen: pairedAt,
+    ...(relayEnabled
+      ? { relayRoom: identity.code, relayKey: identity.roomKey, relayUrl }
+      : {}),
+  }
+  forgetExpired(host.state, phoneId)
+  await host.saveNow()
+  const confirmationValue: Record<string, unknown> = {
+    type: 'pair.accept',
+    deviceId: host.state.deviceId,
+    deviceName: host.options.deviceName,
+  }
+  if (protocol >= 2) confirmationValue['token'] = token
+  const confirmation = encryptPayload(keys.pcToPhone, confirmationValue, 1)
+  host.sendRaw(connection.socket, {
+    type: 'pair.accepted',
+    payload: confirmation,
+    protocol,
+    deviceId: host.state.deviceId,
+    deviceName: host.options.deviceName,
+    hostPublicKey: identity.publicBase64,
+  })
+  host.emitStatus()
+}
 
 export async function handlePairJoin(
   host: CompanionServer,
@@ -35,6 +172,11 @@ export async function handlePairJoin(
   connection.pairAttempts += 1
   if (connection.pairAttempts > PAIRING_MAX_ATTEMPTS) {
     connection.socket.close(4008, 'too many attempts')
+    return
+  }
+  const code = frame['code']
+  if (typeof code === 'string' && UNIQUE_CODE_RE.test(code)) {
+    await handleCodePairJoin(host, connection, frame)
     return
   }
   const lookup = frame['lookup']
@@ -73,20 +215,20 @@ export async function handlePairJoin(
     host.sendRaw(connection.socket, { type: 'pair.rejected', reason: '配对密钥不正确' })
     return
   }
-  // 普通配对二维码只发起请求，必须等电脑前的人确认；换机二维码由已配对
-  // 手机经认证通道申请，扫码本身已经证明持有一次性密钥，直接放行。
-  // 两条路径都受 TTL 和「一次使用后清空 offer」约束。
+  // 手机扫码/换机配对不再等电脑前的人点确认：持有未过期的配对链接本身就是
+  // 凭证（链接 TTL 5 分钟、用一次即清）。但远端浏览器 /access 带着页面自报的
+  // 身份（可能是 host），它必须仍由本机确认后才放行。
   let decidedRole: 'host' | 'client' | undefined = offer.viaAccess ? offer.role : undefined
-  if (!offer.autoApprove) {
+  if (offer.viaAccess && !offer.autoApprove) {
     const busy = Boolean(host.pendingPair)
     if (!busy) host.sendRaw(connection.socket, { type: 'pair.pending' })
     const decision = await host.requestPairApproval(connection, {
       phoneId,
       name,
       platform,
-      mode: offer.viaAccess ? 'browser' : 'qr',
+      mode: 'browser',
       // 页面自报的身份只是审批页的默认值，最终以这里的决定为准。
-      ...(offer.viaAccess && offer.role ? { role: offer.role } : {}),
+      ...(offer.role ? { role: offer.role } : {}),
     })
     if (!decision.approved) {
       host.sendRaw(connection.socket, {
@@ -95,7 +237,7 @@ export async function handlePairJoin(
       })
       return
     }
-    if (offer.viaAccess) decidedRole = decision.role ?? decidedRole ?? 'client'
+    decidedRole = decision.role ?? decidedRole ?? 'client'
   }
   // The answer can arrive after the QR code was replaced or the socket died.
   if (!host.offerAlive(offer)) {
@@ -134,6 +276,8 @@ export async function handlePairJoin(
       : {}),
   }
   host.consumeOffer(offer)
+  // 同一台设备重新配对了：旧的「闲置过期」墓碑不该继续影响它下次连接。
+  forgetExpired(host.state, phoneId)
   await host.saveNow()
   const confirmationValue: Record<string, unknown> = {
     type: 'pair.accept',
@@ -153,6 +297,25 @@ export async function handlePairJoin(
   if (protocol < 2) accepted['token'] = token
   host.sendRaw(connection.socket, accepted)
   host.emitStatus()
+}
+
+/**
+ * 把一条闲置过期的记录从状态里移除，并留下能解释原因的墓碑。
+ *
+ * 除了改状态还要做三件事：落盘（否则重启后墓碑丢了，下次连上来的设备又只能
+ * 看到「配对已失效」）、刷新状态（设置页的设备列表立刻少一条）、给桌面一条
+ * 提示——记录凭空消失正是用户最困惑的地方。
+ */
+export async function expireIdlePhone(
+  host: CompanionServer,
+  phone: StoredPhone,
+  phoneId: string,
+): Promise<void> {
+  delete host.state.phones[phoneId]
+  rememberExpired(host.state, phoneId, phone)
+  await host.saveNow()
+  host.emitStatus()
+  host.notify({ type: 'notice', level: 'warn', message: lostPairNotice(phone.name) })
 }
 
 export async function handleHello(
@@ -176,7 +339,23 @@ export async function handleHello(
   }
   const phone = host.state.phones[phoneId]
   if (!phone) {
-    host.sendError(connection, 'auth_failed', '配对已失效，请在电脑上重新生成二维码')
+    // 记录不在就说清楚「为什么不在」：墓碑命中说明是闲置过期被清的，否则
+    // 只能说本机没有这份记录（手动解除或从未配对）。
+    const gone = expiredOf(host.state, phoneId)
+    host.sendError(
+      connection,
+      gone ? 'pair_expired' : 'auth_failed',
+      gone
+        ? expiredReconnectMessage(gone)
+        : '本机没有这台设备的配对记录（可能已在电脑上解除配对），请重新扫码配对',
+    )
+    return
+  }
+  if (idleExpired(phone)) {
+    // 判定只需要 lastSeen，不必让这台设备先走一遍 challenge/proof 再被拒。
+    const name = phone.name
+    await expireIdlePhone(host, phone, phoneId)
+    host.sendError(connection, 'pair_expired', idleExpiredMessage(name))
     return
   }
   const protocol = frame['protocol'] === 2 ? 2 : 1
@@ -267,14 +446,13 @@ export async function completeHello(
   phone: StoredPhone,
   phoneId: string,
 ): Promise<void> {
-  const lastActive = phone.lastSeen ?? phone.pairedAt
-  if (Date.now() - new Date(lastActive).getTime() > PAIR_EXPIRY_MS) {
-    delete host.state.phones[phoneId]
-    await host.saveNow()
+  if (idleExpired(phone)) {
+    const name = phone.name
+    await expireIdlePhone(host, phone, phoneId)
     host.sendRaw(connection.socket, {
       type: 'error',
       code: 'pair_expired',
-      message: '已超过 7 天未使用，请在电脑上重新生成配对二维码',
+      message: idleExpiredMessage(name),
     })
     connection.socket.close(4003, 'expired')
     return
@@ -351,6 +529,11 @@ export async function handleEncrypted(
   const value = asRecord(decoded.value)
   if (value['type'] === 'ping') {
     await host.sendEncrypted(phoneId, { type: 'pong', t: Date.now() })
+    return
+  }
+  // 反控：控制端对被控端反向请求回的响应，按 id 唤醒 `requestPhone` 的等待者。
+  if (value['type'] === 'response') {
+    host.settleEncryptedResponse(value)
     return
   }
   if (value['type'] !== 'request') return

@@ -54,8 +54,20 @@ export function settlePlan(
   options: { inferDone?: boolean } = {},
 ): Plan | null {
   if (!plan.items.some((item) => item.status === 'in_progress')) return null
+  /**
+   * 本轮结束时最后一项还挂在 in_progress，回退成什么。
+   *
+   * 以前只有「推断完成」与「降级成待办」两档：批量指令（`taskCount >= 2`）一律
+   * 降级，理由是那一项可能是模型答完时放弃的工作。代价是界面永远少一格——面板
+   * 按 `settled` 才能把 in_progress 画成完成，一旦被降成 pending，那个勾就再也回
+   * 不来了，读者看到的就是「计划总是执行到一半」。
+   *
+   * 现在分成三档：completed 且允许推断 → done；completed 但保守 → 保留
+   * in_progress（数据不虚报完成，界面按 settled 显示为完成，重载时
+   * `settleStalePlans` 看到本轮 completed 再落成 done）；没正常完成 → pending。
+   */
   const fallback: PlanItem['status'] =
-    status === 'completed' && options.inferDone !== false ? 'done' : 'pending'
+    status !== 'completed' ? 'pending' : options.inferDone !== false ? 'done' : 'in_progress'
   return {
     ...plan,
     items: plan.items.map((item) =>

@@ -9,7 +9,13 @@
  * 「你看的是哪台机器」必须全程可见，而不是只在进入时提示一次。
  */
 
-/* ── 侧栏：远程执行机分组 ─────────────────────────────────────────────── */
+/* 侧栏：远程执行机分组
+ *
+ * 层级是「段头（远程执行机）→ 设备行 → 工作区组 → 会话行」。设备行借用本机
+ * `.local-section-head` / `.local-section-toggle`（与上面「本地」段头同一份规则、
+ * 同一份数字）；卡片只留给工作区组，也就是本地唯一的「组」。因此远程工作区组头
+ * 与会话行的左边缘、行高、hover、当前项高亮都等于本地那一段，不需要任何缩进
+ * 补偿——设备行下面直接排工作区组，中间不套 `.session-group-items`。 */
 
 /* 远程这一段与上面本地区块的间距走同一条节奏：本机每个 `.session-group`
    自带 `margin-bottom: 7px`，到这里不再另加 margin-top，所以从上一组底边到
@@ -66,16 +72,19 @@
   letter-spacing: 0;
 }
 
-/* 组头只剩这一个按钮，位置与尺寸和本地工作区分组的「＋」完全相同：多摆一个
-   就会把设备名提前截断一截，两段列表合起来看就像两种控件。低频且破坏性的
-   「移除这台电脑」放在组头右键菜单里（见 RemoteHostsGroup）。 */
+/* 设备行只剩这一个按钮，位置与尺寸和本地段头的「＋」、工作区分组的「＋」
+   完全相同：多摆一个就会把设备名提前截断一截，两段列表合起来看就像两种控件。
+   低频且破坏性的「移除这台电脑」放在设备行右键菜单里（见 RemoteHostsGroup）。 */
 .remote-group-toggle {
   font-size: calc(12px * var(--font-scale));
 }
 
+/* 设备行下的说明行（未连接 / 空列表 / 报错 / 对方的负载）。左内边距抄
+   `.session-group-head` 的 9px：这些行紧贴在设备行下方、工作区组上方，文字得和
+   它下面那些组头的名字落在同一条竖线上，否则「这台机器怎么了」会显得缩在左侧。 */
 .remote-group-placeholder,
 .remote-group-error {
-  padding: 5px 8px 6px 2px;
+  padding: 5px 8px 6px 9px;
   color: var(--sidebar-muted);
   font-size: calc(11px * var(--font-scale));
   line-height: 1.5;
@@ -84,6 +93,21 @@
 .remote-group-error {
   color: var(--red);
   word-break: break-word;
+}
+
+/* 设备收起时把整块内容收起来。本地工作区组靠 `.session-group.collapsed
+   .session-group-items` 收，而设备下面那层叫 `remote-host-body`（不是 items，
+   否则又会被推 22px），所以这条得自己写一遍，否则点折叠只会转箭头。 */
+.remote-host.collapsed .remote-host-body {
+  display: none;
+}
+
+/* 对方自报「忙」时的一行说明：只在真忙时出现，默认列表不会被它推开。 */
+.remote-group-load {
+  padding: 5px 8px 6px 9px;
+  color: var(--sidebar-muted);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.5;
 }
 
 /* 远程会话行没有删除按钮（删的是另一台电脑上的记录），右侧仍保留本地那 30px：
@@ -261,6 +285,10 @@
 
 .remote-pair-input::placeholder {
   color: var(--faint);
+}
+
+.remote-pair-code-password {
+  margin-top: 8px;
 }
 
 .remote-pair-error {

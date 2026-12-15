@@ -5,7 +5,11 @@ import {
   usageLevel,
   usagePercent,
 } from '../src/shared/system-info'
-import { resourceUsage } from '../src/main/resource-usage'
+import {
+  parseDarwinUsedMemory,
+  parseLinuxUsedMemory,
+  resourceUsage,
+} from '../src/main/resource-usage'
 
 describe('usagePercent', () => {
   it('returns the used share clamped to 0..100', () => {
@@ -39,6 +43,64 @@ describe('usageLevel', () => {
   it('keeps an unreadable sample neutral so the bar does not turn red', () => {
     expect(usageLevel(null)).toBe('ok')
     expect(usageLevel(Number.NaN)).toBe('ok')
+  })
+})
+
+describe('parseDarwinUsedMemory', () => {
+  const vmStat = [
+    'Mach Virtual Memory Statistics: (page size of 16384 bytes)',
+    'Pages free:                               18235.',
+    'Pages active:                            844193.',
+    'Pages inactive:                          500000.',
+    'Pages speculative:                        18932.',
+    'Pages throttled:                              0.',
+    'Pages wired down:                        167000.',
+    'Pages purgeable:                          12345.',
+    '"Translation faults":                  12345678.',
+    'File-backed pages:                       600000.',
+    'Anonymous pages:                         300000.',
+    'Pages stored in compressor:               40000.',
+    'Pages occupied by compressor:             25000.',
+  ].join('\n')
+
+  it('counts app + wired + compressor and leaves file cache out', () => {
+    // (300000 + 167000 + 25000) × 16384；inactive / file-backed 缓存不计入。
+    expect(parseDarwinUsedMemory(vmStat)).toBe(492000 * 16384)
+  })
+
+  it('falls back to active pages on older vm_stat output', () => {
+    const older = [
+      'Mach Virtual Memory Statistics: (page size of 4096 bytes)',
+      'Pages free:                               100.',
+      'Pages active:                            200.',
+      'Pages inactive:                          900.',
+      'Pages wired down:                         50.',
+      'Pages used by VM compressor:              10.',
+    ].join('\n')
+    expect(parseDarwinUsedMemory(older)).toBe(260 * 4096)
+  })
+
+  it('clamps to the total and refuses a half-parsed reading', () => {
+    expect(parseDarwinUsedMemory(vmStat, 1024)).toBe(1024)
+    expect(parseDarwinUsedMemory('Mach Virtual Memory Statistics: (page size of 16384 bytes)')).toBeNull()
+  })
+})
+
+describe('parseLinuxUsedMemory', () => {
+  const meminfo = [
+    'MemTotal:       16384000 kB',
+    'MemFree:         1000000 kB',
+    'MemAvailable:    8192000 kB',
+    'Buffers:          200000 kB',
+    'Cached:          7000000 kB',
+  ].join('\n')
+
+  it('uses MemAvailable so page cache is not counted as used', () => {
+    expect(parseLinuxUsedMemory(meminfo, 16384000 * 1024)).toBe(8192000 * 1024)
+  })
+
+  it('returns null when MemAvailable is missing', () => {
+    expect(parseLinuxUsedMemory('MemTotal:       16384000 kB\nMemFree:   1000 kB', 16384000 * 1024)).toBeNull()
   })
 })
 

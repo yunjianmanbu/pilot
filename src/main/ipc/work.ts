@@ -16,8 +16,14 @@ export function registerWorkIpc(ctx: IpcContext): void {
     ctx.runner.insertQueueItem(sessionId, taskId),
   )
 
-  ctx.handle('pilot:queue-update', (sessionId: string, taskId: string, content: string) =>
-    ctx.runner.updateQueueItem(sessionId, taskId, content),
+  ctx.handle(
+    'pilot:queue-update',
+    (
+      sessionId: string,
+      taskId: string,
+      content: string,
+      attachments?: { images?: unknown; references?: unknown },
+    ) => ctx.runner.updateQueueItem(sessionId, taskId, content, attachments),
   )
 
   ctx.handle('pilot:queue-to-todo', (sessionId: string, taskId: string) =>
@@ -87,8 +93,14 @@ export function registerWorkIpc(ctx: IpcContext): void {
 
   ctx.handle(
     'pilot:todo-add',
-    async (sessionId: string, text: string, clientId?: string, priority?: TodoPriority) => {
-      const todo = await ctx.store.addTodo(sessionId, text, 'user', clientId, priority)
+    async (
+      sessionId: string,
+      text: string,
+      clientId?: string,
+      priority?: TodoPriority,
+      attachments?: { images?: unknown; references?: unknown },
+    ) => {
+      const todo = await ctx.store.addTodo(sessionId, text, 'user', clientId, priority, attachments)
       ctx.emitTodos(sessionId)
       return todo
     },
@@ -96,8 +108,14 @@ export function registerWorkIpc(ctx: IpcContext): void {
 
   ctx.handle(
     'pilot:todo-update',
-    async (sessionId: string, todoId: string, text: string, priority?: TodoPriority) => {
-      const todo = await ctx.store.updateTodo(sessionId, todoId, text, priority)
+    async (
+      sessionId: string,
+      todoId: string,
+      text: string,
+      priority?: TodoPriority,
+      attachments?: { images?: unknown; references?: unknown },
+    ) => {
+      const todo = await ctx.store.updateTodo(sessionId, todoId, text, priority, attachments)
       ctx.emitTodos(sessionId)
       return todo
     },
@@ -126,7 +144,12 @@ export function registerWorkIpc(ctx: IpcContext): void {
     const todo = ctx.store.todo(sessionId, todoId)
     if (!todo) throw new Error('待办不存在')
     if (todo.status === 'sent') throw new Error('该待办已发送')
-    const result = await ctx.runner.sendMessage(sessionId, todo.text, 'queue')
+    // 待办带回图片/参照时一起发出去：以前只发 todo.text，图只存在于待办行上，
+    // 用户看到「2 张图」却拿到一条纯文字任务。
+    const result = await ctx.runner.sendMessage(sessionId, todo.text, 'queue', {
+      images: todo.images,
+      references: todo.references,
+    })
     const updated = await ctx.store.markTodoSent(
       sessionId,
       todoId,
@@ -145,7 +168,10 @@ export function registerWorkIpc(ctx: IpcContext): void {
     let failed = 0
     for (const todo of pending) {
       try {
-        await ctx.runner.sendMessage(sessionId, todo.text, 'queue')
+        await ctx.runner.sendMessage(sessionId, todo.text, 'queue', {
+          images: todo.images,
+          references: todo.references,
+        })
         await ctx.store.markTodoSent(sessionId, todo.id, ctx.runner.activeRun(sessionId)?.runId)
         sent += 1
       } catch {

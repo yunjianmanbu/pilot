@@ -3,6 +3,8 @@ import {
   collapseCompletedTurns,
   compactToolResults,
   COMPACTED_MARKER,
+  cutAt,
+  cutTail,
   declarationSkeleton,
   DEFAULT_COMPACT_ABOVE,
   DIGEST_MAX_CHARS,
@@ -510,5 +512,77 @@ describe('toolOutputCharsFor', () => {
 
   it('never returns a cap too small to carry a file', () => {
     expect(toolOutputCharsFor(1_000, 16_000)).toBe(1_000)
+  })
+})
+
+/**
+ * Index of the first code unit that is half of a surrogate pair with no
+ * partner, or -1. This is the exact defect `JSON.stringify` turns into the
+ * `\ud83d` escape the providers reject.
+ */
+function loneSurrogateAt(text: string): number {
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(index + 1)
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return index
+      index += 1
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return index
+    }
+  }
+  return -1
+}
+
+describe('surrogate-safe truncation', () => {
+  // A 320-unit cut landed between the halves of 🟡 in a real session: the
+  // digest was re-sent on every step, so `JSON.stringify` wrote `\ud83d` into
+  // the request body and the provider refused the whole body before reading a
+  // message (DeepSeek: "Failed to parse the request body as JSON", GLM: "no
+  // low surrogate in string").
+  const EMOJI_AT_BOUNDARY = `${'a'.repeat(319)}🟡${'b'.repeat(40)}`
+
+  it('cutAt stops one unit short instead of splitting an emoji', () => {
+    const cut = cutAt(EMOJI_AT_BOUNDARY, 320)
+    expect(cut.length).toBe(319)
+    expect(cut.endsWith('a')).toBe(true)
+    expect(loneSurrogateAt(cut)).toBe(-1)
+  })
+
+  it('cutAt still cuts plain text at the limit', () => {
+    expect(cutAt('plain', 10)).toBe('plain')
+    expect(cutAt('plain text', 5)).toBe('plain')
+    expect(cutAt('plain', 0)).toBe('')
+  })
+
+  it('cutTail never starts on the second half of a pair', () => {
+    // 10 units from the end starts on 🟡's low surrogate.
+    const text = `${'a'.repeat(40)}🟡${'b'.repeat(9)}`
+    const tail = cutTail(text, 10)
+    expect(loneSurrogateAt(tail)).toBe(-1)
+    expect(tail).toBe(`🟡${'b'.repeat(9)}`)
+  })
+
+  it('a folded turn ending on an emoji boundary produces a valid digest', () => {
+    const messages: AgentMessage[] = [
+      { role: 'user', content: 'request 1' },
+      { role: 'assistant', content: EMOJI_AT_BOUNDARY },
+      { role: 'user', content: 'request 2' },
+      { role: 'assistant', content: 'answer 2' },
+      { role: 'user', content: 'request 3' },
+      { role: 'assistant', content: 'answer 3' },
+    ]
+    const digest = collapseCompletedTurns(messages).messages[0]?.content ?? ''
+    expect(digest).toContain('结论：')
+    // Truncation still happens; only the cut moved one unit left.
+    expect(digest).toContain('…')
+    expect(loneSurrogateAt(digest)).toBe(-1)
+    expect(JSON.stringify(digest)).not.toContain('\\ud83d')
+  })
+
+  it('truncateMiddle keeps non-BMP characters whole on both cuts', () => {
+    const result = truncateMiddle('🟡'.repeat(300), 510)
+    expect(result).toContain('已截断')
+    expect(loneSurrogateAt(result)).toBe(-1)
   })
 })

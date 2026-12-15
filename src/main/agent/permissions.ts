@@ -6,7 +6,7 @@ import type {
   ToolCall,
 } from '../../shared/types'
 import { detectUploadVector } from './learning'
-import { APPLY_PATCH, WRITE_FILE } from './tools/spec'
+import { APPLY_PATCH, REMOTE_SSH, WRITE_FILE } from './tools/spec'
 import { autonomyPathDenial, isPrivateShellTarget } from '../../shared/autonomy'
 
 export type PermissionAction = 'allow' | 'ask' | 'deny' | 'classify'
@@ -50,6 +50,12 @@ export interface PermissionInput {
    * 它只放开功能边界，不放开隐私边界：凭据类路径仍在这里被拒。
    */
   fullAutonomy?: boolean
+  /**
+   * 受托伙伴会话的隐私放行（专员 `autonomy === 'partner'`）。为真时，下面的
+   * 隐私硬边界不再拦凭据、私钥、`.env`、浏览器会话库——这是用户把人「当成
+   * 信任伙伴」的明确授权结果，不是模型自己打开的。留痕与禁外发依旧生效。
+   */
+  privatesOpen?: boolean
   /**
    * 用户设置里的「允许改动文件」。为 false 时写文件与打补丁类工具一律拒绝。
    * 它不是审批偏好（“要不要问”），而是能力开关（“允不允许”），所以全部自动
@@ -224,6 +230,33 @@ function toolPath(args: Record<string, unknown>): string | null {
   return typeof args['path'] === 'string' ? normalizePath(args['path']) : null
 }
 
+/**
+ * 一次调用会碰到的全部路径。
+ *
+ * `read_file` 可以带 `paths` 批量读，`apply_patch` 可以带 `files: [{path, edits}]`
+ * 批量改。若权限层只看 `path`，批量里的路径对隐私拒绝、deny 规则与受保护路径
+ * 就都是不可见的——那等于用批量参数绕过边界。所以所有按路径判定的地方都改为
+ * 逐路径检查。
+ */
+function toolPaths(args: Record<string, unknown>): string[] {
+  const paths: string[] = []
+  const single = toolPath(args)
+  if (single !== null) paths.push(single)
+  if (Array.isArray(args['paths'])) {
+    for (const one of args['paths']) {
+      if (typeof one === 'string' && one.trim() !== '') paths.push(normalizePath(one))
+    }
+  }
+  if (Array.isArray(args['files'])) {
+    for (const entry of args['files']) {
+      if (!entry || typeof entry !== 'object') continue
+      const one = (entry as Record<string, unknown>)['path']
+      if (typeof one === 'string' && one.trim() !== '') paths.push(normalizePath(one))
+    }
+  }
+  return paths
+}
+
 export function commandLine(args: Record<string, unknown>): string {
   const command = typeof args['command'] === 'string' ? args['command'].trim() : ''
   const extra = Array.isArray(args['args']) ? args['args'].map(String).join(' ') : ''
@@ -242,15 +275,20 @@ function ruleMatchesSpecifier(
   specifier: string,
   args: Record<string, unknown>,
   workspacePath: string,
+  decision: RuleDecision = 'allow',
 ): boolean {
   if (SHELL_TOOL_NAMES.has(toolName)) {
     return globToRegExp(specifier, false).test(commandLine(args))
   }
   if (FILE_TOOL_NAMES.has(toolName)) {
-    const path = toolPath(args)
-    if (path === null) return false
+    const paths = toolPaths(args)
+    if (paths.length === 0) return false
     const wanted = normalizeRulePath(specifier, workspacePath)
-    return globToRegExp(wanted, true).test(comparePath(path))
+    const pattern = globToRegExp(wanted, true)
+    const matches = (path: string): boolean => pattern.test(comparePath(path))
+    // deny/ask 只要命中任意一个路径就生效（宁可多拦）；allow 要让这一批里的每个
+    // 路径都落在规则里才放行，否则批量参数会把未授权的路径夹带进来。
+    return decision === 'allow' ? paths.every(matches) : paths.some(matches)
   }
   return false
 }
@@ -269,13 +307,11 @@ function isProtectedWrite(
   fullAutonomy = false,
 ): boolean {
   if (!EDIT_TOOL_NAMES.has(toolName)) return false
-  const path = toolPath(args)
-  if (!path) return false
   // 完全自主档要把「改自身配置」变成能力：.pilot/（技能、记忆、动态工具、钩子）
   // 与会话级 .mcp.json 放行。.git 与 shell 启动配置仍受保护：前者是回滚能力本身，
   // 后者一旦写坏会让后续所有命令都跑不起来。
   const patterns = fullAutonomy ? ALWAYS_PROTECTED_PATHS : PROTECTED_PATHS
-  return patterns.some((pattern) => pattern.test(path))
+  return toolPaths(args).some((path) => patterns.some((pattern) => pattern.test(path)))
 }
 
 const ALWAYS_PROTECTED_COMMAND =
@@ -1160,7 +1196,7 @@ function firstMatchingRule(
     if (!ruleMatchesTool(parsed.tool, tool.name)) continue
     if (
       parsed.specifier !== null &&
-      !ruleMatchesSpecifier(tool.name, parsed.specifier, args, workspacePath)
+      !ruleMatchesSpecifier(tool.name, parsed.specifier, args, workspacePath, decision)
     ) {
       continue
     }
@@ -1211,16 +1247,20 @@ export function evaluatePermission(input: PermissionInput): PermissionVerdict {
     }
   }
 
-  // 完全自主档下的隐私硬边界：凭据、私钥、浏览器会话库、密码库一律不给读写，
-  // 也不允许用执行命令去碰。这一条先于模式与规则，所以「全部自动」+「完全自主」
-  // 也绕不过它：放开的是功能边界，不是别人的秘密。
-  if (input.fullAutonomy === true) {
-    const target = toolPath(args)
-    const privacy = target ? autonomyPathDenial(target) : null
-    if (privacy) {
-      return { action: 'deny', source: 'protected', reason: privacy }
+  // 隐私边界：凭据、私钥、浏览器会话库、密码库默认不给读写，也不允许用执行
+  // 命令去碰。这一条先于模式与规则，所以「全部自动」+「完全自主」也绕不过它：
+  // 放开的是功能边界，不是别人的秘密。唯一的例外是受托伙伴会话
+  // （`privatesOpen`）——那是用户把这件事交出去时的显式授权。
+  if (input.fullAutonomy === true || input.privatesOpen === true) {
+    const privates = { privatesOpen: input.privatesOpen === true }
+    // 逐路径：批量读取（`paths`）里的每一个都要过隐私边界。
+    for (const target of toolPaths(args)) {
+      const privacy = autonomyPathDenial(target, privates)
+      if (privacy) {
+        return { action: 'deny', source: 'protected', reason: privacy }
+      }
     }
-    if (command && isPrivateShellTarget(command)) {
+    if (command && isPrivateShellTarget(command, privates)) {
       return {
         action: 'deny',
         source: 'protected',
@@ -1297,6 +1337,24 @@ export function evaluatePermission(input: PermissionInput): PermissionVerdict {
       source: 'protected',
       reason:
         '构建个人实验版会从可修改的源码生成新的可执行文件，需要你亲自确认。可在设置中开启「允许无人值守的个人构建」后不再询问。',
+    }
+  }
+
+  // 远程 SSH：命令发到另一台电脑上执行，本机沙箱与路径限制都管不到它。
+  // 每次调用都要你亲自授权，任何模式（含全部自动、显式 allow 规则）都不跳过
+  // 这一步；不能询问的模式直接拒绝，而不是悄悄放行。
+  if (tool.name === REMOTE_SSH) {
+    if (mode === 'plan' || mode === 'dontAsk') {
+      return {
+        action: 'deny',
+        source: 'protected',
+        reason: '远程 SSH 需要你亲自确认授权；当前模式不能询问。',
+      }
+    }
+    return {
+      action: 'ask',
+      source: 'protected',
+      reason: '远程 SSH 会在另一台电脑上执行命令，需要你授权这一次调用。',
     }
   }
 

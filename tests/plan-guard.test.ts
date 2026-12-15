@@ -309,6 +309,19 @@ describe('isLargeRequest', () => {
     expect(isLargeRequest('运行 pnpm test')).toBe(false)
   })
 
+  it('does not read acceptance or data wording as a whole-project request', () => {
+    // 基准集 7 道题的 ISSUE 末句原文：这里的「全部」限定的是验收范围。
+    // 旧判据（任一规模词即命中）把 7/7 都当成整摊活，5 道题上自拦 10 次。
+    expect(isLargeRequest('验收由隐藏测试判定，全部用例通过才算解决。')).toBe(false)
+    expect(isLargeRequest('`totalCents` 全部取原值的相反数。')).toBe(false)
+    expect(isLargeRequest('序列化时保留全部结算字段：region、lines。')).toBe(false)
+  })
+
+  it('still recognises the real request when acceptance wording is mixed in', () => {
+    expect(isLargeRequest('把整个系统的所有页面全部改造一遍，全部用例必须通过。')).toBe(true)
+    expect(isLargeRequest('把全部页面都做成真实可用的，最后跑一遍测试。')).toBe(true)
+  })
+
   it('shares the scale vocabulary with the plan guard', () => {
     expect(SCALE_WORDS.test('整个项目')).toBe(true)
     expect(SCALE_WORDS.test('1:1')).toBe(true)

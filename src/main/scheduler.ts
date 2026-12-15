@@ -9,6 +9,16 @@ import type { Store } from './store'
 const TICK_MS = 15_000
 
 /**
+ * 一跳里最多同时启动几条到期任务。
+ *
+ * 原来是一条条 `await`：前一条卡在 resolveReferences（磁盘 IO）或等某个会话
+ * 的锁时，后面已经到期的任务陪它一起等——用户看到的是「明明都到点了，只跑
+ * 了一个」。但也不能无上限并发：一次开机补跑可能同时有几十条。4 路在「多条
+ * 不再互相阻塞」与「不把 IO 和队列一次性打满」之间取值。
+ */
+export const MAX_CONCURRENT_FIRES = 4
+
+/**
  * 晚了超过这个时长才算「错过」。
  *
  * tick 是 15 秒一跳，正常的调度抖动远小于一分钟；而电脑睡眠、关机、进程被挂起
@@ -161,7 +171,7 @@ export class AgentScheduler {
     try {
       this.syncWatchers()
       const due = this.store.dueScheduledTasks()
-      for (const task of due) await this.fireTask(task)
+      await this.fireDue(due)
     } catch (error) {
       // 定时轮询是副线：任何意外失败只报警。主进程不会因此退出（diagnostics 统一兜住
       // 未处理的 rejection），但这一轮已排好的任务会被整批跳过，用户只看到「定时任务不动了」。
@@ -178,6 +188,45 @@ export class AgentScheduler {
       })
     } finally {
       this.ticking = false
+    }
+  }
+
+  /**
+   * 把这一跳到期的任务分给有限个 worker 并行启动。
+   *
+   * 并行只影响「什么时候开始」：每条仍然走 runner.sendMessage，同一会话里的
+   * 多条依旧按会话队列串行（MAX_QUEUE_ITEMS），不同会话才是真并行。
+   */
+  private async fireDue(tasks: ScheduledTask[]): Promise<void> {
+    if (tasks.length === 0) return
+    const queue = [...tasks]
+    const workers = Math.min(MAX_CONCURRENT_FIRES, queue.length)
+    // allSettled 而不是 all：fireTask 自己把运行结果写进 lastStatus，但它开头的
+    // 「会话已不存在 → 删掉这条任务」仍可能抛（磁盘只读、任务刚被别处删掉）。
+    // 用 all 时一个 worker 的 rejection 会让整批一起失败，其余 worker 已经排上的
+    // 任务也跟着被丢弃；allSettled 保证谁失败只影响它自己那一条。
+    const settled = await Promise.allSettled(
+      Array.from({ length: workers }, async () => {
+        for (;;) {
+          const task = queue.shift()
+          if (!task) return
+          // fireTask 自己收口异常（失败写入 lastStatus），一个 worker 不会因一条失败而停。
+          await this.fireTask(task)
+        }
+      }),
+    )
+    for (const entry of settled) {
+      if (entry.status !== 'rejected') continue
+      const message = errorText(entry.reason)
+      const english = this.store.uiLocale() === 'en'
+      this.emit({
+        type: 'notice',
+        level: 'warn',
+        topic: 'schedule',
+        message: english
+          ? `A due task could not be started: ${localizeMain(message, 'en')}`
+          : `有到期任务未能启动：${message}`,
+      })
     }
   }
 

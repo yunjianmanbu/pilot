@@ -14,6 +14,7 @@ import {
 import {
   readWorkspacePack,
   writeWorkspacePack,
+  estimateWorkspacePack,
   type WorkspacePackSnapshot,
 } from '../src/main/workspace-pack'
 
@@ -113,30 +114,26 @@ afterAll(async () => {
 })
 
 describe('workspace pack round trip', () => {
-  it('writes secrets as plaintext and reads them back unchanged', async () => {
+  it('never writes secrets or system settings into the pack', async () => {
     const target = join(root, 'with-secrets.pilotpack.zip')
     await writePack(target, true)
 
-    // 第一层证据：zip 里的密钥文件就是明文，任何拿到包的人都能读。
     const zip = await JSZip.loadAsync(await readFile(target))
-    const secretsEntry = zip.file(PACK_SECRETS_FILE)
-    expect(secretsEntry).toBeTruthy()
-    const rawSecrets = await secretsEntry!.async('string')
-    expect(rawSecrets).toContain('sk-plain-fast-001')
-    expect(rawSecrets).toContain('smtp-plain-password')
-    expect(rawSecrets).toContain('654321')
-
+    // 即使调用方传入密钥与设置，包内也只有工作区自身数据。
+    expect(zip.file(PACK_SECRETS_FILE)).toBeNull()
     const manifest = JSON.parse(await zip.file('manifest.json')!.async('string')) as {
       includesSecrets: boolean
-      counts: { sessions: number; messages: number; files: number; checkpoints: number }
+      scope: Record<string, boolean>
     }
-    expect(manifest.includesSecrets).toBe(true)
-    expect(manifest.counts.sessions).toBe(1)
-    expect(manifest.counts.messages).toBe(2)
-    expect(manifest.counts.files).toBe(2)
-    expect(manifest.counts.checkpoints).toBe(1)
+    expect(manifest.includesSecrets).toBe(false)
+    expect(manifest.scope.settings).toBe(false)
+    expect(manifest.scope.secrets).toBe(false)
 
-    // 第二层证据：读包那一侧把明文原样交回，交给 store 去重新加密。
+    const core = JSON.parse(await zip.file(PACK_CORE_FILE)!.async('string')) as Record<string, unknown>
+    expect(core['settings']).toBeUndefined()
+    expect(core['quickCommands']).toBeUndefined()
+    expect(core['reflectionReports']).toBeUndefined()
+
     const written: Record<string, string> = {}
     const checkpoints: Record<string, string> = {}
     const read = await readWorkspacePack(target, {
@@ -148,8 +145,8 @@ describe('workspace pack round trip', () => {
       },
     })
 
-    expect(read.manifest.includesSecrets).toBe(true)
-    expect(read.secrets).toEqual(SECRETS)
+    expect(read.secrets).toBeNull()
+    expect(read.manifest.includesSecrets).toBe(false)
     expect(read.sessions).toHaveLength(1)
     expect(read.sessions[0]?.id).toBe('session-1')
     expect(read.sessions[0]?.messages).toHaveLength(2)
@@ -160,7 +157,6 @@ describe('workspace pack round trip', () => {
     expect(checkpoints['session-1/snap.json']).toBe('{"v":1}')
     expect(read.skipped).toEqual([])
     expect(read.core['exportedAt']).toBe('2026-01-02T03:04:05.000Z')
-    expect(Array.isArray(read.core['quickCommands'])).toBe(true)
   })
 
   it('omits the secrets file when the scope has no secrets', async () => {
@@ -182,5 +178,93 @@ describe('workspace pack round trip', () => {
     expect(Object.keys(zip.files).some((name) => name.startsWith(`${PACK_CHECKPOINTS_DIR}/`))).toBe(
       true,
     )
+  })
+
+  /**
+   * 预估口径必须与真实导出一致：界面上的数字小了，用户会以为几百 MB 的包只有几十 MB。
+   *
+   * 小目录里 zip 头部与目录项占的比重太大，所以这里先造一个 100 份 × 约 4 KB 的源码
+   * 目录，让文本体积成为主项，再看预估与实际字节的比值。
+   *
+   * 文本用确定性伪随机构造：真实源码的标识符与字符串熵高（实测整体压缩到 0.32），
+   * 而同一行重复一百遍的 fixture 会压到 0.05，那会把预估比真实大一倍多，验证不到东西。
+   */
+  it('estimates within a factor of the real pack', async () => {
+    const bigRoot = join(root, 'big-workspace')
+    const bigCheckpoints = join(root, 'big-checkpoints')
+    await mkdir(join(bigRoot, 'src'), { recursive: true })
+    await mkdir(bigCheckpoints, { recursive: true })
+
+    let seed = 20260101
+    const rand = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      return seed / 2147483648
+    }
+    const word = () => {
+      const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
+      let out = ''
+      for (let index = 0; index < 10; index += 1) {
+        out += alphabet[Math.floor(rand() * alphabet.length)]
+      }
+      return out
+    }
+    const source = () => {
+      const lines: string[] = []
+      let bytes = 0
+      while (bytes < 4096) {
+        const line = `export function ${word()}(${word()}: string): string {\n  return ${word()} + ${word()} + '${word()}'\n}\n`
+        lines.push(line)
+        bytes += line.length
+      }
+      return lines.join('')
+    }
+    for (let index = 0; index < 100; index += 1) {
+      await writeFile(join(bigRoot, 'src', `mod-${index}.ts`), source())
+    }
+    // 图片是不可压的随机字节，压缩率真的接近 1。
+    const pixels = Buffer.alloc(64 * 1024)
+    for (let index = 0; index < pixels.length; index += 1) {
+      pixels[index] = Math.floor(rand() * 256)
+    }
+    await writeFile(join(bigRoot, 'logo.png'), pixels)
+
+    const scope = normalizePackScope({
+      sessions: true,
+      files: true,
+      settings: true,
+      secrets: false,
+      checkpoints: true,
+    })
+    const estimate = await estimateWorkspacePack({
+      snapshot: snapshot(null),
+      scope,
+      workspacePath: bigRoot,
+      workspaceName: 'big-demo',
+      checkpointRoot: bigCheckpoints,
+    })
+
+    const target = join(root, 'big.pilotpack.zip')
+    const written = await writeWorkspacePack({
+      snapshot: snapshot(null),
+      scope,
+      manifest: {
+        createdAt: '2026-01-02T03:04:05.000Z',
+        appVersion: '1.2.5',
+        platform: 'win32',
+        workspace: { name: 'big-demo', path: bigRoot },
+        origin: 'test-host',
+      },
+      workspacePath: bigRoot,
+      checkpointRoot: bigCheckpoints,
+      target,
+    })
+
+    expect(estimate.files).toBe(written.counts.files)
+    expect(estimate.fileBytes).toBe(written.counts.fileBytes)
+    expect(estimate.estimatedBytes).toBeGreaterThan(0)
+    const ratio = estimate.estimatedBytes / written.bytes
+    // 只卡"不虚报"与"不夸大十倍"：预估是估值，不要求精确。
+    expect(ratio).toBeLessThan(2)
+    expect(ratio).toBeGreaterThan(0.4)
   })
 })

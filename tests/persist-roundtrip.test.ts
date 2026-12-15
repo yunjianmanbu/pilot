@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReflectionReport } from '../src/shared/reflect'
 import type { SelfHealRecord } from '../src/shared/self-heal'
+import type { BatchPlan } from '../src/shared/types'
 import { buildAdaptedTasks } from '../src/main/agent/profile-benchmark-adapt'
 import { DEFAULT_BENCHMARK_TASKS } from '../src/main/agent/profile-benchmark-tasks'
 
@@ -36,6 +37,7 @@ vi.mock('electron', () => ({
 }))
 
 import { Store } from '../src/main/store'
+import { ensureSpecialistDesk, specialistDeskWorkspacePath } from '../src/main/agent/specialist-desk'
 import { runsFileName } from '../src/main/runs-store'
 
 const cleanups: string[] = []
@@ -267,6 +269,377 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
     })
   })
 
+  it('专员归属：工位会话里建的待办与定时任务记在它名下，重启后仍是它的', async () => {
+    const { store, sessionId } = await open()
+    const specialist = await store.saveSpecialist({
+      name: '调度员',
+      kind: 'general',
+      goals: [{ text: '把活派出去', check: '' }],
+    })
+    await store.bindSpecialist(specialist.id, sessionId)
+    const todo = await store.addTodo(sessionId, '把昨天的失败运行归因一遍')
+    const task = await store.addScheduledTask(sessionId, {
+      content: '每天早上盯一次失败率',
+      kind: 'cron',
+      cron: '0 9 * * *',
+    })
+    await store.flush()
+
+    // 归属字段只写不读就等于丢：工作台按 specialistId 认领，读侧白名单漏了它
+    // 重启后整块待办/定时任务就会空掉。这里两头下注：分片里真有标记，重启后也回显。
+    const shard = JSON.parse(await readDisk(join('sessions', `${sessionId}.json`))) as {
+      todos?: { id: string; specialistId?: string }[]
+    }
+    expect(shard.todos?.find((entry) => entry.id === todo.id)?.specialistId).toBe(specialist.id)
+    expect(await coreText()).toContain('每天早上盯一次失败率')
+
+    const after = await restart()
+    expect(after.todo(sessionId, todo.id)?.specialistId).toBe(specialist.id)
+    expect(after.scheduledTasks(sessionId).find((entry) => entry.id === task.id)?.specialistId).toBe(
+      specialist.id,
+    )
+  })
+
+  it('专员：职责、目标、阶段、证据与绑定会话都落 core，重启后仍是同一条', async () => {
+    const { store, sessionId } = await open()
+    const created = await store.saveSpecialist({
+      name: 'Pilot 桌面端专员',
+      kind: 'product',
+      primaryRoot: workspacePath,
+      memberRoots: [join(root, 'pilot-link')],
+      scope: 'roots',
+      capabilities: ['tools', 'skills', 'schedule'],
+      autonomy: 'assisted',
+      goals: [
+        { text: 'typecheck 与全量测试全绿', check: 'pnpm typecheck && pnpm test' },
+        { text: '用户认可新版本体验', check: '' },
+      ],
+    })
+    await store.bindSpecialist(created.id, sessionId)
+    await store.saveSpecialist({
+      id: created.id,
+      stage: 'build',
+      evidence: [
+        {
+          kind: 'change',
+          status: 'open',
+          conclusion: '专员工具已接进 runPlanTool，typecheck 两侧均通过',
+          ref: 'src/main/agent/tools/plan.ts',
+          at: new Date().toISOString(),
+        },
+      ],
+    })
+    await store.flush()
+
+    // 写盘字节：职责与目标文字真的进了 core，而不是只在内存对象里
+    const bytes = await coreText()
+    expect(bytes).toContain('Pilot 桌面端专员')
+    expect(bytes).toContain('typecheck 与全量测试全绿')
+
+    const after = await restart()
+    const persisted = after.specialists()
+    expect(persisted).toHaveLength(1)
+    expect(persisted[0]).toMatchObject({
+      id: created.id,
+      name: 'Pilot 桌面端专员',
+      kind: 'product',
+      stage: 'build',
+      primaryRoot: workspacePath,
+      sessionId,
+    })
+    expect(persisted[0]?.memberRoots).toEqual([join(root, 'pilot-link')])
+    // scope / capabilities / autonomy 是「专员能不能跨工作区、能不能自己排活」的唯一
+    // 源头：只写不读等于重启后就退回默认，所以这里逐项断言读回值。
+    expect(persisted[0]?.scope).toBe('roots')
+    expect(persisted[0]?.capabilities).toEqual(['tools', 'skills', 'schedule'])
+    expect(persisted[0]?.autonomy).toBe('assisted')
+    expect(persisted[0]?.parentId).toBe('')
+    // 判据命令与空串人工判据都要原样读回：丢掉 check 就等于目标变成「说完就算完」
+    expect(persisted[0]?.goals).toEqual([
+      { text: 'typecheck 与全量测试全绿', check: 'pnpm typecheck && pnpm test' },
+      { text: '用户认可新版本体验', check: '' },
+    ])
+    expect(persisted[0]?.evidence[0]).toMatchObject({
+      kind: 'change',
+      status: 'open',
+      conclusion: '专员工具已接进 runPlanTool，typecheck 两侧均通过',
+    })
+    // 双向引用都要活过重启：提示词靠 specialistForSession 找职责
+    expect(after.specialistForSession(sessionId)?.id).toBe(created.id)
+
+    // 解绑与删除也要真的落盘，否则重启后又「复活」
+    await after.removeSpecialist(created.id)
+    await after.flush()
+    const cleared = await restart()
+    expect(cleared.specialists()).toEqual([])
+    expect(cleared.specialistForSession(sessionId)).toBeUndefined()
+  })
+
+  it('派单：reportedAt 落盘，重启后仍算「已回报」，不会被监控再报一次', async () => {
+    const { store, sessionId } = await open()
+    const specialist = await store.saveSpecialist({
+      name: '调度员',
+      kind: 'general',
+      goals: [{ text: '把活派出去', check: '' }],
+    })
+    const [recorded] = await store.recordSpecialistDispatch({
+      specialistId: specialist.id,
+      sessionId,
+      workspacePath,
+      targetName: '工作区',
+      content: '统计源码行数',
+      source: 'agent',
+    })
+    expect(recorded?.reportedAt).toBeUndefined()
+    const at = '2026-12-11T10:00:00.000Z'
+    expect(await store.markSpecialistDispatchReported(recorded!.id, at)).toBe(true)
+    await store.flush()
+
+    // 写盘字节：时间戳真的进了 core，只活在内层对象的话重启就丢
+    expect(await coreText()).toContain(at)
+
+    const after = await restart()
+    const persisted = after.specialistDispatches(specialist.id)
+    expect(persisted[0]?.reportedAt).toBe(at)
+    expect(persisted[0]?.pending).toBeUndefined()
+  })
+
+  it('专员：主仓库留空（全能员工）也能落盘，重启后仍是空串而不是丢掉整条', async () => {
+    const { store } = await open()
+    const created = await store.saveSpecialist({
+      name: '全能员工',
+      kind: 'general',
+      goals: [{ text: '手上有活就派出去', check: '' }],
+    })
+    await store.flush()
+
+    expect(await coreText()).toContain('全能员工')
+    expect(await coreText()).toContain('手上有活就派出去')
+
+    const after = await restart()
+    const persisted = after.specialists()
+    expect(persisted).toHaveLength(1)
+    // 空串主仓库必须原样读回：读侧把它当成「无归属」而不是「坏了就丢」
+    expect(persisted[0]).toMatchObject({
+      id: created.id,
+      name: '全能员工',
+      kind: 'general',
+      primaryRoot: '',
+    })
+    expect(persisted[0]?.goals).toEqual([{ text: '手上有活就派出去', check: '' }])
+    // 默认全开是记录模型的一部分：没传 capabilities 时十一项都在，重启后仍然全开。
+    expect(persisted[0]?.capabilities.sort()).toEqual(
+      [
+        'batch',
+        'delegate',
+        'mcp',
+        'memory',
+        'remote',
+        'schedule',
+        'self-improve',
+        'skills',
+        'spawn',
+        'tools',
+        'workspace',
+      ].sort(),
+    )
+  })
+
+  it('专员：关掉的那几路资源重启后仍关着（用户设置不被默认值撑回去）', async () => {
+    const { store } = await open()
+    const created = await store.saveSpecialist({
+      name: '只给读写权限的专员',
+      capabilities: ['tools', 'skills'],
+    })
+    expect(created.capabilities.sort()).toEqual(['skills', 'tools'])
+    await store.flush()
+
+    const after = await restart()
+    // 关键：关成空集与「没填」在 JSON 里长得像，读侧不能把空集当缺字段又补全。
+    expect(after.specialists()[0]?.capabilities.sort()).toEqual(['skills', 'tools'])
+  })
+
+  it('专员：主仓库写成相对路径时置空，整条职责不因此消失', async () => {
+    const { store } = await open()
+    const created = await store.saveSpecialist({
+      name: '没写对路径的专员',
+      primaryRoot: 'relative/path',
+    })
+    expect(created.primaryRoot).toBe('')
+    await store.flush()
+
+    const after = await restart()
+    expect(after.specialists()).toHaveLength(1)
+    expect(after.specialists()[0]?.name).toBe('没写对路径的专员')
+    expect(after.specialists()[0]?.primaryRoot).toBe('')
+  })
+
+  it('专员：主仓库留空时工作台落在自己的专属目录，不与活动工作区混用，重启后绑定仍在', async () => {
+    const { store } = await open()
+    const active = store.activeWorkspace()
+    expect(active).toBeTruthy()
+    const created = await store.saveSpecialist({
+      name: '全能员工',
+      kind: 'general',
+      // assisted：不抬成全部自动，这条用例只验证落点与落盘
+      autonomy: 'assisted',
+    })
+
+    const desk = await ensureSpecialistDesk(store, created)
+    // 专属工位：落在 specialistDeskRoot 下，且不是用户眼前的那个工作区。
+    expect(desk.workspacePath.startsWith(store.specialistDeskRoot())).toBe(true)
+    expect(desk.workspacePath).not.toBe(active)
+    expect(store.session(desk.sessionId)?.workspacePath).toBe(desk.workspacePath)
+    // desk 记号要落盘：迁移与「不误伤用户认领的项目会话」都靠它。
+    await store.flush()
+    expect(await coreText()).toContain('spec-')
+
+    const after = await restart()
+    const reloaded = after.specialists()[0]
+    expect(reloaded?.primaryRoot).toBe('')
+    expect(reloaded?.sessionId).toBe(desk.sessionId)
+    expect(after.session(desk.sessionId)?.workspacePath).toBe(desk.workspacePath)
+    expect(after.session(desk.sessionId)?.desk).toBe(true)
+    // 重启后重算的工位落点必须还是同一处，否则每启动一次就多一个目录。
+    expect(reloaded ? specialistDeskWorkspacePath(after, reloaded) : '').toBe(desk.workspacePath)
+  })
+
+  it('专员：两个无主仓库专员各有自己的目录，互不共用', async () => {
+    const { store } = await open()
+    const first = await store.saveSpecialist({ name: '甲', kind: 'general', autonomy: 'assisted' })
+    const second = await store.saveSpecialist({ name: '乙', kind: 'general', autonomy: 'assisted' })
+    const deskA = await ensureSpecialistDesk(store, first)
+    const deskB = await ensureSpecialistDesk(store, second)
+    expect(deskA.workspacePath).not.toBe(deskB.workspacePath)
+    expect(deskA.sessionId).not.toBe(deskB.sessionId)
+    // 重复调用幂等：不每点一次面板就多一条会话或一个新工作区。
+    const again = await ensureSpecialistDesk(
+      store,
+      store.specialists().find((entry) => entry.id === first.id)!,
+    )
+    expect(again.sessionId).toBe(deskA.sessionId)
+    expect(again.workspacePath).toBe(deskA.workspacePath)
+  })
+
+  it('专员：老版本借用共享工作区的工作台迁到专属目录，会话 id 与历史不丢', async () => {
+    const { store } = await open()
+    const active = store.activeWorkspace()
+    expect(active).toBeTruthy()
+    // 造一份「上一版留下的」工位：无主仓库 + desk 记号 + 落在活动工作区。
+    const legacy = await store.createSession(active!, { title: '旧工作台', desk: true })
+    await store.addMessage(legacy.id, {
+      role: 'user',
+      content: '迁移前的一条指令',
+      createdAt: Date.now(),
+      images: [],
+      references: [],
+    } as never)
+    const created = await store.saveSpecialist({ name: '老员工', kind: 'general', autonomy: 'assisted' })
+    await store.bindSpecialist(created.id, legacy.id)
+
+    const specialist = store.specialists().find((entry) => entry.id === created.id)!
+    const desk = await ensureSpecialistDesk(store, specialist)
+    expect(desk.sessionId).toBe(legacy.id)
+    expect(desk.workspacePath).not.toBe(active)
+    expect(desk.workspacePath.startsWith(store.specialistDeskRoot())).toBe(true)
+    // 历史跟着会话 id 走，只换沙箱边界。
+    expect(store.session(legacy.id)?.messages.map((entry) => entry.content)).toContain('迁移前的一条指令')
+  })
+
+  it('专员：用户自己认领的项目会话不搬走', async () => {
+    const { store } = await open()
+    const active = store.activeWorkspace()
+    // 没有 desk 记号 = 用户的项目会话，被认领给专员也不该被挪出它自己的工作区。
+    const owned = await store.createSession(active!, { title: '用户的项目任务' })
+    const created = await store.saveSpecialist({ name: '接手的专员', kind: 'general', autonomy: 'assisted' })
+    await store.bindSpecialist(created.id, owned.id)
+    const specialist = store.specialists().find((entry) => entry.id === created.id)!
+    const desk = await ensureSpecialistDesk(store, specialist)
+    expect(desk.workspacePath).toBe(store.session(owned.id)?.workspacePath)
+  })
+
+  it('专员：派生关系落盘，子记录带 parentId 且层级与下属查询能读回', async () => {
+    const { store, sessionId } = await open()
+    const parent = await store.saveSpecialist({
+      name: 'Pilot 产品专员',
+      kind: 'product',
+      primaryRoot: workspacePath,
+    })
+    await store.bindSpecialist(parent.id, sessionId)
+    const child = await store.saveSpecialist({
+      name: '移动端专员',
+      kind: 'scenario',
+      primaryRoot: workspacePath,
+      parentId: parent.id,
+    })
+    await store.flush()
+
+    expect(await coreText()).toContain('移动端专员')
+
+    const after = await restart()
+    const reloaded = after.specialists().find((entry) => entry.id === child.id)
+    expect(reloaded?.parentId).toBe(parent.id)
+    expect(after.specialistDepth(child.id)).toBe(1)
+    expect(after.specialistDepth(parent.id)).toBe(0)
+    expect(after.specialistChildren(parent.id).map((entry) => entry.name)).toEqual(['移动端专员'])
+  })
+
+  it('资源范围：全部只存 all，指定存清单，重启后回显一致', async () => {
+    const { store } = await open()
+    const secondWorkspace = join(root, 'workspace-b')
+    // 1. 默认范围：记录里只有 all，不把当前工作区列表快照进去（否则以后新增的
+    //    工作区会被静默排除，跟用户勾的「全部」不符）。
+    const allOpen = await store.saveSpecialist({ name: '范围全开' })
+    expect(allOpen.scope).toBe('all')
+    expect(allOpen.remoteScope).toBe('all')
+    expect(allOpen.workspacePaths).toBeUndefined()
+    expect(allOpen.remoteHostIds).toBeUndefined()
+
+    // 2. 指定范围：勾选清单真的进记录
+    const picked = await store.saveSpecialist({
+      name: '只给两个工作区',
+      scope: 'selected',
+      workspacePaths: [workspacePath, secondWorkspace, workspacePath],
+      remoteScope: 'selected',
+      remoteHostIds: ['host-a', 'host-b'],
+    })
+    // 重复路径去重
+    expect(picked.workspacePaths).toEqual([workspacePath, secondWorkspace])
+    await store.flush()
+
+    const bytes = await coreText()
+    expect(bytes).toContain('host-a')
+    expect(bytes).toContain('workspace-b')
+
+    const after = await restart()
+    const reloaded = after.specialists().find((entry) => entry.id === picked.id)
+    expect(reloaded?.scope).toBe('selected')
+    expect(reloaded?.workspacePaths).toEqual([workspacePath, secondWorkspace])
+    expect(reloaded?.remoteScope).toBe('selected')
+    expect(reloaded?.remoteHostIds).toEqual(['host-a', 'host-b'])
+    const allBack = after.specialists().find((entry) => entry.id === allOpen.id)
+    expect(allBack?.scope).toBe('all')
+    expect(allBack?.remoteScope).toBe('all')
+    expect(allBack?.workspacePaths).toBeUndefined()
+
+    // 3. 改回全部：清单必须跟着清掉，否则判据会把「已改回全部」误读成仍然收窄
+    const widened = await store.saveSpecialist({
+      id: picked.id,
+      scope: 'all',
+      remoteScope: 'all',
+    })
+    expect(widened.scope).toBe('all')
+    expect(widened.workspacePaths).toBeUndefined()
+    expect(widened.remoteHostIds).toBeUndefined()
+    await store.flush()
+    const reopened = await restart()
+    const widenedBack = reopened.specialists().find((entry) => entry.id === picked.id)
+    expect(widenedBack?.scope).toBe('all')
+    expect(widenedBack?.workspacePaths).toBeUndefined()
+    expect(widenedBack?.remoteScope).toBe('all')
+    expect(widenedBack?.remoteHostIds).toBeUndefined()
+  })
+
   it('快捷命令：写入后落 core，重启回显顺序与内容一致', async () => {
     const { store } = await open()
     await store.saveQuickCommands([{ content: '读一下最近的失败日志' }, { content: '列一下未提交改动' }])
@@ -322,6 +695,41 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
     expect(trimmed.favoriteFiles().map((entry) => entry.path)).toEqual(['src/other.ts'])
   })
 
+  it('远程主机反控开关：写入后落 core，重启仍能回显，关掉后恢复默认', async () => {
+    const { store } = await open()
+    const record = {
+      id: 'host-reverse-1',
+      deviceId: 'device-reverse-a',
+      deviceName: 'Mac 测试机',
+      relayUrl: 'wss://relay.example.test',
+      access: 'paired',
+      room: 'room-reverse-123456',
+      roomKey: 'roomkey-reverse-1234567890',
+      phoneId: 'phone-reverse-123',
+      tokenSealed: 'p1:token-value',
+      keysSealed: 'p1:keys-value',
+      addedAt: new Date().toISOString(),
+      kind: 'desktop' as const,
+    }
+    await store.addRemoteHost(record)
+    await store.setRemoteHostReverse(record.id, true)
+    await store.flush()
+
+    // 1. 磁盘上真能看到反控字段（不是只改了内存）
+    const disk = await coreText()
+    expect(disk).toContain('"reverse":true')
+
+    // 2. 新 Store 重读（冷启动）仍能回显
+    const after = await restart()
+    expect(after.remoteHosts().find((entry) => entry.id === record.id)?.reverse).toBe(true)
+
+    // 3. 关掉后再重启：字段消失（语义为默认关闭），不是残留旧值
+    await after.setRemoteHostReverse(record.id, false)
+    await after.flush()
+    const cleared = await restart()
+    expect(cleared.remoteHosts().find((entry) => entry.id === record.id)?.reverse).toBeUndefined()
+  })
+
   it('设置：改过的每一项都进 core，重启后 settingsView 原样回显', async () => {
     const { store } = await open()
     await store.updateSettings({
@@ -364,6 +772,28 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
     const after = await restart()
     expect(after.settingsView().maxSteps).toBe(42)
     expect(after.settingsView().uiMode).toBe('pro')
+  })
+
+  it('输出预算：旧存档里的 8192 读成 16384，手改过的值保持不动', async () => {
+    const { store } = await open()
+    await store.updateSettings({ maxSteps: 61 })
+    await store.flush()
+
+    // 2026-12-13 之前出厂的默认就是 8192，推理模型一个回合就能把它耗光，
+    // 实测 deepseek 连续 8 步 8192 token 全是推理、零工具调用，随后 loop
+    // 直接以 completed 收尾。旧存档里的这个值必须迁到新默认，否则改了
+    // `DEFAULT_OUTPUT_TOKENS` 也到不了请求。
+    const oldDefault = (await coreText()).replace(
+      /"maxOutputTokens":\s*\d+/,
+      '"maxOutputTokens": 8192',
+    )
+    await writeFile(join(userDataDir, 'pilot-core.json'), oldDefault, 'utf8')
+    expect((await restart()).settingsView().maxOutputTokens).toBe(16_384)
+
+    // 用户自己填的值不是旧默认，不能被顺手改掉。
+    const custom = oldDefault.replace(/"maxOutputTokens":\s*\d+/, '"maxOutputTokens": 4096')
+    await writeFile(join(userDataDir, 'pilot-core.json'), custom, 'utf8')
+    expect((await restart()).settingsView().maxOutputTokens).toBe(4_096)
   })
 
   it('自动快照配置：开关/粒度/间隔落 core，重启后原样回显', async () => {
@@ -622,6 +1052,9 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
       finishedAt: new Date().toISOString(),
       filesChanged: 2,
       checked: true,
+      // 重复读取被省略的次数：与 reflections 同源（run 记录整条落盘），
+      // 用来回答「模型这次重复读了多少次」，必须写盘并能在重启后读回。
+      dedupedReads: 3,
     })
     await store.setFeedback(workspacePath, 'run-1', {
       rating: 'up',
@@ -638,6 +1071,7 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
     expect(runsDisk).toContain('"usageSteps"')
     expect(runsDisk).toContain('"continuationReason":"step-limit"')
     expect(runsDisk).toContain('"checkedAfterLastEdit":true')
+    expect(runsDisk).toContain('"dedupedReads":3')
     expect(runsDisk).toContain('"rating":"up"')
     expect(await coreText()).not.toContain('修一下失败的测试')
 
@@ -646,6 +1080,7 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
     expect(run).toMatchObject({ status: 'completed', filesChanged: 2, checked: true })
     expect(run).toMatchObject({ cacheHitTokens: 60, cacheMissTokens: 20, cacheCreationTokens: 20 })
     expect(run?.usageSteps?.[0]?.cacheCreationTokens).toBe(20)
+    expect(run?.dedupedReads).toBe(3)
     expect(run).toMatchObject({
       continuationReason: 'step-limit', continuationAttempt: 1,
       verification: { attempted: 2, passed: 2, failed: 0, checkedAfterLastEdit: true, lastStep: 8 },
@@ -703,6 +1138,35 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
     expect(after.searchSessions('这条应该被删掉', 10, { workspacePath })).toHaveLength(0)
   })
 
+  /**
+   * 排队任务转待办：图片与参照要跟着文字一起落到待办上，重启后还在。
+   *
+   * `runner.convertQueueItemToTodo` 就是调 `store.addTodo(..., { images, references })`，
+   * 这里直接在同一个入口上验证「写进去 → 磁盘有 → 重启读回」三段，
+   * 避开为一个纯搬运方法拉起整个 Runner。
+   */
+  it('待办附件：转过来的图片与参照落盘，重启后还挂在待办上', async () => {
+    const { store, sessionId } = await open()
+    const image = 'data:image/png;base64,iVBORw0KGgo='
+    await store.addTodo(sessionId, '看一下这张截图里的按钮', 'user', undefined, 'normal', {
+      images: [image],
+      references: ['src/renderer/src/components/Sidebar.tsx'],
+    })
+    await store.flush()
+
+    const shard = await readDisk(join('sessions', `${sessionId}.json`))
+    expect(shard).toContain('iVBORw0KGgo=')
+    expect(shard).toContain('Sidebar.tsx')
+
+    const after = await restart()
+    const todo = after.session(sessionId)?.todos[0]
+    expect(todo).toMatchObject({
+      text: '看一下这张截图里的按钮',
+      images: [image],
+      references: ['src/renderer/src/components/Sidebar.tsx'],
+    })
+  })
+
   it('排队项与附件：图片和参照随队列一起落盘，重启后还挂在原项上', async () => {
     const { store, sessionId } = await open()
     const image = 'data:image/png;base64,iVBORw0KGgo='
@@ -730,6 +1194,71 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
       images: [image],
       references: ['src/renderer/src/components/Sidebar.tsx'],
     })
+  })
+
+  /**
+   * 分批快照挂在结果消息上：分批跨多个 run，一轮结束时只知道这一批的结局，
+   * 整份计划要等链停住后由主进程补写（`store.attachBatchesToMessage`）。
+   */
+  it('分批快照：链停住后挂到最后一批的结果消息上，重启后整份计划还在', async () => {
+    const { store, sessionId } = await open()
+    await store.addMessage(sessionId, {
+      id: 'msg-last-batch',
+      role: 'assistant',
+      content: '第 2 批已经跑完',
+      createdAt: new Date().toISOString(),
+    })
+    const plan: BatchPlan = {
+      id: 'plan-snapshot',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      autoAdvance: true,
+      items: [
+        {
+          id: 'b-1',
+          index: 1,
+          title: '接入首页',
+          content: '生成首页页面',
+          status: 'done',
+          finishedAt: '2026-01-01T00:10:00.000Z',
+        },
+        {
+          id: 'b-2',
+          index: 2,
+          title: '接入登录页',
+          content: '生成登录页页面',
+          status: 'failed',
+          note: '步数上限已用完，这一批没做完',
+        },
+        { id: 'b-3', index: 3, title: '接入个人中心', content: '生成个人中心页面', status: 'pending' },
+      ],
+    }
+    await store.attachBatchesToMessage(sessionId, 'msg-last-batch', plan)
+    await store.flush()
+
+    // 磁盘上真写了：消息在只追加的 transcript 里，快照里的批次标题与失败说明都能 grep 到。
+    const transcript = await readDisk(join('sessions', `${sessionId}.messages.jsonl`))
+    expect(transcript).toContain('plan-snapshot')
+    expect(transcript).toContain('接入个人中心')
+    expect(transcript).toContain('这一批没做完')
+
+    // 重启后按原值读回：只写不读等于重启即丢。
+    const after = await restart()
+    const message = after.session(sessionId)?.messages.find((entry) => entry.id === 'msg-last-batch')
+    expect(message?.batches).toMatchObject({
+      id: 'plan-snapshot',
+      autoAdvance: true,
+      items: [
+        { id: 'b-1', status: 'done' },
+        { id: 'b-2', status: 'failed', note: '步数上限已用完，这一批没做完' },
+        { id: 'b-3', status: 'pending' },
+      ],
+    })
+
+    // 幂等：同一条结果再收尾一次不会覆盖或重复挂。
+    await after.attachBatchesToMessage(sessionId, 'msg-last-batch', { ...plan, id: 'plan-other' })
+    expect(after.session(sessionId)?.messages.find((entry) => entry.id === 'msg-last-batch')?.batches?.id).toBe(
+      'plan-snapshot',
+    )
   })
 
   /**

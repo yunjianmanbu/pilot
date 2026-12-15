@@ -169,7 +169,12 @@ export function runSettledEntry(input: {
  * 会把它们整段替换成 `<redacted>`，所以预算写成 `budget`、步数写成 `steps`。
  */
 export function autonomyAuditEntry(input: {
-  kind: 'read-outside' | 'write-own-config' | 'unattended-build' | 'system-access'
+  kind:
+    | 'read-outside'
+    | 'write-own-config'
+    | 'unattended-build'
+    | 'system-access'
+    | 'private-read'
   tool: string
   detail: string
   budget: number

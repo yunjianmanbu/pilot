@@ -35,6 +35,7 @@ describe('toolKind', () => {
     expect(toolKind('screenshot')).toBe('image')
     expect(toolKind('app_control')).toBe('drive')
     expect(toolKind('subagent')).toBe('delegate')
+    expect(toolKind('remote_pilot')).toBe('delegate')
     expect(toolKind('update_plan')).toBe('plan')
     expect(toolKind('add_todo')).toBe('todo')
     expect(toolKind('remember')).toBe('memory')
@@ -46,6 +47,7 @@ describe('toolKind', () => {
   /** 工具管理类（查看 / 注册 / 跑一个工具）本来就该是扳手，不进别的类别。 */
   const TOOL_MANAGEMENT = new Set([
     'list_tools',
+    'enable_tools',
     'register_tool',
     'run_tool',
     'rollback_tool',

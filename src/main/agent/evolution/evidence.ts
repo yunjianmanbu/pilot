@@ -12,6 +12,26 @@ import { isUserTaskTurn } from '../context'
 
 const MAX_EVIDENCE_RUNS = 40
 
+/**
+ * 所有优化/分析类提示词的共同语言要求：证据可以是英文，面向人的字段一律中文。
+ * 放在这里是因为 evolution.ts 与 global-synthesis.ts 都要用，而前者反过来
+ * 依赖后者时会形成循环导入。
+ */
+export const CHINESE_OUTPUT_RULE =
+  'Language: write every human-readable field (rules, rationale, notes, risks, lessons) in Simplified Chinese, even when the evidence, project memory or existing profile is in English. Keep file names, paths, commands, tool names, code and API identifiers exactly as written; never translate them. If you quote an error, keep the original text and explain it in Chinese.'
+/**
+ * 说明字段是大多数用户真正会读的部分：必须让没读过代码、日志和提示词的人也能看懂。
+ */
+export const EXPLANATION_RULE = [
+  'Also fill "explanation" for the person who owns this computer and does not read code, logs or prompt engineering:',
+  '- headline: one sentence naming the problem this change is about, in their words. No jargon, no version numbers, no metric names.',
+  '- changes: 1-4 short sentences, each starting with a verb, describing a behaviour change they would notice. Say “when X happens, Pilot will Y”, not “rules were strengthened”. Never mention promptAddendum, strategy, tokens, steps or scoring.',
+  '- impact: one or two sentences about what gets better in daily use.',
+  '- risks: 0-3 short sentences about what could get worse or cost more, and what they should watch. Be honest; an empty list is allowed only when the change is purely additive.',
+  '- recommend: "enable" if the change is low-risk and clearly worthwhile, otherwise "observe" (keep the current version for now).',
+  '- reason: one sentence explaining that recommendation in plain language.',
+].join('\n')
+
 /** 密钥形状的串：落盘与进提示词前都要抹掉。 */
 const SECRET_PATTERN = /(sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{12,})/g
 

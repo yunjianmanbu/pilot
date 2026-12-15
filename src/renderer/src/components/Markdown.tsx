@@ -2,6 +2,7 @@ import {
   Fragment,
   isValidElement,
   memo,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -15,9 +16,11 @@ import { resolveMediaRef } from '../../../shared/media'
 import { copyText } from '../clipboard'
 import { diagramSource, shouldRenderDiagram } from '../diagram'
 import { highlightCode } from '../highlight'
+import { looksLikeLocalPath, pathLabel, stripLineSuffix } from '../inline-path'
 import { CheckIcon, CopyIcon } from '../icons'
 import { t } from '../i18n'
 import { repairUnclosedFence } from '../markdown-fence'
+import { cachedFrame, frameBox, rememberFrame, type ImageFrame } from '../media-frame'
 import { ImageLightbox } from './ImageLightbox'
 import { DiagramCanvas } from './MermaidDiagram'
 
@@ -32,7 +35,11 @@ function textOf(node: ReactNode): string {
   return ''
 }
 
-function CodeBlock({ children, node }: { children?: ReactNode } & ExtraProps) {
+function CodeBlock({
+  children,
+  node,
+  streaming,
+}: { children?: ReactNode; streaming?: boolean } & ExtraProps) {
   const ref = useRef<HTMLPreElement>(null)
   const [copied, setCopied] = useState(false)
 
@@ -113,6 +120,8 @@ function CodeBlock({ children, node }: { children?: ReactNode } & ExtraProps) {
       {drawing ? (
         <DiagramCanvas
           code={diagramSource(code, lang, meta)}
+          // 流式期间先不画：每个 chunk 都会重解析 markdown，重绘会让图反复闪。
+          deferred={Boolean(streaming)}
           onFailed={(reason) => {
             setDiagramError(reason)
             setShowSource(true)
@@ -166,6 +175,149 @@ export function sectionOutline(content: string): string[] {
 /** 少于这个节数就不画目录：两三个标题的短回复，一行目录比正文还显眼。 */
 const MIN_OUTLINE_SECTIONS = 3
 
+/** 占位框进到视口多远才开始加载图片（px）。比一屏多一点点，滚动时图已经在。 */
+const IMAGE_PRELOAD_MARGIN = 320
+
+/**
+ * 正文里的一张图。
+ *
+ * 「有图就抖」的四个成因都在这一个组件里掐掉：
+ *
+ * 1. **流式期间不画 `<img>`**（`deferred`）。流式回答的每一帧都会重新解析整段
+ *    markdown，此时若挂着 `<img>`，图片字节随流量陆续到齐、`src` 还在被截断，
+ *    高度就在 0 与实际高度之间来回；下面的正文每帧被顶动，读者看到的就是抖。
+ *    读者已经明确允许图片晚一点出现，所以流式期间只留一块固定比例的占位。
+ * 2. **占位和真图用同一份几何**（`frameBox`）。宽度、宽高比都相同，占位换成图
+ *    时高度早在占位那一帧就是最终值，不会再顶一次正文。
+ * 3. **流式期间就把尺寸量好**。`deferred` 只挡住 `<img>` 进 DOM，不挡预取：
+ *    等本轮结束、`streaming` 落回 false 时，尺寸已在缓存里，图在第一帧就直接
+ *    带着最终宽高出现，不再经过「未知占位 → 长高」那一下。
+ * 4. **量过的尺寸跨挂载保留**（`media-frame.ts` 的缓存）。结束后正式消息会带
+ *    同一张图重新挂载，命中缓存时第一帧就是最终几何。
+ *
+ * 历史消息里成批的图仍不让它们同时开跑：占位进到视口附近才预取（原来的
+ * `loading="lazy"` 语义）。`data-md-src` / `data-md-alt` 是给导出用的——导出
+ * 取的是 DOM，此时可能还停在占位上，`export-document.ts` 靠它还原 `<img>`。
+ */
+function MediaImage({
+  src,
+  alt,
+  title,
+  deferred,
+  zoomable,
+  onZoom,
+}: {
+  src: string
+  alt: string
+  title?: string
+  deferred: boolean
+  zoomable: boolean
+  onZoom: () => void
+}) {
+  const hostRef = useRef<HTMLSpanElement>(null)
+  // 首帧就用缓存里的尺寸：重挂载的图因此一次位移都没有。
+  const [frame, setFrame] = useState<ImageFrame | null>(() => cachedFrame(src))
+  const [failed, setFailed] = useState(false)
+  /** 占位已经进到视口附近：可以开始预取了。 */
+  const [near, setNear] = useState(false)
+
+  useEffect(() => {
+    if (near) return
+    const host = hostRef.current
+    if (!host) return
+    // 占位本来就在视口里就别等一次异步回调：图片该立刻开始加载。
+    const rect = host.getBoundingClientRect()
+    const visible =
+      rect.bottom > -IMAGE_PRELOAD_MARGIN &&
+      rect.top < window.innerHeight + IMAGE_PRELOAD_MARGIN &&
+      rect.right > -IMAGE_PRELOAD_MARGIN &&
+      rect.left < window.innerWidth + IMAGE_PRELOAD_MARGIN
+    if (visible || typeof IntersectionObserver === 'undefined') {
+      setNear(true)
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return
+        setNear(true)
+        observer.disconnect()
+      },
+      { rootMargin: `${IMAGE_PRELOAD_MARGIN}px 0px` },
+    )
+    observer.observe(host)
+    return () => observer.disconnect()
+  }, [near])
+
+  useEffect(() => {
+    if (src === '') return
+    // 换了一张图（流式里同一个位置被改写）：先看缓存，没有才退回占位。
+    const hit = cachedFrame(src)
+    setFrame(hit)
+    setFailed(false)
+    // 尺寸已经在缓存里就不必再探一次；流式期间同样预取，好让本轮结束时
+    // 直接出图（见上面第 3 条）。
+    if (hit || !near) return
+    let cancelled = false
+    const probe = new Image()
+    probe.decoding = 'async'
+    probe.onload = () => {
+      if (cancelled) return
+      const next = rememberFrame(src, probe.naturalWidth, probe.naturalHeight)
+      if (next) setFrame(next)
+      else setFailed(true)
+    }
+    probe.onerror = () => {
+      if (!cancelled) setFailed(true)
+    }
+    probe.src = src
+    return () => {
+      cancelled = true
+      probe.onload = null
+      probe.onerror = null
+    }
+  }, [near, src])
+
+  // 图片字节坏了：退回占位并清掉缓存里的尺寸，下次别拿它去撑高度。
+  const dropFrame = () => {
+    rememberFrame(src, 0, 0)
+    setFrame(null)
+    setFailed(true)
+  }
+
+  if (frame && !deferred) {
+    return (
+      <img
+        src={src}
+        alt={alt}
+        title={title}
+        width={frame.width}
+        height={frame.height}
+        decoding="async"
+        // 高度由比例算出来：插入时就是最终高度，图片编码完成不会再推一次正文。
+        style={{ aspectRatio: frameBox(frame).aspectRatio }}
+        className={`md-image${zoomable ? ' zoomable' : ''}`}
+        onClick={zoomable ? onZoom : undefined}
+        onError={dropFrame}
+      />
+    )
+  }
+
+  // 占位：几何与真图完全一致（见第 2 条），所以换成图时不推正文。
+  return (
+    <span
+      ref={hostRef}
+      className={`md-image-frame${zoomable ? ' zoomable' : ''}`}
+      style={frame ? frameBox(frame) : undefined}
+      data-state={deferred ? 'deferred' : failed ? 'failed' : 'loading'}
+      data-md-src={src}
+      data-md-alt={alt}
+      title={title ?? alt}
+    >
+      <span className="md-image-frame-label">{failed ? t('图片未能显示') : alt || t('图片')}</span>
+    </span>
+  )
+}
+
 const Link = ({ node, href, children, ...props }: AnchorProps) => {
   void node
   const open = (event: ReactMouseEvent<HTMLAnchorElement>) => {
@@ -187,6 +339,8 @@ export const Markdown = memo(function Markdown({
   baseDir,
   workspace,
   sections,
+  streaming,
+  onOpenPath,
 }: {
   content: string
   /**
@@ -207,6 +361,21 @@ export const Markdown = memo(function Markdown({
    * 长，目录会一跳一跳地长出来，每次都把正文推下去。
    */
   sections?: boolean
+  /**
+   * 这段 markdown 还在流式生成中。
+   *
+   * 流式区里的图只画占位、不加载字节：每帧重解析时图片高度在 0 与实际之间反复
+   * 变化，正文和跟随滚动就会一直抖。本轮结束后正式消息会带着同一张图重新渲染，
+   * 那时再一次性、带着已知尺寸出现。
+   */
+  streaming?: boolean
+  /**
+   * 正文里的本机路径被点中时回调，参数是正文里的原文（含行号）。
+   *
+   * 只有聊天回复传：预览文档里的路径属于那份文档的语境，点开跳到文件面板
+   * 反而离开了读者正在看的东西，所以在别处不传就不渲染可点样式。
+   */
+  onOpenPath?: (raw: string) => void
 }) {
   const rootRef = useRef<HTMLDivElement>(null)
   /** 正文里被点开的图。与聊天记录里的灯箱是同一个组件，只是单张、不能翻页。 */
@@ -261,7 +430,45 @@ export const Markdown = memo(function Markdown({
           url.toLowerCase().startsWith('pilot-media:') ? url : defaultUrlTransform(url)
         }
         components={{
-          pre: ({ children, node }) => <CodeBlock node={node}>{children}</CodeBlock>,
+          pre: ({ children, node }) => (
+            <CodeBlock node={node} streaming={Boolean(streaming)}>
+              {children}
+            </CodeBlock>
+          ),
+          /*
+           * 回复里常直接写 `src/main/store.ts:2668` 这种位置。行内代码过去只能
+           * 选中复制，读者要知道它在哪个目录，得自己把路径拼到任务资源里翻。
+           * 命中本机路径时换成按钮：点一下打开任务资源的文件分类并落到那个目录。
+           *
+           * 围栏块里的 `<code>` 也会走到这里，所以先排除多行与带语言名的节点——
+           * 代码块里的一行路径仍然是代码，不是导航入口。
+           */
+          code: ({ node, className, children, ...props }) => {
+            const text = textOf(children)
+            const multiLine =
+              node?.position?.start.line !== undefined &&
+              node.position?.end.line !== undefined &&
+              node.position.start.line !== node.position.end.line
+            if (onOpenPath && !className && !multiLine && looksLikeLocalPath(text)) {
+              return (
+                <button
+                  type="button"
+                  className="inline-path"
+                  data-export-skip
+                  title={t('在任务资源里打开 {path}', { path: stripLineSuffix(text) })}
+                  onClick={() => onOpenPath(text)}
+                >
+                  {pathLabel(text)}
+                </button>
+              )
+            }
+            void node
+            return (
+              <code className={className} {...props}>
+                {children}
+              </code>
+            )
+          },
           a: Link,
           table: ({ node, ...props }) => {
             void node
@@ -271,7 +478,7 @@ export const Markdown = memo(function Markdown({
               </div>
             )
           },
-          img: ({ node, src, alt, ...props }) => {
+          img: ({ node, src, alt, title }) => {
             void node
             // Only relative references are rewritten; an http(s) image keeps
             // its own URL and is blocked by the page CSP, as before.
@@ -282,17 +489,13 @@ export const Markdown = memo(function Markdown({
             // 干脆不画：反正这样的引用也从来没有显示成功过。
             if (!resolved) return null
             return (
-              <img
-                {...props}
+              <MediaImage
                 src={resolved}
                 alt={alt ?? ''}
-                loading="lazy"
-                className={`md-image${baseDir === undefined ? ' zoomable' : ''}`}
-                onClick={
-                  baseDir === undefined
-                    ? () => setZoom({ src: resolved, alt: alt ?? '' })
-                    : undefined
-                }
+                {...(title ? { title } : {})}
+                deferred={Boolean(streaming)}
+                zoomable={baseDir === undefined}
+                onZoom={() => setZoom({ src: resolved, alt: alt ?? '' })}
               />
             )
           },

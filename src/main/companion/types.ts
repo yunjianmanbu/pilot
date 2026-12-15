@@ -79,6 +79,11 @@ export interface StoredPhone {
    * 连接限制在登记这一件事上，落盘时也会被丢掉（临时身份不该跨重启存在）。
    */
   purpose?: 'enroll'
+  /**
+   * 反控开关：由控制端（B）设置「允许被控端（A）反向控制/SSH 回自己」。
+   * 缺省关闭，只有 B→A 一个方向。
+   */
+  reverse?: boolean
   pairedAt: string
   lastSeen: string | null
   /**
@@ -103,6 +108,29 @@ export interface CompanionState {
   deviceId: string
   port: number
   phones: Record<string, StoredPhone>
+  /** 9 位数字唯一码；首次启动时生成并持久化，远程连接凭它寻址本机。 */
+  uniqueCode?: string
+  /** 动态密码的 HMAC 密钥（base64url，32 字节）。 */
+  codeSecret?: string
+  /** 唯一码中继房间的房间密钥（base64url）。 */
+  codeRoomKey?: string
+  /** 唯一码配对的长期 ECDH 密钥：公钥明文 + 私钥 sealed。 */
+  codeKeys?: { publicBase64: string; privateSealed: string }
+  /**
+   * 因闲置过期被自动移除的配对记录（墓碑）。
+   *
+   * 记录删掉之后，再来连的设备只会收到「配对已失效」；没有这一条，用户
+   * 无法知道原因是「超过 7 天没用」而不是「在电脑上手动解除」。键是 phoneId。
+   */
+  expiredPhones?: Record<string, ExpiredPhone>
+}
+
+/** 一条已被移除的配对记录：只留「谁、什么时候被移除、为什么」。 */
+export interface ExpiredPhone {
+  name: string
+  lastSeen: string | null
+  expiredAt: string
+  reason: 'idle'
 }
 
 export interface PairingOffer {

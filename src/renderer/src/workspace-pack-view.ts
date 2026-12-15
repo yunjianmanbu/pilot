@@ -16,8 +16,6 @@ import {
 export const PACK_SCOPE_KEYS = [
   'sessions',
   'files',
-  'settings',
-  'secrets',
   'checkpoints',
 ] as const
 
@@ -42,8 +40,9 @@ export function togglePackScope(
 }
 
 /** 勾了密钥就必须先确认「这是明文」，否则不许开始导出。 */
-export function packScopeNeedsSecretAck(scope: WorkspacePackScope): boolean {
-  return scope.secrets && scope.settings
+export function packScopeNeedsSecretAck(_scope: WorkspacePackScope): boolean {
+  // 导出包不再携带任何密钥，不需要明文确认。
+  return false
 }
 
 /** 「开始导出」按钮是否可点。 */
@@ -53,7 +52,7 @@ export function canStartPackExport(
   busy: boolean,
 ): boolean {
   if (busy) return false
-  if (!scope.settings && !scope.sessions && !scope.files && !scope.checkpoints) return false
+  if (!scope.sessions && !scope.files && !scope.checkpoints) return false
   return !packScopeNeedsSecretAck(scope) || secretAck
 }
 
@@ -83,6 +82,5 @@ export function packImportSegments(result: WorkspacePackImportResult): Array<{
     { key: 'scheduled', count: result.scheduled },
     { key: 'files', count: result.files },
     { key: 'checkpoints', count: result.checkpoints },
-    { key: 'secrets', count: result.secretsApplied },
   ]
 }

@@ -79,6 +79,10 @@ describe('run loop dynamic step budget', () => {
       (event) => event.type === 'notice' && event.message.includes('步数预算自动延展'),
     )
     expect(extensions.length).toBeGreaterThanOrEqual(2)
+    // 内部进度提示：带 desktopOnly，手机端不弹（companion publish 按它过滤）。
+    for (const event of extensions) {
+      expect(event.type === 'notice' && event.desktopOnly).toBe(true)
+    }
   })
 
   it('extends the allowance when the step before the cap repeats itself', async () => {
@@ -698,6 +702,60 @@ describe('run loop dynamic step budget', () => {
     ).toBe(false)
   })
 
+  it('asks for a per-item close-out when a single-task instruction grows into a multi-item plan', async () => {
+    // A long unnumbered instruction is counted as one task at the start. If the
+    // model writes a multi-item plan itself and then answers with items still
+    // open, the plan is the real task count: the close-out gate has to follow it
+    // instead of staying switched off at taskCount=1.
+    const model = scripted([
+      response('', [
+        call('p1', 'update_plan', {
+          items: [
+            { text: '任务 A', status: 'in_progress' },
+            { text: '任务 B', status: 'pending' },
+          ],
+        }),
+      ]),
+      response('A 已改好'),
+      response('', [
+        call('p2', 'update_plan', {
+          items: [
+            { text: '任务 A', status: 'done' },
+            { text: '任务 B', status: 'done' },
+          ],
+        }),
+      ]),
+      response('A、B 均已改好并跑过单测'),
+    ])
+    const events: LoopEvent[] = []
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: '把 A 和 B 都改好' }],
+      tools,
+      maxSteps: 10,
+      stepBudget: budget({ initial: 10, ceiling: 10, extension: 0, stallAfter: 0, taskCount: 1 }),
+      verificationGate: false,
+      policy: () => 'auto',
+      emit: (event: LoopEvent) => {
+        events.push(event)
+      },
+      executeTool: async () => ({ ok: true, output: 'ok' }),
+    })
+
+    expect(result.status).toBe('completed')
+    const told = model.requests.some((request: ModelRequest) =>
+      request.messages.some(
+        (message: AgentMessage) =>
+          typeof message.content === 'string' && message.content.includes('[分项收口]'),
+      ),
+    )
+    expect(told).toBe(true)
+    expect(
+      events.filter((event) => event.type === 'notice' && event.message.includes('项未收口'))
+        .length,
+    ).toBe(1)
+  })
+
   it('keeps the legacy fixed cap when no step budget is supplied', async () => {    const model = scripted([
       response('', [call('c1', 'read_file', { path: 'a' })]),
       response('', [call('c2', 'read_file', { path: 'b' })]),
@@ -818,5 +876,141 @@ describe('run loop dynamic step budget', () => {
     })
 
     expect(notices.filter((message) => message.includes('立即轮转到下一项'))).toHaveLength(1)
+  })
+
+  it('asks for a close-out at the soft target once, without cutting the run', async () => {
+    // 限步实验的结论：单题 7–13 步就做完且断言全过，多出来的步是自我确认。
+    // 软目标只发一次提醒，不改变 ceiling：模型想继续就必须真的有下一步要做。
+    const messages: string[] = []
+    const seen = new Set<string>()
+    let turn = 0
+    const model: ModelClient = {
+      async complete(request: ModelRequest): Promise<ModelResponse> {
+        for (const message of request.messages) {
+          const text = String(message.content ?? '')
+          if (message.role === 'user' && text.includes('收尾检查点') && !seen.has(text)) {
+            seen.add(text)
+            messages.push(text)
+          }
+        }
+        turn += 1
+        if (turn <= 4) return response('', [call(`r${turn}`, 'read_file', { path: `f${turn}` })])
+        return response('done')
+      },
+    }
+    const notices: string[] = []
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'fix one file' }],
+      tools,
+      maxSteps: 8,
+      stepBudget: budget({ initial: 4, ceiling: 8, extension: 4, stallAfter: 0, soft: 2 }),
+      verificationGate: false,
+      policy: () => 'auto',
+      emit: (event: LoopEvent) => {
+        if (event.type === 'notice') notices.push(event.message)
+      },
+      executeTool: async () => ({ ok: true, output: 'content' }),
+    })
+
+    expect(result.status).toBe('completed')
+    // 提醒之后仍然走到了第 5 步：软目标不切断。
+    expect(result.steps).toBe(5)
+    expect(messages).toHaveLength(1)
+    expect(notices.filter((message) => message.includes('软目标'))).toHaveLength(1)
+  })
+
+  it('falls back to 60% of a fixed maxSteps when no plan budget is passed', async () => {
+    // benchmark 这类固定预算的运行不经过 planStepBudget，仍需要软目标：
+    // hard 集默认 maxSteps=24，42% 的步浪费在 14 步之后。
+    let sawNudge = false
+    let turn = 0
+    const model: ModelClient = {
+      async complete(request: ModelRequest): Promise<ModelResponse> {
+        if (request.messages.some((m) => m.role === 'user' && String(m.content).includes('收尾检查点'))) {
+          sawNudge = true
+        }
+        turn += 1
+        if (turn <= 6) return response('', [call(`r${turn}`, 'read_file', { path: `f${turn}` })])
+        return response('done')
+      },
+    }
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'fix one file' }],
+      tools,
+      maxSteps: 8,
+      verificationGate: false,
+      policy: () => 'auto',
+      executeTool: async () => ({ ok: true, output: 'content' }),
+    })
+
+    expect(sawNudge).toBe(true)
+    expect(result.status).toBe('completed')
+  })
+
+  it('keeps quiet in review sessions that have their own wrap-up', async () => {
+    let sawNudge = false
+    let turn = 0
+    const model: ModelClient = {
+      async complete(request: ModelRequest): Promise<ModelResponse> {
+        if (request.messages.some((m) => m.role === 'user' && String(m.content).includes('收尾检查点'))) {
+          sawNudge = true
+        }
+        turn += 1
+        if (turn <= 6) return response('', [call(`r${turn}`, 'read_file', { path: `f${turn}` })])
+        return response('done')
+      },
+    }
+    await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'review this' }],
+      tools,
+      maxSteps: 8,
+      budgetWrapUp: false,
+      verificationGate: false,
+      policy: () => 'auto',
+      executeTool: async () => ({ ok: true, output: 'content' }),
+    })
+
+    expect(sawNudge).toBe(false)
+  })
+
+  it('keeps quiet while the run keeps writing, even past the soft target', async () => {
+    // 真实事故：出题/写文档这类产出型任务，一步一写文件，却因为「已用 10 步」
+    // 收到收尾提醒，模型于是把剩下的计划条目丢掉直接交报告。软目标只能建立在
+    // 「很久没写没验」这个证据上，不能只看步数。
+    let sawNudge = false
+    let turn = 0
+    const model: ModelClient = {
+      async complete(request: ModelRequest): Promise<ModelResponse> {
+        if (request.messages.some((m) => m.role === 'user' && String(m.content).includes('收尾检查点'))) {
+          sawNudge = true
+        }
+        turn += 1
+        if (turn <= 9) return response('', [call(`w${turn}`, 'apply_patch', { path: `f${turn}.md` })])
+        return response('done')
+      },
+    }
+    const written: string[] = []
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: '写一道基准题' }],
+      tools,
+      maxSteps: 20,
+      stepBudget: budget({ initial: 6, ceiling: 20, extension: 4, stallAfter: 0, soft: 3 }),
+      verificationGate: false,
+      policy: () => 'auto',
+      executeTool: async (execution) => {
+        const args = execution.call.arguments as { path?: string }
+        written.push(String(args.path ?? ''))
+        // 每步写入的是不同文件，结果也不同：这是真实进展，不是自我确认。
+        return { ok: true, output: 'wrote ' + String(args.path) }
+      },
+    })
+
+    expect(sawNudge).toBe(false)
+    expect(written.length).toBe(9)
+    expect(result.steps).toBeGreaterThan(3)
   })
 })

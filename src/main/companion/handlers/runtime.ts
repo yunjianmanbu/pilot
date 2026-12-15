@@ -9,7 +9,9 @@ import { DEFAULT_PORT, STATE_VERSION } from '../constants'
 import { publicPhone } from '../helpers'
 import { deviceIdForChannel } from '../../../shared/build-channel'
 import type { CompanionState } from '../types'
+import { expiredList } from '../expiry'
 import { currentCompanionScope, type CompanionRole } from '../scope'
+import { uniqueCodeInfo } from '../unique-code'
 import type { CompanionServer } from '../server'
 
 export function blankState(
@@ -21,6 +23,7 @@ export function blankState(
     deviceId: deviceIdForChannel(randomUUID(), host.rawOptions.buildChannel ?? 'production'),
     port: DEFAULT_PORT,
     phones: {},
+    expiredPhones: {},
   }
 }
 
@@ -170,8 +173,12 @@ export function status(
     deviceId: host.state.deviceId,
     deviceName: host.options.deviceName,
     phones,
+    // 「这台设备怎么没了」：列表只展示现存记录，被自动移除的那些无法从 phones
+    // 里看出来，必须单独给出，界面才能解释而不是只让用户重扫一遍。
+    expiredPhones: expiredList(host.state),
     pairingActive: Boolean(active),
     pairingExpiresAt: active ? new Date(active.expiresAt).toISOString() : null,
+    uniqueCode: uniqueCodeInfo(host),
     pairingRequest: host.pendingPair?.request ?? null,
     appUrl: host.appBaseUrl() || null,
     relayUrl: host.relayUrl() || null,
@@ -254,6 +261,9 @@ export function publish(
   role?: CompanionRole,
 ): void {
   if (event.type === 'companion.changed') return
+  // 运行内部的进度提示（步数预算自动延展等）只留在电脑端：手机端收到只会弹
+  // 一条打断输入的吐司。桌面侧不经过这里——notify 先调 onEvent 再 publish。
+  if (event.type === 'notice' && event.desktopOnly) return
   // 事件归属哪一套数据面：显式声明优先（客户机 runner 的 emit 走这里），
   // 否则跟随请求链（handler 里 emitTodos 等），都不在时是主机后台任务。
   const target: CompanionRole = role ?? currentCompanionScope()?.role ?? 'host'

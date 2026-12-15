@@ -150,6 +150,25 @@
   padding: 0 10px 8px;
 }
 
+/* 分批快照挂在分批链最后一批的结果下面，外框与列表复用上面的 .turn-plan：
+   这里只补列表右侧的状态字与停住/跳过两种色。字号与间隔都用列表已有的值。 */
+.turn-batches .turn-batch-state {
+  margin-left: auto;
+  flex: none;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.turn-batches .plan-item.is-failed,
+.turn-batches .plan-item.is-failed .turn-batch-state {
+  color: var(--bad);
+}
+
+.turn-batches .plan-item.is-skipped,
+.turn-batches .plan-item.is-skipped .turn-batch-state {
+  color: var(--faint);
+}
+
 /* ── Queue panel ───────────────────────────────────────────────────────── */
 
 .queue-panel {
@@ -295,6 +314,81 @@ button.queue-content {
   color: var(--text);
   font-size: calc(12px * var(--font-scale));
   outline: none;
+}
+
+/* 编辑态：输入框 + 缩略图 + 加图按钮共用一行，图多时只挤这一行。 */
+.queue-edit-wrap {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.queue-edit-attach {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.queue-edit-thumb {
+  position: relative;
+  display: block;
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+
+.queue-edit-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 4px;
+  object-fit: cover;
+}
+
+.queue-edit-thumb button {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--muted);
+  line-height: 0;
+}
+
+.queue-edit-thumb button:hover {
+  color: var(--red);
+}
+
+.queue-edit-add {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--muted);
+}
+
+.queue-edit-add:hover:not([disabled]) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.queue-edit-add[disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .queue-action {
@@ -530,24 +624,19 @@ button.queue-content {
 }
 
 /*
- * 设置弹框的遮罩只盖主区，让出整条侧栏。
+ * 设置弹框：在整窗正中弹出，背后盖满一层暗色遮罩。
  *
- * 侧栏是「换页」的入口列表（新建任务、会话行、底欄十三个入口）。遮罩 `inset: 0`
- * 把侧栏也盖住时，用户在设置里想直接去新建任务/换页，点击会被遮罩吃掉：
- * 界面只是把设置关了，页面没动，表现出来就是「点了没进新页面」。
- * 打开时左侧分组本来就只占弹框内一条，遮住侧栏本来也没带来什么安全感，
- * 所以直接把遮罩从侧栏右边缘开始；主区照旧模糊、点遮罩外部照旧关闭。
- * 宽度对齐 `.sidebar` 的两档（01-tokens-base-shell.css:937 的 300px、
- * 07-files-preview.css:1424 窄屏下的 264px）。
+ * 这里以前写的是 `left: 300px / 264px`，让遮罩从侧栏右边缘开始（想点侧栏
+ * 直接换页）。代价是弹框只在「窗口减去侧栏」的剩余区域里居中：屏幕上看是一块
+ * 偏右的面板，左侧栏还亮着，和弹框争视线。现在遮罩恢复 `.modal-backdrop`
+ * 自带的 `inset: 0`，整窗压暗 + 模糊，弹框按整窗网格居中，上下左右留白一致。
+ *
+ * 代价说清楚：打开设置后点侧栏不会换页，点击被遮罩吃掉、只关掉设置；要看别的
+ * 页面先关设置——这正是「背后有遮挡」应有的行为。
  */
 .modal-backdrop.settings-backdrop {
-  left: 300px;
-}
-
-@media (max-width: 1040px) {
-  .modal-backdrop.settings-backdrop {
-    left: 264px;
-  }
+  /* 只写这一条：把被旧规则改掉的起点复位，遮罩整窗覆盖。 */
+  inset: 0;
 }
 
 .settings-modal {
@@ -558,6 +647,19 @@ button.queue-content {
   /* 每组内容长短差异很大（模型资源很长、通知只有一行）：高度锁死，
      切换左侧分组时弹框不再上下跳动，也不再带着整块界面一起位移。 */
   height: min(calc(100vh - 70px), 820px);
+}
+
+/*
+ * 浅色主题的 --backdrop 只有 0.3（01-tokens-base-shell.css:325），盖在亮色界面上
+ * 几乎看不出遮挡：白底大窗打开设置后，背后的会话列表仍然清清楚楚。设置窗覆盖
+ * 整屏、停留久，这里再叠一层 --scrim（0.24）把背景压下去（合成后 ≈ 0.47）。
+ * 深色主题的 0.72 已经足够，不再叠——再叠就整块黑成一片了。
+ * 实测：深色与浅色下遮罩都是整窗 0,0 → 窗口宽高，弹框到四边留白相等。
+ */
+:root[data-theme='light'] .modal-backdrop.settings-backdrop {
+  background:
+    linear-gradient(var(--scrim), var(--scrim)),
+    var(--backdrop);
 }
 
 .workspace-modal {
@@ -642,6 +744,31 @@ button.queue-content {
   margin-top: 14px;
 }
 
+/* 预估大小：勾选范围一变就换数，所以和复选框挨着放，不跟着结果区跑到下面。 */
+.pack-estimate {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 11px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+}
+
+.pack-estimate strong {
+  display: block;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.pack-estimate small {
+  display: block;
+  margin-top: 2px;
+  color: var(--faint);
+}
+
 .pack-scope-row {
   display: flex;
   align-items: flex-start;
@@ -721,6 +848,71 @@ button.queue-content {
   color: var(--text);
   font-size: calc(12px * var(--font-scale));
   cursor: pointer;
+}
+
+.pack-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+  padding: 10px 11px;
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.pack-progress-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pack-progress-head strong {
+  min-width: 0;
+  color: var(--text);
+  font-size: calc(12px * var(--font-scale));
+  overflow-wrap: anywhere;
+}
+
+.pack-progress-head span {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pack-progress-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--panel-3);
+  overflow: hidden;
+}
+
+.pack-progress-bar {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--blue));
+  transition: width var(--t-feedback) var(--ease-in-out);
+}
+
+.pack-progress-bar.is-indeterminate {
+  width: 35%;
+  animation: pack-progress-slide 1.1s var(--ease-in-out) infinite;
+}
+
+@keyframes pack-progress-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.pack-progress small {
+  color: var(--muted);
+  line-height: 1.55;
 }
 
 .pack-result {

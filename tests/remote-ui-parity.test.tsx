@@ -185,6 +185,17 @@ describe('远程执行机块头与本地块头同一套排版', () => {
     // 分隔线留着（跨机器是真实分段），但换成组头边框那档淡线。
     expect(section).toContain('--sidebar-line-soft')
   })
+
+  it('设备行下面直接排工作区组，不在中间再造一层缩进容器', () => {
+    // 「和本地分组样式一致」的根就在这一个容器：`.session-group-items` 自带
+    // 9px margin + 13px padding + 1px 左边框。设备层再包一层，工作区组头就比
+    // 本地多缩 22px、会话行多缩 44px，而且设备、工作区、会话三级缩进全混在一起。
+    expect(rule('.remote-host-body')).not.toMatch(/margin-left/)
+    expect(rule('.remote-host-body')).not.toMatch(/padding-left/)
+    expect(rule('.remote-host-body')).not.toMatch(/border-left/)
+    // 收起时得真收起来：设备那层不叫 items，本地那条 collapsed 规则管不到它。
+    expect(rule('.remote-host.collapsed .remote-host-body')).toContain('display: none')
+  })
 })
 
 describe('远程会话区的外壳与本机同构', () => {

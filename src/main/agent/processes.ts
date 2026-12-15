@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { basename } from 'node:path'
 import type { RunningProcessOutput, RunningProcessSummary, ToolResult } from '../../shared/types'
-import { planCommand, spawnFailureHint, type CommandScope } from '../workspace'
+import { planCommand, formatSpawnFailure, type CommandScope } from '../workspace'
 import { killWindowsTree } from '../workspace/process-tree'
 
 /**
@@ -263,10 +263,22 @@ export class ProcessManager {
     if (this.disposed) throw new Error('Pilot is shutting down; no new processes can be started')
     const running = [...this.entries.values()].filter((entry) => entry.running)
     if (running.length >= MAX_PROCESSES) {
+      // 只列 id 时调用方无从选择，只能再花一次 list_processes 往返去查哪个该关
+      // （运行周报里这条是排第二的重复信号）。按启动时间排好并标出最久的一个，
+      // 让一次报错就够做决定。
+      const oldest = [...running].sort((a, b) => a.startedAt - b.startedAt)
+      const describe = (entry: (typeof oldest)[number]): string => {
+        const label = entry.label ? ` (${entry.label})` : ''
+        return `${entry.id}${label} · ${Math.max(0, Math.round((Date.now() - entry.startedAt) / 1000))}s`
+      }
+      const head = oldest[0]
+      const hint = head
+        ? ` The oldest is ${head.id}${head.label ? ` (${head.label})` : ''}, stopped with stop_process id "${head.id}" if that work is already done.`
+        : ''
       throw new Error(
-        `Pilot is already running ${running.length} long-lived processes (max ${MAX_PROCESSES}). Close one with stop_process or from the process bar first: ${running
-          .map((entry) => entry.id)
-          .join(', ')}`,
+        `Pilot is already running ${running.length} long-lived processes (max ${MAX_PROCESSES}). Close one with stop_process or from the process bar first: ${oldest
+          .map(describe)
+          .join(', ')}.${hint}`,
       )
     }
 
@@ -347,7 +359,7 @@ export class ProcessManager {
     child.stderr?.on('data', (chunk: Buffer) => appendOutput(entry, chunk))
     child.on('error', (error) => {
       entry.running = false
-      entry.error = `${error.message}${spawnFailureHint((error as NodeJS.ErrnoException).code)}`
+      entry.error = formatSpawnFailure(error.message, (error as NodeJS.ErrnoException).code)
       this.changed()
     })
     child.on('close', (code) => {

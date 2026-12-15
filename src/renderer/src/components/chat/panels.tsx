@@ -18,6 +18,7 @@ import {
   ChevronIcon,
   ClockIcon,
   FolderIcon,
+  ImageIcon,
   LightbulbIcon,
   ListCheckIcon,
   PauseIcon,
@@ -29,7 +30,7 @@ import {
   SparkIcon,
   XIcon,
 } from '../../icons'
-import { t } from '../../i18n'
+import { getLocale, t } from '../../i18n'
 import { QuickCommandsDialog } from '../QuickCommandsDialog'
 import { TodoPrioritySelect } from '../TodoPrioritySelect'
 import { runElapsedLabel } from '../../ui'
@@ -88,6 +89,20 @@ export function Welcome({
           ? t("Pilot 会在你的本地工作区中阅读、修改和运行代码。每个工作区拥有独立记忆，并能在真实运行中持续优化自己的行为。")
           : t("Pilot 是一个本地运行的自主智能体。授权一个文件夹，它就能理解代码、执行命令、修改文件，并把每次经验留在这个工作区。")}
       </p>
+      {/*
+        初次启动（这个工作区还没有任何会话）才出现的一句话。它不是功能说明，
+        所以放在副标题之后收尾；一旦开始对话就不再出现，免得每次都占一屏注意力。
+
+        汉字是方形的，竖排大字才有旧式题头的感觉；英文换成竖排会把整句拉成
+        一条长条，所以英文界面回到横排小字。切语言会整页重载（App.tsx 的
+        applyBootstrap），所以这里渲染时读一次 getLocale() 就够了。
+      */}
+      {!hasSession ? (
+        <p className={`welcome-slogan${getLocale() === 'en' ? ' is-horizontal' : ''}`}>
+          <span>{t("且停且忘且随风")}</span>
+          <span>{t("且行且看且从容")}</span>
+        </p>
+      ) : null}
 
       {/*
         空态主体是三条只读示例，不再是单独一句「还差一个 API Key」。
@@ -358,6 +373,7 @@ export function TodoPanel({
                       {todo.text}
                     </button>
                   )}
+                  <AttachChips images={todo.images} references={todo.references} />
                   {todo.status === 'sent' ? (
                     <span className="todo-sent">{t("已发送")}</span>
                   ) : (
@@ -555,7 +571,7 @@ function queuedName(path: string): string {
   return path.replace(/\\/g, '/').split('/').filter(Boolean).pop() || path
 }
 
-/** 带图片或参照的排队项不能插进已跑起来的那一轮：steering 只传文本。 */
+/** 排队项带图片或参照时，插入会把它们一并交给当前这一轮的下一步。 */
 function hasAttachments(task: QueuedTask): boolean {
   return (task.images?.length ?? 0) + (task.references?.length ?? 0) > 0
 }
@@ -564,34 +580,47 @@ function hasAttachments(task: QueuedTask): boolean {
  * 排队项的附件摘要。以前队列里只看得见文字，用户以为图片丢了；
  * 这里把份数摆出来，图片本身不展开（data URL 进了 DOM 会拖慢列表）。
  */
-function QueueAttachments({ task }: { task: QueuedTask }) {
-  const images = task.images?.length ?? 0
-  const references = task.references ?? []
-  if (images === 0 && references.length === 0) return null
-  const shown = references.slice(0, 2)
+/**
+ * 附件徐标：排队任务与待办共用。
+ *
+ * 待办行以前什么都不显示，从排队任务“转待办”之后界面上看不到任何图的痕迹，
+ * 用户就只能当成“图又丢了”。两处用同一个组件，才不会一边显示一边隐藏。
+ */
+function AttachChips({
+  images,
+  references,
+}: {
+  images?: string[]
+  references?: string[]
+}) {
+  const imageCount = images?.length ?? 0
+  const refs = references ?? []
+  if (imageCount === 0 && refs.length === 0) return null
+  const shown = refs.slice(0, 2)
   return (
     <span
       className="queue-attach"
-      title={[
-        images > 0 ? t("附图 {v1} 张", { v1: images }) : '',
-        ...references,
-      ]
+      title={[imageCount > 0 ? t("附图 {v1} 张", { v1: imageCount }) : '', ...refs]
         .filter(Boolean)
         .join('\n')}
     >
-      {images > 0 ? (
-        <span className="queue-attach-chip">{t("{v1} 张图", { v1: images })}</span>
+      {imageCount > 0 ? (
+        <span className="queue-attach-chip">{t("{v1} 张图", { v1: imageCount })}</span>
       ) : null}
       {shown.map((path) => (
         <span className="queue-attach-chip" key={path} title={path}>
           {queuedName(path)}
         </span>
       ))}
-      {references.length > shown.length ? (
-        <span className="queue-attach-chip">+{references.length - shown.length}</span>
+      {refs.length > shown.length ? (
+        <span className="queue-attach-chip">+{refs.length - shown.length}</span>
       ) : null}
     </span>
   )
+}
+
+function QueueAttachments({ task }: { task: QueuedTask }) {
+  return <AttachChips images={task.images} references={task.references} />
 }
 
 export function QueuePanel({
@@ -602,6 +631,7 @@ export function QueuePanel({
   onRemove,
   onUpdate,
   onConvert,
+  onNotice,
 }: {
   queue: QueuedTask[]
   running: boolean
@@ -609,26 +639,65 @@ export function QueuePanel({
   paused: boolean
   onInsert: (taskId: string) => void
   onRemove: (taskId: string) => void
-  onUpdate: (taskId: string, content: string) => Promise<void>
+  onUpdate: (
+    taskId: string,
+    content: string,
+    attachments?: { images?: string[]; references?: string[] },
+  ) => Promise<void>
   onConvert: (taskId: string) => void
+  /** 选图被拒（太大 / 打不开）时说清理由。 */
+  onNotice: (message: string) => void
 }) {
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null)
+  const [editing, setEditing] = useState<{
+    id: string
+    text: string
+    images: string[]
+    references: string[]
+  } | null>(null)
   const [saving, setSaving] = useState(false)
+  const [picking, setPicking] = useState(false)
   if (queue.length === 0) return null
 
   const commit = async () => {
     if (!editing || saving) return
     const text = editing.text.trim()
-    if (!text) {
+    // 只带图片、没文字的排队项是合法的（和直接发一条纯图片消息一样），
+    // 所以空文字不能当作「取消编辑」。
+    if (!text && editing.images.length === 0 && editing.references.length === 0) {
       setEditing(null)
       return
     }
     setSaving(true)
     try {
-      await onUpdate(editing.id, text)
+      await onUpdate(editing.id, text, {
+        images: editing.images,
+        references: editing.references,
+      })
       setEditing(null)
     } finally {
       setSaving(false)
+    }
+  }
+
+  /** 给排队项补图：runner 那边的容量上限（3 张 / 排队总字节）会拒绝超量。 */
+  const addImages = async (target: { id: string; text: string; images: string[]; references: string[] }) => {
+    if (picking) return
+    setPicking(true)
+    try {
+      const picked = await window.pilot.pickImages()
+      if (picked.length > 0) {
+        setEditing((current) =>
+          current && current.id === target.id
+            ? { ...current, images: [...current.images, ...picked].slice(0, 3) }
+            : current,
+        )
+      }
+    } catch (error) {
+      // 选图被拒（太大 / 打不开）时说清理由，否则用户只看到点击没反应。
+      const reason = error instanceof Error ? error.message : String(error)
+      onNotice(reason)
+    } finally {
+      setPicking(false)
     }
   }
 
@@ -652,29 +721,85 @@ export function QueuePanel({
           <div className="queue-item" key={task.id}>
             <span className="queue-index">{index + 1}</span>
             {editing?.id === task.id ? (
-              <input
-                className="queue-edit"
-                value={editing.text}
-                autoFocus
-                onChange={(event) => setEditing({ id: task.id, text: event.target.value })}
-                onBlur={() => void commit()}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                    event.preventDefault()
-                    event.currentTarget.blur()
-                  } else if (event.key === 'Escape') {
-                    setEditing(null)
-                  }
-                }}
-              />
+              <div className="queue-edit-wrap">
+                <input
+                  className="queue-edit"
+                  value={editing.text}
+                  autoFocus
+                  onChange={(event) => {
+                    const text = event.target.value
+                    setEditing((current) => (current ? { ...current, text } : current))
+                  }}
+                  onBlur={() => void commit()}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                      event.preventDefault()
+                      event.currentTarget.blur()
+                    } else if (event.key === 'Escape') {
+                      setEditing(null)
+                    }
+                  }}
+                />
+                {/*
+                 * 编辑态里直接补图，不必删掉这条再去输入框重发。
+                 * 按钮与缩略图都拦 mousedown：input 一旦失焦就会走 commit，
+                 * 编辑态被关掉，再选出来的图就没地方放。
+                 */}
+                <div className="queue-edit-attach">
+                  {editing.images.map((url, at) => (
+                    <span className="queue-edit-thumb" key={`${task.id}-img-${at}`}>
+                      <img src={url} alt={t("排队任务的图片")} />
+                      <button
+                        type="button"
+                        aria-label={t("移除图片")}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() =>
+                          setEditing((current) =>
+                            current
+                              ? {
+                                  ...current,
+                                  images: current.images.filter((_, index) => index !== at),
+                                }
+                              : current,
+                          )
+                        }
+                      >
+                        <XIcon width={10} height={10} />
+                      </button>
+                    </span>
+                  ))}
+                  <button
+                    type="button"
+                    className="queue-edit-add"
+                    disabled={picking || editing.images.length >= 3}
+                    title={t("给这条排队任务加图片")}
+                    aria-label={t("给这条排队任务加图片")}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => void addImages(editing)}
+                  >
+                    {picking ? (
+                      <i className="spinner tiny" />
+                    ) : (
+                      <ImageIcon width={12} height={12} />
+                    )}
+                  </button>
+                </div>
+              </div>
             ) : (
               <button
                 type="button"
                 className="queue-content"
                 title={t("点击编辑排队内容")}
-                onClick={() => setEditing({ id: task.id, text: task.content })}
+                onClick={() =>
+                  setEditing({
+                    id: task.id,
+                    text: task.content,
+                    images: task.images ?? [],
+                    references: task.references ?? [],
+                  })
+                }
               >
-                {task.content}
+                {task.content || t("（仅图片）")}
               </button>
             )}
             <QueueAttachments task={task} />
@@ -682,11 +807,10 @@ export function QueuePanel({
               <button
                 type="button"
                 className="queue-action"
-                disabled={hasAttachments(task)}
                 onClick={() => onInsert(task.id)}
                 title={
                   hasAttachments(task)
-                    ? t("带图片或参照的排队任务只能等当前任务结束后自动开始")
+                    ? t("连同图片/参照一起插入当前任务，下一步生效")
                     : t("插入当前任务，在下一步生效")
                 }
               >

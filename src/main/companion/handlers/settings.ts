@@ -5,6 +5,7 @@ import { normalizeLearningHostsInput } from '../../agent/learning'
 import type { AccessLevel } from '../access-level'
 import { sessionMemories } from '../../../shared/memory'
 import { sandboxStatus } from '../../sandbox'
+import { resourceUsage } from '../../resource-usage'
 import { systemInfo } from '../../system-info'
 import { requireString } from '../helpers'
 import type { CompanionServer } from '../server'
@@ -234,6 +235,23 @@ export async function handleSettingsRequest(
     }
     case 'sandbox.status':
       return { status: await sandboxStatus() }
+    case 'system.load': {
+      // 受控端自报「还能不能再接活」：手上压着几个会话、排着几条消息，整机还剩
+      // 多少 CPU / 内存 / 磁盘。A 端每分钟问一次，`remote_pilot` 用它决定把活派给
+      // 谁。与 system.info 一样只测当前工作区所在卷，不接受路径参数。
+      const workspace = host.options.store.activeWorkspace() || undefined
+      const load = host.options.runner.loadSnapshot()
+      const sessions = host.options.store
+        .workspaces()
+        .reduce((sum, item) => sum + item.sessionCount, 0)
+      return {
+        sampledAt: new Date().toISOString(),
+        activeRuns: load.activeRuns,
+        queuedMessages: load.queuedMessages,
+        sessions,
+        resource: await resourceUsage(workspace),
+      }
+    }
     case 'system.info': {
       // 手机不接受路径参数：只测量当前工作区所在卷，避免把已配对手机
       // 变成任意磁盘的探测器。没有工作区时退回进程目录。

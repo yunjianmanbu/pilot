@@ -6,7 +6,7 @@ import { WorkspaceContextMenu } from '../src/renderer/src/components/Sidebar'
 // 断言用的是中文源码文案；CI 的 navigator.language 是 en-US，先钉死语言。
 setLocale('zh-CN')
 
-function menu(path = 'E:\\code\\demo', isDefault = false): string {
+function menu(path = 'E:\\code\\demo', isDefault = false, onExport?: () => void): string {
   return renderToStaticMarkup(
     <WorkspaceContextMenu
       path={path}
@@ -16,6 +16,7 @@ function menu(path = 'E:\\code\\demo', isDefault = false): string {
       onEditDefault={() => undefined}
       onReveal={() => undefined}
       onRemove={() => undefined}
+      onExport={onExport}
     />,
   )
 }
@@ -47,5 +48,13 @@ describe('工作区右键菜单', () => {
     expect(html).not.toContain('is-danger')
     expect(html).toContain('改默认工作区…')
     expect(html).toContain('默认工作区不能移除，只能改到别的工作区')
+  })
+
+  it('给了导出回调才有「导出工作区…」，默认工作区也能导出', () => {
+    expect(menu('E:\\code\\demo', false)).not.toContain('导出工作区…')
+    const html = menu('E:\\code\\demo', true, () => undefined)
+    expect(html).toContain('导出工作区…')
+    // 导出不会删东西：菜单里一条 is-danger 也没有（默认工作区本就不给移除）。
+    expect(html).not.toContain('is-danger')
   })
 })

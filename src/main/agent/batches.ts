@@ -12,6 +12,7 @@
 import type { BatchItem, BatchPlan, BatchPlanInput, RunStatus } from '../../shared/types'
 import {
   batchContextPreamble,
+  batchHoldsQueue,
   batchOverwriteRejection,
   batchPlanSettled,
   nextPendingBatch,
@@ -90,6 +91,14 @@ class BatchController {
   }
 
   async save(sessionId: string, input: BatchPlanInput): Promise<BatchPlan | null> {
+    if (input.append === true) {
+      if (input.replace === true) {
+        throw new Error('append=true and replace=true cannot be used together: append keeps the existing batches, replace throws them away. Pick one.')
+      }
+      const appended = await this.store.appendBatches(sessionId, input)
+      if (appended) this.emit(sessionId)
+      return appended
+    }
     const before = this.store.batches(sessionId)
     // 全量替换会作废已完成与在跑的批次。判据在 batchOverwriteRejection 里，
     // 抛出而不是静默覆盖：模型会把拒绝理由当成工具结果看到，当场改口，
@@ -173,8 +182,13 @@ class BatchController {
         this.armed.delete(sessionId)
         await this.store.updateBatch(sessionId, item.id, {
           status: 'pending',
-          note: '消息进了队列但这一批没有立即开跑，等当前一轮结束后再点「开始下一批」',
+          note: '这一批没能在空闲窗口起跑（消息进了队列），自动推进已停止；队列会先按顺序执行，之后可手点「开始下一批」重跑这一批',
         })
+        // 自动推进必须在这里关掉，不能只留一句 note：这一批仍是 pending，
+        // 排队任务就会被「链还没完」一直挡住，而批次自己又没有 run 会结束
+        // 来再次触发推进——队列与批次一起饿死。关掉后面板上能看到自动推进
+        // 已停，排队任务按顺序接手。
+        await this.store.patchBatchPlan(sessionId, { autoAdvance: false })
         this.emit(sessionId)
         return null
       }
@@ -286,6 +300,19 @@ class BatchController {
     })
     this.emit(sessionId)
     return this.startNext(sessionId)
+  }
+
+  /**
+   * 排队任务要不要给这一会话的分批链让行。
+   *
+   * armed 只有控制器自己知道：批次已经发出去、run 还没 bind 的那一瞬，盘上那
+   * 一条可能还是 pending，只看计划会被当成「链没在动」而把队列放上来。
+   */
+  holdsQueue(sessionId: string, paused: boolean): boolean {
+    return batchHoldsQueue(this.store.batches(sessionId), {
+      paused,
+      armed: this.armed.has(sessionId),
+    })
   }
 
   /** 重试某一批：回到 pending，立刻启动（前面的 pending 仍是先跑）。 */

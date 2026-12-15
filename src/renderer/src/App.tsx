@@ -24,6 +24,8 @@ import type {
   SessionSummary,
   SettingsView,
   SkillListItem,
+  Specialist,
+  SpecialistDesk,
   StoredMessage,
   TodoItem,
   TodoPriority,
@@ -43,6 +45,12 @@ import type { HostKind } from "../../shared/capabilities";
 import { matchAppShortcut } from "./app-shortcuts";
 import { resolveNewSessionTarget } from "./new-session-target";
 import { copyText } from "./clipboard";
+import { toWorkspacePath } from "./inline-path";
+import {
+  revealOriginFrom,
+  startThemeReveal,
+  type RevealOrigin,
+} from "./theme-reveal";
 import { shouldMarkUnread, unreadSignalForRunStatus } from "./unread-signal";
 import { appChatPrompt, type AppChatTarget } from "../../shared/app-chat";
 import { ChangeReviewPanel } from "./components/ChangeReviewPanel";
@@ -51,6 +59,7 @@ import { SessionAccountBar } from "./components/SessionAccountBar";
 import { ChatView } from "./components/ChatView";
 import { RemoteChatView } from "./components/RemoteChatView";
 import { RemotePairDialog } from "./components/RemotePairDialog";
+import { RemotePilotsPanel } from "./components/RemotePilotsPanel";
 import { orderProcessesForSession, scopeProcessesToWorkspace } from "./components/RunningProcessBar";
 import { CheckpointDialog } from "./components/CheckpointDialog";
 import { DeleteInstructionDialog } from "./components/DeleteInstructionDialog";
@@ -62,7 +71,10 @@ import { CompanionDialog } from "./components/CompanionDialog";
 import { PairRequestDialog } from "./components/PairRequestDialog";
 import { evolutionWorkspaceTabs } from "./components/EvolutionWorkspace";
 import { SessionResourcesPanel } from "./components/SessionResourcesPanel";
+import { UpdateProgressDialog } from "./components/UpdateProgressDialog";
 import { FavoritesPanel } from "./components/FavoritesPanel";
+import { SpecialistsPanel } from "./components/SpecialistsPanel";
+import { SpecialistDeskSide } from "./components/SpecialistDeskSide";
 import {
   prefetchAccountsSnapshot,
   prefetchSessionResources,
@@ -158,6 +170,7 @@ import {
   SettingsIcon,
   SunIcon,
   UpdateIcon,
+  UsersIcon,
   XIcon,
 } from "./icons";
 import { transcriptUsage } from "./tokens";
@@ -208,6 +221,11 @@ export function App() {
    */
   const [evolutionEnabled, setEvolutionEnabled] = useState(true);
   /**
+   * 专员功能是否开放：由 bootstrap 下发（主进程按构建通道派生）。产品版暂时
+   * 隐藏专员入口、面板与顶栏标签；拿到 bootstrap 前按不开放画，避免闪一下入口。
+   */
+  const [specialistsEnabled, setSpecialistsEnabled] = useState(false);
+  /**
    * 本机是开发版还是产品版。brand mark（标题栏与启动页的 `PilotLogo`）
    * 靠它切换右下角圆点：产品版白点、开发版绿点，与窗口图标一致。
    * 未拿到 bootstrap 前按产品版画，避免白底上闪一下别的颜色。
@@ -217,6 +235,11 @@ export function App() {
   const [activeWorkspace, setActiveWorkspace] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  /**
+   * 专员记录。顶栏靠它认出「当前这条会话是某个专员的工作台」，面板也用它做首屏。
+   * 只在面板改动和切会话时重读：一处慢 SQL 也没有，但没必要每次渲染都问主进程。
+   */
+  const [specialistList, setSpecialistList] = useState<Specialist[]>([]);
   /**
    * 已配对的远程执行机（A 端视角）。连接是进程内的，重启后回到 `idle`，
    * 所以这里只保存「登记了哪几台」，连接状态由主进程回报。
@@ -316,10 +339,12 @@ export function App() {
    * 回到会话，不重新 `setView`），不会在用户看设置时莫名把弹框关掉。
    */
   const setView = useCallback((next: MainView) => {
+    // 产品版没有专员页：命令行、通知、旧状态里指向 specialists 的跳转都忽略。
+    if (next === "specialists" && !specialistsEnabled) return;
     setSettingsOpen(false);
     setSettingsFocus(null);
     applyView(next);
-  }, []);
+  }, [specialistsEnabled]);
   const [updateOpen, setUpdateOpen] = useState(false);
   const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false);
   /**
@@ -342,6 +367,15 @@ export function App() {
     key: number;
   } | null>(null);
   const artifactSeedKey = useRef(0);
+  /**
+   * 正文里点中的本机路径（工作区相对）。与 `artifactSeed` 分开放：一个来自
+   * 「改动」分类、一个来自「文件」分类，两者互不覆盖，切换时各自落位。
+   */
+  const [fileSeed, setFileSeed] = useState<{
+    path: string;
+    key: number;
+  } | null>(null);
+  const fileSeedKey = useRef(0);
   const [checkpointsOpen, setCheckpointsOpen] = useState(false);
   /**
    * 待确认的指令删除。会话是一条时间线：删掉一条指令，它之后的回答就失去了
@@ -425,6 +459,11 @@ export function App() {
   /** 浏览器的全屏状态。桌面端没有这条入口，所以永远保持 false。 */
   const [fullscreen, setFullscreen] = useState(false);
   const [update, setUpdate] = useState<UpdateState>(INITIAL_UPDATE);
+  // 升级中关窗被主进程拦下时收到的提醒；带时间戳，重复点关闭键也要能再推一次弹框。
+  const [updateAttention, setUpdateAttention] = useState<{
+    phase: "downloading" | "installing";
+    at: number;
+  } | null>(null);
   const [focusMessageId, setFocusMessageId] = useState<string | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -441,6 +480,11 @@ export function App() {
    * 直接引用会拿到首次渲染时的闭包。
    */
   const refreshSessionsRef = useRef<((workspacePath: string) => Promise<void>) | null>(null);
+  /**
+   * 远程主机列表的刷新出口。资源上报每分钟到一次，`handleEvent` 要能用它；
+   * 与 `refreshSessionsRef` 同理，定义在事件归约之后，靠 ref 转发。
+   */
+  const refreshRemoteHostsRef = useRef<(() => Promise<RemoteHostView[]>) | null>(null);
   const openSessionRef = useRef<((sessionId: string) => void) | null>(null);
   /**
    * 「跑完了但用户没在看」的标记动作。`handleEvent` 定义在它前面，所以同样用
@@ -542,6 +586,37 @@ export function App() {
   );
 
   /**
+   * 重读专员记录。顶栏只用它做一件事：认出「当前这条会话是某个专员的工作台」，
+   * 并在标题旁显示专员名字；面板自己另存一份快照（含工作台详情），两不干扰。
+   * 切换页面时重读一次，从面板回来的改动立刻反映在顶栏上。
+   */
+  const refreshSpecialists = useCallback(async () => {
+    // 产品版没有专员功能：连 IPC 都不发（主进程也没注册这个通道）。
+    if (!specialistsEnabled) {
+      setSpecialistList([]);
+      return;
+    }
+    try {
+      const snapshot = await window.pilot.specialists();
+      setSpecialistList(snapshot.specialists);
+    } catch {
+      // 专员表读不到不影响主流程（老数据、只读磁盘），顶栏只是不显示那个标签。
+      setSpecialistList([]);
+    }
+  }, [specialistsEnabled]);
+
+  // 切页、切会话都可能把「当前会话属于哪个专员」换掉；面板里的新建/编辑也会
+  // 改这张表，而面板每次都会调 setView 回到自己的页，所以这一条能盖住全部入口。
+  useEffect(() => {
+    void refreshSpecialists();
+  }, [refreshSpecialists, activeSessionId, view]);
+
+  // 产品版没有专员页：状态里若还停在 specialists（旧状态、外部跳转），退回会话。
+  useEffect(() => {
+    if (!specialistsEnabled && view === "specialists") applyView("chat");
+  }, [specialistsEnabled, view]);
+
+  /**
    * An answer's change bar opened the files area. A row also names the file it
    * stands for, so the drawer jumps straight to that preview.
    */
@@ -555,6 +630,25 @@ export function App() {
     setArtifactSeed({ path: artifact.path, key: artifactSeedKey.current });
     setResourcesTab("artifacts");
   }, []);
+
+  /**
+   * 回复里的本机路径被点中：换算成工作区相对路径，在任务资源的「文件」分类里
+   * 落到它所在目录。绝对路径不在当前工作区时只提示，不做静默失败——文件树
+   * 本来就列不出工作区之外的目录。
+   */
+  const openLocalPath = useCallback(
+    (raw: string) => {
+      const relative = toWorkspacePath(activeWorkspace, raw);
+      if (!relative) {
+        notify(t("这个路径不在当前工作区里，文件面板只能在工作区内定位"), "info");
+        return;
+      }
+      fileSeedKey.current += 1;
+      setFileSeed({ path: relative, key: fileSeedKey.current });
+      setResourcesTab("files");
+    },
+    [notify, activeWorkspace],
+  );
 
   /** 顶栏与侧栏是同一个入口：再点一次收起，和其他抽屉的手感一致。 */
   const toggleResources = useCallback((tab: ResourceTab) => {
@@ -704,20 +798,39 @@ export function App() {
 
   const isLightTheme = settings?.theme === "light";
 
-  const toggleTheme = useCallback(async () => {
-    if (!settings) return;
-    const previous = settings.theme;
-    const next = previous === "dark" ? "light" : "dark";
-    setSettings((current) => (current ? { ...current, theme: next } : current));
-    try {
-      await window.pilot.setTheme(next);
-    } catch (caught) {
-      setSettings((current) =>
-        current ? { ...current, theme: previous } : current,
-      );
-      showError(caught instanceof Error ? caught.message : String(caught));
-    }
-  }, [settings, showError]);
+  /**
+   * 换主题。不给 `origin` 时圆心取标题栏那颗太阳/月亮图标（命令面板的
+   * 「切换主题」也走这条路），所以不管从哪儿切、窗口多大，主题都从那个图标
+   * 铺开；给了 `origin`（图标按钮自身点击）就用点击处。
+   *
+   * View Transitions 在回调返回后立刻拍新帧，而 React 的状态更新要等下一次
+   * 渲染才落到 DOM，所以回调里先把 `<html data-theme>` 同步改掉；下面那个
+   * effect 随后还会写一次同样的值，不冲突。
+   */
+  const toggleTheme = useCallback(
+    async (origin?: RevealOrigin) => {
+      if (!settings) return;
+      const previous = settings.theme;
+      const next = previous === "dark" ? "light" : "dark";
+      startThemeReveal(origin, () => {
+        document.documentElement.dataset["theme"] = next;
+        setSettings((current) =>
+          current ? { ...current, theme: next } : current,
+        );
+      });
+      try {
+        await window.pilot.setTheme(next);
+      } catch (caught) {
+        // 回滚不播放展开动画：这是一次纠错，不是一次主题切换。
+        document.documentElement.dataset["theme"] = previous;
+        setSettings((current) =>
+          current ? { ...current, theme: previous } : current,
+        );
+        showError(caught instanceof Error ? caught.message : String(caught));
+      }
+    },
+    [settings, showError],
+  );
 
   const loadSession = useCallback(
     async (sessionId: string): Promise<Session | null> => {
@@ -1069,6 +1182,7 @@ export function App() {
       }
       setSettings(data.settings);
       setEvolutionEnabled(data.evolution);
+      setSpecialistsEnabled(data.specialists);
       setBuildChannel(data.channel);
       if (onboardingKeyAtStartRef.current === null) {
         // 只记第一次：之后切工作区、重跑 bootstrap 都不该重置这个快照。
@@ -1153,6 +1267,9 @@ export function App() {
     const unsubscribe = window.pilot.updates.onState((next) => {
       if (!cancelled) setUpdate(next);
     });
+    const unsubscribeAttention = window.pilot.updates.onAttention((next) => {
+      if (!cancelled) setUpdateAttention({ phase: next.phase, at: Date.now() });
+    });
     window.pilot.updates
       .state()
       .then((next) => {
@@ -1189,6 +1306,7 @@ export function App() {
       cancelled = true;
       window.clearTimeout(timer);
       unsubscribe();
+      unsubscribeAttention();
     };
   }, [notify]);
 
@@ -1674,6 +1792,12 @@ export function App() {
               previous ? { ...previous, batches } : previous,
             );
           }
+          return;
+        }
+        case "remote.changed": {
+          // 连接状态或一次新的资源采样到了：重拉列表，主机行上的「忙不忙」
+          // 与顶部计数跟着变，不用等用户再点一次连接。
+          void refreshRemoteHostsRef.current?.();
           return;
         }
         case "process.changed": {
@@ -2447,6 +2571,9 @@ export function App() {
     return list;
   }, []);
 
+  // 事件归约早于此定义，用 ref 把最新闭包递过去（同 `refreshSessionsRef`）。
+  refreshRemoteHostsRef.current = refreshRemoteHosts;
+
   /** 拉某一台机器上的会话与工作区。失败只影响这一组，不把其他机器也变成错误。 */
   const loadRemoteSessions = useCallback(
     async (hostId: string, deviceName: string): Promise<void> => {
@@ -2503,6 +2630,63 @@ export function App() {
     [loadRemoteSessions, notify, refreshRemoteHosts, remoteHosts],
   );
 
+  /** 反控开关：请求对端写入 `reverse.set`，成功后以返回的视图回显并落盘。 */
+  const setRemoteReverse = useCallback(
+    async (hostId: string, enabled: boolean): Promise<void> => {
+      const host = remoteHosts.find((entry) => entry.id === hostId);
+      setRemoteBusyId(hostId);
+      try {
+        const view = await window.pilot.setRemoteReverse(hostId, enabled);
+        setRemoteHosts((previous) =>
+          previous.map((entry) => (entry.id === hostId ? view : entry)),
+        );
+        notify(
+          enabled
+            ? t("已开启反控：{v1} 可以控制本机", { v1: view.deviceName })
+            : t("已关闭反控：{v1} 不能再控制本机", { v1: view.deviceName }),
+        );
+      } catch (error) {
+        notify(
+          t("反控开关失败（{v1}）：{v2}", {
+            v1: host?.deviceName ?? t("远程电脑"),
+            v2: errorMessage(error),
+          }),
+          "error",
+        );
+      } finally {
+        setRemoteBusyId(null);
+      }
+    },
+    [notify, remoteHosts],
+  );
+
+  /** 打开 SSH 终端：主进程用系统终端 ssh 到那台机器，这里只负责提示结果。 */
+  const openRemoteSshTerminal = useCallback(
+    async (hostId: string): Promise<void> => {
+      const host = remoteHosts.find((entry) => entry.id === hostId);
+      setRemoteBusyId(hostId);
+      try {
+        const result = await window.pilot.openRemoteSshTerminal(hostId);
+        notify(
+          t("已在新终端里打开 SSH：{v1}", {
+            v1: result.port ? `${result.target}:${result.port}` : result.target,
+          }),
+        );
+      } catch (error) {
+        notify(
+          t("打开 SSH 终端失败（{v1}）：{v2}", {
+            v1: host?.deviceName ?? t("远程电脑"),
+            v2: errorMessage(error),
+          }),
+          "error",
+        );
+      } finally {
+        setRemoteBusyId(null);
+      }
+    },
+    [notify, remoteHosts],
+  );
+
   const disconnectRemoteHost = useCallback(
     async (hostId: string): Promise<void> => {
       setRemoteBusyId(hostId);
@@ -2557,6 +2741,26 @@ export function App() {
       }
     },
     [notify],
+  );
+
+  const pairRemoteHostByCode = useCallback(
+    async (code: string, password: string): Promise<void> => {
+      setRemotePairBusy(true);
+      setRemotePairError("");
+      try {
+        const view = await window.pilot.pairRemoteHostByCode(code, password);
+        setRemotePairOpen(false);
+        await refreshRemoteHosts();
+        notify(
+          t("已接入 {v1}。点它的组头插头按钮建立连接。", { v1: view.deviceName }),
+        );
+      } catch (error) {
+        setRemotePairError(errorMessage(error));
+      } finally {
+        setRemotePairBusy(false);
+      }
+    },
+    [notify, refreshRemoteHosts],
   );
 
   const pairRemoteHost = useCallback(
@@ -2855,6 +3059,57 @@ export function App() {
       }
     },
     [activateWorkspace, notify, selectSession, sessions],
+  );
+
+  /**
+   * 专员面板「进入工作台」：它不是另开一个窗口，而是把主视图切到那条会话上。
+   *
+   * 工作台就是一条普通会话（记录只负责说明它负责什么），所以这里复用打开会话
+   * 的同一条路：当前工作区里已有就直接切，在别的项目里就先打开那个工作区再定位。
+   * 打开失败（主仓库被删、会话被删）时只报一句，不把用户留在专员页以为点空了。
+   */
+  const openSpecialistDesk = useCallback(
+    async (desk: SpecialistDesk) => {
+      setResourcesTab(null);
+      setArtifactSeed(null);
+      const current = sessions.find((entry) => entry.id === desk.sessionId);
+      if (current && activeWorkspace === desk.workspacePath) {
+        selectSession(current);
+        setView("chat");
+        return;
+      }
+      try {
+        await activateWorkspace(desk.workspacePath, desk.sessionId);
+        setView("chat");
+      } catch (reason) {
+        notify(
+          reason instanceof Error ? reason.message : String(reason),
+          "warn",
+        );
+      }
+    },
+    [activateWorkspace, activeWorkspace, notify, selectSession, sessions, setView],
+  );
+
+  /**
+   * 当前会话所属的专员。查的是「这条会话是谁的工作台」（`specialist.sessionId`），
+   * 不是「用户在这个会话里派过给谁」：一条会话只可能是一个专员的工作台。
+   */
+  const currentSpecialist = useMemo(
+    () =>
+      activeSessionId
+        ? (specialistList.find((entry) => entry.sessionId === activeSessionId) ?? null)
+        : null,
+    [activeSessionId, specialistList],
+  );
+
+  /**
+   * 侧栏用它把「专员工位会话」和「普通工作区会话」分开。一个专员的工作台会话
+   * 就是它自己的对话会话（`sessionId`），这里只抽 id，归属判定不搬到渲染层。
+   */
+  const specialistSessionIds = useMemo(
+    () => specialistList.map((entry) => entry.sessionId).filter(Boolean),
+    [specialistList],
   );
 
   /** 收藏态变了：侧栏与会话头部读的是同一份列表，局部改掉最省一次全量拉取。 */
@@ -3544,11 +3799,20 @@ export function App() {
   );
 
   const updateQueueItem = useCallback(
-    async (taskId: string, content: string) => {
+    async (
+      taskId: string,
+      content: string,
+      attachments?: { images?: string[]; references?: string[] },
+    ) => {
       const sessionId = activeSessionRef.current;
       if (!sessionId) return;
       try {
-        await window.pilot.updateQueueItem(sessionId, taskId, content);
+        await window.pilot.updateQueueItem(
+          sessionId,
+          taskId,
+          content,
+          attachments,
+        );
       } catch (error) {
         notify(errorMessage(error), "error");
       }
@@ -3891,6 +4155,27 @@ export function App() {
     [loadDetail, notify],
   );
 
+  const synthesizeGlobalProfile = useCallback(async () => {
+    const workspacePath = activeWorkspaceRef.current;
+    if (!workspacePath) throw new Error("No active workspace");
+    // Every known workspace is offered as a source: the main process skips the
+    // ones without an enabled profile and fails only when none qualify, so the
+    // button keeps working as workspaces come and go.
+    const paths = workspaces.map((entry) => entry.path);
+    if (!paths.includes(workspacePath)) paths.push(workspacePath);
+    const profile = await window.pilot.synthesizeGlobalProfile(paths);
+    await loadDetail(workspacePath);
+    notify(
+      t("已生成全局草稿 v{v1}，请评审后手动启用。", { v1: profile.version }),
+      "info",
+      "app",
+      {
+        kind: "settings",
+      },
+    );
+    return profile;
+  }, [loadDetail, notify, workspaces]);
+
   const localizeProfile = useCallback(
     async (profileId: string, scope: "workspace" | "global") => {
       const workspacePath = activeWorkspaceRef.current;
@@ -4192,6 +4477,22 @@ export function App() {
       workspaceName: workspace.name,
     });
   }, []);
+
+  /**
+   * 侧栏右键「导出工作区…」只拿得到路径：名字从工作区列表里查。
+   * 不在列表里时让对话框退回显示路径，不阻止导出。
+   */
+  const openPackExportByPath = useCallback(
+    (path: string) => {
+      const found = workspaces.find((item) => item.path === path);
+      setPackDialog({
+        mode: "export",
+        workspacePath: path,
+        workspaceName: found?.name ?? null,
+      });
+    },
+    [workspaces],
+  );
 
   const openPackImport = useCallback(() => {
     setPackDialog({ mode: "import", workspacePath: null, workspaceName: null });
@@ -4564,6 +4865,53 @@ export function App() {
   // 新对话挂上去的那一瞬单独给一次淡入：内容硬替换才是「突兀」的主因，
   // 光靠加载期间压暗挡不住。只动 opacity / transform，不重排布局。
   const stagedId = stagedSession?.id ?? null;
+
+  /**
+   * 专员会话页的右半：它的工作台。
+   *
+   * 只在「当前这条会话就是某个专员的工位」时给：这时左边是跟它说话的对话，
+   * 右边固定放它派的单、还能派几个、有哪些工作区和远程机器可派。别的会话里
+   * 这块内容与用户无关，`ChatView` 拿到 `null` 就维持原来的单栏。
+   *
+   * 数据全部由下层自己取（余量走 `pilot:specialist-capacity`，派单走
+   * `pilot:specialist-dispatches`），这里只负责把它要的句柄接上。
+   */
+  const specialistSide = useMemo(() => {
+    if (!currentSpecialist) return null;
+    // 工位的目录就是这条会话的工作区；还没加载出来时先不画「派到哪里」的列表。
+    const deskPath = stagedSession?.workspacePath ?? workspace?.path ?? "";
+    const desk = deskPath
+      ? { sessionId: currentSpecialist.sessionId, workspacePath: deskPath }
+      : null;
+    return (collapse: () => void) => (
+      <SpecialistDeskSide
+        specialist={currentSpecialist}
+        desk={desk}
+        workspaces={workspaces}
+        remoteHosts={remoteHosts}
+        onCollapse={collapse}
+        onOpenSession={(sessionId, workspacePath) => {
+          void openFavoriteSession(sessionId, workspacePath);
+        }}
+        onOpenRemoteSession={(hostId, sessionId) => {
+          // 远程派单落在对端那条会话上，本机只有「右边那台机器」这一个视图可切。
+          setView("chat");
+          setRemoteActive({ hostId, sessionId });
+        }}
+        onNotice={(message) => notify(message, "info", "session")}
+        onError={showError}
+      />
+    );
+  }, [
+    currentSpecialist,
+    notify,
+    openFavoriteSession,
+    remoteHosts,
+    showError,
+    stagedSession?.workspacePath,
+    workspace?.path,
+    workspaces,
+  ]);
   const [enteringSessionId, setEnteringSessionId] = useState<string | null>(
     null,
   );
@@ -4800,20 +5148,31 @@ export function App() {
             onOpenApprovals={openFirstApproval}
           />
 
+          {/* 语义用开关而不是「按下的按钮」：这颗图标的点击是切到另一档，
+              aria-pressed 配「切换到深色模式」的标签会互相矛盾（读屏会念成
+              「切换到深色模式，已按下」）。改成 role=switch + 深色模式是否开启，
+              读屏结果是「深色模式，开关，已开启」；提示文字仍描述将要发生的动作。 */}
           <button
             type="button"
             className="titlebar-icon titlebar-theme"
-            onClick={() => void toggleTheme()}
-            title={isLightTheme ? t("切换到深色模式") : t("切换到浅色模式")}
-            aria-label={
-              isLightTheme ? t("切换到深色模式") : t("切换到浅色模式")
+            onClick={(event) =>
+              void toggleTheme(revealOriginFrom(event.currentTarget))
             }
+            title={isLightTheme ? t("切换到深色模式") : t("切换到浅色模式")}
+            role="switch"
+            aria-checked={!isLightTheme}
+            aria-label={t("深色模式")}
           >
-            {isLightTheme ? (
-              <MoonIcon width={15} height={15} />
-            ) : (
-              <SunIcon width={15} height={15} />
-            )}
+            {/* 换主题时给图标换一个 key，让 React 重挂载它：新图标从零开始播
+                一次弹入，而不是从月亮直接变成太阳。这个反馈把「刚才那一下
+                换了全局主题」交代在用户点的那颗按钮上。 */}
+            <span className="titlebar-theme-glyph" key={isLightTheme ? "sun" : "moon"}>
+              {isLightTheme ? (
+                <MoonIcon width={15} height={15} />
+              ) : (
+                <SunIcon width={15} height={15} />
+              )}
+            </span>
           </button>
 
           <button
@@ -4853,6 +5212,7 @@ export function App() {
           update={update}
           updateOpen={updateOpen}
           onPickWorkspace={() => void pickWorkspace()}
+          onPackExportWorkspace={openPackExportByPath}
           onNewSession={(workspacePath) => void newSession(workspacePath)}
           todoCount={sessions.reduce((sum, entry) => sum + entry.todoCount, 0)}
           scheduledCount={scheduledCount}
@@ -4874,6 +5234,8 @@ export function App() {
           defaultWorkspacePath={settings?.defaultWorkspacePath ?? null}
           onOpenWorkspaceSettings={() => openSettings("workspace")}
           memoryCount={detail?.memory.length ?? 0}
+          specialistSessionIds={specialistSessionIds}
+          specialistsEnabled={specialistsEnabled}
           remoteHosts={remoteHosts}
           remoteSessions={remoteSessions}
           activeRemote={remoteActive}
@@ -4885,6 +5247,7 @@ export function App() {
           onConnectRemote={(hostId) => void connectRemoteHost(hostId)}
           onDisconnectRemote={(hostId) => void disconnectRemoteHost(hostId)}
           onRemoveRemote={(host) => void removeRemoteHost(host)}
+          onSetRemoteReverse={(hostId, enabled) => void setRemoteReverse(hostId, enabled)}
           onSelectRemoteSession={selectRemoteSession}
           onDeleteRemoteSession={(hostId, target) => void deleteRemoteSession(hostId, target)}
         />
@@ -4947,10 +5310,27 @@ export function App() {
                 </button>
                 <span className="topbar-divider" />
                 {view === "chat" ? (
-                  <SessionTitleEditor
-                    session={session}
-                    onRename={(id, title) => void renameSession(id, title)}
-                  />
+                  <>
+                    <SessionTitleEditor
+                      session={session}
+                      onRename={(id, title) => void renameSession(id, title)}
+                    />
+                    {/* 工作台就是一条普通会话，所以专员身份只在这一条会话的顶栏上标出来：
+                        一眼能看出「我现在是在谁的工位上」，点一下回到专员面板。 */}
+                    {currentSpecialist ? (
+                      <button
+                        type="button"
+                        className="topbar-specialist"
+                        title={t("这条会话是「{v1}」的工作台，点一下打开专员面板", {
+                          v1: currentSpecialist.name,
+                        })}
+                        onClick={() => setView("specialists")}
+                      >
+                        <UsersIcon width={12} height={12} />
+                        <span className="topbar-specialist-name">{currentSpecialist.name}</span>
+                      </button>
+                    ) : null}
+                  </>
                 ) : (
                   <span className="header-title static">
                     {view === "memory"
@@ -4977,7 +5357,9 @@ export function App() {
                                         ? t("应用")
                                       : view === "models"
                                         ? t("模型")
-                                        : t("浏览器账号")}
+                                        : view === "specialists" && specialistsEnabled
+                                          ? t("专员")
+                                          : t("浏览器账号")}
                   </span>
                 )}
                   </>
@@ -5229,6 +5611,18 @@ export function App() {
                   onNotice={(message) => notify(message, "info", "session")}
                   onOpenArtifact={openArtifact}
                   onOpenArtifacts={openArtifacts}
+                  onOpenPath={openLocalPath}
+                  specialist={currentSpecialist}
+                  specialistSide={specialistSide}
+                  onOpenDispatchSession={(sessionId, workspacePath) =>
+                    void openFavoriteSession(sessionId, workspacePath)
+                  }
+                  onOpenRemoteDispatchSession={(hostId, sessionId) => {
+                    // 远程派单：本机没有那条会话的记录，只能把右边那台机器的
+                    // 会话视图切过去（与在侧栅里点远程会话同一条路）。
+                    setView("chat");
+                    setRemoteActive({ hostId, sessionId });
+                  }}
                 />
               </div>
             )
@@ -5332,6 +5726,49 @@ export function App() {
               onNotice={(message) => notify(message, "info")}
               onError={showError}
             />
+          ) : view === "remote" ? (
+            <RemotePilotsPanel
+              hosts={remoteHosts}
+              sessions={remoteSessions}
+              busyId={remoteBusyId}
+              onPair={() => {
+                setRemotePairError("");
+                setRemotePairOpen(true);
+              }}
+              onRefresh={() => refreshRemoteHosts()}
+              onConnect={(hostId) => void connectRemoteHost(hostId)}
+              onDisconnect={(hostId) => void disconnectRemoteHost(hostId)}
+              onRemove={(host) => void removeRemoteHost(host)}
+              onSetReverse={(hostId, enabled) =>
+                void setRemoteReverse(hostId, enabled)
+              }
+              onOpenSshTerminal={(hostId) =>
+                void openRemoteSshTerminal(hostId)
+              }
+              onSelectSession={selectRemoteSession}
+            />
+          ) : view === "specialists" && specialistsEnabled ? (
+            <SpecialistsPanel
+              workspaces={workspaces}
+              sessions={sessions}
+              // 远程清单只用于「远程 Pilot 范围 = 只勾选的几台」那份勾选表；
+              // 数据与远程页共用同一份 `remote.changed` 刷新结果。
+              remoteHosts={remoteHosts}
+              {...(activeSessionId ? { activeSessionId } : {})}
+              {...(session?.title ? { activeSessionTitle: session.title } : {})}
+              onOpenDesk={(desk) => void openSpecialistDesk(desk)}
+              // 工作台里点开一条派出去的任务：本地会话按它在的工作区打开，
+              // 远程会话直接接管主区（与远程页选会话同一条路）。
+              onOpenSession={(workspacePath, sessionId) =>
+                void openFavoriteSession(sessionId, workspacePath)
+              }
+              onOpenRemoteSession={(hostId, sessionId) => {
+                setView("chat");
+                setRemoteActive({ hostId, sessionId });
+              }}
+              onNotice={(message) => notify(message, "info")}
+              onError={showError}
+            />
           ) : null}
         </main>
       </div>
@@ -5359,6 +5796,7 @@ export function App() {
           tab={resourcesTab}
           onTabChange={setResourcesTab}
           artifactSeed={artifactSeed}
+          fileSeed={fileSeed}
           memory={detail?.memory ?? []}
           onAddMemory={addMemory}
           onDeleteMemory={deleteMemory}
@@ -5485,6 +5923,7 @@ export function App() {
           setRemotePairOpen(false);
         }}
         onSubmit={(linkText) => void pairRemoteHost(linkText)}
+        onSubmitCode={(code, password) => void pairRemoteHostByCode(code, password)}
         onEnrollInvite={createRemoteEnrollInvite}
         onEnrollPending={pendingRemoteEnroll}
         onEnrollDecide={decideRemoteEnroll}
@@ -5534,6 +5973,7 @@ export function App() {
                   onRollback: rollbackProfile,
                   onDelete: deleteProfile,
                   onPromote: promoteProfile,
+                  onSynthesizeGlobal: synthesizeGlobalProfile,
                   onLocalize: localizeProfile,
                   onExplainProfile: explainProfile,
                   onOpenSettings: () => {
@@ -5665,6 +6105,9 @@ export function App() {
         commands={paletteCommands}
         onClose={() => setCommandOpen(false)}
       />
+
+      {/* 升级进度：下载时自动弹（可收到后台），安装时是遮罩，压在任何界面之上。 */}
+      <UpdateProgressDialog update={update} quiet={updateOpen} attention={updateAttention} />
 
       {/* 提示不再浮在界面上：全部经 notify 进顶栏铃铛，那里可回看、可跳页。 */}
     </div>

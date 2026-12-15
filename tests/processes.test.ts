@@ -130,6 +130,15 @@ describe('ProcessManager', () => {
         waitMs: 200,
       }),
     ).rejects.toThrow(new RegExp(`max ${PROCESS_LIMIT}`))
+    // 报错必须够用来做决定：只给 id 时调用方只能再花一次 list_processes
+    // 往返去查哪个该关（运行周报里这条是排第二的重复信号）。
+    await expect(
+      processes.start(root, {
+        command: 'node',
+        args: ['-e', stayAlive],
+        waitMs: 200,
+      }),
+    ).rejects.toThrow(/The oldest is proc-\d+.*stopped with stop_process id "proc-\d+"/)
     await processes.stopAll()
     expect(processes.list().output).toContain('No long-lived processes')
   }, 60_000)

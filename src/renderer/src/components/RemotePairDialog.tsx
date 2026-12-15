@@ -29,6 +29,8 @@ interface RemotePairDialogProps {
   error: string
   onClose: () => void
   onSubmit: (linkText: string) => void
+  /** 唯一码直连：9 位唯一码 + 6 位动态密码。 */
+  onSubmitCode: (code: string, password: string) => void
   /** 出一张登记码（`autoApprove + enrollOnly` 的一次性码）。 */
   onEnrollInvite: () => Promise<RemoteEnrollInvite>
   /** 正在等本机批准的被控节点；没有时返回 null。 */
@@ -44,7 +46,7 @@ interface RemotePairDialogProps {
   onEnrollSelfCancel: () => Promise<boolean>
 }
 
-type Mode = 'link' | 'node' | 'self'
+type Mode = 'link' | 'code' | 'node' | 'self'
 
 export function RemotePairDialog({
   open,
@@ -52,6 +54,7 @@ export function RemotePairDialog({
   error,
   onClose,
   onSubmit,
+  onSubmitCode,
   onEnrollInvite,
   onEnrollPending,
   onEnrollDecide,
@@ -59,6 +62,8 @@ export function RemotePairDialog({
   onEnrollSelfCancel,
 }: RemotePairDialogProps): ReactElement | null {
   const [text, setText] = useState('')
+  const [codeText, setCodeText] = useState('')
+  const [passwordText, setPasswordText] = useState('')
   const [mode, setMode] = useState<Mode>('link')
   const [invite, setInvite] = useState<RemoteEnrollInvite | null>(null)
   const [inviteBusy, setInviteBusy] = useState(false)
@@ -75,6 +80,8 @@ export function RemotePairDialog({
   useEffect(() => {
     if (!open) {
       setText('')
+      setCodeText('')
+      setPasswordText('')
       setMode('link')
       setInvite(null)
       setInviteError('')
@@ -138,6 +145,16 @@ export function RemotePairDialog({
     const value = text.trim()
     if (!value || busy) return
     onSubmit(value)
+  }
+
+  // 唯一码只留数字，密码去空格/连字符并转大写（与电脑端 normalise 一致）。
+  const codeDigits = codeText.replace(/\D+/g, '')
+  const codePassword = passwordText.replace(/[\s-]+/g, '').toUpperCase()
+  const codeReady = codeDigits.length === 9 && codePassword.length === 6
+
+  const submitCode = (): void => {
+    if (!codeReady || busy) return
+    onSubmitCode(codeDigits, codePassword)
   }
 
   const createInvite = async (): Promise<void> => {
@@ -237,6 +254,15 @@ export function RemotePairDialog({
           <button
             type="button"
             role="tab"
+            aria-selected={mode === 'code'}
+            className={mode === 'code' ? 'remote-pair-tab active' : 'remote-pair-tab'}
+            onClick={() => setMode('code')}
+          >
+            <GlobeIcon width={13} height={13} /> {t('唯一码直连')}
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={mode === 'node'}
             className={mode === 'node' ? 'remote-pair-tab active' : 'remote-pair-tab'}
             onClick={() => setMode('node')}
@@ -274,6 +300,48 @@ export function RemotePairDialog({
                   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
                     event.preventDefault()
                     submit()
+                  }
+                }}
+              />
+              {error ? <p className="remote-pair-error">{error}</p> : null}
+            </>
+          ) : mode === 'code' ? (
+            <>
+              <ol className="remote-pair-steps">
+                <li>{t('在对方电脑上打开 Pilot 的「手机连接」，点「唯一码直连」看它的 9 位唯一码和当前密码。')}</li>
+                <li>{t('密码每 5 分钟自动更换，过期就重新看一遍对方屏幕上显示的当前密码。')}</li>
+                <li>{t('输入后点接入；对方无需再点确认，凭据之后可以随时移除。')}</li>
+              </ol>
+              <input
+                className="remote-pair-input"
+                inputMode="numeric"
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={20}
+                placeholder={t('9 位唯一码')}
+                aria-label={t('唯一码')}
+                value={codeText}
+                onChange={(event) => setCodeText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    submitCode()
+                  }
+                }}
+              />
+              <input
+                className="remote-pair-input remote-pair-code-password"
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={12}
+                placeholder={t('6 位动态密码')}
+                aria-label={t('动态密码')}
+                value={passwordText}
+                onChange={(event) => setPasswordText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    submitCode()
                   }
                 }}
               />
@@ -449,14 +517,14 @@ export function RemotePairDialog({
 
         <div className="modal-footer">
           <span className="remote-pair-note">
-            {mode === 'link'
+            {mode === 'link' || mode === 'code'
               ? t('凭据只保存在这台电脑上，并且加密存放；随时可以移除。')
               : mode === 'node'
                 ? t('登记同样是一次批准：没人点批准，被控端十分钟后自己放弃。')
                 : t('批准之前对方执行不了任何指令；登记成功后可在对方的远程列表里移除。')}
           </span>
           <div className="modal-actions">
-            {mode === 'link' ? (
+            {mode === 'link' || mode === 'code' ? (
               <>
                 <button type="button" className="button ghost" onClick={onClose} disabled={busy}>
                   {t('取消')}
@@ -464,8 +532,8 @@ export function RemotePairDialog({
                 <button
                   type="button"
                   className="button primary"
-                  onClick={submit}
-                  disabled={busy || !text.trim()}
+                  onClick={mode === 'code' ? submitCode : submit}
+                  disabled={busy || (mode === 'code' ? !codeReady : !text.trim())}
                 >
                   {busy ? <i className="spinner small" /> : null}
                   {busy ? t('正在配对…') : t('接入')}

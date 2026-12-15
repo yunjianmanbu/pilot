@@ -9,6 +9,8 @@
 import type { AgentToolDefinition, ToolResult } from '../../../shared/types'
 import { PILOT_APP } from './spec'
 import type { ToolHost } from './spec'
+import { requireSpecialistWorkspace } from './resource-gate'
+import { requireOwnWorkspace } from '../workspace-boundary'
 
 const ACTION_LIST = [
   'overview',
@@ -142,7 +144,10 @@ export async function runAppTool(
     }
 
     case 'list-sessions': {
-      const rows = app.listSessions(str(args, 'workspacePath') || undefined).slice(0, limit)
+      const scopePath = str(args, 'workspacePath')
+      // 只看会话也一样算「访问了别的工作区」：范围外的目录连名字都不该被列出来。
+      if (scopePath) requireSpecialistWorkspace(host, scopePath)
+      const rows = app.listSessions(scopePath || undefined).slice(0, limit)
       if (rows.length === 0) return { ok: true, output: '这个工作区还没有会话。' }
       return {
         ok: true,
@@ -182,8 +187,13 @@ export async function runAppTool(
     }
 
     case 'new-session': {
+      const scopePath = str(args, 'workspacePath')
+      if (scopePath) {
+        requireSpecialistWorkspace(host, scopePath)
+        requireOwnWorkspace(host, scopePath, '新会话所在的工作区')
+      }
       const created = await app.createSession(
-        str(args, 'workspacePath') || undefined,
+        scopePath || undefined,
         str(args, 'title') || undefined,
       )
       return { ok: true, output: `已新建会话「${created.title}」（${created.id}）在 ${created.workspacePath}。` }
@@ -201,6 +211,11 @@ export async function runAppTool(
     case 'open-workspace': {
       const path = str(args, 'workspacePath')
       if (!path) throw new Error('open-workspace 需要 workspacePath（绝对目录）')
+      // 先判范围再开：开关没勾、或范围里没有这个目录时，不去碰主进程的工作区表。
+      requireSpecialistWorkspace(host, path)
+      // 已注册的另一个工作区不能靠这个工具切过去：它会把用户的界面从当前工作区拿走，
+      // 后续工具调用也可能跟着跑在那儿（写日报的会话就是这么跑的）。
+      requireOwnWorkspace(host, path, '要打开的工作区')
       const opened = await app.openWorkspace(path)
       return { ok: true, output: `已打开工作区 ${opened.name}（${opened.sessions} 个会话）。` }
     }

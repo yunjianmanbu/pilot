@@ -311,6 +311,64 @@ export async function detectCheckCommands(root: string): Promise<string> {
 }
 
 /**
+ * Files whose correctness a static check cannot see: layout, styling, interaction.
+ * Only these are worth starting the app for; a value change, a main-process
+ * branch or a build script is proven by a command that returns in seconds.
+ */
+const VISUAL_CHANGE = /\.(?:tsx|jsx|vue|svelte|astro|css|scss|sass|less|styl|html?)$/i
+
+/** Paths that already are tests: running those files beats running the suite. */
+const TEST_FILE_PATH = /(?:^|[\\/])(?:tests?|__tests__|specs?)[\\/]|\.(?:test|spec)\.[cm]?[jt]sx?$/i
+
+/** A hint written as prose with alternatives instead of a plain command list. */
+const NARRATIVE_HINT = /不要|例如|建议|或者|或\s*\{/
+
+/**
+ * Turns the project-wide check list into the one command that proves this change.
+ *
+ * The project hint names everything the repo can run (`pnpm typecheck；pnpm test`),
+ * and a model that follows it literally reruns the whole suite after every edit:
+ * on this repo that chain is instructions-size, i18n, appearance-css and then
+ * every test file. Narrowing here is the difference between seconds and minutes
+ * per edit, and it never hides a check — the full list is still one lookup away.
+ *
+ * Order of preference: the edited test files themselves, then a typecheck/lint
+ * style entry, then whatever the project named first. Visual files add one line
+ * asking for a single app launch for the whole run instead of one per tweak.
+ */
+export function narrowVerificationHint(changedPaths: string[], projectHint: string): string {
+  const raw = (projectHint ?? '').trim()
+  const paths = (changedPaths ?? []).map((path) => path.replace(/\\/g, '/')).filter(Boolean)
+  const testFiles = paths.filter((path) => TEST_FILE_PATH.test(path))
+  const visual = paths.some((path) => VISUAL_CHANGE.test(path) && !TEST_FILE_PATH.test(path))
+  const parts = raw
+    .split('；')
+    .map((part) => part.trim())
+    .filter(Boolean)
+  // A hint that already explains itself — the subagent one lists alternatives and
+  // says outright not to run the suite — is narrower than anything derived from
+  // its first fragment, so splitting it would cost the model the other options.
+  if (parts.some((part) => NARRATIVE_HINT.test(part))) return raw
+
+  let advice = ''
+  const runner = parts.find((part) => /\b(?:vitest|jest|playwright)\b/i.test(part))
+  if (testFiles.length > 0 && runner) {
+    // Only splice file names onto a runner that accepts them; appending paths to
+    // `pnpm test` would land on whichever script the chain starts with.
+    const binary = /\bjest\b/i.test(runner) ? 'npx jest' : /\bplaywright\b/i.test(runner) ? 'npx playwright test' : 'npx vitest run'
+    advice = `${binary} ${testFiles.slice(0, 3).join(' ')}`
+  } else if (parts.length > 0) {
+    advice = parts.find((part) => /typecheck|\btsc\b|\bcheck\b|\blint\b/i.test(part)) ?? parts[0]!
+  }
+
+  if (visual) {
+    const merged = '界面改动本轮合并一次启动验收，不要每改一处起一次'
+    advice = advice ? `${advice}（${merged}）` : merged
+  }
+  return advice
+}
+
+/**
  * Entry points the workspace already ships, named as runnable commands.
  *
  * Used when a command fails with "not found": on a machine without the binary

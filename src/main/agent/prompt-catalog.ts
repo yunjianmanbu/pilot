@@ -67,7 +67,7 @@ const ENTRIES: PromptEntry[] = [
     title: '建议协议（评审 / 推荐类回答的约束）',
     node: '主循环',
     trigger: '每轮注入（属于主系统提示词的一部分）',
-    source: 'src/main/agent/prompt.ts:126 ADVICE_PROTOCOL_LINES',
+    source: 'src/main/agent/prompt.ts:186 ADVICE_PROTOCOL_LINES',
     form: 'static',
     read: () => joinLines(ADVICE_PROTOCOL_LINES),
   },

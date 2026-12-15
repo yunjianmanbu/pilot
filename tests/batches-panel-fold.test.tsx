@@ -1,19 +1,27 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { setLocale } from '../src/renderer/src/i18n'
-import {
-  BATCH_PANEL_FOLD_INITIAL,
-  BatchesPanel,
-  foldBatchPanel,
-} from '../src/renderer/src/components/BatchesPanel'
+import { BatchesPanel } from '../src/renderer/src/components/BatchesPanel'
 
 /**
- * 分批任务面板什么时候展开。
+ * 分批任务面板只在用户点开时展开。
  *
- * 用户报过两次「没有分批任务，面板却默认打开」：一次是计划被清空后 kept open，
- * 一次是从有计划的会话切到没计划的会话（React 复用组件实例，展开状态被带过去）。
- * 这里把折叠规则钉成一张表，再加一条「刚挂载时是收起的」渲染断言。
+ * 用户报过三次「面板自己打开了」：计划清空后没收起、从有计划的会话切到没计划
+ * 的会话（React 复用组件实例，展开状态被带过去）、以及跑过分批任务的老会话
+ * 下次进来历史计划又被弹开。前两次靠折叠规则打补丁，第三次说明方向错了：
+ * 「读到计划就自动展开」本身就不该存在，summary 那行已经写着进度。
+ *
+ * 所以这里不再测折叠规则，而是测「没有自动展开这条路」：组件源码里改 open 的
+ * 只有一个用户点击回调，初次渲染（服务端渲染，effect 不执行）必然是收起。
+ * 仓库没有 jsdom/@testing-library，交互路径用源码守卫 + 静态渲染表达。
  */
+
+const SOURCE = readFileSync(
+  join(__dirname, '../src/renderer/src/components/BatchesPanel.tsx'),
+  'utf8',
+)
 
 setLocale('zh-CN')
 
@@ -21,42 +29,29 @@ afterAll(() => {
   setLocale('zh-CN')
 })
 
-describe('foldBatchPanel', () => {
-  it('首次读到没有批次时保持收起', () => {
-    expect(foldBatchPanel(BATCH_PANEL_FOLD_INITIAL, 0)).toEqual(BATCH_PANEL_FOLD_INITIAL)
+describe('分批面板不许自动展开', () => {
+  it('初始状态是收起', () => {
+    expect(SOURCE).toContain('const [open, setOpen] = useState(false)')
   })
 
-  it('读到真有批次时自动展开一次', () => {
-    expect(foldBatchPanel(BATCH_PANEL_FOLD_INITIAL, 4)).toEqual({
-      open: true,
-      hadItems: true,
-      autoOpened: true,
-    })
+  it('没有任何「读到计划就展开」的残留', () => {
+    // 旧的自动展开实现（foldBatchPanel / autoOpened / hadItems）整体删掉了：
+    // 留着任何一个都会让历史计划重新弹开。
+    for (const gone of ['foldBatchPanel', 'autoOpened', 'hadItems', 'BATCH_PANEL_FOLD']) {
+      expect(SOURCE).not.toContain(gone)
+    }
   })
 
-  it('用户手动收起后再收到进度广播，不抢回来', () => {
-    const opened = foldBatchPanel(BATCH_PANEL_FOLD_INITIAL, 4)
-    const closedByUser = { ...opened, open: false }
-    expect(foldBatchPanel(closedByUser, 4)).toEqual(closedByUser)
-    expect(foldBatchPanel(closedByUser, 5)).toEqual(closedByUser)
+  it('改 open 的地方只有换会话收起与用户点 summary', () => {
+    const writes = SOURCE.match(/setOpen\(/g) ?? []
+    expect(writes.length).toBe(2)
+    // 一处换会话收起，一处 details 的 onToggle。
+    const toggle = /onToggle=\{\(event\) => \{[\s\S]*?\}\}/.exec(SOURCE)?.[0] ?? ''
+    expect(toggle).toContain('setOpen(')
+    expect(toggle).toContain('event.currentTarget.open')
   })
 
-  it('计划被清空后收起，并把自动展开还回去', () => {
-    const opened = foldBatchPanel(BATCH_PANEL_FOLD_INITIAL, 4)
-    const empty = foldBatchPanel(opened, 0)
-    expect(empty.open).toBe(false)
-    // 同一会话里再建一份计划，仍然会自动展开一次。
-    expect(foldBatchPanel(empty, 3).open).toBe(true)
-  })
-
-  it('用户自己展开空态面板时不被同一条空计划收起', () => {
-    const openedEmpty = { ...BATCH_PANEL_FOLD_INITIAL, open: true }
-    expect(foldBatchPanel(openedEmpty, 0)).toEqual(openedEmpty)
-  })
-})
-
-describe('BatchesPanel 初始渲染', () => {
-  it('没有读到计划时渲染成收起状态', () => {
+  it('没有批次读进来时渲染成收起，并给出说明', () => {
     const html = renderToStaticMarkup(
       <BatchesPanel sessionId="s1" autoStartHint={false} onNotice={vi.fn()} />,
     )
