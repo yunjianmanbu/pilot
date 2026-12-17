@@ -26,7 +26,7 @@ on:
         # 缺省 all：三平台齐发，与 push tag 的行为一致。
         description: '只构建哪个平台'
         type: choice
-        options: [all, windows, macos, linux]
+        options: [all, windows, macos, linux, mas]
         default: all
       version:
         # 开源仓的 package.json 写的是开源线号（比产品版落后两条 minor）。产品版要出包时
@@ -64,10 +64,14 @@ jobs:
           mac='{"name":"macOS arm64 + x64","os":"macos-latest","flags":"--mac -c.electronVersion=43.8.7","artifact":"pilot-macos"}'
           win='{"name":"Windows x64","os":"windows-latest","flags":"--win","artifact":"pilot-windows"}'
           linux='{"name":"Linux x64 + arm64","os":"ubuntu-latest","flags":"--linux","artifact":"pilot-linux"}'
+          # mas 走的是 App Store 通道，产物是 .pkg，不参与 GitHub Release 发布。
+          # 证书、profile 与 Developer ID 完全是另一套（MAS_* secrets）。
+          mas='{"name":"Mac App Store (pkg)","os":"macos-latest","flags":"--mac mas -c.electronVersion=43.8.7","artifact":"pilot-mas"}'
           case "${{ inputs.target }}" in
             windows) matrix="{\"include\":[$win]}" ;;
             macos)   matrix="{\"include\":[$mac]}" ;;
             linux)   matrix="{\"include\":[$linux]}" ;;
+            mas)     matrix="{\"include\":[$mas]}" ;;
             *)       matrix="{\"include\":[$mac,$win,$linux]}" ;;
           esac
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
@@ -82,10 +86,28 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
-      # 仓库里没有 Apple Developer ID：置 false 让 electron-builder 不要去钥匙串
-      # 找签名身份，改由 afterPack 钩子（scripts/after-pack-adhoc-sign.cjs）做
-      # ad-hoc 签名。否则 arm64 包在 Apple Silicon 上一启动就被系统杀掉。
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # macOS 签名与公证：secrets 里配了 Developer ID（MAC_CERTIFICATE_P12）就走正式
+      # 签名 + 公证；没配、或别人的 fork 里没有 secrets，就退回 ad-hoc 签名 —— 后者由
+      # afterPack 钩子（scripts/after-pack-adhoc-sign.cjs）补，否则 arm64 包在 Apple
+      # Silicon 上一启动就被系统杀掉。
+      #
+      # APPLE_* 空串是安全的：app-builder-lib/out/mac/MacTargetHelper.js:224 的条件是
+      # `if (appleId || appleIdPassword)`，全空时返回 undefined，只打一条 skip 日志。
+      # CSC_LINK / CSC_KEY_PASSWORD 不在这里设：同一类的判空用的是 `cscLink == null`
+      # （out/macPackager.js:27），空串不等于 null，会被当成「证书路径是空字符串」
+      # 而让整个 mac 打包失败。所以那两个变量只在 Package 步骤里按需 export。
+      APPLE_ID: "${{ matrix.os == 'macos-latest' && secrets.APPLE_ID || '' }}"
+      APPLE_APP_SPECIFIC_PASSWORD: "${{ matrix.os == 'macos-latest' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}"
+      APPLE_TEAM_ID: "${{ matrix.os == 'macos-latest' && secrets.APPLE_TEAM_ID || '' }}"
+      # auto discovery 必须跟着证书走：设成 "false" 时 out/codeSign/macCodeSign.js 的
+      # findIdentity() 直接返回 null，即使 CSC_LINK 里己经有证书也找不到签名身份。
+      # 没证书时必须为 "false"，否则会去钥匙串里乱找本机已有的证书。
+      CSC_IDENTITY_AUTO_DISCOVERY: "${{ matrix.os == 'macos-latest' && secrets.MAC_CERTIFICATE_P12 != '' }}"
+      # 两个纯布尔、不含凭据，三个平台都能安全读。notes 必须按它们分支而不能读本 job
+      # 的 CSC_LINK：谁先跑完谁建 Release，先到的很可能是 Windows job。
+      # 签名与公证是两个独立条件：只配了证书没配 Apple 三件套时，产物是「已签名、未公证」。
+      MACOS_SIGNED: "${{ secrets.MAC_CERTIFICATE_P12 != '' }}"
+      MACOS_NOTARIZED: "${{ secrets.MAC_CERTIFICATE_P12 != '' && secrets.APPLE_ID != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}"
     steps:
       - uses: actions/checkout@v4
 
@@ -121,8 +143,49 @@ jobs:
       # 默认输出目录是 ../release（本地发版流程要用），这里覆盖到仓库内的 release/。
       - name: Package
         shell: bash
+        env:
+          # 证书内容只在 macOS 的这一个步骤里存在；Windows / Linux job 拿到的是空串，
+          # 且下面的脚本会把空串归一成「不导出」。凭据永远不打到日志里。
+          MAC_CERTIFICATE_P12: "${{ matrix.os == 'macos-latest' && secrets.MAC_CERTIFICATE_P12 || '' }}"
+          MAC_CERTIFICATE_PASSWORD: "${{ matrix.os == 'macos-latest' && secrets.MAC_CERTIFICATE_PASSWORD || '' }}"
+          # App Store 通道专用：Mac App Distribution + Mac Installer Distribution 两张
+          # 证书，与 Developer ID 不通用。profile 以 base64 存在 secret 里（二进制不能直接存）。
+          MAS_CERTIFICATE_P12: "${{ matrix.os == 'macos-latest' && secrets.MAS_CERTIFICATE_P12 || '' }}"
+          MAS_CERTIFICATE_PASSWORD: "${{ matrix.os == 'macos-latest' && secrets.MAS_CERTIFICATE_PASSWORD || '' }}"
+          MAS_INSTALLER_CERTIFICATE_P12: "${{ matrix.os == 'macos-latest' && secrets.MAS_INSTALLER_CERTIFICATE_P12 || '' }}"
+          MAS_INSTALLER_CERTIFICATE_PASSWORD: "${{ matrix.os == 'macos-latest' && secrets.MAS_INSTALLER_CERTIFICATE_PASSWORD || '' }}"
+          MAS_PROVISIONING_PROFILE: "${{ matrix.os == 'macos-latest' && secrets.MAS_PROVISIONING_PROFILE || '' }}"
         run: |
           set -euo pipefail
+          if [ "${{ matrix.artifact }}" = "pilot-mas" ]; then
+            # MAS 分支必须用 App Distribution 证书；ad-hoc 钩子在 CSC_LINK 为空时
+            # 会先签字，之后 MAS 再签就会因签名不一致失败，所以缺证书就直接报错。
+            if [ -z "${MAS_CERTIFICATE_P12:-}" ]; then
+              echo "· 未配置 MAS_CERTIFICATE_P12，无法构建 App Store 包" >&2
+              exit 1
+            fi
+            export CSC_LINK="$MAS_CERTIFICATE_P12"
+            export CSC_KEY_PASSWORD="$MAS_CERTIFICATE_PASSWORD"
+            if [ -n "${MAS_INSTALLER_CERTIFICATE_P12:-}" ]; then
+              export CSC_INSTALLER_LINK="$MAS_INSTALLER_CERTIFICATE_P12"
+              export CSC_INSTALLER_KEY_PASSWORD="$MAS_INSTALLER_CERTIFICATE_PASSWORD"
+            fi
+            if [ -n "${MAS_PROVISIONING_PROFILE:-}" ]; then
+              printf '%s' "$MAS_PROVISIONING_PROFILE" | base64 --decode > build/embedded.provisionprofile
+              echo "· MAS：已写入 build/embedded.provisionprofile"
+            else
+              echo "· 未配置 MAS_PROVISIONING_PROFILE，打包会在签名阶段失败" >&2
+            fi
+            echo "· macOS 签名：App Store 通道（Mac App Distribution）"
+          elif [ -n "${MAC_CERTIFICATE_P12:-}" ]; then
+            export CSC_LINK="$MAC_CERTIFICATE_P12"
+            export CSC_KEY_PASSWORD="$MAC_CERTIFICATE_PASSWORD"
+            echo "· macOS 签名：已配置 Developer ID，走正式签名"
+          else
+            # 不导出（而不是 export 成空串）：electron-builder 用 `== null` 判空。
+            unset CSC_LINK CSC_KEY_PASSWORD 2>/dev/null || true
+            echo "· macOS 签名：未配置 MAC_CERTIFICATE_P12，回退到 ad-hoc 签名（未公证）"
+          fi
           # 发出去的三个平台包都是产品化版：不带源码（--no-source）。
           pnpm prepare:self-source:product
           pnpm build:all
@@ -139,6 +202,7 @@ jobs:
             release/*.zip
             release/*.exe
             release/*.AppImage
+            release/*.pkg
             release/*.blockmap
 
       # 三个平台并行跑，谁先完成谁先建 Release，所以创建用 || true 兜住
@@ -147,7 +211,9 @@ jobs:
       # 说明文字必须写成单行变量：跨行的双引号字符串会从第 0 列开始，
       # 提前结束上面的 block scalar，整个 workflow 被 YAML 判为非法。
       - name: Publish release assets
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish == true
+        # mas 必须排除：它的产物只有 .pkg，下面的 files 数组不收录 pkg，
+        # 空数组会直接 exit 1，把一个本来成功的 App Store 构建判成失败。
+        if: (startsWith(github.ref, 'refs/tags/v') || inputs.publish == true) && matrix.artifact != 'pilot-mas'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -156,8 +222,18 @@ jobs:
           version="${{ steps.version.outputs.version }}"
           tag="v$version"
           notes="由 GitHub Actions 构建：macOS (arm64 / x64)、Windows (x64)、Linux (x64 / arm64)。"
-          notes="$notes\n\nmacOS 包为 ad-hoc 签名、未公证。首次打开请右键「打开」，或先执行下方命令再启动："
-          notes="$notes\n\n\`\`\`\nxattr -dr com.apple.quarantine /Applications/Pilot.app\n\`\`\`"
+          # 三态分开写：签名与公证是两个独立条件，只配证书没配 Apple 三件套时产物
+          # 已签名但未公证，「可直接双击打开」就不成立。
+          # 不在这里给 xattr -dr com.apple.quarantine：它能绕过提示，但会让用户对
+          # 「跳过安全检查」脱敏，长期是被钓鱼的入口（见 docs/desktop-signing.md §4）。
+          if [ "${MACOS_NOTARIZED:-false}" = "true" ]; then
+            notes="$notes\n\nmacOS 包已用 Developer ID 签名并通过 Apple 公证，可直接双击打开。"
+          elif [ "${MACOS_SIGNED:-false}" = "true" ]; then
+            notes="$notes\n\nmacOS 包已用 Developer ID 签名，但未公证。首次打开请右键（或 Control+单击）App →「打开」；或到「系统设置 → 隐私与安全性」底部点「仍要打开」。"
+          else
+            notes="$notes\n\nmacOS 包为 ad-hoc 签名、未公证。首次打开请右键（或 Control+单击）App →「打开」，再点一次「打开」；或到「系统设置 → 隐私与安全性」底部点「仍要打开」。「已损坏，移至废纸篓」是签名缺失的旧版问题，当前包不会出现。"
+          fi
+          notes="$notes\n\nWindows 包暂无代码签名，首次运行会出现 SmartScreen「Windows 已保护你的电脑」：点「更多信息」→「仍要运行」即可。浏览器若提示「不常下载」并拦住下载，请在下载条目上选「保留」；安装过程不会弹 UAC（装在当前用户目录）。若是杀毒软件直接删掉了安装包，那是未签名程序的常见误报，可在 Windows 安全中心把该文件加入白名单。"
           if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "Pilot $version" --notes "$notes" || true
           fi
@@ -166,6 +242,8 @@ jobs:
           # 文件放进数组两次，gh 传第二次时拿到 422 ReleaseAsset.name already exists，
           # 整个上传中止，体积大的 dmg / zip 反而没传上去。
           files=(release/*.dmg release/*.zip release/*.exe release/*.AppImage release/*.blockmap)
+          # MAS 的 .pkg 不进 GitHub Release：App Store 包只能走 Transporter 上传，
+          # 放出去让人直接安装会绕过渠道且签名链不匹配。
           if [ ${#files[@]} -eq 0 ]; then
             echo "没有可上传的产物" >&2
             exit 1
