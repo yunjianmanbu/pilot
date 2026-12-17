@@ -74,7 +74,7 @@
     "pdfjs-dist": "^6.5.438",
     "read-excel-file": "^9.3.20",
     "typescript": "^5.9.3",
-    "vite": "^8.3.5",
+    "vite": "^8.3.7",
     "vitest": "^5.0.5"
   }
 }
