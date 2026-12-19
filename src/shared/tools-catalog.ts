@@ -103,7 +103,7 @@ export const TOOL_DESCRIPTIONS_ZH: Record<string, string> = {
   schedule_task: '用对话创建、查看、暂停或删除定时任务，到点后在本会话自动执行。',
   specialist: '维护自己的专员职责记录：目标、判据、阶段与已有证据；也能先给任务匹配一位专员。',
   remote_pilot: '把一段任务派给受控的另一台 Pilot：列在线主机、看它的会话、在它上面开会话或直接发过去；本地忙不过来时用它并行。',
-  remote_ssh: '在受控的另一台 Pilot 上执行一条 shell 命令：先尝试 SSH 隧道，隧道连接层不通时自动回落到 companion 中继；每次调用都会先请你授权。',
+  remote_ssh: '在受控的另一台 Pilot 上执行一条 shell 命令：先尝试 SSH 隧道，隧道连接层不通时自动回落到 companion 中继；每个任务第一次调用会先请你授权，批准后同一次任务内不再重复询问。',
   propose_self_update: '生成一份自我改进草稿，需要用户启用才会生效。',
   learning_research: '只读抓取一个白名单来源并存档，用于自主学习取证。',
   learning_log: '记录自主学习任务或阶段成果的裁决。',

@@ -5,13 +5,16 @@ import type {
   ApprovalRequest,
   BootstrapData,
   CompanionPairRequest,
+  CompanionPhone,
   MessageDelivery,
   MessageOptions,
   MessageSearchHit,
   QualityState,
   RemoteEnrollSelfResult,
   RemoteHostView,
+  RemoteReversePeer,
   RemoteSessionSummary,
+  RemoteSshFix,
   RemoteWorkspaceSummary,
   ReviewReport,
   RunEvent,
@@ -46,11 +49,6 @@ import { matchAppShortcut } from "./app-shortcuts";
 import { resolveNewSessionTarget } from "./new-session-target";
 import { copyText } from "./clipboard";
 import { toWorkspacePath } from "./inline-path";
-import {
-  revealOriginFrom,
-  startThemeReveal,
-  type RevealOrigin,
-} from "./theme-reveal";
 import { shouldMarkUnread, unreadSignalForRunStatus } from "./unread-signal";
 import { appChatPrompt, type AppChatTarget } from "../../shared/app-chat";
 import { ChangeReviewPanel } from "./components/ChangeReviewPanel";
@@ -165,7 +163,7 @@ import {
   InfoIcon,
   LayersIcon,
   MoonIcon,
-  PhoneIcon,
+  DevicesIcon,
   PilotLogo,
   SettingsIcon,
   SunIcon,
@@ -246,6 +244,17 @@ export function App() {
    */
   const [remoteHosts, setRemoteHosts] = useState<RemoteHostView[]>([]);
   /**
+   * 已允许反控本机的 Pilot（被控端视角）：别的 Pilot 连到本机、并在它那边打开
+   * 「反控」后，本机的配对记录里才有这一条。方向与 `remoteHosts` 相反，所以单独
+   * 一份列表，只在「远程 Pilot 管理」页面里展示。
+   */
+  const [remoteReversePeers, setRemoteReversePeers] = useState<RemoteReversePeer[]>([]);
+  /**
+   * 已配对的移动端设备（手机连接服务持有）。远程管理页的拓扑图把它们画成
+   * 连入本机的节点；只在启动、`companion.changed` 和点「刷新状态」时拉。
+   */
+  const [companionPhones, setCompanionPhones] = useState<CompanionPhone[]>([]);
+  /**
    * 每台远程机器上的会话列表；未连接时为空。
    *
    * 存的是 `RemoteSessionSummary` 而不是本机的 `SessionSummary`：远端的会话
@@ -270,6 +279,17 @@ export function App() {
     sessionId: string;
   } | null>(null);
   const [remoteBusyId, setRemoteBusyId] = useState<string | null>(null);
+  /**
+   * 最近一次「打开 SSH 终端」的结果，显示在对应远程卡片上。
+   * 以前只写通知历史，点完卡片上什么都没发生，看起来像按钮点了没反应。
+   */
+  const [remoteSshNotice, setRemoteSshNotice] = useState<{
+    hostId: string;
+    level: "info" | "error";
+    text: string;
+    /** 对方没开 SSH 且对端支持远程打开设置页时的修复动作；界面据此显示按钮。 */
+    fix?: RemoteSshFix | null;
+  } | null>(null);
   const [remotePairOpen, setRemotePairOpen] = useState(false);
   const [remotePairBusy, setRemotePairBusy] = useState(false);
   const [remotePairError, setRemotePairError] = useState("");
@@ -400,6 +420,8 @@ export function App() {
   const [scheduleSeed, setScheduleSeed] = useState<{
     content: string;
     todoId?: string;
+    /** 发起这条种子的会话；切换会话后不该把旧会话的待办带进新会话的定时面板。 */
+    sessionId?: string;
   } | null>(null);
   const [composerSeed, setComposerSeed] = useState<{
     key: number;
@@ -485,6 +507,10 @@ export function App() {
    * 与 `refreshSessionsRef` 同理，定义在事件归约之后，靠 ref 转发。
    */
   const refreshRemoteHostsRef = useRef<(() => Promise<RemoteHostView[]>) | null>(null);
+  /** 反向对端列表的刷新出口（`companion.changed` 事件用）。 */
+  const refreshRemoteReversePeersRef = useRef<(() => Promise<void>) | null>(null);
+  /** 移动端配对列表的刷新出口（`companion.changed` 事件用）。 */
+  const refreshCompanionPhonesRef = useRef<(() => Promise<void>) | null>(null);
   const openSessionRef = useRef<((sessionId: string) => void) | null>(null);
   /**
    * 「跑完了但用户没在看」的标记动作。`handleEvent` 定义在它前面，所以同样用
@@ -799,38 +825,27 @@ export function App() {
   const isLightTheme = settings?.theme === "light";
 
   /**
-   * 换主题。不给 `origin` 时圆心取标题栏那颗太阳/月亮图标（命令面板的
-   * 「切换主题」也走这条路），所以不管从哪儿切、窗口多大，主题都从那个图标
-   * 铺开；给了 `origin`（图标按钮自身点击）就用点击处。
-   *
-   * View Transitions 在回调返回后立刻拍新帧，而 React 的状态更新要等下一次
-   * 渲染才落到 DOM，所以回调里先把 `<html data-theme>` 同步改掉；下面那个
-   * effect 随后还会写一次同样的值，不冲突。
+   * 换主题：立刻切到另一档并写回设置。先同步改掉 `<html data-theme>`，不等
+   * React 的下一次渲染；下面那个 effect 随后还会写一次同样的值，不冲突。
    */
-  const toggleTheme = useCallback(
-    async (origin?: RevealOrigin) => {
-      if (!settings) return;
-      const previous = settings.theme;
-      const next = previous === "dark" ? "light" : "dark";
-      startThemeReveal(origin, () => {
-        document.documentElement.dataset["theme"] = next;
-        setSettings((current) =>
-          current ? { ...current, theme: next } : current,
-        );
-      });
-      try {
-        await window.pilot.setTheme(next);
-      } catch (caught) {
-        // 回滚不播放展开动画：这是一次纠错，不是一次主题切换。
-        document.documentElement.dataset["theme"] = previous;
-        setSettings((current) =>
-          current ? { ...current, theme: previous } : current,
-        );
-        showError(caught instanceof Error ? caught.message : String(caught));
-      }
-    },
-    [settings, showError],
-  );
+  const toggleTheme = useCallback(async () => {
+    if (!settings) return;
+    const previous = settings.theme;
+    const next = previous === "dark" ? "light" : "dark";
+    document.documentElement.dataset["theme"] = next;
+    setSettings((current) =>
+      current ? { ...current, theme: next } : current,
+    );
+    try {
+      await window.pilot.setTheme(next);
+    } catch (caught) {
+      document.documentElement.dataset["theme"] = previous;
+      setSettings((current) =>
+        current ? { ...current, theme: previous } : current,
+      );
+      showError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }, [settings, showError]);
 
   const loadSession = useCallback(
     async (sessionId: string): Promise<Session | null> => {
@@ -1198,11 +1213,19 @@ export function App() {
       setSession(null);
       setSessionHasMoreBoth(false);
       setDetail(null);
-      // 远程登记表只随启动读一次：连接是进程内状态、重启后回到 idle，
-      // 所以这里不会把上次的连接恢复回来，用户必须自己点「连接」。
+      // 远程登记表只随启动读一次：主机连接由主进程启动时自动建立，
+      // 这里拿的是当时的状态；之后每次变化由 `remote.changed` 推送刷新。
       void window.pilot
         .remoteHosts()
         .then((list) => setRemoteHosts(list))
+        .catch(() => undefined);
+      void window.pilot
+        .remoteReversePeers()
+        .then((list) => setRemoteReversePeers(Array.isArray(list) ? list : []))
+        .catch(() => undefined);
+      void window.pilot
+        .companionStatus()
+        .then((status) => setCompanionPhones(Array.isArray(status?.phones) ? status.phones : []))
         .catch(() => undefined);
       setLiveRuns({});
       setActiveRuns({});
@@ -1798,6 +1821,13 @@ export function App() {
           // 连接状态或一次新的资源采样到了：重拉列表，主机行上的「忙不忙」
           // 与顶部计数跟着变，不用等用户再点一次连接。
           void refreshRemoteHostsRef.current?.();
+          return;
+        }
+        case "companion.changed": {
+          // 别的 Pilot 在它那边打开/关闭了「反控」，或有移动端接入/断开：本机（被控端）的
+          // 配对记录跟着变，重拉一次反向对端列表与移动端列表，管理面板与拓扑图立刻跟上。
+          void refreshRemoteReversePeersRef.current?.();
+          void refreshCompanionPhonesRef.current?.();
           return;
         }
         case "process.changed": {
@@ -2574,6 +2604,33 @@ export function App() {
   // 事件归约早于此定义，用 ref 把最新闭包递过去（同 `refreshSessionsRef`）。
   refreshRemoteHostsRef.current = refreshRemoteHosts;
 
+  /**
+   * 反向对端列表的刷新：连接服务还没起来或临时出错时保持上一份，不弹错。
+   * 下一次 `companion.changed` 或用户点「刷新状态」会再拉。
+   */
+  const refreshRemoteReversePeers = useCallback(async (): Promise<void> => {
+    try {
+      const list = await window.pilot.remoteReversePeers();
+      setRemoteReversePeers(Array.isArray(list) ? list : []);
+    } catch {
+      // 忽略：不把一次读取失败变成铃铛里的错误。
+    }
+  }, []);
+  refreshRemoteReversePeersRef.current = refreshRemoteReversePeers;
+
+  /**
+   * 移动端配对列表的刷新：连接服务还没起来或临时出错时保持上一份，不弹错。
+   */
+  const refreshCompanionPhones = useCallback(async (): Promise<void> => {
+    try {
+      const status = await window.pilot.companionStatus();
+      setCompanionPhones(Array.isArray(status?.phones) ? status.phones : []);
+    } catch {
+      // 忽略：不把一次读取失败变成铃铛里的错误。
+    }
+  }, []);
+  refreshCompanionPhonesRef.current = refreshCompanionPhones;
+
   /** 拉某一台机器上的会话与工作区。失败只影响这一组，不把其他机器也变成错误。 */
   const loadRemoteSessions = useCallback(
     async (hostId: string, deviceName: string): Promise<void> => {
@@ -2667,16 +2724,34 @@ export function App() {
       setRemoteBusyId(hostId);
       try {
         const result = await window.pilot.openRemoteSshTerminal(hostId);
-        notify(
-          t("已在新终端里打开 SSH：{v1}", {
-            v1: result.port ? `${result.target}:${result.port}` : result.target,
-          }),
-        );
+        const target = result.port
+          ? `${result.target}:${result.port}`
+          : result.target;
+        const opened = result.transport === "relay-terminal"
+          ? t("直连 SSH 不通，已通过中继打开远程终端：{v1}", { v1: target })
+          : t("已在新终端里打开 SSH：{v1}", { v1: target });
+        setRemoteSshNotice({ hostId, level: "info", text: opened });
+        notify(opened);
       } catch (error) {
+        const reason = errorMessage(error);
+        // 对方没开 SSH 时主进程已经算好修复动作（打开对方设置页的按钮）；
+        // 旧版对端或 Linux 拿到 null，界面就只剩文字指引。
+        let fix: RemoteSshFix | null = null;
+        try {
+          fix = await window.pilot.remoteSshFix(hostId);
+        } catch {
+          fix = null;
+        }
+        setRemoteSshNotice({
+          hostId,
+          level: "error",
+          text: t("打开 SSH 终端失败：{v1}", { v1: reason }),
+          fix,
+        });
         notify(
           t("打开 SSH 终端失败（{v1}）：{v2}", {
             v1: host?.deviceName ?? t("远程电脑"),
-            v2: errorMessage(error),
+            v2: reason,
           }),
           "error",
         );
@@ -2685,6 +2760,81 @@ export function App() {
       }
     },
     [notify, remoteHosts],
+  );
+
+  /**
+   * 远程电脑没开 SSH 时的「一键跳到授权处」：让对面那台电脑自己把系统设置页
+   * 打开到 SSH 开关所在的页面。控制端不能替对方拨开关（macOS 要管理员授权），
+   * 所以打开之后仍要那台电脑前的人确认一次。
+   */
+  const runRemoteSshFix = useCallback(
+    async (hostId: string, fix: RemoteSshFix): Promise<void> => {
+      setRemoteBusyId(hostId);
+      try {
+        const result = await window.pilot.openRemoteSshSettings(hostId);
+        if (result.opened) {
+          const page =
+            fix.platform === "darwin"
+              ? t("「共享」设置页")
+              : t("「可选功能」设置页");
+          const text = t(
+            "已在对方电脑上打开{v1}，请对方开启 SSH 服务后再点「打开 SSH 终端」",
+            { v1: page },
+          );
+          setRemoteSshNotice({ hostId, level: "info", text, fix: null });
+          notify(text);
+          return;
+        }
+        const detail = result.hint
+          ? t("{v1}；请在对方电脑上执行：{v2}", {
+              v1: result.reason ?? t("对方无法自动打开设置页"),
+              v2: result.hint,
+            })
+          : result.reason ?? t("对方无法自动打开设置页");
+        const text = t("打开对方设置页失败：{v1}", { v1: detail });
+        setRemoteSshNotice({ hostId, level: "error", text, fix });
+        notify(text, "error");
+      } catch (error) {
+        const text = t("打开对方设置页失败：{v1}", {
+          v1: errorMessage(error),
+        });
+        setRemoteSshNotice({ hostId, level: "error", text, fix });
+        notify(text, "error");
+      } finally {
+        setRemoteBusyId(null);
+      }
+    },
+    [notify],
+  );
+
+  /**
+   * 改远程连接的本机显示名（只改登记表里的别名，不向对方发请求，离线也能改）。
+   * 返回 true 表示已落盘，面板据此退出编辑态。
+   */
+  const renameRemoteHostEntry = useCallback(
+    async (hostId: string, name: string): Promise<boolean> => {
+      const trimmed = name.trim().slice(0, 60);
+      try {
+        const updated = await window.pilot.renameRemoteHost(hostId, trimmed);
+        setRemoteHosts((previous) =>
+          previous.map((entry) =>
+            entry.id === hostId
+              ? { ...entry, deviceName: updated.deviceName }
+              : entry,
+          ),
+        );
+        notify(
+          trimmed
+            ? t("已改名为「{v1}」", { v1: updated.deviceName })
+            : t("已恢复对方自报的名称"),
+        );
+        return true;
+      } catch (error) {
+        notify(t("改名失败：{v1}", { v1: errorMessage(error) }), "error");
+        return false;
+      }
+    },
+    [notify],
   );
 
   const disconnectRemoteHost = useCallback(
@@ -3841,7 +3991,11 @@ export function App() {
 
   /** 待办上的时钟按钮：把内容带进会话内的定时面板，由面板自己展开表单。 */
   const scheduleTodo = useCallback((todo: TodoItem) => {
-    setScheduleSeed({ content: todo.text, todoId: todo.id });
+    setScheduleSeed({
+      content: todo.text,
+      todoId: todo.id,
+      sessionId: activeSessionRef.current ?? undefined,
+    });
   }, []);
 
   const convertScheduledTaskToTodo = useCallback(
@@ -4652,10 +4806,10 @@ export function App() {
       },
       {
         id: "phone-connect",
-        title: t("手机连接"),
+        title: t("设备互联"),
         group: act,
-        keywords: ["phone", "pair", "companion"],
-        icon: <PhoneIcon width={16} height={16} />,
+        keywords: ["device", "link", "phone", "pair", "companion", "remote", "client"],
+        icon: <DevicesIcon width={16} height={16} />,
         run: () => setCompanionOpen(true),
       },
       {
@@ -5125,7 +5279,7 @@ export function App() {
           workspacePath={detail?.workspace.path ?? activeWorkspace ?? undefined}
           onOpen={() => setResourceDialogOpen(true)}
         />
-        {/* 铃铛、深浅模式、手机连接属于「整个窗口」，所以跟着窗口标题栏走：
+        {/* 铃铛、深浅模式、设备互联属于「整个窗口」，所以跟着窗口标题栏走：
             切到任何视图（包括隐藏会话顶栏的整宽页面）都在同一个位置，
             也不会随会话切换而左右跳动。设置与它们同组，仍在最右侧。 */}
         <div className="titlebar-actions">
@@ -5155,9 +5309,7 @@ export function App() {
           <button
             type="button"
             className="titlebar-icon titlebar-theme"
-            onClick={(event) =>
-              void toggleTheme(revealOriginFrom(event.currentTarget))
-            }
+            onClick={() => void toggleTheme()}
             title={isLightTheme ? t("切换到深色模式") : t("切换到浅色模式")}
             role="switch"
             aria-checked={!isLightTheme}
@@ -5179,15 +5331,15 @@ export function App() {
             type="button"
             className={`titlebar-icon${companionOpen ? " is-active" : ""}`}
             onClick={() => setCompanionOpen(true)}
-            title={t("手机连接")}
-            aria-label={t("手机连接")}
+            title={t("设备互联")}
+            aria-label={t("设备互联")}
           >
-            <PhoneIcon width={15} height={15} />
+            <DevicesIcon width={15} height={15} />
           </button>
 
           {/* 设置放在最后：它属于「这台机器」这一组，也不跟会话操作混在一起。
               进化草稿的待确认数不再挂在齿轮上：计数统一由铃铛显示，
-              齿轮上多一个角标就会遮住左侧的手机连接按钮。 */}
+              齿轮上多一个角标就会遮住左侧的设备互联按钮。 */}
           <button
             type="button"
             className={`titlebar-icon${settingsOpen ? " is-active" : ""}`}
@@ -5237,6 +5389,7 @@ export function App() {
           specialistSessionIds={specialistSessionIds}
           specialistsEnabled={specialistsEnabled}
           remoteHosts={remoteHosts}
+          remoteReversePeers={remoteReversePeers}
           remoteSessions={remoteSessions}
           activeRemote={remoteActive}
           remoteBusyId={remoteBusyId}
@@ -5729,13 +5882,19 @@ export function App() {
           ) : view === "remote" ? (
             <RemotePilotsPanel
               hosts={remoteHosts}
+              reversePeers={remoteReversePeers}
+              phones={companionPhones}
               sessions={remoteSessions}
               busyId={remoteBusyId}
               onPair={() => {
                 setRemotePairError("");
                 setRemotePairOpen(true);
               }}
-              onRefresh={() => refreshRemoteHosts()}
+              onRefresh={() => {
+                void refreshRemoteReversePeers();
+                void refreshCompanionPhones();
+                return refreshRemoteHosts();
+              }}
               onConnect={(hostId) => void connectRemoteHost(hostId)}
               onDisconnect={(hostId) => void disconnectRemoteHost(hostId)}
               onRemove={(host) => void removeRemoteHost(host)}
@@ -5745,6 +5904,15 @@ export function App() {
               onOpenSshTerminal={(hostId) =>
                 void openRemoteSshTerminal(hostId)
               }
+              onRunSshFix={(hostId, fix) => void runRemoteSshFix(hostId, fix)}
+              onRename={renameRemoteHostEntry}
+              onStopSession={(hostId, sessionId) => {
+                void window.pilot
+                  .stopRemoteRunningSession(hostId, sessionId)
+                  .then(() => refreshRemoteHosts())
+                  .catch((error: unknown) => showError(errorMessage(error)));
+              }}
+              sshNotice={remoteSshNotice}
               onSelectSession={selectRemoteSession}
             />
           ) : view === "specialists" && specialistsEnabled ? (

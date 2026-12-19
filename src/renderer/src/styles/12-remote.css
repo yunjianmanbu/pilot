@@ -391,3 +391,341 @@
   gap: 8px;
   margin-top: 10px;
 }
+
+/* 反控对端（被控端视角）：别的 Pilot 连到本机并打开反控后列在这段。
+   方向与上面的「远程执行机」相反，本机不能连接或移除它们，只显示上线状态，
+   所以是一组静态行而不是可点的设备组头；缩进与设备行同一档。 */
+.remote-reverse-section {
+  margin-top: 6px;
+}
+
+.remote-reverse-head {
+  padding: 3px 4px 3px 3px;
+}
+
+.remote-reverse-peer {
+  gap: 6px;
+  padding: 3px 4px 3px 9px;
+  color: var(--sidebar-muted);
+  font-size: calc(11px * var(--font-scale));
+  font-weight: 600;
+}
+
+.remote-reverse-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--sidebar-text);
+}
+
+.remote-reverse-state {
+  flex: none;
+  color: var(--sidebar-muted);
+}
+
+/* ── 多 Pilot 拓扑图 ───────────────────────────────────────────────────────
+ *
+ * 远程面板顶部的连接关系图：本机在中心，周围一圈是本机接入的远程主机、
+ * 允许反控本机的 Pilot 与已连接的移动端。节点是立体方块（顶面亮、左面中、
+ * 右面暗）加大圆角暗底，方块顶上浮着圆形状态徽标（蓝=本机、绿=在线、
+ * 琥珀=连接中、红=失败、灰=离线），名字和状态在方块下方；连线是带信号点的
+ * 弧形虚线，箭头标出方向。边标签带页面底色描边，压线上也看得清。
+ * Pilot 节点的徽标里是字母 P：在线亮 P（白色），不在线（未连接、连接中、
+ * 失败）暖暗 P（深色）；同一台电脑上的一个或多个 Pilot 共用一个电脑图标，
+ * 小立方体并排挂在图标下方，图标底座用虚线连到每个立方体顶部。 */
+
+.topo-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.topo-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 420px;
+  border-radius: 16px;
+  background:
+    radial-gradient(
+      58% 52% at 50% 44%,
+      color-mix(in srgb, var(--accent) 10%, transparent),
+      transparent 72%
+    ),
+    var(--page);
+}
+
+.topo-link {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.6;
+  stroke-dasharray: 2 7;
+  stroke-linecap: round;
+  opacity: 0.9;
+}
+
+.topo-edge.control .topo-link {
+  stroke: var(--accent);
+}
+
+.topo-edge.reverse .topo-link {
+  stroke: var(--violet);
+}
+
+.topo-edge.attach .topo-link {
+  stroke: var(--blue);
+}
+
+.topo-dot {
+  fill: var(--muted);
+}
+
+.topo-edge.control .topo-dot {
+  fill: var(--accent);
+}
+
+.topo-edge.reverse .topo-dot {
+  fill: var(--violet);
+}
+
+.topo-edge.attach .topo-dot {
+  fill: var(--blue);
+}
+
+.topo-arrow {
+  fill: var(--muted);
+}
+
+.topo-arrow.control {
+  fill: var(--accent);
+}
+
+.topo-arrow.reverse {
+  fill: var(--violet);
+}
+
+.topo-arrow.attach {
+  fill: var(--blue);
+}
+
+.topo-edge-label {
+  fill: var(--muted);
+  font-size: calc(10.5px * var(--font-scale));
+  paint-order: stroke;
+  stroke: var(--page);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.topo-edge.control .topo-edge-label {
+  fill: var(--accent);
+}
+
+.topo-edge.reverse .topo-edge-label {
+  fill: var(--violet);
+}
+
+.topo-edge.attach .topo-edge-label {
+  fill: var(--blue);
+}
+
+.topo-cube-face {
+  stroke: var(--page);
+  stroke-width: 1;
+  stroke-linejoin: round;
+}
+
+.topo-cube-top {
+  fill: color-mix(in srgb, var(--panel-3) 68%, white);
+}
+
+.topo-cube-left {
+  fill: var(--panel-3);
+}
+
+.topo-cube-right {
+  fill: color-mix(in srgb, var(--panel-3) 80%, black);
+}
+
+.topo-node.offline .topo-cube {
+  opacity: 0.55;
+}
+
+.topo-cube-shadow {
+  fill: rgba(0, 0, 0, 0.3);
+}
+
+.topo-badge-ring {
+  fill: var(--bg);
+}
+
+.topo-badge-disc {
+  fill: color-mix(in srgb, var(--muted) 62%, black);
+}
+
+.topo-node.online .topo-badge-disc {
+  fill: var(--ok);
+}
+
+.topo-node.connecting .topo-badge-disc {
+  fill: var(--warn);
+}
+
+.topo-node.error .topo-badge-disc {
+  fill: var(--red);
+}
+
+.topo-node.self .topo-badge-disc {
+  fill: var(--blue);
+}
+
+.topo-glyph {
+  fill: #fff;
+}
+
+.topo-glyph-line {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.topo-glyph-p {
+  fill: #fff;
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 700;
+  font-family: inherit;
+}
+
+/* 不在线的暗 P：在线节点保持白色亮 P，未连接、连接中、失败切成深色。 */
+.topo-node:not(.online) .topo-glyph-p {
+  fill: #0b1420;
+}
+
+.topo-machine-link {
+  stroke: var(--muted);
+  stroke-width: 1.2;
+  stroke-dasharray: 1.5 4;
+  stroke-linecap: round;
+  opacity: 0.85;
+}
+
+.topo-machine-icon .topo-screen {
+  fill: color-mix(in srgb, var(--panel-3) 70%, var(--page));
+  stroke: var(--muted);
+  stroke-width: 1.5;
+}
+
+.topo-machine-icon .topo-screen-inner {
+  fill: color-mix(in srgb, var(--muted) 26%, var(--page));
+}
+
+.topo-machine-icon .topo-stand,
+.topo-machine-icon .topo-base {
+  fill: var(--muted);
+}
+
+.topo-machine.online .topo-machine-icon .topo-screen {
+  stroke: var(--ok);
+}
+
+.topo-machine.online .topo-machine-icon .topo-screen-inner {
+  fill: color-mix(in srgb, var(--ok) 22%, var(--page));
+}
+
+.topo-machine.connecting .topo-machine-icon .topo-screen {
+  stroke: var(--warn);
+}
+
+.topo-machine.connecting .topo-machine-icon .topo-screen-inner {
+  fill: color-mix(in srgb, var(--warn) 22%, var(--page));
+}
+
+.topo-machine.error .topo-machine-icon .topo-screen {
+  stroke: var(--red);
+}
+
+.topo-machine.error .topo-machine-icon .topo-screen-inner {
+  fill: color-mix(in srgb, var(--red) 22%, var(--page));
+}
+
+.topo-node-name {
+  fill: var(--text);
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 500;
+  paint-order: stroke;
+  stroke: var(--page);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+.topo-node.self .topo-node-name {
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 600;
+}
+
+.topo-node.offline .topo-node-name {
+  fill: var(--muted);
+}
+
+.topo-node-state {
+  fill: var(--muted);
+  font-size: calc(10px * var(--font-scale));
+  paint-order: stroke;
+  stroke: var(--page);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+.topo-node.online .topo-node-state {
+  fill: var(--ok);
+}
+
+.topo-node.connecting .topo-node-state {
+  fill: var(--warn);
+}
+
+.topo-node.error .topo-node-state {
+  fill: var(--red);
+}
+
+.topo-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+}
+
+.topo-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.topo-swatch {
+  width: 18px;
+  height: 0;
+  border-top: 2px dashed var(--muted);
+}
+
+.topo-swatch.control {
+  border-top-color: var(--accent);
+}
+
+.topo-swatch.reverse {
+  border-top-color: var(--violet);
+}
+
+.topo-swatch.attach {
+  border-top-color: var(--blue);
+}
+
+.topo-swatch.machine {
+  border-top-style: dotted;
+  border-top-width: 2.5px;
+  border-top-color: var(--muted);
+}

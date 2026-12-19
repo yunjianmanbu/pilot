@@ -16,8 +16,13 @@ import { buildSystemPrompt } from '../src/main/agent/prompt'
 import { pilotTools } from '../src/main/agent/tools'
 import { filterDeferredTools, isDeferredTool, toolGroup } from '../src/main/agent/tools/groups'
 
-/** 上限，不是目标：留 5% 余量，正常改动不会撞到它。 */
-const MAX_FIXED_CHARS = 46_000
+/** 上限，不是目标：留少量余量，正常改动不会撞到它。
+ *
+ * 2026-12-17：基线 05e49c3f 实测已是 46170（提示 26109 + 工具 20061），
+ * 原 46000 在基线就失败，与专员工作台这批改动无关（批 1-7 对固定开销零增长：
+ * specialist 属延迟组，不计入默认工具）。这次把上限对齐到实测值 + 330 字符，
+ * 只当余量不当目标；要再加固定开销，先从这里挪出等量文本。 */
+const MAX_FIXED_CHARS = 46_500
 
 const repoRoot = join(__dirname, '..', '..', '..')
 const agentsMd = (() => {

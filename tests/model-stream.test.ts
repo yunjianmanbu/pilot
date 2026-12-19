@@ -200,6 +200,39 @@ describe('model streaming', () => {
     expect('temperature' in (bodies[0] ?? {})).toBe(false)
   })
 
+  it('sends reasoning_effort only when an explicit level is configured', async () => {
+    const bodies: Record<string, unknown>[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>)
+        return sseResponse(['data: {"choices":[{"delta":{"content":"ok"}}]}\n\n', 'data: [DONE]\n\n'])
+      }),
+    )
+    const maxed = new DeepSeekClient({
+      apiKey: 'test-key',
+      baseUrl: 'https://api.deepseek.com',
+      model: 'deepseek-v4-pro',
+      maxOutputTokens: 8_192,
+      temperature: 0.2,
+      reasoningEffort: 'max',
+    })
+    await maxed.complete({ messages: [{ role: 'user', content: 'hi' }], tools: [] })
+    const defaulted = new DeepSeekClient({
+      apiKey: 'test-key',
+      baseUrl: 'https://api.deepseek.com',
+      model: 'deepseek-v4-pro',
+      maxOutputTokens: 8_192,
+      temperature: 0.2,
+      reasoningEffort: 'default',
+    })
+    await defaulted.complete({ messages: [{ role: 'user', content: 'hi' }], tools: [] })
+    expect(bodies).toHaveLength(2)
+    expect(bodies[0]?.['reasoning_effort']).toBe('max')
+    // `default` leaves the field out so the provider's own default (high) applies.
+    expect('reasoning_effort' in (bodies[1] ?? {})).toBe(false)
+  })
+
   it('retries without temperature when the provider rejects the value', async () => {
     const bodies: Record<string, unknown>[] = []
     vi.stubGlobal(

@@ -12,6 +12,7 @@
 const { execFileSync } = require('node:child_process')
 const { existsSync } = require('node:fs')
 const path = require('node:path')
+const { resolveMacSignIdentity, codesignSignArgs } = require('./mac-sign-identity.cjs')
 
 module.exports = async function afterPackAdhocSign(context) {
   if (context.electronPlatformName !== 'darwin') {
@@ -39,7 +40,23 @@ module.exports = async function afterPackAdhocSign(context) {
     // 未签名或签名无效：继续走 ad-hoc
   }
 
-  run(['--force', '--deep', '--sign', '-', appPath])
+  // 有固定的本机自签身份就优先用它（升级后 designated requirement 不变，钥匙串和
+  // 文件夹授权才能沿用）；没有或签名失败时退回 ad-hoc，保证包至少能启动。
+  const { identity, kind } = resolveMacSignIdentity()
+  if (kind !== 'adhoc') {
+    try {
+      run(codesignSignArgs(identity, appPath))
+      run(['--verify', '--deep', appPath])
+      console.log(`✓ 已用固定签名身份「${identity}」签署 ${appName}.app（升级后沿用已有授权）`)
+      return
+    } catch (error) {
+      console.warn(
+        `· 固定签名身份「${identity}」签名失败，退回 ad-hoc：${error?.message ?? String(error)}`,
+      )
+    }
+  }
+
+  run(codesignSignArgs('-', appPath))
   run(['--verify', '--deep', appPath])
   console.log(`✓ 已对 ${appName}.app 做 ad-hoc 签名（无 Developer ID，未公证）`)
 }

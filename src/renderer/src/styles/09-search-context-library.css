@@ -2091,6 +2091,28 @@
   word-break: break-word;
 }
 
+/* 全文弹框：卡片里不再展开正文，点「看全文」在居中的弹框里看完整原文。
+   弹框高度由 .modal 封顶，正文不再自己再套一层 320px 滚动条。 */
+.skill-body-modal {
+  max-width: 860px;
+}
+
+.skill-body-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mk-gap, 14px);
+}
+
+.skill-body-dialog .skills-body {
+  max-height: none;
+  margin: 0;
+}
+
+.skill-body-dialog .skills-when,
+.skill-body-dialog .tools-description {
+  margin: 0;
+}
+
 .tools-facts {
   display: flex;
   flex-wrap: wrap;

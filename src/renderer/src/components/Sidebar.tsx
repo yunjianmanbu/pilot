@@ -3,6 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, UIEvent } from 're
 import type {
   MessageSearchHit,
   RemoteHostView,
+  RemoteReversePeer,
   RemoteSessionSummary,
   SessionSummary,
   UpdateState,
@@ -124,6 +125,8 @@ interface SidebarProps {
   scheduledCount: number
   /** 已配对的远程执行机（A 端视角），每台在列表里占一个工作区组。 */
   remoteHosts: RemoteHostView[]
+  /** 已允许反控本机的设备（被控端视角），在远程段里单独列一段。 */
+  remoteReversePeers?: RemoteReversePeer[]
   /** 每台远程机器上的会话；未连接或还没拉到就是空数组。 */
   remoteSessions: Record<string, RemoteSessionSummary[]>
   /** 当前正在看的远程会话，用来高亮组与行。 */
@@ -138,6 +141,30 @@ interface SidebarProps {
   onSetRemoteReverse?: (hostId: string, enabled: boolean) => void
   onSelectRemoteSession: (hostId: string, session: RemoteSessionSummary) => void
   onDeleteRemoteSession: (hostId: string, session: RemoteSessionSummary) => void
+}
+
+/**
+ * 侧栏远程段的筛选。
+ *
+ * 远程执行机不属于任何一个本地工作区（对方可能开着好几个），所以按工作区筛选时
+ * 隐藏，搜索只按机器名匹配；反控对端不同——那是被控端自己的状态（谁连着本机、
+ * 被允许反向执行），停在哪个工作区都得看得见，所以不跟随 `activeProject` 隐藏。
+ */
+export function selectRemoteSidebarItems(
+  hosts: RemoteHostView[],
+  reversePeers: RemoteReversePeer[],
+  { activeProject, query }: { activeProject: string; query: string },
+): { hosts: RemoteHostView[]; reversePeers: RemoteReversePeer[] } {
+  const needle = query.trim().toLowerCase()
+  const hostsShown = activeProject
+    ? []
+    : needle
+      ? hosts.filter((host) => host.deviceName.toLowerCase().includes(needle))
+      : hosts
+  const reversePeersShown = needle
+    ? reversePeers.filter((peer) => peer.name.toLowerCase().includes(needle))
+    : reversePeers
+  return { hosts: hostsShown, reversePeers: reversePeersShown }
 }
 
 function pathKey(path: string): string {
@@ -403,6 +430,7 @@ export function Sidebar({
   todoCount,
   scheduledCount,
   remoteHosts,
+  remoteReversePeers = [],
   remoteSessions,
   activeRemote,
   remoteBusyId,
@@ -574,15 +602,12 @@ export function Sidebar({
   )
 
   /**
-   * 远程机器不属于某一个本地工作区（对方可能开着好几个），所以按工作区筛选时
-   * 整组隐藏；搜索时只按机器名匹配，不拿它去比对本地会话标题。
+   * 远程段的两份列表：筛选规则统一由 `selectRemoteSidebarItems` 决定（见导出说明）。
    */
-  const remoteHostsShown = useMemo(() => {
-    if (activeProject) return []
-    const needle = query.trim().toLowerCase()
-    if (!needle) return remoteHosts
-    return remoteHosts.filter((host) => host.deviceName.toLowerCase().includes(needle))
-  }, [activeProject, query, remoteHosts])
+  const { hosts: remoteHostsShown, reversePeers: reversePeersShown } = useMemo(
+    () => selectRemoteSidebarItems(remoteHosts, remoteReversePeers, { activeProject, query }),
+    [activeProject, query, remoteHosts, remoteReversePeers],
+  )
 
   // 切换工作区会给会话列表换一批行，内容高度瞬时变化时浏览器会把 scrollTop
   // 夹到新高度内（看起来就是「列表跳回顶部」）。记住用户看的位置，重绘后补回去。
@@ -1020,7 +1045,9 @@ export function Sidebar({
          * （它刚被添加、或会话被删光了）。按 sessions 判断会让整块直接退化成
          * 一句「还没有会话」，用户看到的就是「我加了 29 个工作区，列表里啥都没有」。
          */}
-        {groups.length === 0 && remoteHostsShown.length === 0 ? (
+        {groups.length === 0 &&
+        remoteHostsShown.length === 0 &&
+        reversePeersShown.length === 0 ? (
           <div className="session-empty">
             {workspaces.length === 0
               ? t("还没有工作区。点击上方的文件夹按钮打开一个本地项目。")
@@ -1112,9 +1139,10 @@ export function Sidebar({
 
         {/* 远程执行机紧跟在本地工作区分组后面：它也是一组「会话」，
             只是执行位置在另一台电脑上，所以不另开一个面板。 */}
-        {remoteHostsShown.length > 0 ? (
+        {remoteHostsShown.length > 0 || reversePeersShown.length > 0 ? (
           <RemoteHostsGroup
             hosts={remoteHostsShown}
+            reversePeers={reversePeersShown}
             sessions={remoteSessions}
             active={activeRemote}
             busyId={remoteBusyId}

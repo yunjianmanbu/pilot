@@ -12,6 +12,7 @@ import { parseToolArguments } from './tool-arguments'
 import type { AgentMessage, AgentToolDefinition, AgentUsage, ToolCall } from '../../shared/types'
 import { effectiveOutputTokens } from '../../shared/modelLimits'
 import { providerLabel, rejectsCustomTemperature } from '../../shared/provider'
+import { reasoningEffortParam, type ReasoningEffort } from '../../shared/reasoning'
 import { FATAL_PROVIDER_STATUS, fatalProviderText } from '../../shared/run-failure'
 import { normalizeUsage, tokenCount } from '../../shared/usage'
 import type { ModelClient, ModelRequest, ModelResponse } from './loop'
@@ -22,6 +23,8 @@ export interface DeepSeekConfig {
   model: string
   maxOutputTokens: number
   temperature: number
+  /** OpenAI `reasoning_effort`; omitted (provider default) when undefined or `default`. */
+  reasoningEffort?: ReasoningEffort
 }
 
 export class ModelError extends Error {
@@ -758,6 +761,7 @@ export class DeepSeekClient implements ModelClient {
       ? undefined
       : request.temperature ?? this.config.temperature
     let requestMessages = request.messages
+    const reasoningEffort = anthropic ? undefined : reasoningEffortParam(this.config.reasoningEffort)
     const buildBody = (messages: AgentMessage[]): Record<string, unknown> =>
       anthropic
         ? buildAnthropicBody({
@@ -782,6 +786,7 @@ export class DeepSeekClient implements ModelClient {
             !this.config.model.toLowerCase().includes('reasoner')
               ? { temperature }
               : {}),
+            ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
           }
     const body = buildBody(requestMessages)
 

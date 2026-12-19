@@ -39,6 +39,8 @@ export interface ToolPolicyInput {
   /** Read per call: a classifier block can switch the run to manual mid-run. */
   approvalMode: () => ApprovalMode
   systemAccess?: SystemAccessGrant
+  /** 本次运行里用户已批准过 remote_ssh；只在当前任务内有效。 */
+  remoteSshApproved?: boolean
   workspacePath: string
   settings: PersistedSettings
   /** OS sandbox usable and enabled for this run (gates shell auto-allow). */
@@ -147,6 +149,7 @@ export async function resolveToolPolicy(input: ToolPolicyInput): Promise<ToolPol
     sandboxAutoAllow: settings.sandboxAutoAllow,
     allowFileWrites: settings.allowFileWrites !== false,
     allowUnattendedBuild: settings.allowUnattendedBuild,
+    remoteSshApproved: input.remoteSshApproved === true,
     fullAutonomy: autonomy.active,
     // 受托伙伴会话（专员 autonomy=partner）的隐私放行：由宿主按会话算好传进来，
     // 权限层自己不查会话，专员的判定只在一处（runner 构造 host 时）。

@@ -9,11 +9,16 @@
  * 判据都在 shared/batches.ts 的纯函数里（结算、找下一批、算进度），
  * 本文件只负责副作用：写盘、发消息、广播。
  */
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import type { BatchItem, BatchPlan, BatchPlanInput, RunStatus } from '../../shared/types'
 import {
   batchContextPreamble,
+  batchDispatchTarget,
   batchHoldsQueue,
+  batchManifestRelPath,
   batchOverwriteRejection,
+  batchPlanManifest,
   batchPlanSettled,
   nextPendingBatch,
   resumeTarget,
@@ -22,6 +27,17 @@ import {
   type BatchOutcome,
 } from '../../shared/batches'
 import type { Store } from '../store'
+
+/** 一次远程派单的结果：没派出去时调用方退回本地，不把这一批丢掉。 */
+export interface BatchRemoteDispatchResult {
+  dispatched: boolean
+  /** 远程主机上的会话 id（有则写回批次，后面的批次可复用）。 */
+  remoteSessionId?: string
+  /** 远程主机名，写进批次 note 方便人看。 */
+  hostName?: string
+  /** 没派出去的原因，退回本地时写进 note。 */
+  reason?: string
+}
 
 /** 真正把指令变成一次运行的能力，由 AgentRunner 提供。 */
 export interface BatchRunHost {
@@ -33,6 +49,11 @@ export interface BatchRunHost {
   ): Promise<{ queued: boolean }>
   /** 续跑同一批：一轮把步数用完时，任务没做完而不是做坏了。 */
   continueRun(sessionId: string): Promise<{ queued: boolean }>
+  /**
+   * 把一批交给远程 Pilot 执行（宿主经 remote_pilot dispatch 同一条路发出）。
+   * 缺失或返回 dispatched:false 时调度侧退回本地执行，并在 note 写明原因。
+   */
+  dispatchRemote?(item: BatchItem): Promise<BatchRemoteDispatchResult>
 }
 
 /**
@@ -95,8 +116,22 @@ class BatchController {
       if (input.replace === true) {
         throw new Error('append=true and replace=true cannot be used together: append keeps the existing batches, replace throws them away. Pick one.')
       }
+      const requested = Array.isArray(input.items) ? input.items.length : 0
+      if (requested === 0 && input.startOnSettle !== undefined) {
+        // 空 items 的 append 只改计划级标记（例如把 append 阶段误传的 startNow=false
+        // 改回 true），不增删批次；没有计划时 patchBatchPlan 返回 null，不新建空计划。
+        const patched = await this.store.patchBatchPlan(sessionId, {
+          startOnSettle: input.startOnSettle,
+          ...(input.autoAdvance === undefined ? {} : { autoAdvance: input.autoAdvance }),
+        })
+        if (patched) this.emit(sessionId)
+        return patched
+      }
       const appended = await this.store.appendBatches(sessionId, input)
-      if (appended) this.emit(sessionId)
+      if (appended) {
+        await this.writeManifest(sessionId, appended)
+        this.emit(sessionId)
+      }
       return appended
     }
     const before = this.store.batches(sessionId)
@@ -113,6 +148,9 @@ class BatchController {
       : before?.items.find((item) => item.status === 'running' && Boolean(item.runId))
     this.armed.delete(sessionId)
     const plan = await this.store.setBatches(sessionId, input)
+    // 整份计划落工作区一份可打开的清单（`.pilot/batches/<planId>.md`）。清单只含
+    // 序号/标题/摘要/pages，与批次进度无关，所以立刻写即可；写盘失败不阻断建计划。
+    await this.writeManifest(sessionId, plan)
     // setBatches 给每条都发新 id（全部 pending、无 runId）。运行途中调
     // plan_batches 重写计划时，那一批的 runId 就无处可依：面板会把在跑的批次
     // 显示成 pending，settle 里 settleBatch 也找不到归属——步数用完时连「同批
@@ -143,6 +181,28 @@ class BatchController {
   }
 
   /**
+   * 把整份计划写成会话工作区里的清单文件。
+   *
+   * 路径从会话的 workspacePath 推导（不写死绝对路径），进不了 git（`.pilot/`
+   * 属于工作区本地产物）。任何失败（没有工作区、目录不可写）都只返回 null，
+   * 不能把「清没写成」变成「计划没建成」。
+   */
+  private async writeManifest(sessionId: string, plan: BatchPlan | null): Promise<string | null> {
+    if (!plan || plan.items.length === 0) return null
+    try {
+      const workspacePath = this.store.session(sessionId)?.workspacePath
+      if (!workspacePath) return null
+      const rel = batchManifestRelPath(plan)
+      const file = join(workspacePath, ...rel.split('/'))
+      await mkdir(dirname(file), { recursive: true })
+      await writeFile(file, batchPlanManifest(plan), 'utf8')
+      return rel
+    } catch {
+      return null
+    }
+  }
+
+  /**
    * 启动第一个 pending 批次。
    *
    * 会话正忙时拒绝启动而不是排队：批次状态一旦写成 running 就代表「有一个
@@ -153,6 +213,12 @@ class BatchController {
     const plan = this.store.batches(sessionId)
     const item = nextPendingBatch(plan)
     if (!plan || !item) return null
+    // 带 hostId 的批次不占本地会话：交给远程派单，不写 running、也不调本地 sendMessage。
+    // 派不出去时 dispatchRemoteBatch 会在 note 里写明原因并返回 null，下面照常本地执行。
+    if (batchDispatchTarget(item).remote) {
+      const settled = await this.dispatchRemoteBatch(sessionId, plan, item)
+      if (settled) return settled
+    }
     if (this.host.isRunning(sessionId)) {
       await this.store.updateBatch(sessionId, item.id, {
         note: '这一轮还在跑，结束后再开始这一批',
@@ -203,6 +269,86 @@ class BatchController {
       this.emit(sessionId)
       return null
     }
+  }
+
+  /**
+   * 远程批次：把指令交给那台远程 Pilot，成功后把这一批记为 done（已交付），
+   * 再按与 settle 相同的口径推进下一批。
+   *
+   * 返回 null 表示远程没接住，调用方退回本地执行；它不会把批次留在半途。
+   */
+  private async dispatchRemoteBatch(
+    sessionId: string,
+    plan: BatchPlan,
+    item: BatchItem,
+  ): Promise<BatchItem | null> {
+    const target = batchDispatchTarget(item)
+    if (!target.remote || !target.hostId) return null
+    const fallback = async (reason: string): Promise<null> => {
+      await this.store.updateBatch(sessionId, item.id, {
+        note: `远程主机 ${target.hostId} 暂不可用（${reason}），这一批退回本地执行`,
+      })
+      this.emit(sessionId)
+      return null
+    }
+    if (!this.host.dispatchRemote) return fallback('当前宿主没有接入远程连接服务')
+    let result: BatchRemoteDispatchResult
+    try {
+      // 发给对端的指令带普通批次定位文（第 N/M 批、不要重建计划），但去掉「交给远程
+      // 主机执行」那条指引：对端自己就是执行方，再让它 dispatch 会遇到递归。
+      result = await this.host.dispatchRemote({
+        ...item,
+        content:
+          batchContextPreamble(plan, { ...item, hostId: undefined, sessionId: undefined }) +
+          item.content,
+      })
+    } catch (error) {
+      return fallback(error instanceof Error ? error.message : String(error))
+    }
+    if (!result.dispatched) return fallback(result.reason || '远程没有接单')
+    if (plan.startOnSettle) {
+      await this.store.patchBatchPlan(sessionId, { startOnSettle: false })
+    }
+    const at = new Date().toISOString()
+    await this.store.updateBatch(sessionId, item.id, {
+      status: 'done',
+      startedAt: at,
+      finishedAt: new Date().toISOString(),
+      note: result.remoteSessionId
+        ? `已交给远程 Pilot${result.hostName ? `「${result.hostName}」` : ` ${target.hostId} `}的会话 ${result.remoteSessionId} 执行`
+        : `已交给远程 Pilot${result.hostName ? `「${result.hostName}」` : ` ${target.hostId}`} 执行`,
+    })
+    // 对端新建了会话时写回本批，后面的批次可以复用同一条远程会话。
+    if (result.remoteSessionId && !item.sessionId) {
+      const current = this.store.batches(sessionId)
+      if (current) {
+        await this.store.replaceBatches(sessionId, {
+          ...current,
+          items: current.items.map((entry) =>
+            entry.id === item.id ? { ...entry, sessionId: result.remoteSessionId } : entry,
+          ),
+        })
+      }
+    }
+    this.budgetResumes.delete(`${sessionId}:${item.id}`)
+    this.emit(sessionId)
+    await this.advance(sessionId)
+    return this.store.batches(sessionId)?.items.find((entry) => entry.id === item.id) ?? item
+  }
+
+  /**
+   * 结算/派单之后按计划推进下一批：自动推进开着、计划没完、会话没暂停才继续。
+   */
+  private async advance(sessionId: string): Promise<void> {
+    const current = this.store.batches(sessionId)
+    if (!current) return
+    if (current.startOnSettle) {
+      await this.store.patchBatchPlan(sessionId, { startOnSettle: false })
+      this.emit(sessionId)
+    }
+    if (!current.autoAdvance || batchPlanSettled(current)) return
+    if (this.store.session(sessionId)?.paused) return
+    await this.startNext(sessionId)
   }
 
   /**
@@ -265,15 +411,7 @@ class BatchController {
       }
       return
     }
-    const current = this.store.batches(sessionId)
-    if (!current) return
-    if (current.startOnSettle) {
-      await this.store.patchBatchPlan(sessionId, { startOnSettle: false })
-      this.emit(sessionId)
-    }
-    if (!current.autoAdvance || batchPlanSettled(current)) return
-    if (this.store.session(sessionId)?.paused) return
-    await this.startNext(sessionId)
+    await this.advance(sessionId)
   }
 
   /**

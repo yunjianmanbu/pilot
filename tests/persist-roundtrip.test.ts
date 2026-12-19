@@ -37,6 +37,7 @@ vi.mock('electron', () => ({
 }))
 
 import { Store } from '../src/main/store'
+import { normalizeRemoteDispatches } from '../src/main/store-schema'
 import { ensureSpecialistDesk, specialistDeskWorkspacePath } from '../src/main/agent/specialist-desk'
 import { runsFileName } from '../src/main/runs-store'
 
@@ -730,29 +731,183 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
     expect(cleared.remoteHosts().find((entry) => entry.id === record.id)?.reverse).toBeUndefined()
   })
 
+  it('远程主机别名：改名落 core，重启回显，超 60 字截断，空名恢复自报名称', async () => {
+    const { store } = await open()
+    const record = {
+      id: 'host-alias-1',
+      deviceId: 'device-alias-a',
+      deviceName: 'Mac 测试机',
+      relayUrl: 'wss://relay.example.test',
+      access: 'paired',
+      room: 'room-alias-123456',
+      roomKey: 'roomkey-alias-1234567890',
+      phoneId: 'phone-alias-123',
+      tokenSealed: 'p1:token-value',
+      keysSealed: 'p1:keys-value',
+      addedAt: new Date().toISOString(),
+      kind: 'desktop' as const,
+    }
+    await store.addRemoteHost(record)
+    await store.renameRemoteHost(record.id, '  研发机 2 号\u0007  ')
+    await store.flush()
+
+    // 1. 磁盘上真有 alias 字段（控制字符去掉、首尾去空白）
+    const disk = await coreText()
+    expect(disk).toContain('"alias":"研发机 2 号"')
+
+    // 2. 新 Store 重读（冷启动）仍能回显
+    const after = await restart()
+    expect(after.remoteHosts().find((entry) => entry.id === record.id)?.alias).toBe('研发机 2 号')
+
+    // 3. 超长名称按读侧白名单同一口径截到 60 字
+    await after.renameRemoteHost(record.id, '名'.repeat(80))
+    await after.flush()
+    const long = await restart()
+    expect(long.remoteHosts().find((entry) => entry.id === record.id)?.alias).toBe('名'.repeat(60))
+
+    // 4. 传空名清掉 alias，恢复显示对端自报的名字
+    await long.renameRemoteHost(record.id, '')
+    await long.flush()
+    const cleared = await restart()
+    expect(cleared.remoteHosts().find((entry) => entry.id === record.id)?.alias).toBeUndefined()
+
+    // 5. 不存在的 id 报错
+    await expect(cleared.renameRemoteHost('no-such-host', 'x')).rejects.toThrow('不在列表里')
+  })
+
+  it('远端派单台账：写进 core，重启后读回；复用会话只留一条，状态与清空都回显', async () => {
+    const { store } = await open()
+    const first = await store.recordRemoteDispatch({
+      hostId: 'host-a',
+      hostName: '研发机 A',
+      sessionId: 'remote-sess-a',
+      workspacePath: 'E:\\remote-repo',
+      content: '整理派单台账',
+    })
+    expect(first.status).toBe('sent')
+    expect(first.id).toBeTruthy()
+    await store.flush()
+
+    // 1. 磁盘上的 core 真有台账（不是只改内存）
+    const disk = await coreText()
+    expect(disk).toContain('"remoteDispatches"')
+    expect(disk).toContain('"hostId":"host-a"')
+    expect(disk).toContain('"sessionId":"remote-sess-a"')
+
+    // 2. 新 Store 重读（冷启动）原样回显
+    const after = await restart()
+    const rows = after.remoteDispatches('host-a')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      id: first.id,
+      hostId: 'host-a',
+      hostName: '研发机 A',
+      sessionId: 'remote-sess-a',
+      workspacePath: 'E:\\remote-repo',
+      content: '整理派单台账',
+      status: 'sent',
+    })
+
+    // 3. 同一主机同一会话再派一次：更新旧记录而不是新增，没给的字段保留
+    const second = await after.recordRemoteDispatch({
+      hostId: 'host-a',
+      sessionId: 'remote-sess-a',
+      content: '第二轮任务',
+      status: 'running',
+    })
+    expect(second.id).toBe(first.id)
+    expect(second.hostName).toBe('研发机 A')
+    expect(second.workspacePath).toBe('E:\\remote-repo')
+    expect(second.content).toBe('第二轮任务')
+    expect(second.status).toBe('running')
+    expect(after.remoteDispatches()).toHaveLength(1)
+
+    // 4. 另一台主机的派单排在最前；状态更新落盘并在重启后回显
+    const other = await after.recordRemoteDispatch({
+      hostId: 'host-b',
+      hostName: '研发机 B',
+      sessionId: 'remote-sess-b',
+      content: '交给另一台机器',
+    })
+    expect(after.remoteDispatches().map((entry) => entry.sessionId)).toEqual([
+      'remote-sess-b',
+      'remote-sess-a',
+    ])
+    expect(await after.updateRemoteDispatchStatus(other.id, 'done')).toBe(true)
+    expect(await after.updateRemoteDispatchStatus('no-such-dispatch', 'done')).toBe(false)
+    await after.flush()
+    const updated = await restart()
+    expect(updated.remoteDispatches('host-b')[0]?.status).toBe('done')
+    expect(updated.remoteDispatches('host-a')[0]?.status).toBe('running')
+
+    // 5. 按主机清空只动那一台；不带 hostId 清空全部
+    await updated.clearRemoteDispatches('host-a')
+    await updated.flush()
+    const partial = await restart()
+    expect(partial.remoteDispatches().map((entry) => entry.sessionId)).toEqual(['remote-sess-b'])
+    await partial.clearRemoteDispatches()
+    await partial.flush()
+    expect((await restart()).remoteDispatches()).toEqual([])
+
+    // 6. 摘要超过 200 字时按同一口径截断（写侧与读侧一致）
+    const long = await after.recordRemoteDispatch({
+      hostId: 'host-c',
+      sessionId: 'remote-sess-c',
+      content: '长'.repeat(500),
+    })
+    expect(long.content).toBe('长'.repeat(200))
+    await expect(
+      after.recordRemoteDispatch({ hostId: 'host-c', sessionId: '   ' }),
+    ).rejects.toThrow('缺少远程主机或会话')
+
+    // 7. 读侧白名单：缺 sessionId 的脏条目丢掉、重复目标只留一条、超上限截到 100 条
+    const many = Array.from({ length: 140 }, (_, index) => ({
+      id: `d-${index}`,
+      hostId: 'host-a',
+      sessionId: `s-${index}`,
+      createdAt: new Date(Date.UTC(2026, 11, 1, 0, index)).toISOString(),
+    }))
+    const clean = normalizeRemoteDispatches([
+      { id: 'bad', hostId: 'host-a' },
+      ...many,
+      { id: 'dup-target', hostId: 'host-a', sessionId: 's-139' },
+    ])
+    expect(clean).toHaveLength(100)
+    expect(clean.some((entry) => entry.id === 'bad')).toBe(false)
+    expect(clean.filter((entry) => entry.sessionId === 's-139')).toHaveLength(1)
+    // 新的在前：s-139 比 s-0 新
+    expect(clean[0]?.sessionId).toBe('s-139')
+  })
+
   it('设置：改过的每一项都进 core，重启后 settingsView 原样回显', async () => {
     const { store } = await open()
     await store.updateSettings({
       autoEvolve: true,
       maxSteps: 87,
+      reasoningEffort: 'max',
       defaultApprovalMode: 'auto',
       testTargets: ['https://api.example.test/'],
       uiMode: 'daily',
+      verificationWindow: true,
     })
     await store.flush()
 
     const disk = await coreText()
     expect(disk).toContain('"maxSteps":87')
+    expect(disk).toContain('"reasoningEffort":"max"')
     expect(disk).toContain('https://api.example.test')
     expect(disk).toContain('"uiMode":"daily"')
+    expect(disk).toContain('"verificationWindow":true')
 
     const after = await restart()
     const view = after.settingsView()
     expect(view.autoEvolve).toBe(true)
     expect(view.maxSteps).toBe(87)
+    expect(view.reasoningEffort).toBe('max')
     expect(view.defaultApprovalMode).toBe('auto')
     // 界面模式也是真落盘再读回：漏了读侧白名单就会退回默认值而界面看着正常。
     expect(view.uiMode).toBe('daily')
+    expect(view.verificationWindow).toBe(true)
     // 读侧会把结尾斜杠去掉，所以断言按规范化后的形式比
     expect(view.testTargets).toContain('https://api.example.test')
   })

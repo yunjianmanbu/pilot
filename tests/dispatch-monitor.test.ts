@@ -43,6 +43,14 @@ describe('reportableDispatches', () => {
     const list = [dispatch({ id: 'a' }), dispatch({ id: 'b' })]
     expect(reportableDispatches(list, 's-worker')).toHaveLength(2)
   })
+
+  it('带 hostId 的远程派单不在本地汇报：它的会话 id 是另一台机器上的', () => {
+    const list = [
+      dispatch({ id: 'local' }),
+      dispatch({ id: 'remote', hostId: 'mac-mini-dev', targetName: 'mac-mini-dev' }),
+    ]
+    expect(reportableDispatches(list, 's-worker').map((entry) => entry.id)).toEqual(['local'])
+  })
 })
 
 describe('clipReportText', () => {

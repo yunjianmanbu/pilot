@@ -6,6 +6,7 @@ import type { BuildChannel } from "./build-channel";
 import type { HostKind } from "./capabilities";
 import type { AppLocale, LocaleSetting } from "./i18n";
 import type { ModelCatalog } from "./model-catalog";
+import type { ReasoningEffort } from "./reasoning";
 import type { MemoryCategory } from "./memory";
 import type { UserProfile, UserProfileKind } from "./user-profile";
 import type { PreviewKind } from "./media";
@@ -801,6 +802,14 @@ export interface BatchItem {
    * 不会被当成「这一批跑完了」。
    */
   runId?: string;
+  /**
+   * 这一批交给哪台远程 Pilot 执行（hostId 来自 remote_pilot action=list）。
+   * 没有时在本地会话里执行；带上后批调度侧不把它当成占会话的本地批次，
+   * 而是经远程派单发出。
+   */
+  hostId?: string;
+  /** 远程主机上复用的会话，只与 hostId 一起出现；没有时复用最近一次派单的会话或由对端新建。 */
+  sessionId?: string;
   /** 失败原因或收尾说明，例如「步数上限已用完，这一批没做完」。 */
   note?: string;
 }
@@ -823,7 +832,15 @@ export interface BatchPlanInput {
    * 计划一次写不完（输出上限截断）时分几次交，靠它保住前几次的结果。
    */
   append?: boolean;
-  items: { title?: string; content: string; pages?: string[] }[];
+  items: {
+    title?: string;
+    content: string;
+    pages?: string[];
+    /** 交给那台远程 Pilot 执行；不传则本地执行。 */
+    hostId?: string;
+    /** 与 hostId 一起传：复用远程主机上的这条会话。 */
+    sessionId?: string;
+  }[];
 }
 
 /**
@@ -1751,8 +1768,19 @@ export interface SpecialistDispatch {
    * 只放内存的话重启后会把同一条结果再报一次。
    */
   reportedAt?: string;
+  /**
+   * 远程派单的结算结论。远程会话跑在别人机上，本机的会话状态查不到它，
+   * 所以由远程派单轮询器判定后写在这里（静态事实，必须存盘）。
+   * 没有这个字段 = 还没结算，看板显示「远程执行」。
+   */
+  remoteOutcome?: RemoteDispatchOutcome;
+  /** 远程派单结算的时刻（ISO）。 */
+  remoteSettledAt?: string;
   createdAt: string;
 }
+
+/** 远程派单的五种终态：跑完 / 失败 / 被停止 / 会话丢失 / 超时无结论。 */
+export type RemoteDispatchOutcome = 'completed' | 'failed' | 'stopped' | 'lost' | 'timeout'
 
 export type SpecialistDispatchSource = 'workbench' | 'agent'
 
@@ -1770,6 +1798,10 @@ export type SpecialistDispatchState =
   | 'idle'
   | 'missing'
   | 'remote'
+  /** 远程派单已结算：被停止 / 会话丢失 / 超时无结论。 */
+  | 'stopped'
+  | 'lost'
+  | 'timeout'
   /** 还没投出去：专员没有余量，指令在队里等槽位，所以它还没有落点会话。 */
   | 'queued'
 
@@ -2821,6 +2853,8 @@ export interface SettingsView {
   maxContextTokens: number;
   maxOutputTokens: number;
   temperature: number;
+  /** OpenAI `reasoning_effort` for DeepSeek V4; `default` leaves it to the provider. */
+  reasoningEffort: ReasoningEffort;
   autoReflect: boolean;
   autoEvolve: boolean;
   /** Auto-continue interrupted or failed runs, opt-in with a hard attempt cap. */
@@ -2890,6 +2924,11 @@ export interface SettingsView {
    * AUTONOMY_MIN_STEPS 时生效；隐私路径（凭据/私钥/会话库/密码库）永远拒绝。
    */
   fullAutonomy: boolean;
+  /**
+   * 验证页面时是否显示浏览器窗口。默认关：验证走无窗口浏览器，不占用用户屏幕；
+   * 打开后启动可见浏览器窗口，方便观看验证过程。真实桌面应用窗口始终可见。
+   */
+  verificationWindow: boolean;
   /**
    * 自主探索学习：允许从白名单公开站点只读搜集资料、自选任务并把阶段成果记在本地账本。
    * 默认关；开启后也只允许 GET/HEAD，产物不出域。
@@ -3028,6 +3067,7 @@ export interface SettingsUpdate {
   maxContextTokens?: number;
   maxOutputTokens?: number;
   temperature?: number;
+  reasoningEffort?: ReasoningEffort;
   autoReflect?: boolean;
   autoEvolve?: boolean;
   autoContinue?: boolean;
@@ -3057,6 +3097,7 @@ export interface SettingsUpdate {
   sandboxAutoAllow?: boolean;
   allowUnattendedBuild?: boolean;
   fullAutonomy?: boolean;
+  verificationWindow?: boolean;
   learningMode?: boolean;
   learningHosts?: string[];
   learningShellIsolation?: boolean;
@@ -3372,9 +3413,26 @@ export interface RemoteHostLoad {
   resource: ResourceUsage | null;
 }
 
+/**
+ * 反控对端：别的 Pilot 连到本机（它是控制端），并在它那边打开了「反控」，
+ * 允许本机反向控制 / SSH 回它。被控端（本机）的「远程 Pilot 管理」页面单独列出这一条，
+ * 它不出现在本机连出去的 `RemoteHostView` 列表里。
+ */
+export interface RemoteReversePeer {
+  /** 本机配对记录里这条控制端的 phoneId（也是 `reverse:<phoneId>` 里的那段）。 */
+  phoneId: string;
+  /** 对方自报的设备名。 */
+  name: string;
+  /** 当前是否有活动连接。 */
+  online: boolean;
+  pairedAt: string;
+  lastSeen: string | null;
+}
+
 export interface RemoteHostView {
   id: string;
   deviceId: string;
+  /** 显示名：用户改过名时是别名，否则是对端自报的设备名。 */
   deviceName: string;
   /** 只保留 `wss://host:port`，准入码片段不发给界面。 */
   relayHost: string;
@@ -3399,6 +3457,18 @@ export interface RemoteHostView {
   load?: RemoteHostLoad;
   /** 最近一次资源上报失败的原因（连接可能已经断了）。 */
   loadError?: string;
+  /**
+   * 线上正在跑的会话（最多 5 条）。来自每轮资源轮询附带的 `sessions.list`；
+   * 断线后不再带出旧列表，避免界面把已经停掉的任务说成还在跑。
+   */
+  runningSessions?: RemoteRunningSession[];
+}
+
+/** 远程电脑上正在运行的会话：界面列表只需要的三项。 */
+export interface RemoteRunningSession {
+  id: string;
+  title: string;
+  workspaceName: string;
 }
 
 /**
@@ -3445,7 +3515,60 @@ export interface RemoteWorkspaceSnapshot {
 export interface RemoteSshTerminalResult {
   target: string;
   port?: number;
-  transport: "system-terminal";
+  /** system-terminal = 直连 ssh 的系统终端；relay-terminal = 直连不通、经中继的远程命令终端。 */
+  transport: "system-terminal" | "relay-terminal";
+}
+
+/**
+ * 远程电脑没开 SSH 时给出的「修复动作」：让对方那台电脑自己打开系统设置页。
+ * 只是把窗口带到对端前台，真正开启仍由对端电脑前的人确认。
+ */
+export interface RemoteSshFix {
+  kind: "open-ssh-settings";
+  /** 按钮文案。 */
+  label: string;
+  /** 对端系统；决定打开的是 macOS「共享」还是 Windows「可选功能」。 */
+  platform: "darwin" | "win32";
+}
+
+/** 「让对方打开设置页」的结果；`opened` 只表示已向对端系统发出打开请求。 */
+export interface RemoteSshSettingsResult {
+  opened: boolean;
+  platform?: string;
+  reason?: string;
+  /** 无法自动打开时可执行的替代命令。 */
+  hint?: string;
+}
+
+/** 「手机连接」弹窗里本机可以直接去授权的系统权限项。 */
+export type LocalPermissionId =
+  | "ssh"
+  | "screen-recording"
+  | "automation"
+  | "notifications"
+  | "local-network"
+  | "full-disk-access"
+  | "login-item";
+
+/**
+ * ready = 已就绪；missing = 没开或未授权；unknown = 系统不提供可读的授权状态，
+ * 需要到设置页里确认（例如通知、防火墙规则、自动化授权）。
+ */
+export type LocalPermissionStatus = "ready" | "missing" | "unknown";
+
+export interface LocalPermissionItem {
+  id: LocalPermissionId;
+  status: LocalPermissionStatus;
+  /** 本机能否自动打开对应设置页；false 时 hint 给出替代做法。 */
+  canOpen: boolean;
+  hint?: string;
+}
+
+/** 「去开启」的结果：opened 只表示已向本机系统发出打开设置页的请求，仍需用户手动拨开关。 */
+export interface LocalPermissionOpenResult {
+  opened: boolean;
+  reason?: string;
+  hint?: string;
 }
 
 /** 在远程电脑上建好的一条会话。 */
@@ -4431,6 +4554,10 @@ export interface PilotBridge {
   companionRoots(): Promise<string[]>;
   addCompanionRoot(path: string): Promise<string[]>;
   removeCompanionRoot(path: string): Promise<string[]>;
+  /** 本机权限自检：这台电脑上哪些系统授权没开会影响到 Pilot 的哪些能力。 */
+  localPermissions(): Promise<LocalPermissionItem[]>;
+  /** 在本机打开某项权限对应的系统设置页。 */
+  openLocalPermission(id: LocalPermissionId): Promise<LocalPermissionOpenResult>;
 
   /**
    * A 端（只当界面的电脑）的远程执行机。
@@ -4439,6 +4566,8 @@ export interface PilotBridge {
    * 不需要在 B 端为「另一台 Pilot 接入」另开开关。凭据只存主进程。
    */
   remoteHosts(): Promise<RemoteHostView[]>;
+  /** 已允许反控本机的 Pilot（被控端视角，见 `RemoteReversePeer`）。 */
+  remoteReversePeers(): Promise<RemoteReversePeer[]>;
   pairRemoteHost(linkText: string, name?: string): Promise<RemoteHostView>;
   /** 唯一码直连：9 位唯一码 + 当前 6 位动态密码。 */
   pairRemoteHostByCode(code: string, password: string, name?: string): Promise<RemoteHostView>;
@@ -4467,8 +4596,14 @@ export interface PilotBridge {
   removeRemoteHost(id: string): Promise<RemoteHostView[]>;
   /** 反控开关：请求被控端写入 `reverse.set`，成功后一并落盘用于重启回显。 */
   setRemoteReverse(id: string, enabled: boolean): Promise<RemoteHostView>;
+  /** 给这台远程电脑改名（只改本机显示名；传空字符串恢复对端自报的设备名）。 */
+  renameRemoteHost(id: string, name: string): Promise<RemoteHostView>;
   /** 在本机打开系统终端，ssh 到这台已连接的远程电脑。 */
   openRemoteSshTerminal(id: string): Promise<RemoteSshTerminalResult>;
+  /** 最近一次「打开 SSH 终端」失败后，对端可执行的修复动作；没有则 null。 */
+  remoteSshFix(id: string): Promise<RemoteSshFix | null>;
+  /** 让这台远程电脑打开系统授权设置页（macOS「共享」/ Windows「可选功能」）。 */
+  openRemoteSshSettings(id: string): Promise<RemoteSshSettingsResult>;
   /** 远程会话 + 工作区快照（与手机端用同一个 `sessions.list`，这里已收窄形状）。 */
   remoteSessions(id: string): Promise<RemoteHostSnapshot>;
   remoteWorkspaces(id: string): Promise<RemoteWorkspaceSnapshot>;
@@ -4483,6 +4618,8 @@ export interface PilotBridge {
     options?: { images?: unknown; references?: unknown },
   ): Promise<unknown>;
   stopRemoteSession(id: string, sessionId: string): Promise<unknown>;
+  /** 管理面板「线上正在跑」列表的停止按钮：转发给被控端的 `chat.stop`。 */
+  stopRemoteRunningSession(id: string, sessionId: string): Promise<unknown>;
   /** 删除远程会话：转发给被控端的 `sessions.delete`，成功与否由对端决定。 */
   deleteRemoteSession(id: string, sessionId: string): Promise<unknown>;
   createRemoteSession(id: string, workspacePath: string): Promise<RemoteCreatedSession>;
@@ -4901,6 +5038,12 @@ export interface PilotBridge {
   removeSpecialistDispatch(id: string, specialistId?: string): Promise<SpecialistDispatchView[]>;
   /** 清空某个专员的派单历史。 */
   clearSpecialistDispatches(specialistId: string): Promise<SpecialistDispatchView[]>;
+  /** 取消一条派单：停掉落点会话当前 run，并把这条记录标成已回报。 */
+  cancelSpecialistDispatch(id: string, specialistId?: string): Promise<SpecialistDispatchView[]>;
+  /** 重新登记一条派单并投到原落点；原落点没了或就是工位会话时改投专员的普通会话。 */
+  redispatchSpecialistDispatch(id: string, specialistId?: string): Promise<SpecialistDispatchView[]>;
+  /** 清理遗留记录：落点会话已不存在，或已回报超过 7 天；返回清理后的列表。 */
+  cleanupSpecialistDispatches(specialistId?: string): Promise<SpecialistDispatchView[]>;
   /**
    * 专员此刻的资源余量：上限 / 在跑 / 排队 / 余量。
    *

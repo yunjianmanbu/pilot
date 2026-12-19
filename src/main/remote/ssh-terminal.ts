@@ -10,6 +10,7 @@
 // - 只探测到本机 22 端口时，被控端回的是 127.0.0.1——那是它自己的回环地址，
 //   拿到控制端来执行只会连到控制端自己，必须拒绝，并说明怎么提供可用目标。
 import { spawn } from 'node:child_process'
+import type { RemoteSshFix } from '../../shared/types'
 
 /** 被控端 `ssh.tunnel` 回答的形状（归一化后）。 */
 export interface SshTunnelProbe {
@@ -17,6 +18,10 @@ export interface SshTunnelProbe {
   target?: string
   port?: number
   reason?: string
+  /** 被控端的操作系统（`darwin` / `win32` / `linux`），据它给出对应的开启 SSH 步骤。 */
+  platform?: string
+  /** 被控端支持 `ssh.openSettings`：可以让它自己打开系统设置页。 */
+  canOpenSettings?: boolean
 }
 
 /** 一条「打开终端执行 ssh」的命令，拆成可执行文件与参数。 */
@@ -33,6 +38,14 @@ const SAFE_SSH_TARGET = /^[A-Za-z0-9._@:\-[\]]+$/
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '0.0.0.0'])
 
+/** 认得的被控端平台；其它值（未知系统、旧对端没带）一律当未知处理，不原样转发。 */
+const KNOWN_PLATFORMS = new Set(['darwin', 'win32', 'linux'])
+
+/** 把平台名收窄成认识的那三个，认不出返回 undefined。 */
+export function normalizePlatform(value: unknown): string | undefined {
+  return typeof value === 'string' && KNOWN_PLATFORMS.has(value) ? value : undefined
+}
+
 /** 把 `ssh.tunnel` 的 unknown 响应归一化成固定形状。 */
 export function normalizeTunnelProbe(value: unknown): SshTunnelProbe {
   if (!value || typeof value !== 'object') {
@@ -44,12 +57,63 @@ export function normalizeTunnelProbe(value: unknown): SshTunnelProbe {
   const rawPort = Number(record['port'])
   const port = Number.isFinite(rawPort) && rawPort > 0 ? Math.floor(rawPort) : undefined
   const reason = typeof record['reason'] === 'string' ? record['reason'].trim() : ''
+  const platform = normalizePlatform(record['platform'])
+  const canOpenSettings = record['canOpenSettings'] === true
   return {
     available,
     ...(target ? { target } : {}),
     ...(port ? { port } : {}),
+    ...(platform ? { platform } : {}),
+    ...(canOpenSettings ? { canOpenSettings: true } : {}),
     ...(reason ? { reason } : {}),
   }
+}
+
+/**
+ * 对方开不了 SSH 时，界面上那个「打开设置页」按钮对应的修复动作。
+ *
+ * 只有「不可用 + 对端明确支持 ssh.openSettings + 平台是 macOS/Windows」才给：
+ * 旧版对端不认识新方法、Linux 没有统一设置页入口，都退回文字指引。
+ */
+export function buildSshFix(probe: SshTunnelProbe): RemoteSshFix | null {
+  if (probe.available || probe.canOpenSettings !== true) return null
+  if (probe.platform === 'darwin') {
+    return {
+      kind: 'open-ssh-settings',
+      label: '在对方 Mac 上打开「共享」设置页',
+      platform: 'darwin',
+    }
+  }
+  if (probe.platform === 'win32') {
+    return {
+      kind: 'open-ssh-settings',
+      label: '在对方电脑上打开「可选功能」设置页',
+      platform: 'win32',
+    }
+  }
+  return null
+}
+
+/** 对方没开 SSH 时，按它的系统给出打开 SSH 服务的入口。 */
+function sshServiceStep(platform?: string): string {
+  if (platform === 'darwin') return '在对方 Mac 上打开「系统设置 → 通用 → 共享 → 远程登录」'
+  if (platform === 'win32') {
+    return '在对方电脑上打开「设置 → 系统 → 可选功能」添加「OpenSSH 服务器」，再以管理员身份运行 Start-Service sshd'
+  }
+  if (platform === 'linux') return '在对方电脑上执行 sudo systemctl enable --now ssh'
+  return '在对方电脑上开启 SSH 服务（macOS：系统设置 → 通用 → 共享 → 远程登录；Windows：添加 OpenSSH 服务器；Linux：启动 sshd）'
+}
+
+/**
+ * 对方没有 SSH 服务时给用户看的文案：先说清「为什么打不开」，再给出下一步。
+ *
+ * 不再把探测原因（「127.0.0.1:22 没有 sshd 在监听」）直接当主提示——
+ * 对用户来说 127.0.0.1 是控制端自己的回环地址，看不出它指的是对方。
+ */
+export function buildSshTunnelUnavailableMessage(probe: SshTunnelProbe): string {
+  const reason = (probe.reason ?? '').trim()
+  const detail = reason ? `（对方返回：${reason}）` : ''
+  return `对方电脑没有开启 SSH 服务，所以没法直接 ssh 过去：${sshServiceStep(probe.platform)}，然后再点「打开 SSH 终端」；也可以在对方电脑设置环境变量 PILOT_SSH_TUNNEL_TARGET=用户名@可达地址 后重启那边的 Pilot。${detail}`
 }
 
 /** 把目标里的主机名拆出来：`user@[::1]` → `::1`。 */
@@ -66,7 +130,7 @@ function hostPartOf(target: string): string {
  */
 export function resolveSshTerminalTarget(probe: SshTunnelProbe): string {
   if (!probe.available) {
-    throw new Error(probe.reason || '对方没有可用的 SSH 目标')
+    throw new Error(buildSshTunnelUnavailableMessage(probe))
   }
   const target = (probe.target ?? '').trim()
   if (!target) throw new Error('对方没有给出 SSH 目标地址')

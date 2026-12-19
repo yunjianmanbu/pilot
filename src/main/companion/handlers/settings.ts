@@ -7,9 +7,39 @@ import { sessionMemories } from '../../../shared/memory'
 import { sandboxStatus } from '../../sandbox'
 import { resourceUsage } from '../../resource-usage'
 import { systemInfo } from '../../system-info'
+import { hostProfile } from '../../host-profile'
 import { requireString } from '../helpers'
 import type { CompanionServer } from '../server'
 import type { StoredPhone } from '../types'
+
+/** `host.probe` 的回包：只读，不含任何密钥。 */
+export interface HostProbeResult {
+  appVersion: string
+  /** 会话模型是否真能调用：选中的会话端点配了可用 key 才算配好。 */
+  modelConfigured: boolean
+  modelName?: string
+  /** 这台电脑上登记的工作区数量。 */
+  workspaces: number
+}
+
+/**
+ * 派单前的只读探测：对端版本、会话模型是否配好、几个工作区。
+ *
+ * 「能不能调」用 `store.sessionModelTarget()`：它只在选中的会话端点有可用 key 时
+ * 非空，与实际跑会话时的检查（runner.ensureReady）是同一个入口，不另造一套口径。
+ * 回包不带 key、不带模型端点地址，只有下面这几样。
+ */
+export function hostProbePayload(host: CompanionServer): HostProbeResult {
+  const store = host.options.store
+  const target = typeof store.sessionModelTarget === 'function' ? store.sessionModelTarget() : null
+  const modelName = target?.model ?? store.settingsView()?.model ?? ''
+  return {
+    appVersion: host.options.appVersion,
+    modelConfigured: Boolean(target),
+    ...(modelName ? { modelName } : {}),
+    workspaces: store.workspaces().length,
+  }
+}
 
 export async function handleSettingsRequest(
   host: CompanionServer,
@@ -28,6 +58,11 @@ export async function handleSettingsRequest(
         expiresAt: pairing.expiresAt,
         mode: pairing.mode,
       }
+    }
+    case 'host.probe': {
+      // 远程派单前的只读探测：对端版本、会话模型是否配好、几个工作区。
+      // 控制端据此决定要不要把活派过来，回执里也写上对端版本与工作区数。
+      return hostProbePayload(host)
     }
     case 'device.info': {
       // 客户机用户还没拿到独立数据面时，settings 会解析回这台电脑本人的一份：
@@ -250,6 +285,9 @@ export async function handleSettingsRequest(
         queuedMessages: load.queuedMessages,
         sessions,
         resource: await resourceUsage(workspace),
+        // 主机环境画像：平台/架构/PATH 上能叫到的工具。专员按「谁能做什么」
+        // 派活时读的就是这份（iOS 打包要找 darwin 且有 xcodebuild 的那台）。
+        ...hostProfile(),
       }
     }
     case 'system.info': {

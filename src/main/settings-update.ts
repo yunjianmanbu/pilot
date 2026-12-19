@@ -14,6 +14,7 @@ import { clampIntervalMinutes, normalizeCheckpointGranularity } from './checkpoi
 import { normalizeRelayUrl } from '../shared/relay'
 import { normalizeServerPort } from '../shared/server-mode'
 import { normalizeConfiguredSteps } from '../shared/step-budget'
+import { normalizeReasoningEffort } from '../shared/reasoning'
 import { normalizeQualityPublishTarget } from '../shared/quality'
 import { normalizeSelfSourceSettings } from './self-source-git'
 import {
@@ -94,6 +95,12 @@ export function applySettingsUpdate(
     }
     if (input.temperature !== undefined) {
       settings.temperature = clampNumber(input.temperature, 0.2, 0, 1)
+    }
+    if (input.reasoningEffort !== undefined) {
+      settings.reasoningEffort = normalizeReasoningEffort(
+        input.reasoningEffort,
+        settings.reasoningEffort,
+      )
     }
     if (input.autoReflect !== undefined) settings.autoReflect = input.autoReflect
     if (input.autoEvolve !== undefined) settings.autoEvolve = input.autoEvolve
@@ -265,6 +272,9 @@ export function applySettingsUpdate(
     }
     if (input.fullAutonomy !== undefined) {
       settings.fullAutonomy = input.fullAutonomy === true
+    }
+    if (input.verificationWindow !== undefined) {
+      settings.verificationWindow = input.verificationWindow === true
     }
     if (input.learningMode !== undefined) {
       settings.learningMode = input.learningMode === true

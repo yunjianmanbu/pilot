@@ -26,6 +26,26 @@ export const DEV_MANIFEST_NAME = 'latest.json'
 /** 只认 electron-builder 打出来的开发版产物名，别的文件不进候选。 */
 const DEV_INSTALLER_PATTERN = /^Pilot-Dev-.+\.(?:exe|zip|dmg|appimage)$/i
 
+/**
+ * 这个文件是不是当前设备能装的包。
+ *
+ * macOS 走 bundle swap：只认 zip（dmg 需要挂载，运行中的 app 做不到），而且
+ * arm64 与 x64 的包不能通用——同目录放着两个架构的 zip 时，挑错架构等于装上去
+ * 打不开。清单和扫目录共用这一条判据。
+ */
+export function installerMatchesHost(
+  name: string,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): boolean {
+  if (!DEV_INSTALLER_PATTERN.test(name)) return false
+  if (platform !== 'darwin') return true
+  if (!/\.zip$/i.test(name)) return false
+  const tagged = /-mac-(arm64|x64)\.zip$/i.exec(name)?.[1]?.toLowerCase()
+  if (!tagged) return true
+  return tagged === (arch === 'arm64' ? 'arm64' : 'x64')
+}
+
 /** 从文件名里取版本：`Pilot-Dev-1.5.2-dev.202611301230-x64-setup.exe` → `1.5.2-dev.202611301230`。 */
 const VERSION_IN_NAME = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)/
 
@@ -136,7 +156,7 @@ async function scanInstaller(dir: string): Promise<{ path: string; version: stri
   const names = await readdir(dir).catch(() => [] as string[])
   const candidates: { path: string; version: string; size: number; mtimeMs: number }[] = []
   for (const name of names) {
-    if (!DEV_INSTALLER_PATTERN.test(name)) continue
+    if (!installerMatchesHost(name)) continue
     const version = VERSION_IN_NAME.exec(name)?.[1]
     if (!version || !VERSION_PATTERN.test(version)) continue
     const path = join(dir, name)
@@ -191,6 +211,13 @@ export async function readDevRelease(
         kind: 'invalid',
         dir,
         reason: 'latest.json 的 file 必须是本机更新目录里的文件名',
+      }
+    }
+    if (!installerMatchesHost(file)) {
+      return {
+        kind: 'invalid',
+        dir,
+        reason: `latest.json 指向的 ${file} 不能用于当前设备（${describePlatform()}）：macOS 只能安装与本机架构一致的 zip`,
       }
     }
     const installer = join(dir, file)

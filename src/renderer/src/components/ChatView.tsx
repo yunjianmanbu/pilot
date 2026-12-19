@@ -151,7 +151,7 @@ export interface ChatViewProps {
   /** 待办优先级循环：高→中→低，列表会按优先级重排。 */
   onSetTodoPriority: (todoId: string, priority: TodoPriority) => Promise<void>
   /** 待办时钟按钮带进来的内容；会话内定时面板据此展开表单。 */
-  scheduleSeed: { content: string; todoId?: string } | null
+  scheduleSeed: { content: string; todoId?: string; sessionId?: string } | null
   onScheduleSeedUsed: () => void
   onConvertTodoToSchedule: (
     todoId: string,
@@ -286,6 +286,23 @@ export function ChatView({
       return next
     })
   }, [])
+  // 待办上的时钟按钮带种子进来时，如果定时任务面板被小点关掉了，先把面板打开：
+  // 面板不渲染，种子就没人消费，用户点完什么都没发生（「点了没有显示出来」）。
+  // 种子带 sessionId，属于别的会话的种子只过滤不打开。
+  const activeScheduleSeed =
+    scheduleSeed &&
+    (!scheduleSeed.sessionId || scheduleSeed.sessionId === session?.id)
+      ? scheduleSeed
+      : null
+  useEffect(() => {
+    if (!activeScheduleSeed) return
+    setPanels((previous) => {
+      if (previous.schedule) return previous
+      const next = { ...previous, schedule: true }
+      persistComposerPanels(next)
+      return next
+    })
+  }, [activeScheduleSeed])
   // 正文里滑动选中后弹出的「添加待办」菜单；null = 没有选中。
   const [selectionMenu, setSelectionMenu] = useState<SelectionMenuState | null>(null)
   // null = never customized; the welcome screen then shows the built-in prompts.
@@ -1078,7 +1095,7 @@ export function ChatView({
           onClearSentTodos={onClearSentTodos}
           onScheduleTodo={onScheduleTodo}
           onSetTodoPriority={onSetTodoPriority}
-          scheduleSeed={scheduleSeed}
+          scheduleSeed={activeScheduleSeed}
           onScheduleSeedUsed={onScheduleSeedUsed}
           onConvertTodoToSchedule={onConvertTodoToSchedule}
           onConvertScheduleToTodo={onConvertScheduleToTodo}

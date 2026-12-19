@@ -16,13 +16,14 @@ import {
   REMEMBER,
   REMEMBER_PREFERENCE,
   REMOTE_PILOT,
+  REMOTE_SSH,
   SCHEDULE_TASK,
   SPECIALIST,
   USE_SKILL,
 } from './tools/spec'
 import { READ_EXECUTION_RECORDS, READ_SYSTEM_STRATEGY, REQUEST_SYSTEM_ACCESS } from './system-access'
 
-/** 每个工位都保留的两件：派单/查余量/记证据，以及给用户留待办。 */
+/** 每个工位都保留的两件：派单/查进度/查余量/记证据，以及给用户留待办。 */
 const BASE_TOOLS: readonly string[] = [SPECIALIST, ADD_TODO]
 
 /**
@@ -35,7 +36,7 @@ const CAPABILITY_TOOLS: Partial<Record<SpecialistCapability, readonly string[]>>
   schedule: [SCHEDULE_TASK],
   workspace: [PILOT_APP],
   batch: [PLAN_BATCHES],
-  remote: [REMOTE_PILOT],
+  remote: [REMOTE_PILOT, REMOTE_SSH],
   memory: [REMEMBER, REMEMBER_PREFERENCE],
   skills: [USE_SKILL],
   'self-improve': [
@@ -102,7 +103,7 @@ const SYSTEM_TOOL_SENTENCE = /\s*the work itself still goes through the normal t
 const DO_IT_HERE_SENTENCE = /\s*no match means you do the work here in this session\./i
 
 const DESK_EXECUTION_NOTE =
-  ' On a specialist desk there are no system tools at all: the change itself goes out through action=dispatch into a session of the target workspace, and the proof comes back from that session. Never run the work in this conversation, and never treat a miss as permission to do it here.'
+  ' On a specialist desk there are no system tools at all: the change itself goes out through action=dispatch into a session of the target workspace, and the proof comes back from that session. Never run the work in this conversation, and never treat a miss as permission to do it here. To see where a dispatched task stands, call action=dispatches — the read-only progress list for this desk (same states as the workbench board).'
 
 /** 工位视角的工具描述：只改 `specialist` 这一条，其余原样。 */
 function deskToolView(tool: AgentToolDefinition): AgentToolDefinition {

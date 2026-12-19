@@ -112,6 +112,48 @@ describe('appendBatchPlan', () => {
     expect(next.startOnSettle).toBeUndefined()
   })
 
+  it('追加时传 startOnSettle=false 不清掉已设好的待起飞标记（D-客户端优化-2 现场）', () => {
+    const waiting: BatchPlan = {
+      id: 'plan-w',
+      createdAt: '2026-12-15T22:54:22.000Z',
+      autoAdvance: true,
+      startOnSettle: true,
+      items: [
+        { id: 'b1', index: 1, title: '第 1 批', content: '做第一件事', status: 'pending' },
+        { id: 'b2', index: 2, title: '第 2 批', content: '做第二件事', status: 'pending' },
+      ],
+    }
+    const next = appendBatchPlan(
+      waiting,
+      { items: [{ content: '做第三件事' }, { content: '做第四件事' }], startOnSettle: false },
+      ['b3', 'b4'],
+      'p',
+      'at',
+    )!
+    expect(next.items).toHaveLength(4)
+    expect(next.startOnSettle).toBe(true)
+  })
+
+  it('追加未传 startOnSettle 时保留旧标记', () => {
+    const waiting: BatchPlan = {
+      id: 'plan-w',
+      createdAt: '2026-12-15T22:54:22.000Z',
+      autoAdvance: true,
+      startOnSettle: true,
+      items: [{ id: 'b1', index: 1, title: '第 1 批', content: '做第一件事', status: 'pending' }],
+    }
+    const kept = appendBatchPlan(waiting, { items: [{ content: '补充' }] }, ['b2'], 'p', 'at')!
+    expect(kept.startOnSettle).toBe(true)
+    const plain = appendBatchPlan(
+      { ...waiting, startOnSettle: undefined },
+      { items: [{ content: '补充' }] },
+      ['b2'],
+      'p',
+      'at',
+    )!
+    expect(plain.startOnSettle).toBeUndefined()
+  })
+
   it('没有旧计划时等同于新建', () => {
     const next = appendBatchPlan(
       null,
@@ -178,6 +220,75 @@ describe('append 走控制器与落盘', () => {
     await reloaded.load()
     expect(reloaded.batches(h.sessionId)?.items).toHaveLength(4)
     expect(reloaded.batches(h.sessionId)?.items[0]?.status).toBe('done')
+  })
+
+  it('先 startOnSettle=true 建计划、再带 startOnSettle=false 追加：标记保留，整轮结束照常起飞', async () => {
+    const h = await open()
+    await h.controller.save(h.sessionId, {
+      items: [
+        { title: '第 1 批', content: '做第一件事' },
+        { title: '第 2 批', content: '做第二件事' },
+        { title: '第 3 批', content: '做第三件事' },
+        { title: '第 4 批', content: '做第四件事' },
+      ],
+      startOnSettle: true,
+    })
+    const appended = await h.controller.save(h.sessionId, {
+      items: [
+        { title: '第 5 批', content: '做第五件事' },
+        { title: '第 6 批', content: '做第六件事' },
+      ],
+      append: true,
+      startOnSettle: false,
+    })
+    expect(appended?.items).toHaveLength(6)
+    expect(appended?.startOnSettle).toBe(true)
+
+    await h.controller.settle(h.sessionId, 'run-setup', 'completed')
+    expect(h.host.sent).toHaveLength(1)
+    expect(h.host.sent[0]).toContain('第 1/6 批')
+
+    // 重启后计划与标记都在
+    const reloaded = new Store()
+    await reloaded.load()
+    expect(reloaded.batches(h.sessionId)?.items).toHaveLength(6)
+  })
+
+  it('append + 空 items 只改待起飞标记：不增删批次，改回 true 后本轮结束照常起飞', async () => {
+    const h = await open()
+    await h.controller.save(h.sessionId, { items: [{ title: '第 1 批', content: '做第一件事' }] })
+    const idsBefore = h.store.batches(h.sessionId)!.items.map((item) => item.id)
+    expect(h.store.batches(h.sessionId)?.startOnSettle).toBeUndefined()
+
+    const on = await h.controller.save(h.sessionId, {
+      items: [],
+      append: true,
+      startOnSettle: true,
+    })
+    expect(on?.items.map((item) => item.id)).toEqual(idsBefore)
+    expect(on?.startOnSettle).toBe(true)
+    const reloaded = new Store()
+    await reloaded.load()
+    expect(reloaded.batches(h.sessionId)?.startOnSettle).toBe(true)
+
+    const off = await h.controller.save(h.sessionId, {
+      items: [],
+      append: true,
+      startOnSettle: false,
+    })
+    expect(off?.startOnSettle).toBeUndefined()
+    expect(off?.items.map((item) => item.id)).toEqual(idsBefore)
+
+    await h.controller.save(h.sessionId, { items: [], append: true, startOnSettle: true })
+    await h.controller.settle(h.sessionId, 'run-setup', 'completed')
+    expect(h.host.sent).toHaveLength(1)
+    expect(h.host.sent[0]).toContain('第 1/1 批')
+  })
+
+  it('没有计划时空 items 的 append 不新建空计划', async () => {
+    const h = await open()
+    expect(await h.controller.save(h.sessionId, { items: [], append: true, startOnSettle: true })).toBeNull()
+    expect(h.store.batches(h.sessionId)).toBeNull()
   })
 
   it('append 与 replace 同时给直接报错，不产生半份计划', async () => {

@@ -129,6 +129,8 @@ describe('truncated tool arguments', () => {
       messages: [{ role: 'user', content: '拆成几批做完' }],
       tools: baseTools,
       maxSteps: 6,
+      // 拆成几批属于大任务；小任务软门（loop.ts）不应在这里拦下 parse 成功的调用
+      largeFromPrompt: true,
       verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call }) => {

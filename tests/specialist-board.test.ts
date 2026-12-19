@@ -2,12 +2,14 @@
 //
 // 这里测两件事：
 // 1. 派单记录本身：落盘、重启回显、按专员隔离、超量截断、删专员时连带清掉；
-// 2. 状态推演：六种状态（在跑 / 暂停 / 完成 / 失败 / 未开始 / 会话已删 / 远程）
-//    各自映射对，且「在跑」优先于上一轮的结果——这是看板上唯一会说错话的地方。
+// 2. 状态推演：本地状态（在跑 / 暂停 / 完成 / 失败 / 未开始 / 会话已删 / 远程）
+//    与远程派单结算后的四种终态（已停止 / 会话丢失 / 超时）各自映射对，
+//    且「在跑」优先于上一轮的结果——这是看板上唯一会说错话的地方。
 //
 // 落盘口径沿用 persist-roundtrip：先写，再读磁盘字节断言，最后 new Store().load()
 // 重读断言，避免「只改内存也算过」。
 
+import { readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -34,7 +36,7 @@ vi.mock('electron', () => ({
 import { Store } from '../src/main/store'
 import { resolveDispatchView, type DispatchProbe } from '../src/main/ipc/specialists'
 import { CORE_FILE } from '../src/main/session-store'
-import type { SpecialistDispatch } from '../src/shared/types'
+import type { SpecialistDispatch, SpecialistDispatchState } from '../src/shared/types'
 
 const cleanups: string[] = []
 let root = ''
@@ -226,12 +228,103 @@ describe('看板状态推演', () => {
     expect(view.sessionTitle).toBe('')
   })
 
-  it('远程派单只看「派出去了」，不去猜对方的状态', () => {
-    const view = resolveDispatchView({ ...base, hostId: 'host-1', workspacePath: '' }, probe({
-      running: true,
-      lastRunStatus: 'completed',
-    }))
+  it('远程派单还没结算时只看「派出去了」，不去猜对方的状态', () => {
+    const view = resolveDispatchView(
+      { ...base, hostId: 'host-1', workspacePath: '' },
+      probe({ running: true, lastRunStatus: 'completed' }),
+    )
     expect(view.state).toBe('remote')
     expect(view.sessionTitle).toBe('')
+  })
+
+  it('远程派单按结算结论落终态：completed→done，其余各自同名', () => {
+    const remote = { ...base, hostId: 'host-1', workspacePath: '' }
+    const pairs: Array<[NonNullable<SpecialistDispatch['remoteOutcome']>, SpecialistDispatchState]> = [
+      ['completed', 'done'],
+      ['failed', 'failed'],
+      ['stopped', 'stopped'],
+      ['lost', 'lost'],
+      ['timeout', 'timeout'],
+    ]
+    for (const [remoteOutcome, expected] of pairs) {
+      const view = resolveDispatchView(
+        { ...remote, remoteOutcome, remoteSettledAt: '2026-12-16T10:20:00.000Z' },
+        probe({}),
+      )
+      expect(view.state).toBe(expected)
+      expect(view.sessionTitle).toBe('')
+      expect(view.remoteOutcome).toBe(remoteOutcome)
+    }
+  })
+
+  it('已回报或已取消（reportedAt 落了）不改状态：状态仍然按落点会话现算', () => {
+    const view = resolveDispatchView(
+      { ...base, reportedAt: '2026-12-11T04:00:00.000Z' },
+      probe({ lastRunStatus: 'completed' }),
+    )
+    expect(view.state).toBe('done')
+    expect(view.reportedAt).toBe('2026-12-11T04:00:00.000Z')
+  })
+})
+
+describe('看板行内操作（源码守卫）', () => {
+  const BOARD = readFileSync(
+    join(__dirname, '../src/renderer/src/components/SpecialistBoard.tsx'),
+    'utf8',
+  )
+  const EN = readFileSync(join(__dirname, '../src/renderer/src/locale-en.ts'), 'utf8')
+
+  it('取消 / 重派 / 删除 / 清理四个入口都在行内，调的是本批新增的桥接方法', () => {
+    for (const call of [
+      'cancelSpecialistDispatch(row.id, specialistId)',
+      'redispatchSpecialistDispatch(row.id, specialistId)',
+      'removeSpecialistDispatch(row.id, specialistId)',
+      'cleanupSpecialistDispatches(specialistId)',
+    ]) {
+      expect(BOARD).toContain(call)
+    }
+  })
+
+  it('只有运行中给取消，只有会话已删的 missing 行给清理，远程单不提供取消与重派', () => {
+    expect(BOARD).toContain("row.state === 'running' && !row.hostId")
+    expect(BOARD).toContain("row.state === 'missing'")
+    expect(BOARD).toContain('{!row.hostId')
+  })
+
+  it('图标按钮都带 title 与 aria-label，且中文文案有英文翻译', () => {
+    expect(BOARD).toContain('title={label}')
+    expect(BOARD).toContain('aria-label={label}')
+    for (const label of ['取消派单', '重派', '删除派单记录', '清理遗留派单']) {
+      expect(BOARD).toContain(`t('${label}')`)
+      expect(EN).toContain(`"${label}":`)
+    }
+  })
+
+  it('每行挂上 hover / focus-within 锚点类，否则右上行内操作永远显不出来', () => {
+    expect(BOARD).toContain('className="specialist-board-row"')
+    const CSS = readFileSync(
+      join(__dirname, '../src/renderer/src/styles/15-specialists.css'),
+      'utf8',
+    )
+    expect(CSS).toContain('.specialist-board-row:hover .specialist-board-actions')
+    expect(CSS).toContain('.specialist-board-row:focus-within .specialist-board-actions')
+    expect(CSS).toContain('.specialist-board-actions .icon-button:disabled')
+  })
+
+  it('行内操作处理中整组禁用并标 aria-busy，重复点击不会重复派单', () => {
+    expect(BOARD).toContain('disabled={busyKey !== null}')
+    expect(BOARD).toContain('aria-busy={busyKey === label}')
+    // 防连点靠同步 ref，不靠渲染前的 state：两下点在同一帧内只准跑一次。
+    expect(BOARD).toContain('if (busyRef.current) return')
+    expect(BOARD).toContain('busyRef.current = true')
+  })
+
+  it('首次读回之前显示「读取中…」而不是空态，且该文案有英文翻译', () => {
+    expect(BOARD).toContain("t('读取中…')")
+    expect(BOARD).toContain('aria-busy="true"')
+    expect(EN).toContain('"读取中…":')
+    expect(BOARD.indexOf("t('读取中…')")).toBeLessThan(
+      BOARD.indexOf("t('还没有派出去的任务')"),
+    )
   })
 })

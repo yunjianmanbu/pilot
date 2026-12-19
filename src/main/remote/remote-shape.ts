@@ -13,11 +13,13 @@ import type {
   RemoteCreatedSession,
   RemoteHostLoad,
   RemoteHostSnapshot,
+  RemoteRunningSession,
   RemoteSessionSummary,
   RemoteWorkspaceSnapshot,
   RemoteWorkspaceSummary,
   ResourceUsage,
 } from '../../shared/types'
+import { hostProfileOf, type HostProfileFields } from '../../shared/host-profile'
 
 const NO_WORKSPACE_NAME = '未命名工作区'
 
@@ -59,13 +61,16 @@ export function normalizeHostLoad(raw: unknown): RemoteHostLoad | null {
         measuredAt: text(usage['measuredAt']) || sampledAt,
       }
     : null
-  return {
+  const load: RemoteHostLoad & HostProfileFields = {
     sampledAt,
     activeRuns: num(value['activeRuns']) ?? 0,
     queuedMessages: num(value['queuedMessages']) ?? 0,
     sessions: num(value['sessions']) ?? 0,
     resource,
+    // 旧版对端不带环境画像：读不到就是空画像，不补默认平台。
+    ...hostProfileOf(value),
   }
+  return load
 }
 
 /** 路径末段。Windows 与 POSIX 分隔符都认，尾部斜杠先去掉。 */
@@ -153,6 +158,27 @@ export function normalizeHostSnapshot(raw: unknown): RemoteHostSnapshot {
     ? payload['roots'].filter((root): root is string => typeof root === 'string')
     : []
   return { sessions, workspaces, roots }
+}
+
+/** 面板上每台机器最多列出的运行中会话条数。 */
+export const RUNNING_SESSIONS_LIMIT = 5
+
+/**
+ * `sessions.list` 的回包 → 正在运行的会话。
+ *
+ * 判据是对端 `SessionSummary.running`（对端 store 按本机正在执行的会话实时给出），
+ * 不认识的字段一律当「没在跑」；顺序沿用快照的更新时间倒序，截断到 5 条。
+ */
+export function normalizeRunningSessions(raw: unknown): RemoteRunningSession[] {
+  const snapshot = normalizeHostSnapshot(raw)
+  return snapshot.sessions
+    .filter((session) => session.running === true)
+    .slice(0, RUNNING_SESSIONS_LIMIT)
+    .map((session) => ({
+      id: session.id,
+      title: session.title,
+      workspaceName: session.workspaceName,
+    }))
 }
 
 /** `workspaces.list` 的回包 → 只带工作区的那一份（组头「新建任务」用）。 */

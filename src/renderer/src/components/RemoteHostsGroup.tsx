@@ -22,7 +22,12 @@
  * 设备名提前截断一截。低频且破坏性的「移除这台电脑」因此移到右键菜单里。
  */
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import type { RemoteHostView, RemoteHostLoad, RemoteSessionSummary } from '../../../shared/types'
+import type {
+  RemoteHostView,
+  RemoteHostLoad,
+  RemoteReversePeer,
+  RemoteSessionSummary,
+} from '../../../shared/types'
 import { hostPressure } from '../../../shared/remote-load'
 import { ChevronDownIcon, PlugIcon, TrashIcon } from '../icons'
 import { t } from '../i18n'
@@ -58,6 +63,13 @@ interface RemoteHostsGroupProps {
   onDeleteSession: (hostId: string, session: RemoteSessionSummary) => void
   /** 反控开关：开启后对方（被控端）也能反过来控制/SSH 回本机。仅在已连接时可用。 */
   onSetReverse?: (hostId: string, enabled: boolean) => void
+  /**
+   * 已允许反控本机的设备（被控端视角）。
+   *
+   * 方向与 `hosts` 相反：这些是主动连到本机、并在它那边打开反控的 Pilot，
+   * 本机不能连接或移除它们，只显示在列表里和上线状态；为空就不渲染这一段。
+   */
+  reversePeers?: RemoteReversePeer[]
 }
 
 /** 折叠状态都存成字符串数组；读坏了就当没折叠，不让侧栏因为一段脏数据不渲染。 */
@@ -125,6 +137,7 @@ export function RemoteHostsGroup({
   onSelectSession,
   onDeleteSession,
   onSetReverse,
+  reversePeers = [],
 }: RemoteHostsGroupProps): ReactElement | null {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => readSet(COLLAPSED_KEY))
   /**
@@ -188,8 +201,9 @@ export function RemoteHostsGroup({
   }, [sessions])
 
   // 一台机器都没有时整个区块不占位置：入口行由侧栏自己渲染，
-  // 这样搜索、按工作区筛选时不会冒出一条空行。
-  if (hosts.length === 0) return null
+  // 这样搜索、按工作区筛选时不会冒出一条空行。只有反控对端时仍要占位，
+  // 否则被控端在侧栏里看不到是谁连着自己。
+  if (hosts.length === 0 && reversePeers.length === 0) return null
 
   const toggle = (id: string): void => {
     setCollapsed((previous) => {
@@ -413,6 +427,28 @@ export function RemoteHostsGroup({
               </div>
             )
           })}
+
+      {folded || reversePeers.length === 0 ? null : (
+        <div className="remote-reverse-section">
+          <div className="local-section-head remote-reverse-head">
+            <span className="local-section-name">{t('反控本机的设备')}</span>
+          </div>
+          {reversePeers.map((peer) => (
+            <div className="local-section-head remote-reverse-peer" key={peer.phoneId}>
+              <span className="remote-reverse-name">
+                <Highlighted text={peer.name} query={query} />
+              </span>
+              <i
+                className={`remote-dot ${peer.online ? 'is-online' : 'is-offline'}`}
+                aria-hidden="true"
+              />
+              <span className="remote-reverse-state">
+                {peer.online ? t('已连接') : t('未连接')}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {menu ? (
         <div

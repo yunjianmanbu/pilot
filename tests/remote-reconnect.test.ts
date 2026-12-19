@@ -44,8 +44,8 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()?.()
 })
 
-async function startRelay(): Promise<FakeRelay> {
-  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+async function startRelay(listenPort = 0): Promise<FakeRelay> {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: listenPort })
   await new Promise<void>((resolve) => server.once('listening', () => resolve()))
   const port = (server.address() as AddressInfo).port
   const sockets = new Set<WebSocket>()
@@ -253,4 +253,47 @@ describe('远程链路断线恢复', () => {
     await waitFor(() => relay.helloCount >= 2, 8_000, '自动重连的第二次握手')
     await waitFor(() => service.list()[0]?.state === 'online', 8_000, '重连后恢复在线')
   }, 20_000)
+
+  it('启动时自动连上登记表里的主机，不需要手动点连接', async () => {
+    const relay = await startRelay()
+    cleanups.push(() => relay.close())
+    const store = fakeStore([remoteHost(relay.url)])
+    const service = new RemoteService(store, () => {}, {
+      loadTimeoutMs: 40,
+      loadRetryMs: 40,
+      loadPollMs: 40,
+      loadMissesToRebuild: 1_000,
+    })
+    cleanups.push(() => service.closeAll())
+
+    await service.autoConnectAll()
+    await waitFor(() => service.list()[0]?.state === 'online', 8_000, '启动自动上线')
+    expect(relay.helloCount).toBe(1)
+  }, 20_000)
+
+  it('中继暂时不可用时保持重试，中继恢复后自动回到在线', async () => {
+    // 先占一个空闲端口再放掉：第一次 autoConnectAll 会打到一个没人听的端口。
+    const probe = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+    await new Promise<void>((resolve) => probe.once('listening', () => resolve()))
+    const port = (probe.address() as AddressInfo).port
+    await new Promise<void>((resolve) => probe.close(() => resolve()))
+
+    const store = fakeStore([remoteHost(`ws://127.0.0.1:${port}/connector`)])
+    const service = new RemoteService(store, () => {}, {
+      loadTimeoutMs: 40,
+      loadRetryMs: 40,
+      loadPollMs: 40,
+      loadMissesToRebuild: 1_000,
+    })
+    cleanups.push(() => service.closeAll())
+
+    await service.autoConnectAll()
+    expect(service.list()[0]?.state).toBe('error')
+
+    // 中继回来：第一次重试间隔 1 秒，不需要再调用 connect()，自己回到在线。
+    const relay = await startRelay(port)
+    cleanups.push(() => relay.close())
+    await waitFor(() => service.list()[0]?.state === 'online', 10_000, '重试后恢复在线')
+    expect(relay.helloCount).toBeGreaterThanOrEqual(1)
+  }, 25_000)
 })

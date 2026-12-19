@@ -5,8 +5,9 @@
  * 把「这台机器现在能不能用」如实报给界面。业务调用不在这里绕一层，调用方
  * 直接拿 `connection(id).request(method, params)`——方法名与手机端是同一份表。
  *
- * 连接是进程内的东西，进程重启后不自动重连：`relayUrl` 可能是内网地址，
- * 开机就往外连会让人以为机器在偷偷外联。用户点「连接」再连。
+ * 启动后自动连上登记表里的每台机器，不需要用户逐台点「连接」。连上之后
+ * 靠链路心跳与每分钟一次的资源轮询维持在线；连不上时按退避持续重试，
+ * 对端开机或网络恢复后自动回来。只有用户显式 `disconnect` 才停掉那条连接。
  */
 import { randomUUID } from 'node:crypto'
 import { seal, unseal } from '../companion/helpers'
@@ -14,6 +15,9 @@ import type { PersistedRemoteHost } from '../store-schema'
 import type {
   RemoteHostLoad,
   RemoteHostView,
+  RemoteRunningSession,
+  RemoteSshFix,
+  RemoteSshSettingsResult,
   RemoteSshTerminalResult,
 } from '../../shared/types'
 import type { Store } from '../store'
@@ -28,18 +32,40 @@ import {
   parseRemotePairingText,
   type RemotePairingTarget,
 } from './remote-pairing'
-import { normalizeHostLoad } from './remote-shape'
+import { normalizeHostLoad, normalizeRunningSessions } from './remote-shape'
 import {
+  buildSshFix,
+  normalizePlatform,
   normalizeTunnelProbe,
   openSystemSshTerminal,
   resolveSshTerminalTarget,
 } from './ssh-terminal'
+import {
+  looksLikeSshAlias,
+  openRelayShellTerminal,
+  probeDirectSsh,
+  RELAY_SHELL_TIMEOUT_MS,
+  type RelayShellExec,
+} from './relay-shell'
 import { runShellCommand } from '../companion/handlers/ssh'
+import { looksLikeSshPublicKey, pilotSshPublicKey } from './ssh-key'
 
 export type RemoteHostState = RemoteHostView['state']
 
 /** 在本机打开系统终端执行 ssh 的方法；测试里换成记录调用的假实现，避免真弹窗口。 */
 export type SshTerminalOpener = (target: string, port?: number) => Promise<void> | void
+
+/** 「打开 SSH 终端」直连不通时的中继回退；测试里整体注入假实现。 */
+export interface SshShellRelayDeps {
+  /** 目标是否 ssh 配置别名：别名由 ssh 自己解析地址，不做 TCP 探测也不回退。 */
+  isAlias?: (target: string) => boolean
+  /** 从控制端探测 SSH 端口是否可达。 */
+  probe?: (target: string, port?: number) => Promise<boolean>
+  /** 打开经中继的远程命令终端；返回收尾函数。 */
+  open?: (exec: RelayShellExec) => Promise<{ close: () => Promise<void> }>
+  /** 推送本机 SSH 公钥给对方；默认读 `~/.ssh/id_ed25519.pub`，没有就生成。测试可注入。 */
+  publicKey?: () => string
+}
 
 /**
  * 资源上报的间隔。
@@ -85,10 +111,10 @@ export const LOAD_MISSES_TO_REBUILD = 8
  * 断线后自动重连的间隔。
  *
  * 前两次快一些：中继满载踢人、桌面端瞬时抖动这类断线，一两秒就能重新握手，
- * 用户几乎看不到它掉过。之后逐步拉长，免得对端真的关机时一直在重试；用尽后
- * 把状态交回给用户（`error` + 原因），不再无声地耗下去。
+ * 用户几乎看不到它掉过。之后逐步拉长，最后一档 60 秒一直重来：远程机器关机、
+ * 重启、换网都是常态，它回来以后不需要用户再点一次「连接」。
  */
-const RECONNECT_DELAYS_MS = [1_000, 3_000, 6_000, 12_000, 20_000, 30_000]
+const RECONNECT_DELAYS_MS = [1_000, 3_000, 6_000, 12_000, 20_000, 30_000, 60_000]
 
 interface LinkEntry {
   link: RemotePilotLink
@@ -111,6 +137,11 @@ interface LinkEntry {
   retries?: number
   /** 资源请求失败后的补测定时器；成功一次或连接断开时清掉。 */
   loadRetryTimer?: ReturnType<typeof setTimeout>
+  /**
+   * 线上正在跑的会话，随每轮资源轮询附带的 `sessions.list` 刷新。
+   * 请求失败时保留上一次成功的列表，直到下一次成功或断线。
+   */
+  progress?: RemoteRunningSession[]
 }
 
 interface SealedKeys {
@@ -130,6 +161,10 @@ function relayHostOf(relayUrl: string): string {
 
 export class RemoteService {
   private readonly links = new Map<string, LinkEntry>()
+  /** 每台机器最近一次「打开 SSH 终端」失败时算好的修复动作；只在内存里。 */
+  private readonly sshFixes = new Map<string, RemoteSshFix>()
+  /** 每台机器当前开着的经中继远程终端；断开或重开时收掉。 */
+  private readonly shellSessions = new Map<string, () => Promise<void>>()
 
   /**
    * `onChange` 在每次连接状态或资源上报变化后调一次：宿主用它把
@@ -159,6 +194,8 @@ export class RemoteService {
     ) => Promise<unknown>,
     /** 「打开 SSH 终端」在哪个系统上弹窗；默认调用系统终端。 */
     private readonly openTerminal: SshTerminalOpener = openSystemSshTerminal,
+    /** 直连 ssh 不通时的中继回退；默认 TCP 探测 + 回环中继终端。 */
+    private readonly shellRelay: SshShellRelayDeps = {},
   ) {
     this.loadTimeoutMs = timing.loadTimeoutMs ?? LOAD_TIMEOUT_MS
     this.loadRetryMs = timing.loadRetryMs ?? LOAD_RETRY_MS
@@ -175,7 +212,8 @@ export class RemoteService {
     return {
       id: host.id,
       deviceId: host.deviceId,
-      deviceName: host.deviceName,
+      // 用户改过名就显示别名；没改过显示对端自报的设备名。
+      deviceName: host.alias || host.deviceName,
       relayHost: relayHostOf(host.relayUrl),
       addedAt: host.addedAt,
       kind: host.kind,
@@ -185,6 +223,9 @@ export class RemoteService {
       ...(entry?.connectedAt ? { connectedAt: entry.connectedAt } : {}),
       ...(entry?.load ? { load: entry.load } : {}),
       ...(entry?.loadError ? { loadError: entry.loadError } : {}),
+      ...(entry?.state === 'online' && entry?.progress
+        ? { runningSessions: entry.progress }
+        : {}),
     }
   }
 
@@ -315,12 +356,42 @@ export class RemoteService {
       // 一上线就先问一次：调度第一次调用 `remote_pilot list` 时就能看到数字，
       // 不必等到一分钟后。
       this.startLoadWatch(id)
+      // 状态变了要立刻推给界面：启动自动连接时窗口可能已经打开，
+      // 不能等首次资源响应（或超时）才从「连接中」变成「已连接」。
+      this.onChange()
     } catch (error) {
       entry.state = 'error'
       entry.error = error instanceof Error ? error.message : String(error)
       throw error
     }
     return this.viewOf(id)
+  }
+
+  /**
+   * 启动时把所有已登记的主机连起来，不需要用户逐台点「连接」。
+   *
+   * 连不上的那台留在列表里（`error` + 原因）并按退避持续重试，对端稍后
+   * 开机或网络恢复时自动转为在线；凭据解不开的那台不重试（重试同样解不开），
+   * 也不挡住其它主机。显式 `disconnect` 的机器不受影响。
+   */
+  async autoConnectAll(): Promise<void> {
+    const hosts = this.store.remoteHosts()
+    await Promise.all(
+      hosts.map(async (host) => {
+        try {
+          await this.connect(host.id)
+        } catch (error) {
+          const entry = this.links.get(host.id)
+          if (!entry) return
+          const message = error instanceof Error ? error.message : String(error)
+          entry.state = 'error'
+          entry.error = `暂时连不上，稍后自动重试：${message}`
+          entry.retries = 0
+          this.onChange()
+          this.scheduleReconnect(host.id, entry)
+        }
+      }),
+    )
   }
 
   async disconnect(id: string): Promise<RemoteHostView> {
@@ -338,15 +409,24 @@ export class RemoteService {
     const entry = this.links.get(id)
     this.stopLoadWatch(id)
     this.links.delete(id)
+    await this.closeShellSession(id)
     if (entry?.retryTimer) clearTimeout(entry.retryTimer)
     await entry?.link.close().catch(() => undefined)
+  }
+
+  /** 收掉某台机器上开着的经中继终端（没有就什么都不做）。 */
+  private async closeShellSession(id: string): Promise<void> {
+    const existing = this.shellSessions.get(id)
+    if (!existing) return
+    this.shellSessions.delete(id)
+    await existing().catch(() => undefined)
   }
 
   /**
    * 链路断了：对端重启、中继踢人、网络切换、心跳判死都走这里。
    *
    * 立刻从「在线」退到「连接中」并按退避自动重连，用户不需要自己点断开
-   * 再连接。`retryConnect` 用尽次数后才落到 `error`，并带上最后一次原因。
+   * 再连接。重连一直重试到成功为止，中间失败的原因写在 `error` 里。
    */
   private handleLost(id: string, reason: string): void {
     const entry = this.links.get(id)
@@ -355,6 +435,9 @@ export class RemoteService {
     entry.state = 'connecting'
     entry.error = `连接已断开，正在重连：${reason}`
     entry.retries = 0
+    // 断线后不再展示旧的「运行中」列表：对端可能已经把任务跑完或停掉，
+    // 挂着一份过期进度会让人对着不存在的任务点「停止」。
+    delete entry.progress
     // 这条 link 可能还挂着一个已经假死的 socket：不先关掉，下一次
     // `connect()` 会看到 channel 非空而直接返回，重连就成了空动作。
     void entry.link.close().catch(() => undefined)
@@ -364,17 +447,14 @@ export class RemoteService {
 
   private scheduleReconnect(id: string, entry: LinkEntry): void {
     const attempt = entry.retries ?? 0
-    if (attempt >= RECONNECT_DELAYS_MS.length) {
-      entry.state = 'error'
-      entry.error = entry.error ?? '重连失败，请稍后再试'
-      this.onChange()
-      return
-    }
+    // 不设上限：最后一档间隔持续重试，对端开机或网络恢复后自动回到在线。
+    // 用户显式断开走 `dropLink`，会把这里排下的定时器清掉。
+    const delay = RECONNECT_DELAYS_MS[Math.min(attempt, RECONNECT_DELAYS_MS.length - 1)]
     if (entry.retryTimer) clearTimeout(entry.retryTimer)
     const timer = setTimeout(() => {
       entry.retryTimer = undefined
       void this.retryConnect(id, entry).catch(() => undefined)
-    }, RECONNECT_DELAYS_MS[attempt])
+    }, delay)
     timer.unref?.()
     entry.retryTimer = timer
   }
@@ -393,13 +473,14 @@ export class RemoteService {
       entry.connectedAt = new Date().toISOString()
       delete entry.error
       delete entry.loadError
+      delete entry.progress
       entry.loadMisses = 0
       entry.retries = 0
       this.startLoadWatch(id)
       this.onChange()
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      entry.error = `重连失败：${message}`
+      entry.error = `重连失败，稍后自动重试：${message}`
       this.onChange()
       this.scheduleReconnect(id, entry)
     }
@@ -469,6 +550,7 @@ export class RemoteService {
         clearTimeout(entry.loadRetryTimer)
         delete entry.loadRetryTimer
       }
+      await this.refreshProgress(id, entry)
       this.onChange()
       return load
     } catch (error) {
@@ -500,6 +582,41 @@ export class RemoteService {
     }
   }
 
+  /**
+   * 附带问一次对端有哪些会话正在跑（`sessions.list`），写进 `entry.progress`。
+   *
+   * 超时与资源请求相同；失败只保留上一次成功的进度，不影响这一轮 load，
+   * 也不计进 `loadMisses`——弱网下两个请求先后超时不该被当成对端失联。
+   * 列表真的变了才通知上层（`onChange`）；断线后返回的回包直接丢掉。
+   */
+  private async refreshProgress(id: string, entry: LinkEntry): Promise<void> {
+    try {
+      const raw = await entry.link.request('sessions.list', {}, { timeoutMs: this.loadTimeoutMs })
+      if (entry.state !== 'online' || this.links.get(id) !== entry) return
+      const next = normalizeRunningSessions(raw)
+      const before = entry.progress
+      if (
+        before &&
+        before.length === next.length &&
+        before.every((item, index) => {
+          const other = next[index]
+          return (
+            other !== undefined &&
+            item.id === other.id &&
+            item.title === other.title &&
+            item.workspaceName === other.workspaceName
+          )
+        })
+      ) {
+        return
+      }
+      entry.progress = next
+      this.onChange()
+    } catch {
+      // 弱网或旧版对端：保留已有进度，等下一次轮询成功再更新。
+    }
+  }
+
   private viewOf(id: string): RemoteHostView {
     const host = this.store.remoteHosts().find((entry) => entry.id === id)
     if (!host) throw new Error('这台远程电脑不在列表里，可能已经被移除')
@@ -513,6 +630,16 @@ export class RemoteService {
       throw new Error('这台远程电脑还没有连接，请先点「连接」')
     }
     return entry.link
+  }
+
+  /**
+   * 停掉远程主机上正在跑的一条会话：转发对端 `chat.stop`。
+   *
+   * 管理面板「线上正在跑」列表的停止按钮与手机端 `remote.stopSession` 共用这一条，
+   * 不在各自调用处重复拼 `link(id).request(...)`。
+   */
+  async stopRunningSession(id: string, sessionId: string): Promise<unknown> {
+    return this.link(id).request('chat.stop', { sessionId })
   }
 
   isOnline(id: string): boolean {
@@ -572,21 +699,141 @@ export class RemoteService {
    * 目标由被控端的 `ssh.tunnel` 回答决定；回环地址会被拒绝（那会连到本机自己）。
    * 返回实际使用的目标与端口，界面据此提示用户「已在新终端里打开」。
    */
+  /**
+   * 问被控端要它的操作系统（`device.info` 的 `platform`），返回认识的平台名。
+   *
+   * 新版 `ssh.tunnel` 已经带上平台；只有旧版对端没带时才补问这一下。
+   * 拿不到、超时或对端不认识这个方法都当未知平台，不耽误用户看到接下来的指引。
+   */
+  private async remotePlatform(link: RemotePilotLink): Promise<string | undefined> {
+    try {
+      const info = await link.request('device.info', {}, { timeoutMs: 2_000 })
+      const raw =
+        info && typeof info === 'object'
+          ? (info as Record<string, unknown>)['platform']
+          : undefined
+      return normalizePlatform(raw)
+    } catch {
+      return undefined
+    }
+  }
+
   async openSshTerminal(id: string): Promise<RemoteSshTerminalResult> {
     const link = this.link(id)
     let raw: unknown
     try {
       raw = await link.request('ssh.tunnel', {}, { timeoutMs: 8_000 })
     } catch (error) {
+      this.sshFixes.delete(id)
       throw new Error(
         `向对方查询 SSH 目标失败：${error instanceof Error ? error.message : String(error)}`,
       )
     }
     const probe = normalizeTunnelProbe(raw)
-    const target = resolveSshTerminalTarget(probe)
+    const platform =
+      probe.platform ?? (probe.available ? undefined : await this.remotePlatform(link))
+    const resolved = platform ? { ...probe, platform } : probe
+    // 对方开不了 SSH 时先算好「一键跳转授权页」的动作，界面在失败提示旁显示按钮。
+    const fix = buildSshFix(resolved)
+    if (fix) this.sshFixes.set(id, fix)
+    else this.sshFixes.delete(id)
+    const target = resolveSshTerminalTarget(resolved)
     const port = probe.port
+    // 直连不通（跨网段 / 对端没开 sshd 以外的情况，如 TCP 22 被拦）时改走中继：
+    // 由对端 Pilot 经 companion 通道逐条执行命令。ssh 配置别名无法在控制端探测，
+    // 仍按原来的直连方式打开。
+    const alias = (this.shellRelay.isAlias ?? looksLikeSshAlias)(target)
+    const reachable =
+      alias || (await (this.shellRelay.probe ?? probeDirectSsh)(target, port ?? 22))
+    if (!reachable) {
+      const open =
+        this.shellRelay.open ??
+        ((exec: RelayShellExec) => openRelayShellTerminal({ exec }))
+      const session = await open((command, cwd, timeoutMs) => {
+        const budget = timeoutMs ?? RELAY_SHELL_TIMEOUT_MS
+        return link.request(
+          'ssh.exec',
+          {
+            command,
+            ...(cwd ? { cwd } : {}),
+            timeoutMs: budget,
+          },
+          { timeoutMs: budget + 5_000 },
+        )
+      })
+      await this.closeShellSession(id)
+      this.shellSessions.set(id, session.close)
+      this.sshFixes.delete(id)
+      return { target, ...(port ? { port } : {}), transport: 'relay-terminal' }
+    }
+    await this.pushSshPublicKey(link)
     await this.openTerminal(target, port)
+    this.sshFixes.delete(id)
     return { target, ...(port ? { port } : {}), transport: 'system-terminal' }
+  }
+
+  /**
+   * 把本机公钥追加到对方的 `~/.ssh/authorized_keys`（经 `ssh.authorizeKey`）。
+   *
+   * 打开系统终端前先推一次，用户只输一次密码就能免密直连；对方那条记录已经在里面时
+   * 对端按 base64 主体去重。旧版对端不认识这个方法、或写不进去，都不影响打开终端。
+   */
+  private async pushSshPublicKey(link: RemotePilotLink): Promise<void> {
+    try {
+      const publicKey = (this.shellRelay.publicKey ?? pilotSshPublicKey)()
+      if (!looksLikeSshPublicKey(publicKey)) return
+      await link.request('ssh.authorizeKey', { publicKey }, { timeoutMs: 4_000 })
+    } catch {
+      // 对端版本较旧 / 无权限 / 本机没有 ssh-keygen：静默跳过，沿用原有打开方式。
+    }
+  }
+
+  /** 最近一次「打开 SSH 终端」失败时算好的修复动作；没有或后来成功了就是 null。 */
+  sshFix(id: string): RemoteSshFix | null {
+    return this.sshFixes.get(id) ?? null
+  }
+
+  /**
+   * 让对方那台电脑打开它的系统授权设置页（macOS「共享」/ Windows「可选功能」）。
+   *
+   * 只把窗口带到对端前台；真正开启 SSH 还要对端电脑前的人点一下（macOS 要管理员
+   * 授权），控制端不替它绕过这一步。旧版对端不认识这个方法时给一句可执行的指引。
+   */
+  async openSshSettings(id: string): Promise<RemoteSshSettingsResult> {
+    const link = this.link(id)
+    let raw: unknown
+    try {
+      raw = await link.request('ssh.openSettings', {}, { timeoutMs: 8_000 })
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      if (detail.includes('不支持该操作')) {
+        throw new Error(
+          '对方那台 Pilot 版本较旧，不支持远程打开设置页；请在对方电脑上手动开启 SSH 服务，或升级那台 Pilot 后重试',
+        )
+      }
+      throw new Error(`让对方打开设置页失败：${detail}`)
+    }
+    const record = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+    const platform = normalizePlatform(record['platform'])
+    const reason = typeof record['reason'] === 'string' ? record['reason'].trim() : ''
+    const hint = typeof record['hint'] === 'string' ? record['hint'].trim() : ''
+    return {
+      opened: record['opened'] === true,
+      ...(platform ? { platform } : {}),
+      ...(reason ? { reason } : {}),
+      ...(hint ? { hint } : {}),
+    }
+  }
+
+  /**
+   * 给远程电脑改名：只改本机记录里的别名，不向对端发任何请求。
+   * 传空字符串恢复显示对端自报的设备名。
+   */
+  async rename(id: string, name: string): Promise<RemoteHostView> {
+    if (typeof name !== 'string') throw new Error('名称格式不正确')
+    await this.store.renameRemoteHost(id, name)
+    this.onChange()
+    return this.viewOf(id)
   }
 
   async setReverse(id: string, enabled: boolean): Promise<RemoteHostView> {
@@ -599,6 +846,10 @@ export class RemoteService {
 
   async closeAll(): Promise<void> {
     const ids = [...this.links.keys()]
-    await Promise.all(ids.map((id) => this.dropLink(id)))
+    const sessions = [...this.shellSessions.keys()]
+    await Promise.all([
+      ...ids.map((id) => this.dropLink(id)),
+      ...sessions.map((id) => this.closeShellSession(id)),
+    ])
   }
 }

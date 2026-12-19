@@ -142,6 +142,90 @@ describe('dev update source', () => {
   })
 })
 
+function withHost<T>(platform: NodeJS.Platform, arch: string, run: () => Promise<T>): Promise<T> {
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+  const originalArch = Object.getOwnPropertyDescriptor(process, 'arch')
+  Object.defineProperty(process, 'platform', { value: platform, configurable: true })
+  Object.defineProperty(process, 'arch', { value: arch, configurable: true })
+  return run().finally(() => {
+    if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform)
+    if (originalArch) Object.defineProperty(process, 'arch', originalArch)
+  })
+}
+
+describe('macOS dev updates', () => {
+  const zipName = (arch: 'arm64' | 'x64', version = '1.5.2-dev.202612011000') =>
+    `Pilot-Dev-${version}-mac-${arch}.zip`
+
+  it('accepts the zip that matches the host architecture', async () => {
+    const bytes = Buffer.from('mac-arm64-zip')
+    const name = zipName('arm64')
+    const installer = await writeInstaller(name, bytes)
+    await writeManifest({
+      version: '1.5.2-dev.202612011000',
+      file: name,
+      size: bytes.length,
+      sha256: digestOf(bytes),
+    })
+    await withHost('darwin', 'arm64', async () => {
+      const result = await readDevRelease(root)
+      expect(result.kind).toBe('release')
+      if (result.kind !== 'release') return
+      expect(result.installer).toBe(installer)
+      expect(result.release.url.startsWith('file:')).toBe(true)
+      expect(result.release.platform).toBe('macOS · arm64')
+    })
+  })
+
+  it('picks the host architecture when both zips sit in the folder', async () => {
+    await writeInstaller(zipName('arm64'), Buffer.from('arm64'))
+    await writeInstaller(zipName('x64'), Buffer.from('x64'))
+    await withHost('darwin', 'arm64', async () => {
+      const result = await readDevRelease(root)
+      expect(result.kind).toBe('release')
+      if (result.kind === 'release') expect(result.installer).toContain('arm64')
+    })
+    await withHost('darwin', 'x64', async () => {
+      const result = await readDevRelease(root)
+      expect(result.kind).toBe('release')
+      if (result.kind === 'release') expect(result.installer).toContain('x64')
+    })
+  })
+
+  it('never picks a zip for the other architecture or a dmg', async () => {
+    await writeInstaller(zipName('x64'), Buffer.from('x64'))
+    await writeInstaller('Pilot-Dev-1.5.2-dev.202612011001-mac-arm64.dmg', Buffer.from('dmg'))
+    await withHost('darwin', 'arm64', async () => {
+      const result = await readDevRelease(root)
+      expect(result.kind).toBe('missing')
+    })
+  })
+
+  it('rejects a manifest that points at the wrong architecture or a dmg', async () => {
+    const bytes = Buffer.from('x64')
+    const name = zipName('x64')
+    await writeInstaller(name, bytes)
+    await writeManifest({
+      version: '1.5.2-dev.202612011000',
+      file: name,
+      size: bytes.length,
+      sha256: digestOf(bytes),
+    })
+    await withHost('darwin', 'arm64', async () => {
+      const result = await readDevRelease(root)
+      expect(result.kind).toBe('invalid')
+      if (result.kind === 'invalid') expect(result.reason).toContain('架构')
+    })
+    const dmg = 'Pilot-Dev-1.5.2-dev.202612011000-mac-arm64.dmg'
+    await writeInstaller(dmg, Buffer.from('dmg'))
+    await writeManifest({ version: '1.5.2-dev.202612011000', file: dmg })
+    await withHost('darwin', 'arm64', async () => {
+      const result = await readDevRelease(root)
+      expect(result.kind).toBe('invalid')
+    })
+  })
+})
+
 describe('dev update dir contract', () => {
   it('keeps the manifest name the packaging script writes', async () => {
     // 打包脚本（scripts/package-dev.mjs）与应用必须对这个文件名有共识，

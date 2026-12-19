@@ -185,7 +185,7 @@ export function Composer({
   onScheduleTodo: (todo: TodoItem) => void
   onSetTodoPriority: (todoId: string, priority: TodoPriority) => Promise<void>
   /** 待办时钟按钮带进来的内容：面板收到后自行展开并预填表单。 */
-  scheduleSeed: { content: string; todoId?: string } | null
+  scheduleSeed: { content: string; todoId?: string; sessionId?: string } | null
   onScheduleSeedUsed: () => void
   onConvertTodoToSchedule: (
     todoId: string,

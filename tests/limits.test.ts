@@ -19,6 +19,16 @@ describe('model limits', () => {
   })
 
   it('keeps DeepSeek within its real provider envelope', () => {
+    // DeepSeek V4 (deepseek-v4-pro / deepseek-flash): 1M context, 384K output.
+    expect(modelLimits('deepseek-v4-pro')).toEqual({
+      contextTokens: 1_000_000,
+      outputTokens: 384_000,
+    })
+    expect(modelLimits('deepseek-flash')).toEqual({
+      contextTokens: 1_000_000,
+      outputTokens: 384_000,
+    })
+    // Legacy names keep their own envelope.
     // 16_384：8K 预算会被推理模型整份花在推理上，见 modelLimits.ts 的注释。
     expect(modelLimits('deepseek-chat')).toEqual({
       contextTokens: 128_000,
@@ -44,6 +54,7 @@ describe('model limits', () => {
     expect(contextCeiling('claude-opus-4-6')).toBe(claudeCeiling)
     expect(effectiveContextTokens(1_000_000, 'claude-opus-4-6')).toBe(claudeCeiling)
     expect(effectiveContextTokens(1_000_000, 'deepseek-chat')).toBe(128_000 - 12_000)
+    expect(effectiveContextTokens(1_000_000, 'deepseek-v4-pro')).toBe(claudeCeiling)
     expect(effectiveContextTokens(1_000_000, '')).toBe(200_000 - 12_000)
   })
 
@@ -62,6 +73,7 @@ describe('model limits', () => {
 
   it('clamps output tokens to the model ceiling', () => {
     expect(effectiveOutputTokens(64_000, 'claude-opus-4-6')).toBe(64_000)
+    expect(effectiveOutputTokens(384_000, 'deepseek-v4-pro')).toBe(384_000)
     // 16_384：8_192 会把推理模型的整份额度耗在推理上，见 modelLimits.ts 的注释。
     expect(effectiveOutputTokens(64_000, 'deepseek-chat')).toBe(16_384)
     expect(effectiveOutputTokens(0, 'deepseek-chat')).toBe(0)

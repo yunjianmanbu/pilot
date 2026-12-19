@@ -9,7 +9,7 @@ import type {
 } from '../../shared/types'
 import { SparkIcon } from './icons'
 import { t } from './i18n'
-import { emptyLiveRun, type LiveRun } from './ui'
+import { emptyLiveRun, stripIpcWrapper, type LiveRun } from './ui'
 
 // App 的顶部常量、纯函数与两个小的展示组件。它们只依赖参数与 t()，
 // 与 App 组件内部的 state / useCallback 无关：放在这里，改配色、改文案、
@@ -57,7 +57,10 @@ export const INITIAL_UPDATE: UpdateState = {
 }
 
 export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  // 主进程的拒绝理由原样说清楚，但要先剥掉 Electron 的
+  // 「Error invoking remote method 'pilot:xxx': Error:」外壳，否则卡片里那行错误
+  // 有半截是 IPC 包装，不是用户能看懂的原因。
+  return stripIpcWrapper(error instanceof Error ? error.message : String(error))
 }
 
 /**

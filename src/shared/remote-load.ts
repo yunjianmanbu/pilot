@@ -8,6 +8,7 @@
  * 这里全是纯函数，不碰 IO，`now` 只为测试注入。
  */
 import type { RemoteHostLoad } from './types'
+import { describeLoadProfile } from './host-profile'
 
 /** 对方同时跑着的会话到达这个数：派过去只是排队。 */
 export const REMOTE_BUSY_ACTIVE_RUNS = 3
@@ -139,5 +140,6 @@ export function describeHostLoad(
       ? gb(load.resource.diskTotalBytes - load.resource.diskUsedBytes)
       : null
   if (diskFree) parts.push(`磁盘可用 ${diskFree}`)
-  return `资源：${parts.join('；')}；${ageText}`
+  const profile = describeLoadProfile(load)
+  return `资源：${parts.join('；')}；${ageText}${profile ? `；环境：${profile}` : ''}`
 }

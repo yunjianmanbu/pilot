@@ -549,6 +549,8 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   // batchGateUsed 保证这道门每轮最多拦一次，模型不建计划时也不会被卡死。
   let batchPlanSeen = options.hasBatchPlan === true
   let batchGateUsed = false
+  // 小任务软门：规模不足时新建分批计划被拒一次，重试即放行（每轮一次）。
+  let smallBatchGateUsed = false
   let lastPlanStep = 1
   let lastPlanReminderStep = 0
   let wrapUpSent = false
@@ -1124,6 +1126,37 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         type: 'notice',
         level: 'info',
         message: `已提醒模型先用 ${batchTool} 拆分工作量。`,
+      })
+      return
+    }
+
+    // 小任务软门：`plan_batches` 默认下发后，模型能对小任务也新建分批计划。
+    // 规模判据与上面的分批门共用但方向相反：没有任何规模信号却要新建计划时
+    // 拒一次，让它直接用 update_plan 或说明理由后重试（每轮最多拦一次，append
+    // 补批次与已有计划的会话不受限）。
+    if (
+      call.name === batchTool &&
+      batchToolOffered &&
+      !largeScale &&
+      !batchPlanSeen &&
+      !smallBatchGateUsed &&
+      call.arguments['append'] !== true
+    ) {
+      smallBatchGateUsed = true
+      const result: ToolResult = {
+        ok: false,
+        output: '',
+        error:
+          '分批门：这轮的工作量还没到需要分批的程度（用户原话没有要求整摊落地、任务数与已改文件数都不足）。' +
+          `小任务直接用 ${planTool} 列步骤并动手，不要新建分批计划。` +
+          '如果确实要跨多轮拆分交付，请说明理由后原样重试本调用；往已有计划补批次用 append=true。',
+        risk,
+      }
+      await appendResult(call, result)
+      await emit({
+        type: 'notice',
+        level: 'info',
+        message: '已提醒模型小任务直接用 update_plan，不要新建分批计划。',
       })
       return
     }

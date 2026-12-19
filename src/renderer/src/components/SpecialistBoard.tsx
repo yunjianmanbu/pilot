@@ -17,6 +17,7 @@ import type {
   SpecialistDispatchView,
 } from '../../../shared/types'
 import { t } from '../i18n'
+import { HistoryIcon, RefreshIcon, StopIcon, TrashIcon } from '../icons'
 import {
   clampBoardPos,
   isDragGesture,
@@ -63,6 +64,12 @@ function stateLabel(state: SpecialistDispatchState): string {
       return t('排队中')
     case 'remote':
       return t('远程执行')
+    case 'stopped':
+      return t('已停止')
+    case 'lost':
+      return t('会话已丢失')
+    case 'timeout':
+      return t('已超时')
     default:
       return t('已派发')
   }
@@ -72,7 +79,7 @@ function stateLabel(state: SpecialistDispatchState): string {
 function stateClass(state: SpecialistDispatchState): string {
   if (state === 'running' || state === 'remote') return 'live'
   if (state === 'done') return 'done'
-  if (state === 'failed') return 'failed'
+  if (state === 'failed' || state === 'lost' || state === 'timeout') return 'failed'
   return ''
 }
 
@@ -119,6 +126,15 @@ export function SpecialistBoard({
   embedded = false,
 }: SpecialistBoardProps): React.JSX.Element | null {
   const [rows, setRows] = useState<SpecialistDispatchView[]>([])
+  /** 第一次读回之前不能把空列表当成「还没有派出去的任务」，否则一进来就闪一下空态。 */
+  const [loaded, setLoaded] = useState(false)
+  /** 正在执行的那颗行内按钮（用文案当键）：处理完之前禁用整组，避免连点重复派单。 */
+  const [busyKey, setBusyKey] = useState<string | null>(null)
+  /**
+   * 同步锁：只靠 busyKey 拦不住「同一次重渲染之前又点一下」——两下都读到旧闭包里的 null，
+   * 重派与清理都会真的跑两次。ref 当场就变，不等渲染。
+   */
+  const busyRef = useRef(false)
   const [open, setOpen] = useState(readOpen)
   /** null = 还没拖过，位置交给 CSS。 */
   const [pos, setPos] = useState<BoardPos | null>(readBoardPos)
@@ -210,12 +226,15 @@ export function SpecialistBoard({
   const load = useCallback(async (): Promise<void> => {
     if (!specialistId) {
       setRows([])
+      setLoaded(true)
       return
     }
     try {
       setRows(await window.pilot.specialistDispatches(specialistId))
     } catch (error) {
       onError?.(error instanceof Error ? error.message : String(error))
+    } finally {
+      setLoaded(true)
     }
   }, [onError, specialistId])
 
@@ -269,6 +288,29 @@ export function SpecialistBoard({
     [rows],
   )
 
+  /**
+   * 行内操作（取消/重派/删除/清理）统一走这里：成功就直接拿返回的新列表刷新；
+   * 失败把原因交给上层提示，不把错误吞成「点了没反应」。
+   */
+  const act = (key: string, run: () => Promise<SpecialistDispatchView[]>): void => {
+    // 上一下还没回来时忽略新的点击：重派与清理各自都会改多条记录，并发点只会打架。
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusyKey(key)
+    void (async () => {
+      try {
+        const next = await run()
+        if (Array.isArray(next)) setRows(next)
+        else await load()
+      } catch (error) {
+        onError?.(error instanceof Error ? error.message : String(error))
+      } finally {
+        busyRef.current = false
+        setBusyKey(null)
+      }
+    })()
+  }
+
   const toggle = (): void => {
     // 刚拖完的那一次 click 是拖动的尾巴，不能顺手把板子收起来。
     if (draggedRef.current) {
@@ -280,6 +322,29 @@ export function SpecialistBoard({
       return !previous
     })
   }
+
+  /**
+   * 一颗行内图标按钮：标题与 aria-label 同一份文案，点击交给 act 统一收尾。
+   * 原生 button 自带 Enter/Space 激活；处理中整组禁用并用 aria-busy 标出是哪一颗在跑。
+   */
+  const actButton = (
+    label: string,
+    Icon: typeof StopIcon,
+    run: () => Promise<SpecialistDispatchView[]>,
+    danger = false,
+  ): React.JSX.Element => (
+    <button
+      type="button"
+      className={`icon-button${danger ? ' danger' : ''}`}
+      title={label}
+      aria-label={label}
+      disabled={busyKey !== null}
+      aria-busy={busyKey === label}
+      onClick={() => act(label, run)}
+    >
+      <Icon width={13} height={13} />
+    </button>
+  )
 
   if (!specialist) return null
 
@@ -331,13 +396,19 @@ export function SpecialistBoard({
 
       {open ? (
         <div className="specialist-board-body">
-          {rows.length === 0 ? (
+          {!loaded ? (
+            <p className="specialists-empty-line" aria-busy="true">
+              {t('读取中…')}
+            </p>
+          ) : rows.length === 0 ? (
             <p className="specialists-empty-line">{t('还没有派出去的任务')}</p>
           ) : (
             <ul className="specialist-board-list">
               {rows.map((row) => {
                 // 排队中的那条还没有落点会话，点进去只会报错：等它被投出去再点。
-                const clickable = row.state !== 'missing' && row.state !== 'queued'
+                // 远程会话已丢失（被删）也一样点不开，别把用户送进一个打不开的远程会话。
+                const clickable =
+                  row.state !== 'missing' && row.state !== 'queued' && row.state !== 'lost'
                 const openThis = (): void => {
                   if (row.hostId) {
                     onOpenRemoteSession?.(row.hostId, row.sessionId)
@@ -346,7 +417,8 @@ export function SpecialistBoard({
                   onOpenSession(row.sessionId, row.workspacePath)
                 }
                 return (
-                  <li key={row.id}>
+                  // 这一行是 hover / focus-within 的锚点：右上行内操作只在它上面显形。
+                  <li key={row.id} className="specialist-board-row">
                     <button
                       type="button"
                       className={`specialists-task specialist-board-task ${stateClass(row.state)}`}
@@ -365,6 +437,32 @@ export function SpecialistBoard({
                         {row.content}
                       </span>
                     </button>
+                    {/* 行内操作：运行中给「取消」，本机单给「重派」，任意行可删，
+                        落点会话已删的行再加一个「清理遗留」。远程单的取消与重派
+                        要在对方机器上做，这里不放（放了只会报错）。 */}
+                    <div className="specialist-board-actions">
+                      {row.state === 'running' && !row.hostId
+                        ? actButton(t('取消派单'), StopIcon, () =>
+                            window.pilot.cancelSpecialistDispatch(row.id, specialistId),
+                          )
+                        : null}
+                      {!row.hostId
+                        ? actButton(t('重派'), RefreshIcon, () =>
+                            window.pilot.redispatchSpecialistDispatch(row.id, specialistId),
+                          )
+                        : null}
+                      {actButton(
+                        t('删除派单记录'),
+                        TrashIcon,
+                        () => window.pilot.removeSpecialistDispatch(row.id, specialistId),
+                        true,
+                      )}
+                      {row.state === 'missing'
+                        ? actButton(t('清理遗留派单'), HistoryIcon, () =>
+                            window.pilot.cleanupSpecialistDispatches(specialistId),
+                          )
+                        : null}
+                    </div>
                   </li>
                 )
               })}

@@ -1816,18 +1816,6 @@
   }
 
   /*
-   * `*` 规则匹配不到 view-transition 伪元素树，明暗切换的圆形展开要单独关。
-   * 脚本侧本来就不会在减少动效时启动它（startThemeReveal 直接切），这条是
-   * 兜底：万一展开途中系统开关被打开，新帧立刻铺满，不停在半圆。
-   * 遮罩也要一起去掉：水波遮罩的尺寸写在关键帧里，animation 一关就退回图片
-   * 自然尺寸，会把整张新帧裁成中间一小块。
-   */
-  ::view-transition-new(root) {
-    animation: none;
-    mask-image: none;
-  }
-
-  /*
    * 这份清单是源码里全部 `animation: … infinite` 的宿主（共 14 处，
    * `.spinner` 的 .small / .tiny 变体共用同一个类名已覆盖）。`tests/a11y-styles.test.ts`
    * 会逐条比对：新增一个循环动画而忘了登记，那条测试直接失败。

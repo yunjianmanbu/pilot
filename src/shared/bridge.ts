@@ -211,9 +211,12 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     companionRoots: () => invoke('pilot:companion-roots'),
     addCompanionRoot: (path: string) => invoke('pilot:companion-root-add', path),
     removeCompanionRoot: (path: string) => invoke('pilot:companion-root-remove', path),
+    localPermissions: () => invoke('pilot:local-permissions'),
+    openLocalPermission: (id: string) => invoke('pilot:local-permission-open', id),
 
     // A 端连接远程执行机：登记表、配对、连接状态与会话转发。
     remoteHosts: () => invoke('pilot:remote-hosts'),
+    remoteReversePeers: () => invoke('pilot:remote-reverse-peers'),
     pairRemoteHost: (linkText: string, name?: string) =>
       invoke('pilot:remote-pair', linkText, name),
     pairRemoteHostByCode: (code: string, password: string, name?: string) =>
@@ -221,9 +224,13 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     connectRemoteHost: (id: string) => invoke('pilot:remote-connect', id),
     disconnectRemoteHost: (id: string) => invoke('pilot:remote-disconnect', id),
     removeRemoteHost: (id: string) => invoke('pilot:remote-remove', id),
+    renameRemoteHost: (id: string, name: string) =>
+      invoke('pilot:remote-rename', id, name),
     setRemoteReverse: (id: string, enabled: boolean) =>
       invoke('pilot:remote-reverse', id, enabled),
     openRemoteSshTerminal: (id: string) => invoke('pilot:remote-open-ssh-terminal', id),
+    remoteSshFix: (id: string) => invoke('pilot:remote-ssh-fix', id),
+    openRemoteSshSettings: (id: string) => invoke('pilot:remote-ssh-open-settings', id),
     remoteSessions: (id: string) => invoke('pilot:remote-sessions', id),
     remoteWorkspaces: (id: string) => invoke('pilot:remote-workspaces', id),
     openRemoteSession: (id: string, sessionId: string) =>
@@ -236,6 +243,8 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     ) => invoke('pilot:remote-send', id, sessionId, content, options),
     stopRemoteSession: (id: string, sessionId: string) =>
       invoke('pilot:remote-stop', id, sessionId),
+    stopRemoteRunningSession: (id: string, sessionId: string) =>
+      invoke('pilot:remote-stop-session', id, sessionId),
     deleteRemoteSession: (id: string, sessionId: string) =>
       invoke('pilot:remote-delete-session', id, sessionId),
     createRemoteSession: (id: string, workspacePath: string) =>
@@ -482,6 +491,12 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
       invoke('pilot:specialist-dispatch-remove', id, specialistId),
     clearSpecialistDispatches: (specialistId: string) =>
       invoke('pilot:specialist-dispatch-clear', specialistId),
+    cancelSpecialistDispatch: (id: string, specialistId?: string) =>
+      invoke('pilot:specialist-dispatch-cancel', id, specialistId),
+    redispatchSpecialistDispatch: (id: string, specialistId?: string) =>
+      invoke('pilot:specialist-dispatch-redispatch', id, specialistId),
+    cleanupSpecialistDispatches: (specialistId?: string) =>
+      invoke('pilot:specialist-dispatch-cleanup', specialistId),
 
     listScheduledTasks: (sessionId: string) =>
       invoke('pilot:scheduled-list', sessionId),

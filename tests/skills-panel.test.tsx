@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  SkillBodyDialog,
   SkillCard,
   SkillMarketCard,
   SkillMarketSources,
@@ -57,13 +58,33 @@ describe('skills panel entry', () => {
     expect(html).toContain('用这条')
   })
 
-  it('shows the body only after the detail was read', () => {
+  it('shows the body in a modal preview, not expanded under the card', () => {
     const closed = renderToStaticMarkup(<SkillCard skill={skill} />)
     expect(closed).not.toContain('步骤一')
-    const open = renderToStaticMarkup(
-      <SkillCard skill={skill} detail={{ ...skill, body: '步骤一：跑测试' }} />,
+    // 卡片里不再有正文容器：正文只在弹框里出。
+    expect(closed).not.toContain('skills-body')
+    const dialog = renderToStaticMarkup(
+      <SkillBodyDialog
+        skill={skill}
+        detail={{ ...skill, body: '步骤一：跑测试' }}
+        onClose={() => undefined}
+      />,
     )
-    expect(open).toContain('步骤一：跑测试')
+    expect(dialog).toContain('role="dialog"')
+    expect(dialog).toContain('aria-modal="true"')
+    expect(dialog).toContain('skills-body')
+    expect(dialog).toContain('步骤一：跑测试')
+  })
+
+  it('shows a reading state and an unreadable hint inside the dialog', () => {
+    const loading = renderToStaticMarkup(
+      <SkillBodyDialog skill={skill} loading onClose={() => undefined} />,
+    )
+    expect(loading).toContain('正在读取全文…')
+    const missing = renderToStaticMarkup(
+      <SkillBodyDialog skill={skill} detail={null} onClose={() => undefined} />,
+    )
+    expect(missing).toContain('读不到这条技能的正文')
   })
 
   it('turns "use this one" into a prompt that names the skill and the tool', () => {

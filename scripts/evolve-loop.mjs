@@ -285,7 +285,7 @@ export function benchSignals(rows) {
 }
 
 /** 真实会话里的工具错误：同一句报错重复出现才是「可归纳的失败」，单次手滑不算。 */
-export function toolErrorSignals(messages) {
+export function toolErrorSignals(messages, latestVersion = '') {
   const buckets = new Map()
   for (const message of messages ?? []) {
     if (!message || message.isError !== true) continue
@@ -297,13 +297,64 @@ export function toolErrorSignals(messages) {
       title: `${message.name ?? 'tool'} · ${signature.slice(0, 80)}`,
       tool: message.name ?? '',
       count: 0,
+      versions: { current: 0, stale: 0, unknown: 0 },
       samples: [],
     }
     bucket.count += 1
-    if (bucket.samples.length < 3) bucket.samples.push({ at: message.at ?? '', text: signature })
+    // 按写下这条报错的 app 版本归桶：最新版本算「当前」，有版本但不是最新算「旧版」，
+    // 拿不到版本（旧记录或 run 已被挤出上限）算「未知」——不能当成旧版证据。
+    const version = typeof message.appVersion === 'string' ? message.appVersion.trim() : ''
+    if (!latestVersion || !version) bucket.versions.unknown += 1
+    else if (version === latestVersion) bucket.versions.current += 1
+    else bucket.versions.stale += 1
+    if (bucket.samples.length < 3) {
+      bucket.samples.push({ at: message.createdAt ?? message.at ?? '', text: signature, version })
+    }
     buckets.set(key, bucket)
   }
-  return [...buckets.values()]
+  return [...buckets.values()].map((bucket) => ({
+    ...bucket,
+    // 旧版残留：这句报错只来自更早的版本，当前版本一次都没再出现。
+    stale: bucket.versions.stale > 0 && bucket.versions.current === 0 && bucket.versions.unknown === 0,
+  }))
+}
+
+/**
+ * 最新一条带 appVersion 的 run 的版本号。旧记录没有这个字段，取不到时返回空串
+ * （调用方据此把全部信号按「未知」处理，不做任何剔除）。
+ */
+export function latestRunVersion(runs) {
+  let latest = ''
+  let latestAt = ''
+  for (const run of runs ?? []) {
+    const version = typeof run?.appVersion === 'string' ? run.appVersion.trim() : ''
+    if (!version) continue
+    const at = String(run?.finishedAt ?? run?.startedAt ?? '')
+    if (!latest || at > latestAt) {
+      latest = version
+      latestAt = at
+    }
+  }
+  return latest
+}
+
+/**
+ * 给会话 tool 消息补上写它的那条 run 的 appVersion（按 runId 关联）。
+ * 会话消息本身不带版本，只有 run 记录有；不补的话 toolErrorSignals 永远只能算「未知」。
+ */
+export function withRunVersions(messages, runs) {
+  const byRun = new Map()
+  for (const run of runs ?? []) {
+    const id = typeof run?.id === 'string' ? run.id : ''
+    const version = typeof run?.appVersion === 'string' ? run.appVersion.trim() : ''
+    if (id && version) byRun.set(id, version)
+  }
+  if (byRun.size === 0) return messages ?? []
+  return (messages ?? []).map((message) => {
+    if (!message || (typeof message.appVersion === 'string' && message.appVersion)) return message
+    const version = byRun.get(message.runId)
+    return version ? { ...message, appVersion: version } : message
+  })
 }
 
 /**
@@ -645,7 +696,10 @@ export function buildSignals({
   now = Date.now(),
 } = {}) {
   const bench = benchSignals(benchRows)
-  const tools = toolErrorSignals(toolMessages)
+  // 报错信号要分清「哪个版本写下的」：改掉的旧文案只出现在旧版本记录里，
+  // 不按版本归桶就会一直和当前版本的失败并列，看数字像是「改了没用」。
+  const latestVersion = latestRunVersion(runs)
+  const tools = toolErrorSignals(withRunVersions(toolMessages, runs), latestVersion)
   const cycleReport = evolutionSignals(cycles)
   const runReport = runSignals(runs)
   const reflectionReport = reflectionSignals(reflections)
@@ -681,6 +735,8 @@ export function buildSignals({
       action,
       provenance: environment ? 'environment' : (signal.provenance ?? 'local'),
       priority: signal.count * (action === 'rule-first' ? 2 : 1) * weight,
+      ...(signal.versions ? { versions: signal.versions } : {}),
+      ...(signal.stale === true ? { stale: true } : {}),
     }
   })
   signals.sort((a, b) => b.priority - a.priority || b.count - a.count)
@@ -689,7 +745,11 @@ export function buildSignals({
     at: new Date().toISOString(),
     sources: {
       bench: { rows: (benchRows ?? []).length, network: bench.noise.network, infra: bench.noise.infra },
-      sessions: { toolErrors: (toolMessages ?? []).filter((row) => row?.isError === true).length },
+      sessions: {
+        toolErrors: (toolMessages ?? []).filter((row) => row?.isError === true).length,
+        latestVersion,
+        staleErrors: tools.filter((tool) => tool.stale).reduce((sum, tool) => sum + tool.count, 0),
+      },
       logs: { entries: (appLogs ?? []).length, errors: appErrors },
       cycles: { total: cycleReport.stats.total, failed: cycleReport.stats.failed, activated: cycleReport.stats.activated },
       runs: runReport.stats,
@@ -1652,7 +1712,7 @@ function observe(options) {
   const corpus = corpusFile ? readJson(corpusFile, null) : null
   const report = buildSignals({
     benchRows,
-    toolMessages: messages,
+    toolMessages: withRunVersions(messages, runs),
     appLogs: logs,
     cycles: Array.isArray(core.evolutionCycles) ? core.evolutionCycles : [],
     runs,

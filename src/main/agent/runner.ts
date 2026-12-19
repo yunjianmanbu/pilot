@@ -7,6 +7,7 @@ import type {
   AgentToolDefinition,
   ApprovalMode,
   ApprovalRequest as SharedApprovalRequest,
+  BatchItem,
   BatchPlanInput,
   CheckpointScanKind,
   CheckpointTrigger,
@@ -23,6 +24,7 @@ import type {
   RunningProcessSummary,
   Session,
   SettingsView,
+  SpecialistDispatch,
   StoredMessage,
   TodoItem,
   ToolCall,
@@ -39,6 +41,11 @@ import {
 } from '../checkpoint-policy'
 import { createPilotAppHost } from './app-bridge'
 import { dispatchReportMessage, reportableDispatches } from './dispatch-monitor'
+import {
+  RemoteDispatchWatcher,
+  toRemoteDispatchStatus,
+  type RemoteDispatchReport,
+} from './remote-dispatch-monitor'
 import { resolveSeat } from './specialist-seat'
 import { addGrant, clearGrants, grantRoots, readWorkspaceGrant } from './workspace-grant'
 import { toolRisk } from './tools/risk'
@@ -156,7 +163,8 @@ import {
   type PlanUpdate,
   type ToolHost,
 } from './tools'
-import { ADD_TODO, SPECIALIST, UPDATE_PLAN } from './tools/spec'
+import { ADD_TODO, REMOTE_PILOT, REMOTE_SSH, SPECIALIST, UPDATE_PLAN } from './tools/spec'
+import { runRemotePilotTool } from './tools/remote'
 import {
   appendLearningEntry,
   fetchLearningSource,
@@ -208,6 +216,11 @@ interface ActiveRun {
   startedAt: string
   /** User-approved, read-only access to Pilot's own records and strategy. */
   systemAccess?: SystemAccessGrant
+  /**
+   * 本次运行里用户已批准过 remote_ssh：同一任务内后续远程命令直接放行，
+   * 不再逐次弹框。只挂在这个 run 对象上，不落盘，下一个任务重新授权。
+   */
+  remoteSshApproved?: boolean
 }
 
 interface PendingApproval {
@@ -228,6 +241,13 @@ const AUTO_CONTINUE_DELAY_MS = 5_000
  * WebSocket traffic by roughly two orders of magnitude.
  */
 const DELTA_FLUSH_INTERVAL_MS = 60
+/**
+ * 多久问一次远程派单的会话快照（见 remote-dispatch-monitor.ts）。
+ *
+ * 一轮远程任务动辄几分钟，15 秒一次只多一次轻量 `sessions.get`；太频繁会
+ * 给对端通道添没必要的心跳。
+ */
+const REMOTE_DISPATCH_POLL_MS = 15_000
 
 function now(): string {
   return new Date().toISOString()
@@ -526,6 +546,20 @@ export function isAnalysisRequest(prompt: string): boolean {
 }
 
 /**
+ * 只读分析与评审这一轮不下发 plan_batches。
+ *
+ * 这两类 run 不设分批门（runner.ts 的 `review || analysisRun` 分支），但工具只要
+ * 还在列表里，loop 的 `batchToolOffered` 就会为真，模型会按「任务数达到 N 项」
+ * 的提示去建分批计划，把只读分析拆成会改动工作区的独立运行。
+ */
+export function dropBatchToolForReadOnly<T extends { name: string }>(
+  tools: T[],
+  readOnly: boolean,
+): T[] {
+  return readOnly ? tools.filter((tool) => tool.name !== PLAN_BATCHES) : tools
+}
+
+/**
  * 这一轮是否该按只读分析来跑（小步数预算、无计划、不自动续跑）。
  *
  * 关键词判定只对**用户真正发出的新指令**有意义。续跑消息是循环自己拼的控制
@@ -650,6 +684,12 @@ export interface SelfHealHook {
 export class AgentRunner {
   private readonly active = new Map<string, ActiveRun>()
   private readonly pendingApprovals = new Map<string, PendingApproval>()
+  /**
+   * 用户本次任务已授权 remote_ssh 的会话：同一任务（含续跑、自动继续）内
+   * 不再逐次弹框；用户发新任务、重跑或队列推进到下一项时清掉，重新授权。
+   * 只在内存里，重启即失效。
+   */
+  private readonly remoteSshGrants = new Set<string>()
   private readonly evolving = new Set<string>()
   private readonly autoContinueAttempts = new Map<string, number>()
   private readonly autoContinueTimers = new Map<string, NodeJS.Timeout>()
@@ -719,10 +759,18 @@ export class AgentRunner {
     error?: string,
   ): Promise<void> {
     if (status !== 'completed' && status !== 'failed') return
-    // 专员自己的工位会话不会成为落点；真出现了也不回报，否则它会收到自己的消息。
-    if (this.store.specialistForSession(sessionId)) return
     const targets = reportableDispatches(this.store.specialistDispatches(), sessionId)
     if (targets.length === 0) return
+    // 落点是工位会话（任何专员的工位）：工位是控制面，不是汇报对象。以前这里
+    // 直接 return，落点是工位的派单永远不结算、每轮收尾都被重新算一遍。
+    // 现在直接标掉，看板上不再一直挂着「未回报」。
+    if (this.store.specialistForSession(sessionId)) {
+      for (const dispatch of targets) {
+        await this.store.markSpecialistDispatchReported(dispatch.id).catch(() => false)
+        this.emit({ type: 'specialists.changed', specialistId: dispatch.specialistId })
+      }
+      return
+    }
     const sessionTitle = this.store.session(sessionId)?.title ?? ''
     for (const dispatch of targets) {
       const owner = this.store.specialist(dispatch.specialistId)
@@ -858,9 +906,139 @@ export class AgentRunner {
     this.batches = controller
   }
 
-  /** 注入远程 Pilot 通道；传 null 即回收（服务器模式、退出时）。 */
+  /** 远程派单回执轮询器（见 remote-dispatch-monitor.ts）的定时器。 */
+  private remoteDispatchTimer: ReturnType<typeof setInterval> | null = null
+
+  /**
+   * 注入远程 Pilot 通道；传 null 即回收（服务器模式、退出时）。
+   *
+   * 除了转给工具层，这里还做两件只有本机 runner 能做的事：
+   * ① 专员派到远程的活写进专员派单台账（工作台看板读的是 specialistDispatches，
+   *    不是远程台账；不记这一笔，派出去的单在工作台上根本看不到）；
+   * ② 起一个轮询器，远程那一轮跑完以后把结论作为消息投回专员的工位会话——
+   *    远程会话跑在别人机上，本机 runner 收不到它的收尾事件。
+   */
   useRemotePilots(host: import('./tools/spec').RemotePilotHost | null): void {
+    if (this.remoteDispatchTimer) {
+      clearInterval(this.remoteDispatchTimer)
+      this.remoteDispatchTimer = null
+    }
     this.remotePilots = host
+      ? {
+          ...host,
+          recordSpecialistDispatch:
+            host.recordSpecialistDispatch ??
+            (async (input) => {
+              await this.store.recordSpecialistDispatch(input)
+              this.emit({ type: 'specialists.changed', specialistId: input.specialistId })
+            }),
+        }
+      : null
+    if (!this.remotePilots) return
+    const remote = this.remotePilots
+    const watcher = new RemoteDispatchWatcher({
+      dispatches: () => this.store.specialistDispatches(),
+      request: (hostId, method, params) => remote.request(hostId, method, params),
+      deliver: (dispatch, report) => this.deliverRemoteReport(dispatch, report),
+    })
+    this.remoteDispatchTimer = setInterval(() => {
+      void watcher.tick().catch(() => undefined)
+    }, REMOTE_DISPATCH_POLL_MS)
+    // 光靠定时器不该拖住进程退出。
+    this.remoteDispatchTimer.unref?.()
+  }
+
+  /**
+   * 远程那一轮跑完了：把结论按同一份回执文案（dispatchReportMessage）投回专员的
+   * 工位会话，并写上 reportedAt。专员被删或没绑会话时直接标掉，免得每轮重算。
+   * 返回 false 表示这次没投出去，下一轮轮询还会再试。
+   */
+  private async deliverRemoteReport(
+    dispatch: SpecialistDispatch,
+    report: RemoteDispatchReport,
+  ): Promise<boolean> {
+    const owner = this.store.specialist(dispatch.specialistId)
+    const deskSessionId = owner?.sessionId ?? ''
+    if (!owner || !deskSessionId || deskSessionId === dispatch.sessionId) {
+      await this.settleRemoteReport(dispatch, report)
+      return true
+    }
+    const message = dispatchReportMessage({
+      dispatch,
+      outcome: report.outcome,
+      answer: report.answer,
+      sessionTitle: report.sessionTitle,
+    })
+    try {
+      await this.sendMessage(deskSessionId, message, 'queue')
+    } catch {
+      return false
+    }
+    await this.settleRemoteReport(dispatch, report)
+    return true
+  }
+
+  /**
+   * 远程派单结算：写下五态结论（看板据此显示终态）并把「派给远程 Pilot」台账
+   * 推到对应状态；写 reportedAt 免得下一轮轮询重复投。只投递成功或无人可报时才调。
+   */
+  private async settleRemoteReport(
+    dispatch: SpecialistDispatch,
+    report: RemoteDispatchReport,
+  ): Promise<void> {
+    await this.store
+      .settleSpecialistDispatchRemote(dispatch.id, report.outcome)
+      .catch(() => false)
+    const ledger = this.store
+      .remoteDispatches(dispatch.hostId)
+      .find((entry) => entry.sessionId === dispatch.sessionId)
+    if (ledger) {
+      await this.store
+        .updateRemoteDispatchStatus(ledger.id, toRemoteDispatchStatus(report.outcome))
+        .catch(() => false)
+    }
+    this.emit({ type: 'specialists.changed', specialistId: dispatch.specialistId })
+  }
+
+  /**
+   * 远程批次派单：走 remote_pilot 的 dispatch 同一条路，把一批指令交给那台远程主机。
+   *
+   * 没有远程通道、主机不在线、被专员范围拒绝或发不出去时返回 dispatched:false，
+   * 由 BatchController 退回本地执行并在批次 note 写明原因——这一批不能被丢掉。
+   */
+  async dispatchRemote(item: BatchItem): Promise<import('./batches').BatchRemoteDispatchResult> {
+    const hostId = (item.hostId ?? '').trim()
+    if (!hostId) return { dispatched: false, reason: '这一批没有指定远程主机' }
+    const remote = this.remotePilots
+    if (!remote) return { dispatched: false, reason: '当前宿主没有接入远程连接服务' }
+    // 与模型调 remote_pilot 用同一份实现：主机状态、专员范围、台账与回执都由它给出。
+    const toolHost = { root: '', remotePilots: remote } as ToolHost
+    try {
+      const result = await runRemotePilotTool(
+        REMOTE_PILOT,
+        {
+          action: 'dispatch',
+          hostId,
+          ...(item.sessionId ? { sessionId: item.sessionId } : {}),
+          content: item.content,
+        },
+        toolHost,
+      )
+      const metadata = result?.metadata ?? {}
+      if (result?.ok && metadata['assigned'] === true) {
+        return {
+          dispatched: true,
+          ...(typeof metadata['sessionId'] === 'string'
+            ? { remoteSessionId: metadata['sessionId'] }
+            : {}),
+          ...(typeof metadata['hostName'] === 'string' ? { hostName: metadata['hostName'] } : {}),
+        }
+      }
+      const reason = (result?.error ?? result?.output ?? '').trim().split('\n')[0] ?? ''
+      return { dispatched: false, reason: reason || '远程没有接单' }
+    } catch (error) {
+      return { dispatched: false, reason: error instanceof Error ? error.message : String(error) }
+    }
   }
 
   /**
@@ -968,6 +1146,7 @@ export class AgentRunner {
       model: modelOverride?.trim() || target.model,
       maxOutputTokens: settings.maxOutputTokens,
       temperature: settings.temperature,
+      reasoningEffort: settings.reasoningEffort,
     })
   }
 
@@ -984,6 +1163,7 @@ export class AgentRunner {
       model: target.model,
       maxOutputTokens: settings.maxOutputTokens,
       temperature: 0.1,
+      reasoningEffort: settings.reasoningEffort,
     })
   }
 
@@ -1121,6 +1301,8 @@ export class AgentRunner {
       // 否则旧任务的「继续」按钮会留在界面上，点下去只会收到「任务还在运行」。
       await this.store.setPaused(sessionId, null)
     }
+    // 新任务重新授权：上一条任务得到的远程 SSH 授权不带进这一条。
+    this.remoteSshGrants.delete(sessionId)
     // Attachments can carry the whole message: files and images on their own
     // still need an instruction the model can act on.
     const instruction = attachmentInstruction(text, images, references)
@@ -1260,6 +1442,8 @@ export class AgentRunner {
       this.continuationContext(sessionId, session.workspacePath),
     )
     const ctx = this.newContext(session, session.approvalMode, prompt)
+    // 续跑（暂停后继续、自动继续、失败续跑）是同一条任务：继承已有授权。
+    if (this.remoteSshGrants.has(sessionId)) ctx.remoteSshApproved = true
     this.active.set(sessionId, ctx)
     try {
       const stored = storedUser(prompt, ctx.runId, reason)
@@ -1319,6 +1503,8 @@ export class AgentRunner {
     this.ensureReady(sessionId)
     await this.store.setPaused(sessionId, null)
     const ctx = this.newContext(session, session.approvalMode, instruction)
+    // stop-hook 续跑仍属于同一条任务，继承远程 SSH 授权。
+    if (this.remoteSshGrants.has(sessionId)) ctx.remoteSshApproved = true
     this.active.set(sessionId, ctx)
     try {
       const stored = storedUser(instruction, ctx.runId, 'stop-hook')
@@ -1401,6 +1587,8 @@ export class AgentRunner {
     this.ensureReady(sessionId)
     this.clearAutoContinue(sessionId)
     this.autoContinueAttempts.delete(sessionId)
+    // 重跑视为一次新任务，需要重新授权远程 SSH。
+    this.remoteSshGrants.delete(sessionId)
     const ctx = this.newContext(session, session.approvalMode, text)
     ctx.checkpointMessageCount = index + 1
     this.active.set(sessionId, ctx)
@@ -1729,6 +1917,8 @@ export class AgentRunner {
         sanitizeReferences(task.references),
       )
       const instruction = attachmentInstruction(task.content, images, references)
+      // 队列里的下一项是另一条任务，不继承上一项得到的远程 SSH 授权。
+      this.remoteSshGrants.delete(sessionId)
       const ctx = this.newContext(fresh, fresh.approvalMode, instruction)
       this.active.set(sessionId, ctx)
       const stored = storedUser(task.content, ctx.runId, false, { images, references })
@@ -2226,8 +2416,12 @@ export class AgentRunner {
       const deferToolGroups = !review && !seat
       const offeredTools = (): AgentToolDefinition[] => {
         const list = [...tools.filter((tool) => tool.source !== 'mcp'), ...(mcp?.listTools() ?? [])]
+        // 只读分析与评审不设分批门，也不下发 plan_batches：工具在列表里会让
+        // 模型按「任务数达到 N 项」的提示去建批次计划，把只读分析拆成会改动
+        // 工作区的独立运行。
+        const visible = dropBatchToolForReadOnly(list, Boolean(review) || analysisRun)
         // 座位先决定「能不能用」，延迟组再决定「这一步要不要为它付 token」。
-        const seated = seat ? seat.tools(list) : list
+        const seated = seat ? seat.tools(visible) : visible
         return deferToolGroups ? filterDeferredTools(seated, unlockedToolGroups) : seated
       }
       const pullTools = offeredTools
@@ -2431,6 +2625,7 @@ export class AgentRunner {
               // previous task, so the "earlier turns are closed" rule must not
               // be sent with it.
               continuation: Boolean(userStored?.control),
+              verificationWindow: settings.verificationWindow,
               selfUpdate: wantsSelfUpdate(prompt),
               projectInstructions,
               skills: skillList,
@@ -2844,7 +3039,11 @@ export class AgentRunner {
                 if (!controller) return { plan: null, started: false }
                 const plan = await controller.save(sessionId, {
                   ...input,
-                  startOnSettle: input.startOnSettle !== false,
+                  // 不替调用方默认 true：append 未传 startOnSettle 表示保持计划原标记，
+                  // 新建/追加的默认起飞由 runPlanTool 显式给（startNow 缺省视为 true）。
+                  ...(input.startOnSettle === undefined
+                    ? {}
+                    : { startOnSettle: input.startOnSettle }),
                 })
                 if (!plan) return { plan: null, started: false }
                 return { plan, started: false }
@@ -3101,6 +3300,7 @@ export class AgentRunner {
           review,
           approvalMode: () => ctx.approvalMode,
           systemAccess: ctx.systemAccess,
+          remoteSshApproved: ctx.remoteSshApproved === true,
           workspacePath,
           settings,
           sandboxEnabled,
@@ -3267,7 +3467,15 @@ export class AgentRunner {
           ]
         },
         policy: permissionPolicy,
-        requestApproval: (request) => this.requestApproval(ctx, request),
+        requestApproval: async (request) => {
+          const decision = await this.requestApproval(ctx, request)
+          // 远程 SSH 一次任务授权一次：用户批准过之后本次运行里后续调用不再询问。
+          if (decision.approved && request.tool.name === REMOTE_SSH) {
+            ctx.remoteSshApproved = true
+            this.remoteSshGrants.add(ctx.sessionId)
+          }
+          return decision
+        },
         executeTool: async ({ call, tool, signal }) => {
           if (review) {
             if (!reviewRuntime || !isReviewToolName(call.name)) {
@@ -3621,6 +3829,8 @@ export class AgentRunner {
         const followPrompt = pending.map((entry) => entry.message.content).join('\n\n')
         const fresh = this.store.session(sessionId)
         if (fresh) {
+          // 用户中途插入的新指令按新任务处理，远程 SSH 需要重新授权。
+          this.remoteSshGrants.delete(sessionId)
           const next = this.newContext(fresh, fresh.approvalMode, followPrompt)
           this.active.set(sessionId, next)
           void this.execute(next, followPrompt, null, { skipUserMessage: true })
@@ -4328,6 +4538,8 @@ export class AgentRunner {
     this.emit({ type: 'queue.changed', sessionId, queue })
     const fresh = this.store.session(sessionId)
     if (!fresh) return
+    // 队列里的下一项是另一条任务，不继承上一项得到的远程 SSH 授权。
+    this.remoteSshGrants.delete(sessionId)
     const ctx = this.newContext(fresh, fresh.approvalMode, instruction)
     this.active.set(sessionId, ctx)
     try {

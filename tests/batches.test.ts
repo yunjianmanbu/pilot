@@ -8,7 +8,7 @@
  * 落盘那一节沿用 persist-roundtrip 的口径：先看磁盘字节，再 new Store().load()
  * 重读，证明关窗重启后进度还在（不接受只改内存）。
  */
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -32,7 +32,14 @@ vi.mock('electron', () => ({
 }))
 
 import { BatchController, type BatchRunHost } from '../src/main/agent/batches'
-import { batchChainStopped, batchProgress } from '../src/shared/batches'
+import {
+  batchChainStopped,
+  batchContentDigest,
+  batchContextPreamble,
+  batchManifestRelPath,
+  batchPlanManifest,
+  batchProgress,
+} from '../src/shared/batches'
 import { Store } from '../src/main/store'
 import type { BatchItem, BatchPlan, BatchStatus } from '../src/shared/types'
 
@@ -402,47 +409,60 @@ describe('分批进度落盘', () => {
     expect(batchProgress(plan)).toMatchObject({ total: 4, done: 1, ratio: 0.25 })
   })
 
-  it('运行途中重写计划：没带 replace 被拒，带了才允许重排且 runId 跟着走', async () => {
+  it('运行途中重写计划：没带 replace 被拒，replace=true 也不能越过在跑批次；停下后才允许重排', async () => {
     const h = await open()
     await h.controller.save(h.sessionId, { ...batchInput(3), startOnSettle: true })
     await h.controller.settle(h.sessionId, 'run-setup', 'completed')
     // 第一批真的开跑了：bind 把 runId 记到第 1 条上
     await h.controller.bind(h.sessionId, 'run-1')
 
-    // 事故现场：模型在轮内又调一次 plan_batches，把 26 批改成 3 批。
-    // 现在这一下必须被拦住，而不是回一句 Saved。
-    await expect(
+    const rewrite = (extra: { replace?: boolean } = {}) =>
       h.controller.save(h.sessionId, {
         items: Array.from({ length: 5 }, (_, index) => ({
           title: `第 ${index + 1} 批`,
           content: `生成第 ${index + 1} 批页面`,
         })),
         startOnSettle: true,
-      }),
-    ).rejects.toThrow(/正在跑/)
+        ...extra,
+      })
+
+    // 事故现场：模型在轮内又调一次 plan_batches，把 26 批改成 3 批。
+    // 现在这一下必须被拦住，而不是回一句 Saved。
+    await expect(rewrite()).rejects.toThrow(/正在跑/)
     expect(h.store.batches(h.sessionId)!.items).toHaveLength(3)
 
-    // 显式重排（replace=true）仍要保住在跑那一批的 runId，否则 settle 找不到归属
-    await h.controller.save(h.sessionId, {
-      items: Array.from({ length: 5 }, (_, index) => ({
-        title: `第 ${index + 1} 批`,
-        content: `生成第 ${index + 1} 批页面`,
-      })),
-      startOnSettle: true,
-      replace: true,
-    })
+    // replace=true 是「显式重排」的逃生口，但不能越过正在跑的批次：重写会把
+    // runId 从盘上抹掉，settle 就找不到归属，这一批结束后没人推下一批。
+    await expect(rewrite({ replace: true })).rejects.toThrow(/正在跑/)
+    const still = h.store.batches(h.sessionId)!
+    expect(still.items).toHaveLength(3)
+    expect(still.items[0]?.status).toBe('running')
+    expect(still.items[0]?.runId).toBe('run-1')
 
-    const rewritten = h.store.batches(h.sessionId)!
-    expect(rewritten.items).toHaveLength(5)
-    // 面板不能显示「一批都没跑，却在跑」；runId 要跟着这一批过去
-    expect(rewritten.items[0]?.status).toBe('running')
-    expect(rewritten.items[0]?.runId).toBe('run-1')
-    expect(rewritten.items.slice(1).every((item) => item.status === 'pending')).toBe(true)
-
-    // 步数用完：能找回归属，于是同批续跑而不是整份计划停死
+    // 这一批的步数用完：在跑批次仍有归属，同批续跑而不是整份计划停死
     await h.controller.settle(h.sessionId, 'run-1', 'max_steps')
     expect(h.host.resumes).toHaveLength(1)
     expect(h.store.batches(h.sessionId)!.items[0]?.status).toBe('running')
+
+    // 这一批正常结束、没有别的批次在跑之后，显式重排才放行
+    await h.controller.settle(h.sessionId, 'run-1', 'completed')
+    const reordered = await h.controller.save(h.sessionId, {
+      items: Array.from({ length: 5 }, (_, index) => ({
+        title: `重排后的第 ${index + 1} 批`,
+        content: `生成第 ${index + 1} 批页面`,
+      })),
+      startOnSettle: false,
+      replace: true,
+    })
+    expect(reordered?.items.map((item) => item.title)).toEqual([
+      '重排后的第 1 批',
+      '重排后的第 2 批',
+      '重排后的第 3 批',
+      '重排后的第 4 批',
+      '重排后的第 5 批',
+    ])
+    // 面板不能显示「一批都没跑，却在跑」：重排后全是待跑
+    expect(reordered?.items.every((item) => item.status === 'pending')).toBe(true)
   })
 
   it('bind 之前重写计划：arm 要跟着搬到新条目上，第一批才不会丢', async () => {
@@ -565,5 +585,74 @@ describe('分批链停住的判据', () => {
 
   it('没有计划：不挂（普通对话也没有快照可挂）', () => {
     expect(batchChainStopped(null)).toBe(false)
+  })
+})
+
+/**
+ * 分批计划的逐项清单文件：计划不只活在面板里，工作区下要有一份能打开的 Markdown。
+ * 先断言内容纯函数，再读盘断言文件真的写进了 `.pilot/batches/`。
+ */
+describe('分批计划清单文件', () => {
+  const plan: BatchPlan = {
+    id: 'plan-abc',
+    createdAt: '2026-12-16T00:00:00.000Z',
+    autoAdvance: true,
+    items: [
+      {
+        id: 'b-1',
+        index: 1,
+        title: '远程派单',
+        content: '第一行\n第二行',
+        status: 'pending',
+        pages: ['a.ts', 'b.ts'],
+      },
+      { id: 'b-2', index: 2, title: '分批清单', content: 'x'.repeat(200), status: 'pending' },
+    ],
+  }
+
+  it('清单 Markdown 含标题、总批数，每批一行「序号 | 标题 | 首行摘要 | pages」', () => {
+    const md = batchPlanManifest(plan)
+    expect(md).toContain('# 分批计划清单（共 2 批）')
+    expect(md).toContain('| 1 | 远程派单 | 第一行 第二行 | a.ts, b.ts |')
+    expect(md).toContain(`| 2 | 分批清单 | ${'x'.repeat(119)}… | — |`)
+    expect(batchContentDigest('x'.repeat(200))).toHaveLength(120)
+  })
+
+  it('每批的定位说明带清单相对路径与总批数', () => {
+    const preamble = batchContextPreamble(plan, plan.items[0]!)
+    expect(preamble).toContain('完整清单：.pilot/batches/plan-abc.md（共 2 批）')
+  })
+
+  it('save 后真的写成 .pilot/batches/<planId>.md，内容含全部批次标题与序号', async () => {
+    const h = await open()
+    const saved = (await h.controller.save(h.sessionId, { ...batchInput(3), startOnSettle: false }))!
+    expect(batchManifestRelPath(saved)).toBe(`.pilot/batches/${saved.id}.md`)
+    const md = await readFile(join(workspacePath, '.pilot', 'batches', `${saved.id}.md`), 'utf8')
+    expect(md).toContain('# 分批计划清单（共 3 批）')
+    expect(md).toContain('| 1 | 第 1 批 | 生成第 1 批页面 | — |')
+    expect(md).toContain('| 2 | 第 2 批 | 生成第 2 批页面 | — |')
+    expect(md).toContain('| 3 | 第 3 批 | 生成第 3 批页面 | — |')
+  })
+
+  it('append 追加批次后清单文件同步补齐新批次', async () => {
+    const h = await open()
+    const saved = (await h.controller.save(h.sessionId, { ...batchInput(2), startOnSettle: false }))!
+    await h.controller.save(h.sessionId, {
+      items: [{ title: '补的第 3 批', content: '补第三批' }],
+      append: true,
+    })
+    const md = await readFile(join(workspacePath, '.pilot', 'batches', `${saved.id}.md`), 'utf8')
+    expect(md).toContain('共 3 批')
+    expect(md).toContain('| 3 | 补的第 3 批 | 补第三批 | — |')
+  })
+
+  it('工作区不可写时写盘失败不阻断建计划', async () => {
+    const h = await open()
+    const blocker = join(root, 'blocker.txt')
+    await writeFile(blocker, 'not a directory', 'utf8')
+    h.store.session(h.sessionId)!.workspacePath = blocker
+    const saved = await h.controller.save(h.sessionId, { ...batchInput(2), startOnSettle: false })
+    expect(saved?.items).toHaveLength(2)
+    expect(h.store.batches(h.sessionId)?.items).toHaveLength(2)
   })
 })

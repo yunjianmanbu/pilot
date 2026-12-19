@@ -21,6 +21,7 @@ vi.mock('electron', () => ({
 
 import type { Store } from '../src/main/store'
 import { CompanionServer } from '../src/main/companion/server'
+import { reversePeerViews } from '../src/main/companion/reverse-peers'
 import { runShellCommand } from '../src/main/companion/handlers/ssh'
 import { pairRemoteDesktop, RemotePilotLink } from '../src/main/remote/remote-client'
 import { parseRemotePairingText } from '../src/main/remote/remote-pairing'
@@ -219,6 +220,10 @@ describe('反控（A → B 反向请求）端到端', () => {
     expect(enabled).toEqual({ enabled: true })
     expect(host.state.phones[phoneId]?.reverse).toBe(true)
     expect(await link.request('reverse.status', {})).toEqual({ enabled: true })
+    // 被控端 A 的管理面板据此列出「当前 pilot」（控制端 B）。
+    const peers = reversePeerViews(host.state.phones, (id) => host.byPhone.has(id))
+    expect(peers).toHaveLength(1)
+    expect(peers[0]).toMatchObject({ phoneId, online: true })
 
     const result = (await host.requestPhone(
       phoneId,
@@ -254,6 +259,7 @@ describe('反控（A → B 反向请求）端到端', () => {
 
     await link.request('reverse.set', { enabled: false })
     expect(host.state.phones[phoneId]?.reverse).toBeUndefined()
+    expect(reversePeerViews(host.state.phones, (id) => host.byPhone.has(id))).toEqual([])
     await expect(
       host.requestPhone(phoneId, 'ssh.exec', { command: 'echo NEVER' }, 5_000),
     ).rejects.toThrow(/没有开启反控/)

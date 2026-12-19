@@ -8,6 +8,9 @@
 // - 两条路都不通时错误里带上隧道原因；
 // - 被控端的隧道探测（环境变量 / 端口探测）。
 import { describe, expect, it, vi } from 'vitest'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   isTunnelFailure,
   normalizeRelaySshResult,
@@ -16,7 +19,13 @@ import {
   type SshExecResult,
   type SshRelayLink,
 } from '../src/main/remote/remote-ssh'
-import { probeLocalSshTunnel } from '../src/main/companion/handlers/ssh'
+import {
+  authorizeSshPublicKey,
+  buildOpenSettingsLaunches,
+  handleSshRequest,
+  openSshSettings,
+  probeLocalSshTunnel,
+} from '../src/main/companion/handlers/ssh'
 
 const result = (partial: Partial<SshExecResult> = {}): SshExecResult => ({
   stdout: partial.stdout ?? '',
@@ -237,16 +246,50 @@ describe('probeLocalSshTunnel：被控端的隧道探测', () => {
       env: { PILOT_SSH_TUNNEL_TARGET: ' user@host ' },
       probePort: probe,
     })
-    expect(out).toEqual({ available: true, target: 'user@host' })
+    expect(out).toEqual({ available: true, target: 'user@host', platform: process.platform })
     expect(probe).not.toHaveBeenCalled()
   })
 
-  it('本地端口在监听时返回 127.0.0.1 目标', async () => {
+  it('本地端口在监听时给出对端可直连的私网地址与用户名，而不是 127.0.0.1', async () => {
     const out = await probeLocalSshTunnel({
       env: {},
       probePort: async () => true,
+      addresses: () => ['8.8.4.4', '10.0.0.9', '192.168.0.112'],
+      username: 'embeddedmeng',
     })
-    expect(out).toEqual({ available: true, target: '127.0.0.1', port: 22 })
+    expect(out).toEqual({
+      available: true,
+      target: 'embeddedmeng@192.168.0.112',
+      port: 22,
+      platform: process.platform,
+    })
+  })
+
+  it('用户名不是 ASCII 或拿不到网卡地址时回退到纯 IP 或 127.0.0.1', async () => {
+    const nonAscii = await probeLocalSshTunnel({
+      env: {},
+      probePort: async () => true,
+      addresses: () => ['192.168.0.112'],
+      username: '张三',
+    })
+    expect(nonAscii).toEqual({
+      available: true,
+      target: '192.168.0.112',
+      port: 22,
+      platform: process.platform,
+    })
+    const noAddress = await probeLocalSshTunnel({
+      env: {},
+      probePort: async () => true,
+      addresses: () => [],
+      username: 'embeddedmeng',
+    })
+    expect(noAddress).toEqual({
+      available: true,
+      target: '127.0.0.1',
+      port: 22,
+      platform: process.platform,
+    })
   })
 
   it('没有配置且端口不通时返回不可用与原因，不抛错', async () => {
@@ -256,5 +299,109 @@ describe('probeLocalSshTunnel：被控端的隧道探测', () => {
     })
     expect(out.available).toBe(false)
     expect(out.reason).toContain('127.0.0.1:2222')
+    // 不可用时也要报上平台，控制端才能给出对应系统的开启步骤。
+    expect(out.platform).toBe(process.platform)
+    // 新版对端同时告诉控制端：它可以被远程要求打开系统设置页。
+    expect(out.canOpenSettings).toBe(true)
+  })
+})
+
+describe('openSshSettings：让对方打开系统设置页', () => {
+  it('macOS 先试新面板 id，再退到旧面板 id', () => {
+    expect(buildOpenSettingsLaunches('darwin').map((l) => l.args[0])).toEqual([
+      'x-apple.systempreferences:com.apple.Sharing-Settings.extension',
+      'x-apple.systempreferences:com.apple.preference.sharing',
+    ])
+  })
+
+  it('Windows 用 cmd 的 start 打开「可选功能」设置页', () => {
+    const launches = buildOpenSettingsLaunches('win32')
+    expect(launches).toHaveLength(1)
+    expect(launches[0]?.args).toEqual(['/d', '/c', 'start', '', 'ms-settings:optionalfeatures'])
+  })
+
+  it('macOS 新面板 id 打不开时退到旧 id；两条都失败则报失败', async () => {
+    const calls: string[] = []
+    const first = await openSshSettings({
+      platform: 'darwin',
+      run: async (_command, args) => {
+        calls.push(args[0] ?? '')
+        return calls.length === 1 ? 1 : 0
+      },
+    })
+    expect(first).toEqual({ opened: true, platform: 'darwin' })
+    expect(calls).toHaveLength(2)
+
+    const failed = await openSshSettings({
+      platform: 'darwin',
+      run: async () => null,
+    })
+    expect(failed.opened).toBe(false)
+    expect(failed.reason).toContain('没有响应')
+  })
+
+  it('Linux 没有统一入口：不开命令，直接给出可执行的替代命令', async () => {
+    const run = vi.fn(async () => 0)
+    const out = await openSshSettings({ platform: 'linux', run })
+    expect(run).not.toHaveBeenCalled()
+    expect(out.opened).toBe(false)
+    expect(out.hint).toBe('sudo systemctl enable --now ssh')
+  })
+
+  it('客户机用户不能让被控端打开设置页', async () => {
+    const phone = { id: 'p1', role: 'client', purpose: 'control' } as never
+    await expect(
+      handleSshRequest({} as never, 'ssh.openSettings', {}, phone, 'client'),
+    ).rejects.toThrow('客户机用户')
+  })
+
+  it('登记凭据同样被拦', async () => {
+    const phone = { id: 'p1', role: 'paired', purpose: 'enroll' } as never
+    await expect(
+      handleSshRequest({} as never, 'ssh.openSettings', {}, phone, 'paired'),
+    ).rejects.toThrow('登记凭据')
+  })
+})
+
+describe('authorizeSshPublicKey：把控制端公钥写进 authorized_keys', () => {
+  const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBody pilot-agent'
+
+  it('首次写入 ~/.ssh/authorized_keys，重复同一把公钥不再追加', () => {
+    const home = mkdtempSync(join(tmpdir(), 'pilot-ssh-key-'))
+    try {
+      expect(authorizeSshPublicKey(KEY, home)).toEqual({ added: true, keyType: 'ssh-ed25519' })
+      const file = join(home, '.ssh', 'authorized_keys')
+      expect(readFileSync(file, 'utf8')).toBe(`${KEY}\n`)
+      // 只换注释不算新密钥：按 base64 主体去重。
+      const sameKeyOtherComment = KEY.replace('pilot-agent', 'another-comment')
+      expect(authorizeSshPublicKey(sameKeyOtherComment, home).added).toBe(false)
+      expect(readFileSync(file, 'utf8')).toBe(`${KEY}\n`)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('已有内容时另起一行追加，不覆盖原行', () => {
+    const home = mkdtempSync(join(tmpdir(), 'pilot-ssh-key-'))
+    try {
+      const file = join(home, '.ssh', 'authorized_keys')
+      mkdirSync(join(home, '.ssh'), { recursive: true })
+      writeFileSync(file, 'ssh-rsa AAAAB3NzaExisting old-key', 'utf8')
+      authorizeSshPublicKey(KEY, home)
+      expect(readFileSync(file, 'utf8')).toBe(`ssh-rsa AAAAB3NzaExisting old-key\n${KEY}\n`)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('格式不对的公钥直接拒绝', () => {
+    const home = mkdtempSync(join(tmpdir(), 'pilot-ssh-key-'))
+    try {
+      for (const bad of ['', 'hello', 'ssh-ed25519', 'bash -c id AAAA', 'ssh-rsa AAAA\nssh-rsa B']) {
+        expect(() => authorizeSshPublicKey(bad, home)).toThrow('SSH 公钥格式不正确')
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 })

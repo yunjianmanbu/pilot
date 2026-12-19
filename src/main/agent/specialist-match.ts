@@ -37,6 +37,13 @@ const GOAL_CAP = 3
  * 它自己不足以越过门槛，只能与别的信号叠加。
  */
 const KIND_SCORE = 1
+/**
+ * keywords 为空时，从名字 / 目标 / 能力门派生的职责词命中一次给 2 分：
+ * 刚好够到门槛，但低于用户手写的业务词（KEYWORD_SCORE = 3）。只算一个词，
+ * 免得派生词越堆越高、把别的专员挤掉。
+ */
+const DERIVED_KEYWORD_SCORE = 2
+const DERIVED_KEYWORD_CAP = 1
 /** 低于这个分就算「没有匹配」，留在当前会话自己干。 */
 export const MIN_MATCH_SCORE = 2
 
@@ -104,6 +111,9 @@ const CAPABILITY_TERMS: Array<{ capability: Specialist['capabilities'][number]; 
   },
   { capability: 'remote', terms: ['远程', 'remote', '另一台机器', '别的机器', '另一台电脑'] },
   { capability: 'batch', terms: ['分批', '批量', '多批', '拆成几批', 'plan_batches'] },
+  // 委托与记忆两扇门同样能从任务文本里读出来，keywords 空时也作为派生词的来源。
+  { capability: 'delegate', terms: ['派单', '派活', '交给其他专员', 'delegate'] },
+  { capability: 'memory', terms: ['记住', '长期记忆', 'memory'] },
 ]
 
 /**
@@ -158,6 +168,69 @@ function latinWords(text: string): string[] {
  */
 function profileText(specialist: Specialist): string {
   return [specialist.name, ...specialist.goals.map((goal) => goal.text)].join(' ')
+}
+
+/** 派生职责词的来源，用来写出可读的「为什么命中」。 */
+export interface DerivedKeyword {
+  word: string
+  from: 'name' | 'goal' | 'capability'
+  /** from=capability 时是哪一扇门（例如 schedule）。 */
+  capability?: Specialist['capabilities'][number]
+}
+
+/**
+ * keywords 没填时，从专员已有的职责字段派生出可以参与路由的词。
+ *
+ * 真实记录里 keywords 常常是空的（专员001 就是）：这时只靠名字和 kind 命中，
+ * 路由退化成「谁叫得像谁」。派生只取记录里本来写着的三处：
+ *   - 名字去掉「专员 / 助手 / 员工」这类职务后缀后的部分（「发版专员」→「发版」）；
+ *   - 目标文本里的英文词与中文两字滑窗（通用词已在 cjkBigrams 里滤掉）；
+ *   - 能力门自带的术语表（开了 schedule，就认「定时」「每天」这些说法）。
+ * 用户写了 keywords 时不调用它：手写词才是用户的判断，派生只做兜底。
+ */
+export function deriveSpecialistKeywords(
+  specialist: Pick<Specialist, 'name' | 'goals' | 'capabilities'>,
+): DerivedKeyword[] {
+  const out: DerivedKeyword[] = []
+  const seen = new Set<string>()
+  const push = (
+    raw: string,
+    from: DerivedKeyword['from'],
+    capability?: Specialist['capabilities'][number],
+  ): void => {
+    const word = raw.trim()
+    const normalized = normalizeDispatchText(word)
+    // 单字词几乎必然误中（「改」「看」），纯数字也不算职责词。
+    if (normalized.length < 2 || /^\d+$/.test(normalized) || seen.has(normalized)) return
+    seen.add(normalized)
+    out.push(capability ? { word, from, capability } : { word, from })
+  }
+  const trimmedName = specialist.name.trim()
+  const bare = trimmedName.replace(/(专员|助手|员工|agent)$/i, '').trim()
+  if (bare !== trimmedName) push(bare, 'name')
+  for (const goal of specialist.goals ?? []) {
+    for (const word of latinWords(goal.text)) push(word, 'goal')
+    for (const gram of cjkBigrams(goal.text)) push(gram, 'goal')
+  }
+  for (const door of CAPABILITY_TERMS) {
+    if (!specialist.capabilities.includes(door.capability)) continue
+    for (const term of door.terms) push(term, 'capability', door.capability)
+  }
+  return out
+}
+
+/** 派生词命中的一句话理由：说清「用了什么词、从哪来、填的是空」。 */
+function describeDerivedHits(hits: DerivedKeyword[]): string {
+  const parts = hits.map((hit) => {
+    const source =
+      hit.from === 'name'
+        ? '名字'
+        : hit.from === 'goal'
+          ? '目标'
+          : `能力 ${hit.capability ?? ''}`.trim()
+    return `「${hit.word}」（来自${source}）`
+  })
+  return `keywords 未填，按职责派生的词${parts.join('、')}命中`
 }
 
 function latestEvidenceAt(specialist: Specialist): number {
@@ -245,6 +318,19 @@ export function matchSpecialist(
     if (keywordHits.length > 0) {
       score += Math.min(keywordHits.length, KEYWORD_CAP) * KEYWORD_SCORE
       reasons.push(`命中业务词「${keywordHits.slice(0, 3).join('、')}」`)
+    }
+
+    // keywords 没填的专员不再只靠名字：从名字 / 目标 / 能力门派生的职责词参与匹配，
+    // 分值低于手写业务词、只算一个词，够到门槛即可，不堆高。
+    if ((specialist.keywords ?? []).length === 0) {
+      const derivedHits = deriveSpecialistKeywords(specialist).filter((entry) =>
+        hay.includes(normalizeDispatchText(entry.word)),
+      )
+      if (derivedHits.length > 0) {
+        const counted = derivedHits.slice(0, DERIVED_KEYWORD_CAP)
+        score += counted.length * DERIVED_KEYWORD_SCORE
+        reasons.push(describeDerivedHits(counted))
+      }
     }
 
     const profile = profileText(specialist)

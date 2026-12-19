@@ -434,15 +434,21 @@ function sha256File(path) {
  */
 function pickInstaller(dir, version) {
   const names = readdirSync(dir).filter((name) => name.startsWith(`Pilot-Dev-${version}`))
+  const arch = process.arch === 'arm64' ? 'arm64' : 'x64'
   const patterns =
     process.platform === 'win32'
       ? [/\.exe$/i]
       : process.platform === 'darwin'
-        ? [/-mac-(?:arm64|x64)\.zip$/i]
+        ? // 优先本机架构：同目录若同时有 arm64 与 x64 的 zip，投错架构等于装上去打不开。
+          [new RegExp(`-mac-${arch}\\.zip$`, 'i'), /-mac-(?:arm64|x64)\.zip$/i]
         : [/\.AppImage$/i]
-  for (const pattern of patterns) {
-    const hit = names.find((name) => pattern.test(name) && !/\.blockmap$/i.test(name))
-    if (hit) return join(dir, hit)
+  for (let index = 0; index < patterns.length; index += 1) {
+    const hit = names.find((name) => patterns[index].test(name) && !/\.blockmap$/i.test(name))
+    if (!hit) continue
+    if (process.platform === 'darwin' && index > 0) {
+      console.warn(`\n⚠ 没找到本机架构（${arch}）的 zip，改投放 ${hit}；它与本机架构不同，装上可能打不开。`)
+    }
+    return join(dir, hit)
   }
   return null
 }

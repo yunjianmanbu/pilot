@@ -10,8 +10,9 @@ import type {
   SkillMarketView,
   WorkspaceSummary,
 } from '../../../shared/types'
-import { LayersIcon, RefreshIcon } from '../icons'
+import { LayersIcon, RefreshIcon, XIcon } from '../icons'
 import { t } from '../i18n'
+import { useEscapeClose } from './useEscapeClose'
 
 /** 技能的正文做成提示词塞进输入框，模型按既有的 use_skill 路径去读全文。 */
 export function skillPrompt(name: string): string {
@@ -35,7 +36,6 @@ export function createSkillPrompt(): string {
  */
 export function SkillCard({
   skill,
-  detail,
   loading,
   onToggle,
   onUse,
@@ -45,7 +45,6 @@ export function SkillCard({
   onSelect,
 }: {
   skill: SkillListItem
-  detail?: SkillDetail | null
   loading?: boolean
   onToggle?: () => void
   onUse?: () => void
@@ -124,11 +123,116 @@ export function SkillCard({
           {skill.whenToUse}
         </p>
       ) : null}
-      {detail ? <pre className="skills-body">{detail.body}</pre> : null}
       <div className="tools-facts">
         <span>{skill.path}</span>
       </div>
     </article>
+  )
+}
+
+/**
+ * 「看全文」弹框：技能正文是长文档，放在卡片里展开会把整列卡片顶下去，
+ * 滚走之后很难再回到原位置；弹框盖在列表上方，关闭即回到原卡片。
+ */
+export function SkillBodyDialog({
+  skill,
+  detail,
+  loading,
+  onClose,
+  onEdit,
+  onUse,
+}: {
+  skill: SkillListItem
+  detail?: SkillDetail | null
+  loading?: boolean
+  onClose: () => void
+  onEdit?: () => void
+  onUse?: () => void
+}) {
+  useEscapeClose(onClose)
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div
+        className="modal skill-body-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('技能全文：{v1}', { v1: skill.name })}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="modal-head">
+          <div>
+            <h2>
+              <LayersIcon width={18} height={18} />
+              {skill.name}
+            </h2>
+            <p>{skill.description}</p>
+          </div>
+          <button type="button" className="modal-close" onClick={onClose} aria-label={t('关闭')}>
+            <XIcon width={17} height={17} />
+          </button>
+        </div>
+        <div className="modal-body skill-body-dialog">
+          <div className="tools-meta">
+            <span
+              className={
+                skill.scope === 'global' ? 'tools-chip source-global' : 'tools-chip source-workspace'
+              }
+            >
+              {skill.scope === 'global' ? t('全局技能') : t('工作区技能')}
+            </span>
+            <span className="tools-chip">{t('{v1} 字符', { v1: skill.bodyChars })}</span>
+            {skill.resources.length > 0 ? (
+              <span className="tools-chip">
+                {t('{v1} 个附属文件', { v1: skill.resources.length })}
+              </span>
+            ) : null}
+          </div>
+          {skill.whenToUse ? (
+            <p className="skills-when">
+              <strong>{t('什么时候用')}</strong>
+              {skill.whenToUse}
+            </p>
+          ) : null}
+          {loading ? (
+            <div className="all-todos-empty">
+              <i className="spinner" />
+              {t('正在读取全文…')}
+            </div>
+          ) : detail ? (
+            <pre className="skills-body">{detail.body}</pre>
+          ) : (
+            <p className="tools-description">
+              {t('读不到这条技能的正文，请检查文件是否还在，然后点「刷新」重试。')}
+            </p>
+          )}
+        </div>
+        <div className="modal-footer">
+          <span className="tools-facts">
+            <span>{skill.path}</span>
+          </span>
+          <div className="modal-actions">
+            {onEdit ? (
+              <button type="button" className="button ghost" onClick={onEdit}>
+                {t('编辑')}
+              </button>
+            ) : null}
+            {onUse ? (
+              <button
+                type="button"
+                className="button primary"
+                onClick={onUse}
+                title={t('把这条技能带进输入框')}
+              >
+                {t('用这条')}
+              </button>
+            ) : null}
+            <button type="button" className="button" onClick={onClose}>
+              {t('关闭')}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -519,9 +623,11 @@ export function SkillsPanel({
       window.pilot
         .readSkill(workspace.path, skill.name)
         .then((detail) => setDetails((previous) => ({ ...previous, [skill.name]: detail })))
-        .catch((reason: unknown) =>
-          onError(reason instanceof Error ? reason.message : String(reason)),
-        )
+        .catch((reason: unknown) => {
+          // 把这一条标成「读不到」，否则弹框会一直停在读取中。
+          setDetails((previous) => ({ ...previous, [skill.name]: null }))
+          onError(reason instanceof Error ? reason.message : String(reason))
+        })
     },
     [workspace, openName, details, onError],
   )
@@ -633,7 +739,7 @@ export function SkillsPanel({
   }, [])
 
   /**
-   * 编辑：正文不在列表摘要里，得先 readSkill 一遍再填。已展开过的那条直接用缓存。
+   * 编辑：正文不在列表摘要里，得先 readSkill 一遍再填。已读过全文的那条直接用缓存。
    */
   const openEditForm = useCallback(
     (skill: SkillListItem) => {
@@ -708,6 +814,9 @@ export function SkillsPanel({
       chars: list.reduce((sum, skill) => sum + skill.bodyChars, 0),
     }
   }, [skills])
+
+  // 点「看全文」的那一条：只开弹框，不在卡片下方展开正文。
+  const openSkill = openName ? ((skills ?? []).find((item) => item.name === openName) ?? null) : null
 
   if (!workspace) {
     return (
@@ -902,7 +1011,6 @@ export function SkillsPanel({
               <SkillCard
                 key={skill.name}
                 skill={skill}
-                detail={openName === skill.name ? details[skill.name] : null}
                 loading={openName === skill.name && details[skill.name] === undefined}
                 onToggle={() => toggle(skill)}
                 onUse={() => onUse(skill)}
@@ -952,6 +1060,23 @@ export function SkillsPanel({
             </div>
           )}
         </>
+      ) : null}
+
+      {openSkill ? (
+        <SkillBodyDialog
+          skill={openSkill}
+          detail={details[openSkill.name]}
+          loading={details[openSkill.name] === undefined}
+          onClose={() => setOpenName(null)}
+          onEdit={() => {
+            setOpenName(null)
+            openEditForm(openSkill)
+          }}
+          onUse={() => {
+            setOpenName(null)
+            onUse(openSkill)
+          }}
+        />
       ) : null}
 
       <div className="tools-note">

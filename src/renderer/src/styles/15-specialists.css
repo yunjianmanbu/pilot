@@ -715,6 +715,7 @@
 .specialists-handwork-row:focus-visible,
 .specialist-board-task:focus-visible,
 .specialist-board-toggle:focus-visible,
+.specialist-board-actions .icon-button:focus-visible,
 .specialists-tab:focus-visible,
 .chat-side-handle:focus-visible {
   outline: 2px solid var(--accent);
@@ -1113,6 +1114,54 @@
 .specialist-board-task:disabled {
   cursor: default;
   opacity: 0.6;
+}
+
+/* 行内操作（取消 / 重派 / 删除 / 清理）：平时隐起来，鼠标移入或键盘走进这一行
+   才显形；隐藏时同时取消命中，避免想点「打开会话」却误点了重派。 */
+.specialist-board-row {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.specialist-board-actions {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--panel-2);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--t-feedback) var(--ease-out);
+}
+
+.specialist-board-row:hover .specialist-board-actions,
+.specialist-board-row:focus-within .specialist-board-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 触屏没有 hover：一直显示，否则这些按钮永远点不到。 */
+@media (hover: none) {
+  .specialist-board-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.specialist-board-actions .icon-button {
+  width: 22px;
+  height: 22px;
+}
+
+/* 处理中（同一个动作还没回来）：整组置灰、不再接受点击，但别把 hover 红底也带出来。 */
+.specialist-board-actions .icon-button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .specialist-board-time {

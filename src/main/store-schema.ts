@@ -16,7 +16,7 @@ import { isLocaleSetting, LocaleSetting } from '../shared/i18n'
 import { isFontSizePreference, isThemeMode, isUiMode } from '../shared/theme'
 import { normalizeTodoPriority } from '../shared/todos'
 import { sanitizeBatchPlan } from '../shared/batches'
-import type { ApprovalMode, BatchPlan, ChangeComment, CheckpointGranularity, CheckpointScope, EvolutionCycle, EvolutionPolicy, EvolutionPolicyVersion, EvolutionStage, JudgeProviderInput, MemoryCategory, MemoryEntry, ModelResourceInput, PermissionRules, Plan, GlobalSynthesisReport, ProfileEvidence, ProfileExplanation, ProfileReview, ProfileVersion, QualityPublishTarget, QualityState, QuickCommand, ReviewEvidenceRef, ReviewFinding, ReviewReport, ReviewScope, ReviewScores, ReviewSessionScope, RunRecord, SandboxMode, ScheduleKind, ScheduledRunEntry, ScheduledTask, SelfSourceMode, Session, SessionKind, ShellInterpreter, Specialist, SpecialistCapability, SpecialistDispatch, SpecialistEvidence, SpecialistGoal, SpecialistRemoteScope, SpecialistScope, StoredMessage, TestCaptchaMode, ThemeMode, FontSizePreference, UiMode } from '../shared/types'
+import type { ApprovalMode, BatchPlan, ChangeComment, CheckpointGranularity, CheckpointScope, EvolutionCycle, EvolutionPolicy, EvolutionPolicyVersion, EvolutionStage, JudgeProviderInput, MemoryCategory, MemoryEntry, ModelResourceInput, PermissionRules, Plan, GlobalSynthesisReport, ProfileEvidence, ProfileExplanation, ProfileReview, ProfileVersion, QualityPublishTarget, QualityState, QuickCommand, ReviewEvidenceRef, ReviewFinding, ReviewReport, ReviewScope, ReviewScores, ReviewSessionScope, RunRecord, SandboxMode, ScheduleKind, ScheduledRunEntry, ScheduledTask, SelfSourceMode, Session, SessionKind, ShellInterpreter, RemoteDispatchOutcome, Specialist, SpecialistCapability, SpecialistDispatch, SpecialistEvidence, SpecialistGoal, SpecialistRemoteScope, SpecialistScope, StoredMessage, TestCaptchaMode, ThemeMode, FontSizePreference, UiMode } from '../shared/types'
 import type { FavoriteFile } from '../shared/types'
 import { DEFAULT_CONTEXT_TOKENS, DEFAULT_OUTPUT_TOKENS, SETTING_CONTEXT_MAX, SETTING_CONTEXT_MIN, SETTING_OUTPUT_MAX, SETTING_OUTPUT_MIN } from '../shared/modelLimits'
 import { normalizeRelayUrl } from '../shared/relay'
@@ -27,6 +27,7 @@ import {
 } from '../shared/notify-events'
 import { DEFAULT_SERVER_PORT, normalizeServerPort } from '../shared/server-mode'
 import { normalizeConfiguredSteps } from '../shared/step-budget'
+import { normalizeReasoningEffort, type ReasoningEffort } from '../shared/reasoning'
 import { DEFAULT_EVOLUTION_POLICY, normalizeEvolutionPolicy } from '../shared/evolution'
 import { emptyQualityState, normalizeQualityPublishTarget, sanitizeQualityState } from '../shared/quality'
 import {
@@ -107,6 +108,8 @@ export interface PersistedSettings {
   maxTokens: number
   maxOutputTokens: number
   temperature: number
+  /** OpenAI `reasoning_effort` for DeepSeek V4; `default` leaves it to the provider. */
+  reasoningEffort: ReasoningEffort
   autoReflect: boolean
   autoEvolve: boolean
   autoContinue: boolean
@@ -188,6 +191,11 @@ export interface PersistedSettings {
    * 只在全部自动模式且 token/步数上限满足下限时生效；隐私路径始终拒绝。
    */
   fullAutonomy: boolean
+  /**
+   * 页面类验证是否显示浏览器窗口。默认关：验证走无窗口浏览器，不占用用户屏幕；
+   * 打开后提示词改为启动可见窗口，方便用户观看验证过程。
+   */
+  verificationWindow: boolean
   /**
    * 自主探索学习：允许智能体从白名单公开站点只读搜集资料并自选任务。
    * 默认关；开启后仍只允许 GET/HEAD，产物只留在工作区。
@@ -355,6 +363,14 @@ export interface PersistedState {
    * 混在一起会让「记一条派单」变成重写一份专员配置。
    */
   specialistDispatches: SpecialistDispatch[]
+  /**
+   * A 端派给远程 Pilot 的任务台账（新的在前，上限 MAX_REMOTE_DISPATCHES）。
+   *
+   * 每条记「往哪台远程主机的哪条会话发过什么、现在是什么状态」：控制端靠它
+   * 在重启后找回上次派单的那条会话（复用它继续派活，而不是每次新开一条），
+   * 也能在对端干完或停掉之后把状态写回来。
+   */
+  remoteDispatches: PersistedRemoteDispatch[]
   /** 反思报告历史（新的在前，上限 MAX_REFLECTION_REPORTS）。 */
   reflectionReports: ReflectionReport[]
   /** 自愈记录（新的在前，上限 MAX_SELF_HEAL_RECORDS）。进化的素材之一。 */
@@ -504,6 +520,7 @@ export function defaults(): PersistedState {
       maxContextTokens: DEFAULT_CONTEXT_TOKENS,
       maxOutputTokens: DEFAULT_OUTPUT_TOKENS,
       temperature: 0.2,
+      reasoningEffort: 'default',
       autoReflect: true,
       autoEvolve: false,
       autoContinue: true,
@@ -543,6 +560,7 @@ export function defaults(): PersistedState {
       sandboxAutoAllow: true,
       allowUnattendedBuild: false,
       fullAutonomy: false,
+      verificationWindow: false,
       learningMode: false,
       learningHosts: [],
       learningShellIsolation: false,
@@ -621,6 +639,7 @@ export function defaults(): PersistedState {
     scheduled: [],
     specialists: [],
     specialistDispatches: [],
+    remoteDispatches: [],
     reflectionReports: [],
     selfHealRecords: [],
     reflectLastScheduledAt: null,
@@ -823,6 +842,12 @@ export interface PersistedRemoteHost {
    * 也有一位 `reverse`，两边以对端为准，这里只留一份给重启后界面回显。
    */
   reverse?: boolean
+  /**
+   * 用户在本机给这台远程电脑起的名字。留空表示沿用 `deviceName`（对端自报）；
+   * 有值时界面与通知都显示它。重新配对同一台机器（同 deviceId）时由
+   * `Store.addRemoteHost` 沿用旧记录里的别名。
+   */
+  alias?: string
 }
 
 export const MAX_REMOTE_HOSTS = 8
@@ -868,6 +893,7 @@ export function normalizeRemoteHosts(value: unknown): PersistedRemoteHost[] {
       addedAt: text('addedAt', 40) || new Date().toISOString(),
       kind: text('kind', 16) === 'cli' ? 'cli' : 'desktop',
       ...(record['reverse'] === true ? { reverse: true } : {}),
+      ...(text('alias', 60) ? { alias: text('alias', 60) } : {}),
     })
     if (out.length >= MAX_REMOTE_HOSTS) break
   }
@@ -1866,6 +1892,11 @@ export function sanitizeSpecialistDispatch(value: unknown): SpecialistDispatch |
     ...(pending ? { pending: true } : {}),
     // 派单监控的幂等标记：没回报过就不写，回报过才带时间。
     ...(pick('reportedAt', 40) ? { reportedAt: pick('reportedAt', 40) } : {}),
+    // 远程派单的结算结论：只认五态之一，脏值当没结算（下一轮轮询会重新判）。
+    ...(validRemoteDispatchOutcome(record['remoteOutcome'])
+      ? { remoteOutcome: validRemoteDispatchOutcome(record['remoteOutcome']) as RemoteDispatchOutcome }
+      : {}),
+    ...(pick('remoteSettledAt', 40) ? { remoteSettledAt: pick('remoteSettledAt', 40) } : {}),
     // 时间缺失不补当前时间：那会让一条旧记录看起来像刚派的，干脆留空，界面写「时间未知」。
     createdAt: pick('createdAt', 40),
   }
@@ -1883,6 +1914,129 @@ export function sanitizeSpecialistDispatches(value: unknown): SpecialistDispatch
   }
   out.sort((left, right) => right.createdAt.localeCompare(left.createdAt))
   return out.slice(0, MAX_SPECIALIST_DISPATCHES)
+}
+
+/** 远程派单的状态：刚发出 / 对端运行中 / 结束 / 失败 / 被叫停 / 会话丢失 / 超时无结论。 */
+export type RemoteDispatchStatus =
+  | 'sent'
+  | 'running'
+  | 'done'
+  | 'failed'
+  | 'stopped'
+  | 'lost'
+  | 'timeout'
+
+const REMOTE_DISPATCH_STATUSES: readonly RemoteDispatchStatus[] = [
+  'sent',
+  'running',
+  'done',
+  'failed',
+  'stopped',
+  'lost',
+  'timeout',
+]
+
+/** 远程派单的结算结论（读侧白名单）：不认识的脏值返回 null，当「还没结算」。 */
+const REMOTE_DISPATCH_OUTCOMES: readonly RemoteDispatchOutcome[] = [
+  'completed',
+  'failed',
+  'stopped',
+  'lost',
+  'timeout',
+]
+
+export function validRemoteDispatchOutcome(value: unknown): RemoteDispatchOutcome | null {
+  return typeof value === 'string' &&
+    (REMOTE_DISPATCH_OUTCOMES as readonly string[]).includes(value)
+    ? (value as RemoteDispatchOutcome)
+    : null
+}
+
+/** 未知或缺失的状态一律当「刚发出」：读侧只认这七个值，不把脏字符串带进内存。 */
+export function validRemoteDispatchStatus(value: unknown): RemoteDispatchStatus {
+  return typeof value === 'string' && (REMOTE_DISPATCH_STATUSES as readonly string[]).includes(value)
+    ? (value as RemoteDispatchStatus)
+    : 'sent'
+}
+
+/** 台账只留最近这么多条：它是控制端的「上次派给谁」索引，不是审计账本。 */
+export const MAX_REMOTE_DISPATCHES = 100
+/** 每条只存任务摘要（前 200 字），全文留在远程会话里，不把台账撑胖。 */
+const MAX_REMOTE_DISPATCH_CONTENT_CHARS = 200
+
+/** 一条派给远程 Pilot 的任务台账（A 端本地记录）。 */
+export interface PersistedRemoteDispatch {
+  /** 本地记录 id；同一台主机的同一条会话复用同一条记录。 */
+  id: string
+  /** 目标远程主机的本地记录 id（`PersistedRemoteHost.id`）。 */
+  hostId: string
+  /** 派单时那台主机的显示名快照；对端离线或改名后台账仍能读。 */
+  hostName: string
+  /** 对端会话 id（派单时新开或复用的那一条）。 */
+  sessionId: string
+  /** 对端工作区路径；未指定时为空串。 */
+  workspacePath: string
+  /** 任务摘要（前 200 字）。 */
+  content: string
+  status: RemoteDispatchStatus
+  /** 最近一次派单的时刻（ISO）；复用会话再次派单会推进到这一次。 */
+  createdAt: string
+  updatedAt: string
+}
+
+/** `recordRemoteDispatch` 的输入：id 与时间由 store 生成，调用方只给定位和摘要。 */
+export interface RemoteDispatchInput {
+  hostId: string
+  hostName?: string
+  sessionId: string
+  workspacePath?: string
+  content?: string
+  status?: RemoteDispatchStatus
+}
+
+/**
+ * 单条台账的读/写侧清洗。缺 hostId 或 sessionId 的直接丢掉：控制端靠这两样
+ * 定位「派给谁的哪条会话」，缺一样就没法复用会话，也问不到进度。
+ */
+export function sanitizeRemoteDispatch(value: unknown): PersistedRemoteDispatch | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  const pick = (key: string, limit: number): string =>
+    typeof record[key] === 'string' ? (record[key] as string).trim().slice(0, limit) : ''
+  const hostId = pick('hostId', 80)
+  const sessionId = pick('sessionId', 120)
+  if (!hostId || !sessionId) return null
+  const createdAt = pick('createdAt', 40)
+  return {
+    id: pick('id', 80) || randomUUID(),
+    hostId,
+    hostName: pick('hostName', 120),
+    sessionId,
+    // 远端路径不要求本机意义上的绝对路径（可能是另一台机器的盘符/根目录），只截断。
+    workspacePath: pick('workspacePath', MAX_SPECIALIST_PATH_CHARS),
+    content: pick('content', MAX_REMOTE_DISPATCH_CONTENT_CHARS),
+    status: validRemoteDispatchStatus(record['status']),
+    createdAt,
+    updatedAt: pick('updatedAt', 40) || createdAt,
+  }
+}
+
+/** 台账列表：按 id 与会话目标去重、按时间新的在前、截到上限。 */
+export function normalizeRemoteDispatches(value: unknown): PersistedRemoteDispatch[] {
+  const out: PersistedRemoteDispatch[] = []
+  const ids = new Set<string>()
+  const targets = new Set<string>()
+  for (const entry of Array.isArray(value) ? value : []) {
+    const dispatch = sanitizeRemoteDispatch(entry)
+    if (!dispatch) continue
+    const target = `${dispatch.hostId}\u0000${dispatch.sessionId}`
+    if (ids.has(dispatch.id) || targets.has(target)) continue
+    ids.add(dispatch.id)
+    targets.add(target)
+    out.push(dispatch)
+  }
+  out.sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+  return out.slice(0, MAX_REMOTE_DISPATCHES)
 }
 
 export function sanitizeSession(value: unknown): Session | null {
@@ -2601,6 +2755,7 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
       DEFAULT_OUTPUT_TOKENS,
     ),
     temperature: clampNumber(settingsRaw['temperature'], fallback.settings.temperature, 0, 1),
+    reasoningEffort: normalizeReasoningEffort(settingsRaw['reasoningEffort'], fallback.settings.reasoningEffort),
     autoReflect: settingsRaw['autoReflect'] !== false,
     autoEvolve: settingsRaw['autoEvolve'] === true,
     // Missing means a legacy state written before this setting existed; keep
@@ -2725,6 +2880,7 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
     allowUnattendedBuild: settingsRaw['allowUnattendedBuild'] === true,
     // 缺省即关：这是一个把多条限制一起放开的档位，必须由用户显式打开。
     fullAutonomy: settingsRaw['fullAutonomy'] === true,
+    verificationWindow: settingsRaw['verificationWindow'] === true,
     learningMode: settingsRaw['learningMode'] === true,
     // 缺省即关：联网是任务会话的常规能力，学习模式不接管它。
     learningShellIsolation: settingsRaw['learningShellIsolation'] === true,
@@ -2959,6 +3115,8 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
     specialists,
     // 派单记录的读侧白名单：漏掉这一行，重启后看板会变成空的（只写不读＝重启即丢）。
     specialistDispatches: sanitizeSpecialistDispatches(record['specialistDispatches']),
+    // 远程派单台账同理：读侧白名单漏掉这一行，重启后控制端就看不到上次派给谁、哪条会话。
+    remoteDispatches: normalizeRemoteDispatches(record['remoteDispatches']),
     quickCommands,
     favoriteFiles,
     activeWorkspace,

@@ -20,6 +20,10 @@ import type {
   ModuleTarget,
   PersonalEvolutionState,
   ReflectionSmtpSecurity,
+  RemoteHostView,
+  RemoteSshFix,
+  RemoteSshSettingsResult,
+  RemoteSshTerminalResult,
   RevertChangeResult,
   RunEvent,
   SessionChange,
@@ -468,6 +472,27 @@ export interface CompanionOptions {
     confirm(id: string): Promise<SelfHealRecord | null>
     decline(id: string): Promise<SelfHealRecord | null>
     clear(): Promise<{ ok: true }>
+  }
+  /**
+   * 控制端（A 端）的「远程 Pilot 管理」：手机端把电脑上同一组动作搬走。
+   * 每个方法与桌面 IPC `pilot:remote-*` 一一对应；`remote.hosts` / `remote.reversePeers`
+   * 的读侧单独处理。服务器模式（`pilot serve`）没有登记表，不注入这一组，
+   * 手机端会拿到「这台电脑的 Pilot 版本不支持在手机上管理远程 Pilot」。
+   */
+  remote?: {
+    list(): RemoteHostView[]
+    pair(linkText: string, name?: string): Promise<RemoteHostView>
+    pairByCode(code: string, password: string, name?: string): Promise<RemoteHostView>
+    connect(id: string): Promise<RemoteHostView>
+    disconnect(id: string): Promise<RemoteHostView>
+    remove(id: string): Promise<RemoteHostView[]>
+    rename(id: string, name: string): Promise<RemoteHostView>
+    setReverse(id: string, enabled: boolean): Promise<RemoteHostView>
+    openSshTerminal(id: string): Promise<RemoteSshTerminalResult>
+    sshFix(id: string): RemoteSshFix | null
+    openSshSettings(id: string): Promise<RemoteSshSettingsResult>
+    /** 停掉远程主机上正在跑的一条会话：转发对端 `chat.stop`（手机端 `remote.stopSession`）。 */
+    stopRunningSession(id: string, sessionId: string): Promise<unknown>
   }
   onStatus: (status: CompanionStatus) => void
   /** Mirror phone-initiated changes to the desktop window. */

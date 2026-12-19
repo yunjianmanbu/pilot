@@ -19,6 +19,11 @@ import {
   untrustPublicKey,
 } from '../plugins/studio'
 import { app, dialog, shell } from 'electron'
+import {
+  isLocalPermissionId,
+  listLocalPermissions,
+  openLocalPermission,
+} from '../local-permissions'
 import type { OpenDialogOptions } from 'electron'
 import { closeAppPreview, openAppPreview } from '../app-preview'
 import { existsSync } from 'node:fs'
@@ -162,6 +167,13 @@ export function registerCompanionIpc(ctx: IpcContext): void {
 
   ctx.handle('pilot:companion-root-add', async (path: string) => {
     return ctx.store.addPhoneRoot(String(path || ''))
+  })
+
+  // 本机权限自检：手机连接弹窗里的「本机权限与授权」区块。
+  ctx.handle('pilot:local-permissions', () => listLocalPermissions())
+  ctx.handle('pilot:local-permission-open', (id: unknown) => {
+    if (!isLocalPermissionId(id)) throw new Error('未知的权限项')
+    return openLocalPermission(id)
   })
 
   ctx.handle('pilot:companion-root-remove', async (path: string) => {

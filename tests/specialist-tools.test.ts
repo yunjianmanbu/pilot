@@ -65,6 +65,9 @@ describe('specialistToolNames', () => {
     expect(specialistToolNames(specialist([])).has('schedule_task')).toBe(false)
     expect(specialistToolNames(specialist(['workspace'])).has('pilot_app')).toBe(true)
     expect(specialistToolNames(specialist(['remote'])).has('remote_pilot')).toBe(true)
+    // 控制面远程执行：通过它在对端跑命令（如 mac-mini 上的 iOS 打包），仍属 remote 能力。
+    expect(specialistToolNames(specialist(['remote'])).has('remote_ssh')).toBe(true)
+    expect(specialistToolNames(specialist([])).has('remote_ssh')).toBe(false)
     expect(specialistToolNames(specialist(['batch'])).has('plan_batches')).toBe(true)
     expect(specialistToolNames(specialist(['memory'])).has('remember')).toBe(true)
     expect(specialistToolNames(specialist(['memory'])).has('remember_preference')).toBe(true)
@@ -166,6 +169,8 @@ describe('filterSpecialistTools', () => {
     expect(text).not.toContain('do the work here in this session')
     // 改成工位自己的执行方式。
     expect(text).toContain('action=dispatch')
+    // 工位也有查进度的地方：不然它只能回答「不知道」或再派一次。
+    expect(text).toContain('action=dispatches')
   })
 
   it('普通会话看到的 specialist 描述保持原样（不被工位视角改写）', () => {

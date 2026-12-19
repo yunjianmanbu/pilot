@@ -607,6 +607,22 @@ export const PhoneIcon = (props: IconProps) => (
   </Base>
 )
 
+/**
+ * 设备互联：左边一台显示器，右边一台手机。
+ *
+ * 这个入口不只连手机——浏览器、另一台电脑上的 Pilot 客户端也能接入，
+ * 单个手机轮廓会把范围说窄。两台大小不同的设备并排、不重叠，
+ * 15px 下仍是两个分得清的长方形。
+ */
+export const DevicesIcon = (props: IconProps) => (
+  <Base {...props}>
+    <rect x="2.5" y="5" width="12.5" height="9" rx="1.8" />
+    <path d="M8.75 14v4M5.5 18h6.5" />
+    <rect x="17" y="8.5" width="5" height="10.5" rx="1.6" />
+    <path d="M19.05 16.8h0.9" />
+  </Base>
+)
+
 export const GlobeIcon = (props: IconProps) => (
   <Base {...props}>
     <circle cx="12" cy="12" r="9" />

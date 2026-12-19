@@ -7,10 +7,17 @@
  * 的会话入口；面板里也写清楚会话里怎么调用远程能力（`remote_pilot` /
  * `remote_ssh`，后者每次调用前都会弹框请用户授权）。
  */
-import type { ReactElement } from 'react'
-import type { RemoteHostView, RemoteSessionSummary } from '../../../shared/types'
-import { PlugIcon, PlusIcon, RefreshIcon, TrashIcon } from '../icons'
+import { useState, type ReactElement } from 'react'
+import type {
+  CompanionPhone,
+  RemoteHostView,
+  RemoteReversePeer,
+  RemoteSessionSummary,
+  RemoteSshFix,
+} from '../../../shared/types'
+import { PencilIcon, PlugIcon, PlusIcon, RefreshIcon, TrashIcon } from '../icons'
 import { t } from '../i18n'
+import { PilotTopology } from './PilotTopology'
 import { formatRelative } from '../ui'
 
 interface RemotePilotsPanelProps {
@@ -27,6 +34,30 @@ interface RemotePilotsPanelProps {
   onSetReverse: (hostId: string, enabled: boolean) => void
   /** 在本机打开系统终端，ssh 到这台远程电脑。 */
   onOpenSshTerminal: (hostId: string) => void
+  /** 停掉这台机器上正在跑的一条会话（对端 `chat.stop`）。 */
+  onStopSession?: (hostId: string, sessionId: string) => void
+  /** 对方没开 SSH 时可执行的修复动作：让对方那台电脑打开系统授权设置页。 */
+  onRunSshFix?: (hostId: string, fix: RemoteSshFix) => void
+  /**
+   * 给这台远程电脑改本机显示名（空字符串 = 恢复对方自报的名字）。
+   * 返回 true 表示已落盘，面板才退出编辑态；false 时保留输入框让用户重试。
+   */
+  onRename: (hostId: string, name: string) => Promise<boolean>
+  /**
+   * 最近一次点击「打开 SSH 终端」的结果。
+   * 以前结果只进通知历史（铃铛），点了之后卡片上什么都没变，看起来就像按钮没反应。
+   */
+  sshNotice: {
+    hostId: string
+    level: 'info' | 'error'
+    text: string
+    /** 对方没开 SSH 且对端支持远程打开设置页时的修复动作；有才显示按钮。 */
+    fix?: RemoteSshFix | null
+  } | null
+  /** 已允许反控本机的 Pilot（被控端视角）；没有就是空数组。 */
+  reversePeers: RemoteReversePeer[]
+  /** 已配对的移动端（手机连接服务的设备列表）；拓扑图里画成连入本机的节点。 */
+  phones?: CompanionPhone[]
   onSelectSession: (hostId: string, session: RemoteSessionSummary) => void
 }
 
@@ -48,10 +79,34 @@ export function RemotePilotsPanel({
   onRemove,
   onSetReverse,
   onOpenSshTerminal,
+  onStopSession,
+  onRunSshFix,
+  onRename,
+  sshNotice,
+  reversePeers,
+  phones = [],
   onSelectSession,
 }: RemotePilotsPanelProps): ReactElement {
   const onlineCount = hosts.filter((host) => host.state === 'online').length
   const reverseCount = hosts.filter((host) => host.reverse).length
+  /** 正在改名的机器与输入框里的草稿。 */
+  const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null)
+  const [savingName, setSavingName] = useState('')
+
+  /**
+   * 保存改名。空输入 = 清掉别名，恢复显示对方自报的设备名（与后端的口径一致）；
+   * 改名只改本机登记表里的显示名，不向对方发请求，所以离线机器也能改。
+   */
+  const saveRename = async (hostId: string): Promise<void> => {
+    if (renaming?.id !== hostId) return
+    setSavingName(hostId)
+    try {
+      const ok = await onRename(hostId, renaming.value.trim())
+      if (ok) setRenaming(null)
+    } finally {
+      setSavingName('')
+    }
+  }
 
   return (
     <div className="page panel-page plugins-page">
@@ -64,7 +119,7 @@ export function RemotePilotsPanel({
           <h1>{t('远程 Pilot 管理')}</h1>
           <p>
             {t(
-              '在这里接入、连接和配置别的电脑上的 Pilot。连上之后可以在会话里直接让它干活：派任务用 remote_pilot，执行命令或 SSH 用 remote_ssh（每次调用前会弹框请你授权）。',
+              '在这里接入、连接和配置别的电脑上的 Pilot。连上之后可以在会话里直接让它干活：派任务用 remote_pilot，执行命令或 SSH 用 remote_ssh（每个任务首次调用前会弹框请你授权，批准后同一次任务内不再重复询问）。',
             )}
           </p>
         </div>
@@ -84,13 +139,67 @@ export function RemotePilotsPanel({
         </div>
       </div>
 
+      {hosts.length > 0 || reversePeers.length > 0 || phones.length > 0 ? (
+        <section className="plugins-section">
+          <div className="plugins-section-head">
+            <h3>{t('多 Pilot 拓扑图')}</h3>
+          </div>
+          <p className="plugins-summary">
+            {t(
+              '中心是本机：周围是已接入的远程 Pilot、允许反控本机的 Pilot 和已连接的移动端，连线上的箭头标出控制、反向控制与连入本机的方向。',
+            )}
+          </p>
+          <PilotTopology hosts={hosts} reversePeers={reversePeers} phones={phones} />
+        </section>
+      ) : null}
+
+      {reversePeers.length > 0 ? (
+        <section className="plugins-section">
+          <div className="plugins-section-head">
+            <h3>{t('已允许反控本机的 Pilot')}</h3>
+          </div>
+          <p className="plugins-summary">
+            {t(
+              '别的 Pilot 连到本机并打开了反控后会出现在这里：本机可以通过 remote_pilot / remote_ssh 反向调用它们。',
+            )}
+          </p>
+          <div className="plugins-grid">
+            {reversePeers.map((peer) => (
+              <article className="plugins-card" key={peer.phoneId}>
+                <div className="plugins-card-head">
+                  <div>
+                    <h3>{peer.name}</h3>
+                    <div className="plugins-meta">
+                      <span className={`tools-chip${peer.online ? ' ok' : ''}`}>
+                        {peer.online ? t('已连接') : t('未连接')}
+                      </span>
+                      <span className="tools-chip">{t('反控对端')}</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="plugins-facts">
+                  <div>
+                    <span>{t('设备标识')}</span>
+                    <code>{peer.phoneId}</code>
+                  </div>
+                  <div>
+                    <span>{t('接入时间')}</span>
+                    <code>{formatRelative(peer.pairedAt)}</code>
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       {hosts.length === 0 ? (
         <div className="empty-panel">
           <PlugIcon width={22} height={22} />
           <strong>{t('还没有接入远程 Pilot')}</strong>
           <p>
             {t(
-              '在被控那台电脑的「手机连接」里生成接入码，再回到这里点「接入远程电脑」；没有界面的命令行节点可以在同一个弹框里登记。',
+              '在被控那台电脑的「设备互联」里生成接入码，再回到这里点「接入远程电脑」；没有界面的命令行节点可以在同一个弹框里登记。',
             )}
           </p>
           <button type="button" className="button primary" onClick={onPair}>
@@ -121,7 +230,61 @@ export function RemotePilotsPanel({
                 <article className="plugins-card" key={host.id}>
                   <div className="plugins-card-head">
                     <div>
-                      <h3>{host.deviceName}</h3>
+                      {renaming?.id === host.id ? (
+                        <div className="plugins-card-rename">
+                          <input
+                            className="text-input"
+                            aria-label={t('远程连接名称')}
+                            value={renaming.value}
+                            maxLength={60}
+                            placeholder={t('留空则显示对方自报的名字')}
+                            autoFocus
+                            onChange={(event) =>
+                              setRenaming({ id: host.id, value: event.target.value })
+                            }
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter') {
+                                event.preventDefault()
+                                void saveRename(host.id)
+                              } else if (event.key === 'Escape') {
+                                event.preventDefault()
+                                setRenaming(null)
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="button primary small"
+                            disabled={savingName === host.id}
+                            onClick={() => void saveRename(host.id)}
+                          >
+                            {savingName === host.id ? t('保存中…') : t('保存名称')}
+                          </button>
+                          <button
+                            type="button"
+                            className="button ghost small"
+                            disabled={savingName === host.id}
+                            onClick={() => setRenaming(null)}
+                          >
+                            {t('取消')}
+                          </button>
+                        </div>
+                      ) : (
+                        <h3>
+                          {host.deviceName}
+                          <button
+                            type="button"
+                            className="todo-action plugins-card-rename-btn"
+                            aria-label={t('修改远程连接名称')}
+                            title={t('修改远程连接显示的名称')}
+                            onClick={() =>
+                              setRenaming({ id: host.id, value: host.deviceName })
+                            }
+                          >
+                            <PencilIcon width={12} height={12} />
+                          </button>
+                        </h3>
+                      )}
                       <div className="plugins-meta">
                         <span
                           className={`tools-chip${online ? ' ok' : host.state === 'error' ? ' warn' : ''}`}
@@ -178,6 +341,30 @@ export function RemotePilotsPanel({
                     <div className="tools-error plugins-alert">{host.error}</div>
                   ) : null}
 
+                  {sshNotice && sshNotice.hostId === host.id ? (
+                    <div
+                      role="status"
+                      className={
+                        sshNotice.level === 'error'
+                          ? 'tools-error plugins-alert'
+                          : 'plugins-ssh-notice'
+                      }
+                    >
+                      {sshNotice.text}
+                      {sshNotice.fix ? (
+                        <button
+                          type="button"
+                          className="button ghost small plugins-ssh-fix-button"
+                          disabled={busy || !online}
+                          title={t('在对方电脑上打开系统设置页；仍需对方本人开启 SSH 服务')}
+                          onClick={() => onRunSshFix?.(host.id, sshNotice.fix!)}
+                        >
+                          {t(sshNotice.fix.label)}
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+
                   <div className="plugins-actions">
                     {online ? (
                       <button
@@ -229,6 +416,34 @@ export function RemotePilotsPanel({
                       <TrashIcon width={13} height={13} /> {t('移除')}
                     </button>
                   </div>
+
+                  {online && (host.runningSessions?.length ?? 0) > 0 ? (
+                    <div className="plugins-sessions plugins-running-sessions">
+                      <span>{t('线上正在跑')}</span>
+                      <div className="plugins-sessions-list">
+                        {(host.runningSessions ?? []).map((running) => {
+                          const title = running.title || t('未命名会话')
+                          return (
+                            <span
+                              key={running.id}
+                              className="plugins-running-session"
+                              title={running.workspaceName ? `${title} · ${running.workspaceName}` : title}
+                            >
+                              <span className="plugins-session-title">{title}</span>
+                              <button
+                                type="button"
+                                className="button ghost small danger"
+                                title={t('停止这条远程会话')}
+                                onClick={() => onStopSession?.(host.id, running.id)}
+                              >
+                                {t('停止')}
+                              </button>
+                            </span>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
 
                   {online && list.length > 0 ? (
                     <div className="plugins-sessions">

@@ -14,6 +14,7 @@
 //   一份过了 5 分钟的快照不参与打分，旧数字不该改变今天的决定。
 import type { RemoteHostLoad } from '../../shared/types'
 import { hostPressure } from '../../shared/remote-load'
+import { hostFit, hostProfileOf, taskHostDemand } from '../../shared/host-profile'
 
 // 资源阈值与判定只有一份，放在 shared：界面也要用它显示「忙 / 空闲」。
 export {
@@ -87,6 +88,7 @@ export function rankRemoteHosts(
   const wanted = (options.hostId ?? '').trim()
   const text = (options.text ?? '').toLowerCase()
   const now = options.now ?? Date.now()
+  const demand = taskHostDemand(text)
   const picks: RemotePick[] = []
 
   for (const host of hosts) {
@@ -130,6 +132,13 @@ export function rankRemoteHosts(
     } else {
       // 没上报 / 上报过期：不扣分但说清楚，让人知道这次是按「不知道」选的。
       reasons.push(pressure.notes[0] ?? '资源状态未知')
+    }
+    // 能力匹配：任务要 darwin/xcodebuild 时，有这套环境的机器排在前面。
+    // 只影响排序，不让任何一台在线机器出局（用户仍可点名派给它）。
+    const fit = hostFit(hostProfileOf(host.load), demand)
+    if (fit.notes.length > 0) {
+      score += fit.score
+      reasons.push(...fit.notes)
     }
     picks.push({ host, score, why: reasons.join('、') })
   }

@@ -89,7 +89,23 @@
 
 /* 日期框要放得下 "2026/11/26" 加上日历图标；沿用 76px 时只会显示 "2026/11"。 */
 .schedule-param input[type='date'] {
-  width: 128px;
+  width: calc(128px * var(--font-scale, 1));
+  max-width: 100%;
+}
+
+/* 「指定时间」是 datetime-local，要放得下 "2026/12/15 16:20" 加日历图标；
+   沿用 76px 时截图里只剩 "2026/12/"（日期截断、时间完全不显示）。 */
+.schedule-param input[type='datetime-local'] {
+  width: calc(196px * var(--font-scale, 1));
+  max-width: 100%;
+  flex: none;
+}
+
+/* 时间框同样带时钟图标，76px 会把分钟或图标挤掉。 */
+.schedule-param input[type='time'] {
+  width: calc(104px * var(--font-scale, 1));
+  max-width: 100%;
+  flex: none;
 }
 
 /* 监听路径是相对路径，往往比数字长（src/renderer/src/components），给一条更宽的输入框。 */

@@ -19,6 +19,7 @@ import type {
   WorkspaceSummary,
 } from "../../../shared/types";
 import type { LocaleSetting } from "../../../shared/i18n";
+import type { ReasoningEffort } from "../../../shared/reasoning";
 import { DISK_LOW_BYTES, formatBytes } from "../../../shared/system-info";
 import { formatLogRecords } from "../../../shared/app-log-view";
 import { autonomyBlockers as autonomyBlockersFor } from "../../../shared/autonomy";
@@ -248,6 +249,9 @@ export function SettingsDialog({
     setMaxOutputTokens(String(budget.maxOutputTokens));
   };
   const [temperature, setTemperature] = useState(String(settings.temperature));
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(
+    settings.reasoningEffort,
+  );
   const [autoReflect, setAutoReflect] = useState(settings.autoReflect);
   const [autoEvolve, setAutoEvolve] = useState(settings.autoEvolve);
   const [autoContinue, setAutoContinue] = useState(settings.autoContinue);
@@ -309,6 +313,10 @@ export function SettingsDialog({
   const [migratingWorkspace, setMigratingWorkspace] = useState(false);
   const [workspaceNotice, setWorkspaceNotice] = useState("");
   const [fullAutonomy, setFullAutonomy] = useState(settings.fullAutonomy);
+  // 验证页面时是否显示浏览器窗口：默认关，验证不占用用户的屏幕。
+  const [verificationWindow, setVerificationWindow] = useState(
+    settings.verificationWindow,
+  );
   // 设置页只能看到默认审批模式：会话级模式由用户随时切换，所以这里只能给出
   // 「按当前设置会/不会生效」的预判，真正生效仍由运行时的 autonomyPolicy 判定。
   const autonomyBlockers = fullAutonomy
@@ -870,6 +878,7 @@ export function SettingsDialog({
       maxContextTokens: Math.round(context),
       maxOutputTokens: Math.round(output),
       temperature: temp,
+      reasoningEffort,
       autoReflect,
       autoEvolve,
       autoContinue,
@@ -899,6 +908,7 @@ export function SettingsDialog({
       allowFileWrites,
       taskFolderMode,
       fullAutonomy,
+      verificationWindow,
       allowUnattendedBuild,
       learningMode,
       learningHosts: linesOf(learningHosts),
@@ -1425,6 +1435,27 @@ export function SettingsDialog({
 
               <div className="field-grid">
                 <Field
+                  label={t("思考努力")}
+                  hint={t("越高推理越深入；默认按服务商设定（DeepSeek V4 默认 high）")}
+                >
+                  <SelectMenu
+                    value={reasoningEffort}
+                    options={[
+                      { value: "default", label: t("默认") },
+                      { value: "low", label: t("低") },
+                      { value: "high", label: t("高") },
+                      { value: "max", label: t("最高") },
+                    ]}
+                    onChange={(value) =>
+                      setReasoningEffort(value as ReasoningEffort)
+                    }
+                    ariaLabel={t("思考努力")}
+                  />
+                </Field>
+              </div>
+
+              <div className="field-grid">
+                <Field
                   label={t("审批超时")}
                   hint={t("超时后自动拒绝；0 表示一直等待")}
                 >
@@ -1461,6 +1492,14 @@ export function SettingsDialog({
               </div>
 
               <div className="toggle-list">
+                <Toggle
+                  checked={verificationWindow}
+                  onChange={setVerificationWindow}
+                  label={t("验证页面时显示浏览器窗口")}
+                  description={t(
+                    "关闭时，页面类验证用无窗口浏览器，不占用你的屏幕；打开后验证页面时会显示浏览器窗口，方便查看验证过程。真实运行的桌面应用窗口始终可见。",
+                  )}
+                />
                 <Toggle
                   checked={autoContinue}
                   onChange={setAutoContinue}

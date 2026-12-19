@@ -93,9 +93,8 @@ export const TOOL_GROUPS: readonly ToolGroup[] = [
   {
     id: 'codebase',
     hint:
-      'two heavyweight helpers: code_intel (language-server query) and plan_batches (a plan too large for one run). ' +
-      'Skip it when the files you need are already known.',
-    tools: [CODE_INTEL, PLAN_BATCHES],
+      'one heavyweight helper: code_intel (language-server query). Skip it when the files you need are already known.',
+    tools: [CODE_INTEL],
   },
   {
     id: 'learning',

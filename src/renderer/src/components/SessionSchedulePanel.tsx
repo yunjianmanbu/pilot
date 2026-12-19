@@ -141,6 +141,8 @@ export interface ScheduleSeed {
   content: string
   /** 由待办上的时钟按钮带进来；保存后把这条件办删掉。 */
   todoId?: string
+  /** 发起这条种子的会话；只在该会话的面板里消费。 */
+  sessionId?: string
 }
 
 /**
@@ -179,6 +181,8 @@ export function SessionSchedulePanel({
   const [tasks, setTasks] = useState<ScheduledTask[] | null>(null)
   const [content, setContent] = useState('')
   const [frequency, setFrequency] = useState<FrequencyValue>(EMPTY_FREQUENCY)
+  /** 强制重挂载频率控件：它的输入框只在挂载时读初值，不换 key 会沿用上一次的模式与时间。 */
+  const [frequencyKey, setFrequencyKey] = useState(0)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
   /** 正在改时间的任务 id；空串表示没有在编辑。 */
@@ -223,6 +227,9 @@ export function SessionSchedulePanel({
   useEffect(() => {
     if (!seed) return
     setContent(seed.content)
+    // 每次从待办带进来都用默认频率（每天到点），别沿用上一次可能已经过期的时间。
+    setFrequency(EMPTY_FREQUENCY)
+    setFrequencyKey((key) => key + 1)
     setFormOpen(true)
     setOpen(true)
     setError('')
@@ -247,6 +254,11 @@ export function SessionSchedulePanel({
     setFormOpen(false)
     setContent('')
     setError('')
+    setFrequency(EMPTY_FREQUENCY)
+    setFrequencyKey((key) => key + 1)
+    // 取消或保存后都要把种子消费掉：否则下次点「新建」保存时会误走 todoId 分支，
+    // 把当时那条件办当成要转换的对象删掉。
+    if (seed) onSeedUsed()
   }
 
   const submit = async () => {
@@ -257,7 +269,6 @@ export function SessionSchedulePanel({
       if (seed?.todoId) {
         const created = await onConvertTodoToSchedule(seed.todoId, input)
         if (!created) return
-        onSeedUsed()
       } else {
         await window.pilot.addScheduledTask(sessionId, input)
       }
@@ -412,12 +423,15 @@ export function SessionSchedulePanel({
                     void submit()
                   } else if (event.key === 'Escape') {
                     resetForm()
-                    if (seed) onSeedUsed()
                   }
                 }}
               />
             </div>
-            <ScheduleFrequency onChange={setFrequency} disabled={busy === 'new'} />
+            <ScheduleFrequency
+              key={frequencyKey}
+              onChange={setFrequency}
+              disabled={busy === 'new'}
+            />
             <div className="schedule-controls">
               <button
                 type="button"

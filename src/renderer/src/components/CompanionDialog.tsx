@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { CompanionExpiredPhone, CompanionPairing, CompanionStatus } from '../../../shared/types'
+import type {
+  CompanionExpiredPhone,
+  CompanionPairing,
+  CompanionStatus,
+  LocalPermissionId,
+  LocalPermissionItem,
+} from '../../../shared/types'
 import {
   OFFICIAL_RELAY_URL,
   RELAY_DOWNLOADS,
@@ -9,8 +15,10 @@ import {
 import { copyText } from '../clipboard'
 import { scrollBehaviorNow } from '../a11y/reduced-motion'
 import { useEscapeClose } from './useEscapeClose'
+import { LocalPermissionsSection } from './LocalPermissionsSection'
 import {
   CopyIcon,
+  DevicesIcon,
   DownloadIcon,
   LinkIcon,
   PhoneIcon,
@@ -137,6 +145,10 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
   const [qrZoom, setQrZoom] = useState(false)
   const [roots, setRoots] = useState<string[]>([])
   const [rootBusy, setRootBusy] = useState(false)
+  // 本机权限自检：每一项能不能自动打开设置页、状态如何，由主进程按平台算好。
+  const [permissions, setPermissions] = useState<LocalPermissionItem[]>([])
+  const [permissionBusy, setPermissionBusy] = useState<LocalPermissionId | null>(null)
+  const [permissionNotice, setPermissionNotice] = useState('')
   const pairingRef = useRef<HTMLElement | null>(null)
   const relayInitialized = useRef(false)
 
@@ -162,6 +174,42 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
     const timer = window.setInterval(() => void refresh(), 3000)
     return () => window.clearInterval(timer)
   }, [open, refresh])
+
+  const refreshPermissions = useCallback(async () => {
+    try {
+      setPermissions(await window.pilot.localPermissions())
+    } catch {
+      // 探测失败时保留上一次结果，不把区块整个抹掉。
+    }
+  }, [])
+
+  // 打开时查一次；从系统设置页授权回来（窗口重新获得焦点）再查一次。
+  useEffect(() => {
+    if (!open) return
+    void refreshPermissions()
+    const onFocus = () => void refreshPermissions()
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [open, refreshPermissions])
+
+  const openLocalPermission = useCallback(async (id: LocalPermissionId) => {
+    setPermissionBusy(id)
+    setPermissionNotice('')
+    try {
+      const result = await window.pilot.openLocalPermission(id)
+      if (result.opened) {
+        setPermissionNotice(t('已打开对应的系统设置页，请在该页里开启或勾选后回到这里。'))
+      } else {
+        const reason = result.reason || t('没能打开系统设置页，请手动打开系统设置')
+        setPermissionNotice(result.hint ? `${reason} — ${result.hint}` : reason)
+      }
+    } catch (error) {
+      setPermissionNotice(errorMessage(error))
+    } finally {
+      setPermissionBusy(null)
+      void refreshPermissions()
+    }
+  }, [refreshPermissions])
 
   useEffect(() => {
     if (!open) return
@@ -475,11 +523,11 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
         <div className="modal-head">
           <div className="companion-heading">
             <span className="companion-heading-icon">
-              <PhoneIcon width={19} height={19} />
+              <DevicesIcon width={19} height={19} />
             </span>
             <div>
-              <h2 id="companion-title">{t("Pilot 手机连接")}</h2>
-              <p>{t("在手机上继续会话、查看执行过程并审批工具调用。消息端到端加密。")}</p>
+              <h2 id="companion-title">{t("Pilot 设备互联")}</h2>
+              <p>{t("手机、浏览器和其他电脑上的客户端都可以接入这台电脑，继续会话、查看执行过程并审批工具调用。消息端到端加密。")}</p>
             </div>
           </div>
           <button type="button" className="modal-close" onClick={onClose} aria-label={t("关闭")}>
@@ -491,7 +539,7 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
           <div className="companion-hero">
             <div>
               <span className={`companion-status-dot${running ? ' is-on' : ''}`} />
-              <strong>{running ? t("手机连接已开启") : t("手机连接已关闭")}</strong>
+              <strong>{running ? t("设备互联已开启") : t("设备互联已关闭")}</strong>
               <p>
                 {running
                   ? status?.relayUrl
@@ -505,7 +553,7 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
               className={`companion-switch${enabled ? ' is-on' : ''}`}
               role="switch"
               aria-checked={enabled}
-              aria-label={t("开启手机连接")}
+              aria-label={t("开启设备互联")}
               disabled={loading}
               onClick={() => void toggle(!enabled)}
             >
@@ -814,6 +862,13 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
             )}
           </section>
 
+          <LocalPermissionsSection
+            items={permissions}
+            busyId={permissionBusy}
+            notice={permissionNotice}
+            onOpen={(id) => void openLocalPermission(id)}
+          />
+
           {running ? (
             <>
               <div className="companion-address">
@@ -884,7 +939,7 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
                       <QrIcon width={15} height={15} />
                       {t("扫描二维码配对")}</h3>
                     <p>
-                      {t("用手机相机或浏览器扫描，会打开 Pilot Link 并自动完成配对。")}{pairing?.mode === 'cloud' ? t("当前通过自建中继器跨网络配对。") : ''}
+                      {t("用手机扫描二维码，在手机上确认后即可连接。")}{pairing?.mode === 'cloud' ? t("当前通过自建中继器跨网络配对。") : ''}
                     </p>
                   </div>
                   <button
@@ -912,22 +967,21 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
                         title={t("点击放大二维码")}
                         aria-label={t("放大配对二维码")}
                       >
-                        <img src={pairing.qrDataUrl} alt={t("Pilot 手机连接配对二维码")} />
+                        <img src={pairing.qrDataUrl} alt={t("Pilot 设备互联配对二维码")} />
                       </button>
                       <small className="companion-qr-hint">
-                        {t("扫不上？点二维码放大，或复制下面的链接发到手机")}</small>
+                        {t("扫不上？点二维码放大")}</small>
                     </div>
                     <div className="companion-pair-meta">
                       <span className="companion-expiry">{expiresIn}</span>
                       <p>
-                        {t("在手机上打开链接并确认配对。二维码包含一次性密钥，过期后需要重新生成。")}</p>
+                        {t("扫码打开 Pilot Link，确认后即可配对。二维码一次性有效，过期请点「重新生成」。")}</p>
                       <div className="companion-pair-actions">
                         <button type="button" className="button ghost small" onClick={() => void copy()}>
                           <CopyIcon width={14} height={14} />
                           {copied ? t("已复制") : t("复制链接")}
                         </button>
                       </div>
-                      <code className="companion-url">{pairing.url}</code>
                     </div>
                   </div>
                 ) : (
@@ -1023,7 +1077,7 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
             setQrZoom(false)
           }}
         >
-          <img src={pairing.qrDataUrl} alt={t("Pilot 手机连接配对二维码")} />
+          <img src={pairing.qrDataUrl} alt={t("Pilot 设备互联配对二维码")} />
           <span>{t("点任意位置关闭")}</span>
         </div>
       ) : null}

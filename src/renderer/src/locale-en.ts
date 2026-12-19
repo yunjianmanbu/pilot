@@ -38,8 +38,8 @@ export const en: Record<string, string> = {
     "Files Pilot successfully writes or modifies are collected here automatically.",
   "Pilot 手机 App": "Pilot mobile app",
   "Pilot 手机 App 下载二维码": "Pilot mobile app download QR code",
-  "Pilot 手机连接": "Pilot mobile link",
-  "Pilot 手机连接配对二维码": "Pilot mobile pairing QR code",
+  "Pilot 设备互联": "Pilot device link",
+  "Pilot 设备互联配对二维码": "Pilot device link pairing QR code",
   "Pilot 提出": "Pilot proposal",
   "Pilot 无法启动": "Pilot could not start",
   "Pilot 是一个本地运行的自主智能体。授权一个文件夹，它就能理解代码、执行命令、修改文件，并把每次经验留在这个工作区。":
@@ -415,10 +415,10 @@ export const en: Record<string, string> = {
   "图片": "Images",
   "图片未能显示": "Image could not be displayed",
   "在下一步将消息插入当前任务": "Insert the message into the current task on its next step",
-  "在手机上打开链接并确认配对。二维码包含一次性密钥，过期后需要重新生成。":
-    "Open the link on your phone and confirm pairing. The QR code holds a one-time key; regenerate it after expiry.",
-  "在手机上继续会话、查看执行过程并审批工具调用。消息端到端加密。":
-    "Continue sessions, watch execution and approve tool calls from your phone. Messages are end-to-end encrypted.",
+  "扫码打开 Pilot Link，确认后即可配对。二维码一次性有效，过期请点「重新生成」。":
+    "Scan to open Pilot Link and confirm to pair. The QR code is one-time; regenerate it after expiry.",
+  "手机、浏览器和其他电脑上的客户端都可以接入这台电脑，继续会话、查看执行过程并审批工具调用。消息端到端加密。":
+    "Phones, browsers and other computers can connect to this computer to continue sessions, watch execution and approve tool calls. Messages are end-to-end encrypted.",
   "在文件夹中显示": "Show in folder",
   "在每次 run_shell 执行前快照工作区文件，便于回退脚本造成的修改。仅在「每次写操作前」粒度下生效；快照排除 .git、node_modules 等大型目录。":
     "Snapshot workspace files before each run_shell so script changes can be rolled back. Only applies at the every-write granularity; .git, node_modules and other large directories are excluded.",
@@ -644,7 +644,7 @@ export const en: Record<string, string> = {
   "会话结束回收进程": "Reap processes when a session ends",
   "默认开启：会话被删除、所属工作区被移除或数量超上限被裁剪时，把它启动的长驻进程（开发服务器、预览、监听脚本等）一并结束，不再占着端口。关掉后这些进程活到 Pilot 退出；改完开着的进程不受影响，只对之后结束的会话生效。":
     "On by default: when a session is deleted, its workspace is removed, or it is trimmed past the limit, its long-lived processes (dev servers, previews, watchers) are stopped too instead of holding the port. Turn it off and they live until Pilot exits; changing this never affects processes already running, only sessions that end afterwards.",
-  "开启手机连接": "Enable mobile link",
+  "开启设备互联": "Enable device link",
   "开机自启": "Open at login",
   "默认开启：登录系统后自动启动 Pilot 并在托盘待命，手机重连时不用先去开电脑。关掉后不会再被打开。仅安装版生效，开发模式不写入系统自启项。":
     "On by default: launches Pilot into the tray when you sign in, so the phone can reconnect without opening the computer first. Once you turn it off it stays off. Installed builds only; development runs never register a login item.",
@@ -673,6 +673,10 @@ export const en: Record<string, string> = {
   "待安装": "Ready to install",
   "思考": "Thinking",
   "思考过程": "Reasoning",
+  "思考努力": "Reasoning effort",
+  "越高推理越深入；默认按服务商设定（DeepSeek V4 默认 high）":
+    "Higher lets the model reason longer before answering; Default leaves it to the provider (DeepSeek V4 defaults to high)",
+  "最高": "Max",
   "展开查看完整思考": "Show the full reasoning",
   "展开查看完整说明": "Show the full note",
   "正在思考，内容会继续追加。": "Thinking — this keeps updating.",
@@ -697,9 +701,9 @@ export const en: Record<string, string> = {
   "手机可创建的工作区": "Workspaces the phone may create",
   "手机端默认只能在电脑已打开的工作区里新建会话。把目录授权在这里后， 手机可以在这些目录下新建子文件夹作为工作区；访问范围仍然限制在新工作区内。":
     "By default the phone can only start sessions in workspaces already open on the desktop. Authorize directories here and the phone may create subfolders there as workspaces; access stays confined to the new workspace.",
-  "手机连接": "Mobile link",
-  "手机连接已关闭": "Mobile link is off",
-  "手机连接已开启": "Mobile link is on",
+  "设备互联": "Device link",
+  "设备互联已关闭": "Device link is off",
+  "设备互联已开启": "Device link is on",
   "手机页面": "Mobile page",
   "打开": "Open",
   "打开会话": "Open session",
@@ -761,8 +765,7 @@ export const en: Record<string, string> = {
   "配对二维码": "Pairing QR code",
   "点击放大二维码": "Click to enlarge the QR code",
   "放大配对二维码": "Enlarge the pairing QR code",
-  "扫不上？点二维码放大，或复制下面的链接发到手机":
-    "Camera struggling? Click the code to enlarge it, or copy the link below and send it to your phone.",
+  "扫不上？点二维码放大": "Camera struggling? Click the QR code to enlarge it.",
   "点任意位置关闭": "Click anywhere to close",
   "把其他项目空间作为只读参照加入下一条消息，模型需要时会读取其中的文件。":
     "Add other projects as read-only references for the next message; the model reads their files when needed.",
@@ -895,6 +898,9 @@ export const en: Record<string, string> = {
   "最近活动": "Recent",
   "有": "Yes",
   "未命名会话": "Untitled session",
+  "线上正在跑": "Running on the remote machine",
+  "停止": "Stop",
+  "停止这条远程会话": "Stop this remote session",
   "未授权任何目录。手机端只能在电脑已打开的工作区里新建会话。":
     "No directories authorized. The phone can only start sessions in workspaces already open on the desktop.",
   "未暂存改动": "Unstaged changes",
@@ -1986,6 +1992,10 @@ export const en: Record<string, string> = {
   "{v1} 个附属文件": "{v1} attached files",
   "看这份技能的完整说明": "Read the full instructions for this skill",
   "看全文": "Read",
+  "技能全文：{v1}": "Skill text: {v1}",
+  "正在读取全文…": "Reading the full text…",
+  "读不到这条技能的正文，请检查文件是否还在，然后点「刷新」重试。":
+    "Could not read this skill's body. Check that the file still exists, then click Reload to try again.",
   "把这条技能带进输入框": "Put this skill into the composer",
   "用这条": "Use this one",
   "什么时候用": "When to use",
@@ -2482,6 +2492,9 @@ export const en: Record<string, string> = {
   "评估模型评分 + 运行记录统计；权重随评估自动调优（指标集 v{v1}）":
     "Evaluation-model score plus run-record statistics; weights re-tune automatically (metric set v{v1})",
   "产出质量闸门": "Output quality gate",
+  "验证页面时显示浏览器窗口": "Show the browser window during page verification",
+  "关闭时，页面类验证用无窗口浏览器，不占用你的屏幕；打开后验证页面时会显示浏览器窗口，方便查看验证过程。真实运行的桌面应用窗口始终可见。":
+    "Off: page verification runs in a headless browser without taking over your screen. On: a visible browser window opens during verification so you can watch it. A running desktop app window stays visible either way.",
   "让探索任务围绕可度量的产出质量展开：由你在下面配置的评估模型按可自动调优的指标给当前产出打分，分数高于现行基线时，顶栏三个点菜单里的产出质量项会亮角标，并发一条桌面通知。它不会自己上线：只有你在产出质量面板里批准某个候选版本后，才会用固定脚本打包。评估模型不可用时仍记录客观指标，只是缺少评审分。":
     "Turns exploration into work on measurable output quality: the evaluation model you configure below scores the current output against tunable metrics, and when the score beats the current baseline the Output quality item in the title-bar menu gets a badge and a desktop notification appears. Nothing ships on its own: packaging only runs with a fixed script after you approve a specific candidate in the Output quality panel. If the evaluation model is unavailable the objective metrics are still recorded, just without a review score.",
   "授权后执行的打包命令": "Packaging command run after authorization",
@@ -3317,6 +3330,9 @@ export const en: Record<string, string> = {
     "Started at {v1}",
   "副线队列":
     "Background queue",
+  "同机": "Same PC",
+  "电脑": "Computer",
+  "同一台电脑的 Pilot 挂在同一个电脑图标下": "Pilots on the same computer sit under one computer icon",
   "同一时刻只跑一个，有会话时主动让路":
     "One job at a time, and it yields while a session runs",
   "进行中的会话":
@@ -4193,8 +4209,8 @@ export const en: Record<string, string> = {
   "远程": "Remote",
   "接入后，这里的会话列表会多出一组远程电脑：任务在对方电脑上执行，本机只负责显示和输入。":
     "After pairing, this session list gains a remote-computer group: the task runs on that computer while this one only shows and types.",
-  "在要执行任务的那台电脑上打开 Pilot，点顶栏的手机连接按钮。":
-    "Open Pilot on the computer that should run the task and click the phone button in the top bar.",
+  "在要执行任务的那台电脑上打开 Pilot，点顶栏的设备互联按钮。":
+    "Open Pilot on the computer that should run the task and click the device link button in the top bar.",
   "复制其中的接入码（以 pilot://pair# 开头）。":
     "Copy the access code there (it starts with pilot://pair#).",
   "粘贴到下面，然后在对方电脑上确认这次接入。":
@@ -4205,8 +4221,8 @@ export const en: Record<string, string> = {
   "接入": "Add",
   "对方电脑": "Other computer",
   "粘接入码": "Paste a code",
-  "在对方电脑上打开 Pilot 的「手机连接」，点「唯一码直连」看它的 9 位唯一码和当前密码。":
-    "On the other computer, open Phone connection in Pilot and click Direct link by code to see its 9-digit code and current password.",
+  "在对方电脑上打开 Pilot 的「设备互联」，点「唯一码直连」看它的 9 位唯一码和当前密码。":
+    "On the other computer, open Device link in Pilot and click Direct link by code to see its 9-digit code and current password.",
   "密码每 5 分钟自动更换，过期就重新看一遍对方屏幕上显示的当前密码。":
     "The password changes every 5 minutes; if it expired, read the current one on that screen again.",
   "输入后点接入；对方无需再点确认，凭据之后可以随时移除。":
@@ -4533,6 +4549,12 @@ export const en: Record<string, string> = {
   "运行中 {v1} · 排队 {v2} · 共 {v3}": "{v1} running · {v2} queued · {v3} total",
   "还没有派出去的任务": "No dispatched tasks yet",
   "会话已删除": "Session deleted",
+  "会话已丢失": "Session lost",
+  "取消派单": "Cancel dispatch",
+  "重派": "Dispatch again",
+  "删除派单记录": "Delete dispatch record",
+  "清理遗留派单": "Clean up leftover dispatches",
+  "已停止": "Stopped",
   "远程执行": "Remote run",
   "对话": "Chat",
   "正在安装更新": "Installing update",
@@ -4599,8 +4621,8 @@ export const en: Record<string, string> = {
   "导出工作区…": "Export workspace…",
   "这个路径不在当前工作区里，文件面板只能在工作区内定位":
     "That path is outside this workspace, so the file panel cannot jump to it.",
-  "用手机相机或浏览器扫描，会打开 Pilot Link 并自动完成配对。":
-    "Scan with your phone camera or browser to open Pilot Link and pair automatically.",
+  "用手机扫描二维码，在手机上确认后即可连接。":
+    "Scan the QR code with your phone and confirm on the phone to connect.",
   "唯一码直连": "Direct link by code",
   "在手机「添加电脑 → 唯一码直连」里输入下面的唯一码和当前密码即可连接，无需在电脑上确认。密码每 5 分钟自动更换。":
     "On the phone, open Add computer → Direct link by code and enter the code and current password below to connect without confirming on the computer. The password rotates every 5 minutes.",
@@ -4613,14 +4635,22 @@ export const en: Record<string, string> = {
   "当前没有配置中继地址：唯一码直连需要手机通过中继访问这台电脑，请在下方选择官方中继或填写自建地址。":
     "No relay address is configured: direct link by code needs the phone to reach this computer through a relay. Pick the official relay below or enter your own address.",
   "远程 Pilot 管理": "Remote Pilot management",
-  "在这里接入、连接和配置别的电脑上的 Pilot。连上之后可以在会话里直接让它干活：派任务用 remote_pilot，执行命令或 SSH 用 remote_ssh（每次调用前会弹框请你授权）。":
-    "Add, connect to and configure Pilot on other computers here. Once connected you can put it to work from a session: remote_pilot dispatches tasks, remote_ssh runs commands or SSH (each call asks for your approval first).",
+  "多 Pilot 拓扑图": "Multi-Pilot topology",
+  "中心是本机：周围是已接入的远程 Pilot、允许反控本机的 Pilot 和已连接的移动端，连线上的箭头标出控制、反向控制与连入本机的方向。":
+    "This computer sits in the centre. The nodes around it are the remote Pilots this computer connects to, the Pilots allowed to control it and the connected mobile devices; the arrows show control, reverse control and connections coming in.",
+  "移动端": "Mobile device",
+  "本机": "This computer",
+  "反向控制": "Reverse control",
+  "连入本机": "Incoming link",
+  "未命名": "Untitled",
+  "在这里接入、连接和配置别的电脑上的 Pilot。连上之后可以在会话里直接让它干活：派任务用 remote_pilot，执行命令或 SSH 用 remote_ssh（每个任务首次调用前会弹框请你授权，批准后同一次任务内不再重复询问）。":
+    "Add, connect to and configure Pilot on other computers here. Once connected you can put it to work from a session: remote_pilot dispatches tasks, remote_ssh runs commands or SSH (the first call in a task asks for your approval; once approved, the rest of that task does not ask again).",
   "台已接入": "paired",
   "台在线": "online",
   "台允许反控": "allow reverse control",
   "还没有接入远程 Pilot": "No remote Pilot paired yet",
-  "在被控那台电脑的「手机连接」里生成接入码，再回到这里点「接入远程电脑」；没有界面的命令行节点可以在同一个弹框里登记。":
-    "Generate an access code in Phone connection on the controlled computer, then click Add a remote computer here; a headless command-line node can be enrolled in the same dialog.",
+  "在被控那台电脑的「设备互联」里生成接入码，再回到这里点「接入远程电脑」；没有界面的命令行节点可以在同一个弹框里登记。":
+    "Generate an access code in Device link on the controlled computer, then click Add a remote computer here; a headless command-line node can be enrolled in the same dialog.",
   "已允许反控": "Reverse control on",
   "反控关闭": "Reverse control off",
   "运行 {v1} 个会话": "{v1} sessions running",
@@ -4641,6 +4671,70 @@ export const en: Record<string, string> = {
   "在系统终端里 ssh 到这台机器": "Open a system terminal and ssh into this machine",
   "先连上这台机器再打开 SSH 终端": "Connect to this machine before opening an SSH terminal",
   "已在新终端里打开 SSH：{v1}": "Opened SSH in a new terminal: {v1}",
+  "直连 SSH 不通，已通过中继打开远程终端：{v1}": "Direct SSH unreachable; opened a relayed remote terminal: {v1}",
   "打开 SSH 终端失败（{v1}）：{v2}": "Failed to open the SSH terminal ({v1}): {v2}",
-  "远程 Pilot：接入、连接、反控开关与远程会话入口": "Remote Pilot: pairing, connections, reverse control and remote session entry"
+  "远程 Pilot：接入、连接、反控开关与远程会话入口": "Remote Pilot: pairing, connections, reverse control and remote session entry",
+  "打开 SSH 终端失败：{v1}": "Failed to open the SSH terminal: {v1}",
+  "「共享」设置页": "Sharing settings pane",
+  "「可选功能」设置页": "Optional Features settings pane",
+  "已在对方电脑上打开{v1}，请对方开启 SSH 服务后再点「打开 SSH 终端」":
+    "Opened {v1} on the other computer. Ask them to turn on SSH, then click Open SSH terminal.",
+  "{v1}；请在对方电脑上执行：{v2}":
+    "{v1}; run this on the other computer: {v2}",
+  "对方无法自动打开设置页":
+    "Could not open the settings page on the other computer automatically",
+  "打开对方设置页失败：{v1}":
+    "Failed to open the settings page on the other computer: {v1}",
+  "在对方电脑上打开系统设置页；仍需对方本人开启 SSH 服务":
+    "Open the system settings page on the other computer; the person there still has to turn on SSH",
+  "已改名为「{v1}」": "Renamed to \"{v1}\"",
+  "已恢复对方自报的名称": "Restored the name reported by the remote computer",
+  "改名失败：{v1}": "Rename failed: {v1}",
+  "远程连接名称": "Remote connection name",
+  "留空则显示对方自报的名字": "Leave empty to show the name the remote computer reports",
+  "保存名称": "Save name",
+  "修改远程连接名称": "Rename this remote connection",
+  "修改远程连接显示的名称": "Change the name shown for this remote connection",
+  "已允许反控本机的 Pilot": "Pilots allowed to control this computer",
+  "别的 Pilot 连到本机并打开了反控后会出现在这里：本机可以通过 remote_pilot / remote_ssh 反向调用它们。":
+    "A Pilot that connects here and turns on reverse control shows up in this list: this computer can call it back with remote_pilot / remote_ssh.",
+  "反控对端": "Reverse peer",
+  // 手机连接弹窗「本机权限与授权」区块
+  "本机权限与授权": "Local permissions & authorization",
+  "下面是这台电脑上 Pilot 依赖、需要你在系统设置里亲自开启的权限。不开启只影响对应能力，其余功能照常可用。":
+    "Permissions this computer's Pilot relies on that you need to enable in system settings yourself. Leaving one off only limits the matching capability; everything else still works.",
+  "SSH 服务（远程登录）": "SSH service (Remote Login)",
+  "不开启时，另一台 Pilot 的「打开 SSH 终端」和 remote_ssh 的 SSH 直连隧道用不了（remote_ssh 仍可回落中继执行命令）。":
+    "When off, another Pilot cannot use Open SSH terminal or the direct SSH tunnel behind remote_ssh (remote_ssh can still fall back to the relay).",
+  "打开 SSH 设置": "Open SSH settings",
+  "屏幕录制": "Screen Recording",
+  "不授权时，截图、列出窗口和抓帧得到的画面会缺失或全黑。":
+    "Without it, screenshots, window capture and frames taken while driving come out missing or black.",
+  "打开屏幕录制设置": "Open Screen Recording settings",
+  "自动化（控制「终端」）": "Automation (control Terminal)",
+  "不授权时，在这台电脑上点「打开 SSH 终端」无法让「终端」应用新开标签执行 ssh。":
+    "Without it, Open SSH terminal on this computer cannot open a new tab in Terminal to run ssh.",
+  "打开自动化设置": "Open Automation settings",
+  "系统通知": "System notifications",
+  "不开启时，任务完成、定时任务到点和审批请求的系统通知不会弹出。":
+    "When off, system notifications for finished tasks, due scheduled tasks and approval requests will not appear.",
+  "未开启": "Off",
+  "需确认": "Check manually",
+  "本地网络与防火墙": "Local network & firewall",
+  "不放行时，手机或另一台 Pilot 不能在同一局域网直接连上这台电脑，只能走中继。":
+    "Without it, a phone or another Pilot cannot connect directly on the same LAN and has to use the relay.",
+  "打开网络放行设置": "Open network settings",
+  "已打开对应的系统设置页，请在该页里开启或勾选后回到这里。":
+    "Opened the matching settings page. Turn it on there, then come back here.",
+  "没能打开系统设置页，请手动打开系统设置":
+    "Could not open the settings page. Open system settings manually.",
+  "完全磁盘访问（文稿、桌面、下载）": "Full Disk Access (Documents, Desktop, Downloads)",
+  "不授权时，Pilot 在「文稿」「桌面」「下载」里读写工作区文件、执行命令、导出和保存检查点会被系统拦下或反复弹窗（默认工作区就在「文稿 / Pilot」）。":
+    "Without it, Pilot is blocked or repeatedly prompted when reading and writing workspace files, running commands, exporting or saving checkpoints in Documents, Desktop or Downloads (the default workspace lives in Documents/Pilot).",
+  "打开完全磁盘访问设置": "Open Full Disk Access settings",
+  "开机自启（登录项）": "Open at login (login item)",
+  "不开启时，电脑重启后 Pilot 不会自动启动，定时任务、设备互联和远程控制要等手动打开 Pilot 后才恢复。":
+    "When off, Pilot does not start by itself after a reboot; scheduled tasks, device link and remote control resume only after Pilot is opened by hand.",
+  "打开启动项设置": "Open startup settings",
+  "反控本机的设备": "Devices that control this computer"
 }

@@ -9,7 +9,9 @@ import type {
   RemoteEnrollInvite,
   RemoteEnrollSelfResult,
   RemoteHostView,
+  RemoteReversePeer,
 } from '../../shared/types'
+import { reversePeerViews } from '../companion/reverse-peers'
 import { enrollNodeToController } from '../remote/remote-enroll-client'
 import {
   normalizeCreatedSession,
@@ -34,6 +36,17 @@ export function registerRemoteIpc(ctx: IpcContext): void {
 
   ctx.handle('pilot:remote-hosts', () => service().list())
 
+  // 反控对端：被控端（A）视角，列出连到本机、并在它那边打开了「反控」的 Pilot（B）。
+  // B 发来的 `reverse.set` 会把 A 侧配对记录的 `reverse` 置上，所以这里直接读配对记录；
+  // 连接服务还没起来时返回空列表，不让面板因此报错。
+  ctx.handle('pilot:remote-reverse-peers', (): RemoteReversePeer[] => {
+    const companion = ctx.companion
+    if (!companion) return []
+    return reversePeerViews(companion.state.phones, (phoneId) =>
+      companion.byPhone.has(phoneId),
+    )
+  })
+
   ctx.handle('pilot:remote-pair', async (linkText: string, name?: string) => {
     const text = typeof linkText === 'string' ? linkText.trim() : ''
     if (!text) throw new Error('请先粘贴对方电脑生成的接入码')
@@ -52,9 +65,16 @@ export function registerRemoteIpc(ctx: IpcContext): void {
   ctx.handle('pilot:remote-connect', (id: string) => service().connect(id))
   ctx.handle('pilot:remote-disconnect', (id: string) => service().disconnect(id))
   ctx.handle('pilot:remote-remove', (id: string) => service().remove(id))
+  ctx.handle('pilot:remote-rename', (id: string, name: string) =>
+    service().rename(id, typeof name === 'string' ? name : ''),
+  )
   ctx.handle('pilot:remote-reverse', (id: string, enabled: boolean) =>
     service().setReverse(id, enabled === true),)
   ctx.handle('pilot:remote-open-ssh-terminal', (id: string) => service().openSshTerminal(id))
+  // 对方没开 SSH 时，界面上「打开设置页」按钮：先取回可执行的修复动作，
+  // 再由用户点按钮让对面那台电脑自己打开系统授权页。
+  ctx.handle('pilot:remote-ssh-fix', (id: string) => service().sshFix(id))
+  ctx.handle('pilot:remote-ssh-open-settings', (id: string) => service().openSshSettings(id))
 
   /**
    * 远程会话列表。`sessions.list` 是手机端与 A 端共用的方法名，B 端不做区分，
@@ -109,6 +129,12 @@ export function registerRemoteIpc(ctx: IpcContext): void {
 
   ctx.handle('pilot:remote-stop', (id: string, sessionId: string) =>
     service().link(id).request('chat.stop', { sessionId }),
+  )
+
+  // 管理面板「线上正在跑」列表的停止按钮用这条；与 `pilot:remote-stop` 同一动作，
+  // 单独一条通道让面板不必依赖会话视图的通道命名。
+  ctx.handle('pilot:remote-stop-session', (id: string, sessionId: string) =>
+    service().stopRunningSession(id, sessionId),
   )
 
   /**

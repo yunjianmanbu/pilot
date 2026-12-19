@@ -66,7 +66,22 @@ export function resolveDispatchView(
   probe: DispatchProbe,
 ): SpecialistDispatchView {
   if (dispatch.pending === true) return { ...dispatch, state: 'queued', sessionTitle: '' }
-  if (dispatch.hostId) return { ...dispatch, state: 'remote', sessionTitle: '' }
+  if (dispatch.hostId) {
+    // 远程派单看持久化的结算结论（见 RemoteDispatchOutcome）：没结算 = 远程执行中。
+    const remote: SpecialistDispatchState =
+      dispatch.remoteOutcome === 'completed'
+        ? 'done'
+        : dispatch.remoteOutcome === 'failed'
+          ? 'failed'
+          : dispatch.remoteOutcome === 'stopped'
+            ? 'stopped'
+            : dispatch.remoteOutcome === 'lost'
+              ? 'lost'
+              : dispatch.remoteOutcome === 'timeout'
+                ? 'timeout'
+                : 'remote'
+    return { ...dispatch, state: remote, sessionTitle: '' }
+  }
   const session = probe.session(dispatch.sessionId)
   if (!session) return { ...dispatch, state: 'missing', sessionTitle: '' }
   const state: SpecialistDispatchState = probe.isRunning(session.id)
@@ -190,4 +205,99 @@ export function registerSpecialistIpc(ctx: IpcContext): void {
     ctx.broadcast({ type: 'specialists.changed', specialistId })
     return dispatchViews(ctx, specialistId)
   })
+
+  // 取消：停掉落点会话当前这一轮，并把记录标成已回报。工位会话是控制面，
+  // 停手后看板不应该再把它当「还在跑」。
+  ctx.handle('pilot:specialist-dispatch-cancel', async (id: string, specialistId?: string) => {
+    const dispatch = ctx.store.specialistDispatches().find((entry) => entry.id === id)
+    if (!dispatch) throw new Error('派单记录不存在，可能已被清理')
+    if (dispatch.hostId) throw new Error('远程派单请在对应的主机上停止')
+    if (dispatch.pending !== true && dispatch.sessionId && ctx.runner.isRunning(dispatch.sessionId)) {
+      await ctx.runner.cancelRun(dispatch.sessionId)
+    }
+    await ctx.store.cancelSpecialistDispatch(id)
+    const owner = specialistId ?? dispatch.specialistId
+    ctx.broadcast({ type: 'specialists.changed', specialistId: owner })
+    return dispatchViews(ctx, owner)
+  })
+
+  // 重派：按原内容与专员重新登记一条，投到原落点；原落点已删或落在工位会话时，
+  // 改投该专员工位所在工作区的一条普通会话（没有就新建）。
+  ctx.handle('pilot:specialist-dispatch-redispatch', async (id: string, specialistId?: string) => {
+    const source = ctx.store.specialistDispatches().find((entry) => entry.id === id)
+    if (!source) throw new Error('派单记录不存在，可能已被清理')
+    if (source.hostId) throw new Error('远程派单请在对应的主机上重新派发')
+    const target = await resolveRedispatchTarget(ctx, source)
+    await ctx.store.redispatchSpecialistDispatch(source.id, target)
+    const owner = specialistId ?? source.specialistId
+    ctx.broadcast({ type: 'specialists.changed', specialistId: owner })
+    ctx.broadcast({ type: 'sessions.changed', workspacePath: target.workspacePath })
+    await ctx.runner.sendMessage(target.sessionId, source.content, 'queue')
+    return dispatchViews(ctx, owner)
+  })
+
+  // 清理：删掉落点会话已不存在的遗留记录，以及已回报超过 7 天的旧记录。
+  ctx.handle('pilot:specialist-dispatch-cleanup', async (specialistId?: string) => {
+    await ctx.store.cleanupSpecialistDispatches(specialistId)
+    ctx.broadcast({ type: 'specialists.changed', specialistId })
+    return dispatchViews(ctx, specialistId)
+  })
+}
+
+/** 重派落到哪条会话：原落点还能接活就用它，否则用专员工作区里的普通会话。 */
+export interface RedispatchTarget {
+  sessionId: string
+  workspacePath: string
+  targetName: string
+}
+
+/**
+ * 给一次重派选落点会话。
+ *
+ * 工位会话与评审会话都不能当落点：前者是控制面（塞进去会把对话堵住），
+ * 后者只读代码。原落点两者皆是、或已被删除时，先在该专员工作区找一条已有
+ * 的普通会话，没有就新建一条挂在上班。
+ */
+export async function resolveRedispatchTarget(
+  ctx: Pick<IpcContext, 'store'>,
+  source: SpecialistDispatch,
+): Promise<RedispatchTarget> {
+  const store = ctx.store
+  const deskSessions = new Set(
+    store
+      .specialists()
+      .map((entry) => entry.sessionId)
+      .filter((id) => id !== ''),
+  )
+  const usable = (id: string): boolean => {
+    const session = store.session(id)
+    return Boolean(session) && session!.kind !== 'review' && !deskSessions.has(id)
+  }
+  const original = store.session(source.sessionId)
+  if (original && usable(source.sessionId)) {
+    return {
+      sessionId: original.id,
+      workspacePath: original.workspacePath,
+      targetName: source.targetName || original.title,
+    }
+  }
+  const owner = store.specialist(source.specialistId)
+  const deskSession = owner?.sessionId ? store.session(owner.sessionId) : null
+  const workspacePath = deskSession?.workspacePath || source.workspacePath || ''
+  if (!workspacePath) throw new Error('该专员没有可用的工作区，无法重派')
+  const existing = store.sessions(workspacePath).find((session) => usable(session.id))
+  if (existing) {
+    return {
+      sessionId: existing.id,
+      workspacePath,
+      targetName: source.targetName || existing.title,
+    }
+  }
+  const title = source.content.split('\n')[0]?.trim().slice(0, 60) || source.targetName || '重派任务'
+  const created = await store.createSession(workspacePath, { title })
+  return {
+    sessionId: created.id,
+    workspacePath: created.workspacePath,
+    targetName: source.targetName || created.title,
+  }
 }

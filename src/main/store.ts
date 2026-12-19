@@ -12,7 +12,7 @@ import type { ApiKeyState, ApprovalMode, BatchItem, BatchPlan, BatchPlanInput, C
 import { normalizeTodoPriority } from '../shared/todos'
 import { appendBatchPlan, buildBatchPlan } from '../shared/batches'
 import type { FavoriteFile, FavoriteFileInput } from '../shared/types'
-import type { Specialist, SpecialistDispatch, SpecialistDispatchInput, SpecialistInput } from '../shared/types'
+import type { RemoteDispatchOutcome, Specialist, SpecialistDispatch, SpecialistDispatchInput, SpecialistInput } from '../shared/types'
 import { evolutionPolicyKey } from '../shared/evolution'
 import { sanitizeCandidate, sanitizeQualityState } from '../shared/quality'
 import {
@@ -95,8 +95,16 @@ import {
   MAX_SPECIALIST_DISPATCHES,
   MAX_SPECIALISTS,
   MAX_SPECIALIST_DEPTH,
+  sanitizeRemoteDispatch,
+  validRemoteDispatchStatus,
+  MAX_REMOTE_DISPATCHES,
 } from './store-schema'
-import type { BenchmarkAdaptState } from './store-schema'
+import type {
+  BenchmarkAdaptState,
+  PersistedRemoteDispatch,
+  RemoteDispatchInput,
+  RemoteDispatchStatus,
+} from './store-schema'
 import { MAX_FAVORITE_FILES } from './store-schema'
 
 // 导出/导入包的接线。类型走 `import type`，避免把 jszip 拖进 store 的运行时依赖。
@@ -111,6 +119,12 @@ import type {
 
 /** 与 `createSession` 里的裁剪阈值保持一致：一个工作区只留 200 个会话。 */
 const MAX_IMPORTED_WORKSPACE_SESSIONS = 200
+
+/**
+ * 已回报的派单在本地保留多久（7 天）：过了就靠看板的「清理」入口删掉，
+ * 未回报的交给用户自己决定（取消/重派/删除）。
+ */
+export const SPECIALIST_DISPATCH_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
 
 // 公开 API 仍在 store.ts 导出：调用方不需要知道内部怎么分层。
 // 类型必须用 `export type`：打包器（rolldown）会按运行时导出解析，漏了就直接报
@@ -661,6 +675,8 @@ export class Store {
       // 用户以为派出去的任务「消失了」（读侧 sanitizeSpecialistDispatches 只决定
       // 磁盘上有什么能读回来，写侧不写就永远是空的）。
       specialistDispatches: this.state.specialistDispatches,
+      // 远程派单台账是控制端的用户数据：不写进 core 就等于重启后看不到派过什么。
+      remoteDispatches: this.state.remoteDispatches,
       quickCommands: this.state.quickCommands,
       // 收藏的文件同样是用户数据：writeCore 收 Record<string, unknown>，
       // 漏一个键不报错，只是重启后收藏页变空。
@@ -1254,6 +1270,7 @@ export class Store {
       maxContextTokens: this.state.settings.maxContextTokens,
       maxOutputTokens: this.state.settings.maxOutputTokens,
       temperature: this.state.settings.temperature,
+      reasoningEffort: this.state.settings.reasoningEffort,
       autoReflect: this.state.settings.autoReflect,
       autoEvolve: this.state.settings.autoEvolve,
       autoContinue: this.state.settings.autoContinue,
@@ -1286,6 +1303,7 @@ export class Store {
       sandboxAutoAllow: this.state.settings.sandboxAutoAllow,
       allowUnattendedBuild: this.state.settings.allowUnattendedBuild,
       fullAutonomy: this.state.settings.fullAutonomy,
+      verificationWindow: this.state.settings.verificationWindow,
       learningMode: this.state.settings.learningMode,
       learningHosts: [...this.state.settings.learningHosts],
       learningShellIsolation: this.state.settings.learningShellIsolation,
@@ -1511,7 +1529,15 @@ export class Store {
     const kept = this.state.settings.remoteHosts.filter(
       (entry) => entry.id !== input.id && entry.deviceId !== input.deviceId,
     )
-    const next = normalizeRemoteHosts([...kept, { ...input, addedAt: input.addedAt || now() }])
+    // 重新配对同一台机器会换掉凭据，但用户给它起的名字要留下来。
+    const previous = this.state.settings.remoteHosts.find(
+      (entry) => entry.id === input.id || entry.deviceId === input.deviceId,
+    )
+    const alias = input.alias ?? previous?.alias
+    const next = normalizeRemoteHosts([
+      ...kept,
+      { ...input, ...(alias ? { alias } : {}), addedAt: input.addedAt || now() },
+    ])
     if (!next.some((entry) => entry.id === input.id)) {
       throw new Error('远程主机信息不完整，无法保存')
     }
@@ -1542,6 +1568,107 @@ export class Store {
     })
     if (changed) await this.save()
     return this.remoteHosts()
+  }
+
+  /**
+   * 给远程主机改名（只改本机显示名，不影响对端）。传空字符串表示恢复显示
+   * 对端自报的设备名。控制字符去掉后按 60 字符截断，与读侧白名单同一口径。
+   */
+  async renameRemoteHost(id: string, name: string): Promise<PersistedRemoteHost[]> {
+    const clean = String(name ?? '')
+      .replace(/[\u0000-\u001f\u007f]/g, '')
+      .trim()
+      .slice(0, 60)
+    let found = false
+    let changed = false
+    this.state.settings.remoteHosts = this.state.settings.remoteHosts.map((entry) => {
+      if (entry.id !== id) return entry
+      found = true
+      if ((entry.alias ?? '') === clean) return entry
+      changed = true
+      if (!clean) {
+        const next = { ...entry }
+        delete next.alias
+        return next
+      }
+      return { ...entry, alias: clean }
+    })
+    if (!found) throw new Error('这台远程电脑不在列表里，可能已经被移除')
+    if (changed) await this.save()
+    return this.remoteHosts()
+  }
+
+  /** 派给远程 Pilot 的任务台账，新的在前。传 hostId 只看一台主机的。 */
+  remoteDispatches(hostId?: string): PersistedRemoteDispatch[] {
+    const key = (hostId ?? '').trim()
+    return this.state.remoteDispatches
+      .filter((entry) => !key || entry.hostId === key)
+      .map((entry) => ({ ...entry }))
+  }
+
+  /**
+   * 记一次远程派单：同一台主机的同一条会话只留一条记录。
+   *
+   * 复用同一条会话继续派活是最常见的情形，重复记会让台账出现一串「同一会话」
+   * 的旧行，也让「上次派给哪条会话」的判断变得不确定。命中旧记录就原地更新
+   * （给了的字段覆盖、没给的保留），时间推进到这一次，并挪到最前。
+   */
+  async recordRemoteDispatch(input: RemoteDispatchInput): Promise<PersistedRemoteDispatch> {
+    const at = new Date().toISOString()
+    const hostId = typeof input.hostId === 'string' ? input.hostId.trim() : ''
+    const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : ''
+    const existing =
+      hostId && sessionId
+        ? this.state.remoteDispatches.find(
+            (entry) => entry.hostId === hostId && entry.sessionId === sessionId,
+          )
+        : undefined
+    const clean = sanitizeRemoteDispatch({
+      ...(existing ?? {}),
+      ...(input.hostName !== undefined ? { hostName: input.hostName } : {}),
+      ...(input.workspacePath !== undefined ? { workspacePath: input.workspacePath } : {}),
+      ...(input.content !== undefined ? { content: input.content } : {}),
+      hostId,
+      sessionId,
+      id: existing?.id || randomUUID(),
+      status: input.status ?? existing?.status ?? 'sent',
+      createdAt: at,
+      updatedAt: at,
+    })
+    if (!clean) throw new Error('派单记录不完整：缺少远程主机或会话')
+    const rest = this.state.remoteDispatches.filter((entry) => entry.id !== clean.id)
+    this.state.remoteDispatches = [clean, ...rest].slice(0, MAX_REMOTE_DISPATCHES)
+    await this.save()
+    return { ...clean }
+  }
+
+  /** 更新一条台账的状态并推进 updatedAt；记录已不在时返回 false。 */
+  async updateRemoteDispatchStatus(id: string, status: RemoteDispatchStatus): Promise<boolean> {
+    const index = this.state.remoteDispatches.findIndex((entry) => entry.id === id)
+    if (index < 0) return false
+    const current = this.state.remoteDispatches[index]
+    if (!current) return false
+    const next: PersistedRemoteDispatch = {
+      ...current,
+      status: validRemoteDispatchStatus(status),
+      updatedAt: new Date().toISOString(),
+    }
+    this.state.remoteDispatches = this.state.remoteDispatches.map((entry, at) =>
+      at === index ? next : entry,
+    )
+    await this.save()
+    return true
+  }
+
+  /** 清空台账；传 hostId 只清那台主机的记录。没有可清的记录时不写盘。 */
+  async clearRemoteDispatches(hostId?: string): Promise<void> {
+    const key = (hostId ?? '').trim()
+    const next = key
+      ? this.state.remoteDispatches.filter((entry) => entry.hostId !== key)
+      : []
+    if (next.length === this.state.remoteDispatches.length) return
+    this.state.remoteDispatches = next
+    await this.save()
   }
 
   async addWorkspace(
@@ -3063,6 +3190,103 @@ export class Store {
     return true
   }
 
+  /**
+   * 远程派单结算：写下结论（remoteOutcome / remoteSettledAt）并标为已回报（reportedAt）。
+   *
+   * 三件事一起写：只写结论不标回报，下一轮轮询还会再查再投；只标回报不写结论，
+   * 看板就永远停在「远程执行」。记录已经不在了（看板里被删）时返回 false。
+   */
+  async settleSpecialistDispatchRemote(
+    id: string,
+    outcome: RemoteDispatchOutcome,
+    at = new Date().toISOString(),
+  ): Promise<boolean> {
+    const index = this.state.specialistDispatches.findIndex((entry) => entry.id === id)
+    if (index < 0) return false
+    const current = this.state.specialistDispatches[index]
+    if (!current) return false
+    this.state.specialistDispatches[index] = {
+      ...current,
+      remoteOutcome: outcome,
+      remoteSettledAt: at,
+      reportedAt: current.reportedAt || at,
+    }
+    await this.save()
+    return true
+  }
+
+  /**
+   * 取消一条派单：记录上打 `reportedAt`，看板不再把它当「未回报」。
+   *
+   * 停掉落点会话的 run 是调用方（runner / IPC）的事：store 只碰记录。
+   * 记录已不存在时返回 false，不抛错。
+   */
+  async cancelSpecialistDispatch(id: string): Promise<boolean> {
+    return this.markSpecialistDispatchReported(id)
+  }
+
+  /**
+   * 按原内容与专员重新登记一条派单，投到新选定的落点会话。
+   *
+   * 原记录保留不动（那是历史），新的一条不带 `reportedAt` / `remoteOutcome` /
+   * `pending`：它是全新发出的一单，等结果回来再结算。
+   */
+  async redispatchSpecialistDispatch(
+    id: string,
+    target: { sessionId: string; workspacePath: string; targetName: string },
+  ): Promise<SpecialistDispatch[]> {
+    const source = this.state.specialistDispatches.find((entry) => entry.id === id)
+    if (!source) throw new Error('派单记录不存在，可能已被清理')
+    const dispatch = sanitizeSpecialistDispatch({
+      specialistId: source.specialistId,
+      sessionId: target.sessionId,
+      workspacePath: target.workspacePath,
+      hostId: '',
+      targetName: target.targetName || source.targetName,
+      content: source.content,
+      source: source.source,
+      id: randomUUID(),
+      createdAt: new Date().toISOString(),
+    })
+    if (!dispatch) throw new Error('派单记录不完整：缺少专员或会话')
+    this.state.specialistDispatches = [dispatch, ...this.state.specialistDispatches].slice(
+      0,
+      MAX_SPECIALIST_DISPATCHES,
+    )
+    await this.save()
+    return this.specialistDispatches(source.specialistId)
+  }
+
+  /**
+   * 清理遗留派单：本地落点会话已经不存在的（看板一直显示 missing），或已回报
+   * 超过 7 天的。排队中的不删（它还没选落点），远程派单也不算会话丢失
+   * （落点在对方机器上，本机查不到不代表没了）。
+   *
+   * 返回删掉的条数；没有可删的不写盘。
+   */
+  async cleanupSpecialistDispatches(
+    specialistId?: string,
+    now: number = Date.now(),
+  ): Promise<number> {
+    const key = (specialistId ?? '').trim()
+    const shouldDrop = (entry: SpecialistDispatch): boolean => {
+      if (key && entry.specialistId !== key) return false
+      if (entry.pending === true) return false
+      if (!entry.hostId && !this.session(entry.sessionId)) return true
+      if (entry.reportedAt) {
+        const at = Date.parse(entry.reportedAt)
+        if (Number.isFinite(at) && now - at > SPECIALIST_DISPATCH_RETENTION_MS) return true
+      }
+      return false
+    }
+    const next = this.state.specialistDispatches.filter((entry) => !shouldDrop(entry))
+    const removed = this.state.specialistDispatches.length - next.length
+    if (removed === 0) return 0
+    this.state.specialistDispatches = next
+    await this.save()
+    return removed
+  }
+
   /** 某个专员派生出来的直接下属；提示词与 list 用它展示组织关系。 */
   specialistChildren(parentId: string): Specialist[] {
     return this.specialists().filter((specialist) => specialist.parentId === parentId)
@@ -3356,8 +3580,11 @@ export class Store {
     taskId: string,
     input: Partial<ScheduledTaskInput> & { enabled?: boolean },
   ): Promise<ScheduledTask> {
-    const task = this.scheduledTask(taskId)
-    if (!task || task.sessionId !== sessionId) throw new Error('定时任务不存在')
+    const stored = this.scheduledTask(taskId)
+    if (!stored || stored.sessionId !== sessionId) throw new Error('定时任务不存在')
+    // 在副本上改，全部校验通过后再写回 state：中途 throw（如非法 cron、越界 watchPath）
+    // 时不能让内存里的任务停在「kind 改了、字段删了」的半成品状态。
+    const task: ScheduledTask = { ...stored }
     if (input.content !== undefined) {
       const content = input.content.replace(/\s+/g, ' ').trim().slice(0, 4_000)
       if (!content) throw new Error('定时任务内容不能为空')
@@ -3476,6 +3703,8 @@ export class Store {
       }
       task.enabled = input.enabled
     }
+    const index = this.state.scheduled.findIndex((entry) => entry.id === task.id)
+    if (index >= 0) this.state.scheduled[index] = task
     await this.save()
     return { ...task }
   }

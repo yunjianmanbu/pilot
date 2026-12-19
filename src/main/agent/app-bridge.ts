@@ -29,6 +29,7 @@ import {
 import { specialistParallelLimit } from './specialist-capacity'
 import { seatCapacity, seatFor } from './specialist-seat'
 import type { PilotAppHost } from './tools/spec'
+import { resolveDispatchView } from '../ipc/specialists'
 
 type ThemeMode = 'dark' | 'light'
 
@@ -414,6 +415,26 @@ export function createPilotAppHost(options: PilotAppBridgeOptions): PilotAppHost
         // 派单不在这里做：它要发消息、建会话，是另一条通道（`dispatchWorker`
         // 在本对象上是独立方法）。走到这说明调用方接错了方法。
         throw new Error('派单请走 dispatchWorker；specialist 不负责发消息')
+      }
+      if (request.action === 'dispatches') {
+        // 工位查进度：与看板同一份推演（resolveDispatchView），所以这里说的话
+        // 与用户正盯着的那一行一致。只读，不改任何记录。
+        const targetId =
+          request.id?.trim() || (sessionId ? (store.specialistForSession(sessionId)?.id ?? '') : '')
+        if (!targetId) {
+          throw new Error('只有专员自己的工作台能查派单进度：这条会话没有职责记录，或传 id')
+        }
+        if (!store.specialist(targetId)) throw new Error(`专员不存在：${targetId}`)
+        const raw = Math.floor(request.limit ?? 10)
+        const limit = Number.isFinite(raw) ? Math.max(1, Math.min(raw, 50)) : 10
+        const views = store
+          .specialistDispatches(targetId)
+          .map((row) => resolveDispatchView(row, store))
+        return {
+          specialists: store.specialists(),
+          dispatches: views.slice(0, limit),
+          dispatchesTotal: views.length,
+        }
       }
 
       if (request.action === 'create') {

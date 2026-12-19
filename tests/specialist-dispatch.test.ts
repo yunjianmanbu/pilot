@@ -29,6 +29,7 @@ vi.mock('electron', () => ({
   },
 }))
 
+import { resolveDispatchView } from '../src/main/ipc/specialists'
 import { Store } from '../src/main/store'
 import {
   matchSpecialistForTask,
@@ -36,6 +37,10 @@ import {
   type DispatchCandidate,
 } from '../src/main/agent/dispatch'
 import { createScheduleTaskBridge } from '../src/main/agent/schedule-bridge'
+import { createPilotAppHost } from '../src/main/agent/app-bridge'
+import { SPECIALIST } from '../src/main/agent/tools/spec'
+import type { ToolHost } from '../src/main/agent/tools/spec'
+import { describeDispatchView, runPlanTool } from '../src/main/agent/tools/plan'
 
 interface Fixture {
   store: Store
@@ -262,5 +267,256 @@ describe('schedule_task dispatch over a real store', () => {
     const plainBack = await store.updateScheduledTask(owner, plain.id, { specialistId: '' })
     expect(plainBack.sessionId).toBe(owner)
     expect(plainBack.specialistId).toBeUndefined()
+  })
+})
+
+describe('远程派单的五态结算（派单台账）', () => {
+  const probe = { isRunning: () => false, session: () => null }
+
+  it('记一条带 hostId 的派单：未结算看板是「远程执行」，结算后落终态并重启保留', async () => {
+    const { store, specialistId } = await setup()
+    await store.recordSpecialistDispatch({
+      specialistId,
+      sessionId: 'remote-s-worker',
+      workspacePath: '',
+      hostId: 'mac-mini-dev',
+      targetName: 'mac-mini-dev',
+      content: '把构建脚本改好',
+      source: 'agent',
+    })
+    const row = store.specialistDispatches(specialistId)[0]!
+    expect(row.hostId).toBe('mac-mini-dev')
+    expect(resolveDispatchView(row, probe).state).toBe('remote')
+
+    expect(await store.settleSpecialistDispatchRemote(row.id, 'lost', '2026-12-16T10:20:00.000Z')).toBe(
+      true,
+    )
+    const settled = store.specialistDispatches(specialistId)[0]!
+    expect(settled.remoteOutcome).toBe('lost')
+    expect(settled.remoteSettledAt).toBe('2026-12-16T10:20:00.000Z')
+    expect(resolveDispatchView(settled, probe).state).toBe('lost')
+
+    const reopened = new Store()
+    await reopened.load()
+    const back = reopened.specialistDispatches(specialistId)[0]!
+    expect(back.remoteOutcome).toBe('lost')
+    expect(resolveDispatchView(back, probe).state).toBe('lost')
+  })
+})
+
+describe('本地派单的取消 / 重派 / 清理（store 层）', () => {
+  it('取消只给记录打 reportedAt，不删记录；重复取消不报错', async () => {
+    const { store, desk, specialistId } = await setup()
+    await store.recordSpecialistDispatch({
+      specialistId,
+      sessionId: desk,
+      workspacePath: '',
+      targetName: '支付专员工位',
+      content: '对一下昨天的账',
+      source: 'agent',
+    })
+    const id = store.specialistDispatches(specialistId)[0]!.id
+
+    expect(await store.cancelSpecialistDispatch(id)).toBe(true)
+    const after = store.specialistDispatches(specialistId)[0]!
+    expect(after.reportedAt).toBeTruthy()
+    expect(store.specialistDispatches(specialistId)).toHaveLength(1)
+    // 已消的记录再消一次也返回 true，不抛错
+    expect(await store.cancelSpecialistDispatch(id)).toBe(true)
+    // 不存在的记录返回 false，不抛错
+    expect(await store.cancelSpecialistDispatch('no-such-id')).toBe(false)
+  })
+
+  it('重派是新开一条待结算的记录，原记录不动；旧记录不存在时报错', async () => {
+    const { store, owner, desk, specialistId } = await setup()
+    await store.recordSpecialistDispatch({
+      specialistId,
+      sessionId: desk,
+      workspacePath: '',
+      targetName: '支付专员工位',
+      content: '把发票导出修好',
+      source: 'workbench',
+    })
+    const id = store.specialistDispatches(specialistId)[0]!.id
+    await store.cancelSpecialistDispatch(id)
+
+    await store.redispatchSpecialistDispatch(id, {
+      sessionId: owner,
+      workspacePath: '',
+      targetName: '新落点',
+    })
+    const rows = store.specialistDispatches(specialistId)
+    expect(rows).toHaveLength(2)
+    const fresh = rows.find((row) => row.id !== id)!
+    expect(fresh.sessionId).toBe(owner)
+    expect(fresh.content).toBe('把发票导出修好')
+    expect(fresh.reportedAt).toBeUndefined()
+    expect(fresh.pending).toBeUndefined()
+    expect(rows.find((row) => row.id === id)?.reportedAt).toBeTruthy()
+
+    await expect(
+      store.redispatchSpecialistDispatch('no-such-id', {
+        sessionId: owner,
+        workspacePath: '',
+        targetName: '新落点',
+      }),
+    ).rejects.toThrow('派单记录不存在')
+  })
+
+  it('清理尊重 7 天保留期：刚回报的留、超过 7 天的删、会话已删的删、远程单不算遗留', async () => {
+    const { store, desk, specialistId } = await setup()
+    const base = {
+      specialistId,
+      sessionId: 'gone-session',
+      workspacePath: '',
+      targetName: '已删会话',
+      source: 'workbench' as const,
+    }
+    await store.recordSpecialistDispatch({ ...base, content: '旧单' })
+    const old = store.specialistDispatches(specialistId)[0]!.id
+    const now = Date.now()
+    await store.markSpecialistDispatchReported(
+      old,
+      new Date(now - 8 * 24 * 60 * 60 * 1000).toISOString(),
+    )
+    await store.recordSpecialistDispatch({
+      ...base,
+      sessionId: desk,
+      content: '新单',
+    })
+    const fresh = store.specialistDispatches(specialistId)[0]!.id
+    await store.markSpecialistDispatchReported(fresh, new Date(now).toISOString())
+    await store.recordSpecialistDispatch({
+      ...base,
+      sessionId: 'remote-s-worker',
+      hostId: 'mac-mini-dev',
+      content: '远程单',
+      source: 'agent',
+    })
+    const remote = store.specialistDispatches(specialistId)[0]!.id
+
+    expect(await store.cleanupSpecialistDispatches(specialistId)).toBe(1)
+    const left = store.specialistDispatches(specialistId).map((row) => row.id)
+    expect(left).toContain(fresh)
+    expect(left).toContain(remote)
+    expect(left).not.toContain(old)
+  })
+})
+
+describe('specialist action=dispatches（工位查进度）', () => {
+  async function deskHost(fixture: Fixture, sessionId = fixture.desk): Promise<ToolHost> {
+    const pilotApp = createPilotAppHost({
+      store: fixture.store,
+      sessionId,
+      broadcast: () => {},
+      sendToSession: async () => {},
+    } as unknown as Parameters<typeof createPilotAppHost>[0])
+    return {
+      root: fixture.store.workspaces()[0]!.path,
+      sessionId,
+      pilotApp,
+    } as unknown as ToolHost
+  }
+
+  it('不传 id 时查当前工位所属专员，状态与看板同一口径', async () => {
+    const fixture = await setup()
+    const { store, desk, specialistId } = fixture
+    await store.recordSpecialistDispatch({
+      specialistId,
+      sessionId: desk,
+      workspacePath: '',
+      targetName: '支付专员工位',
+      content: '对一下昨天的账',
+      source: 'agent',
+    })
+    const expected = resolveDispatchView(store.specialistDispatches(specialistId)[0]!, store)
+    const host = await deskHost(fixture)
+
+    const result = await runPlanTool(
+      SPECIALIST,
+      { action: 'dispatches' },
+      host,
+      new AbortController().signal,
+    )
+    expect(result?.ok).toBe(true)
+    expect(result?.output).toContain(`[${expected.state}]`)
+    expect(result?.output).toContain('对一下昨天的账')
+    expect(result?.output).toContain('Read-only')
+    const meta = result?.metadata as { dispatches?: Array<{ state: string }> }
+    expect(meta.dispatches?.[0]?.state).toBe(expected.state)
+  })
+
+  it('远程派单显示 remote，结算后显示终态；limit 与总数都如实报', async () => {
+    const fixture = await setup()
+    const { store, desk, specialistId } = fixture
+    await store.recordSpecialistDispatch({
+      specialistId,
+      sessionId: desk,
+      workspacePath: '',
+      targetName: '支付专员工位',
+      content: '本地单',
+      source: 'agent',
+    })
+    await store.recordSpecialistDispatch({
+      specialistId,
+      sessionId: 'remote-s-worker',
+      workspacePath: '',
+      hostId: 'mac-mini-dev',
+      targetName: 'mac-mini-dev',
+      content: '远程单',
+      source: 'agent',
+    })
+    const host = await deskHost(fixture)
+
+    const all = await runPlanTool(
+      SPECIALIST,
+      { action: 'dispatches' },
+      host,
+      new AbortController().signal,
+    )
+    expect(all?.output).toContain('[remote]')
+    expect(all?.output).toContain('远程单')
+
+    const one = await runPlanTool(
+      SPECIALIST,
+      { action: 'dispatches', limit: 1 },
+      host,
+      new AbortController().signal,
+    )
+    expect(one?.output).toContain('showing 1 of 2')
+    expect((one?.metadata as { total?: number }).total).toBe(2)
+  })
+
+  it('describeDispatchView 是纯函数：远程单写 host，没内容也不报错', () => {
+    const line = describeDispatchView({
+      id: 'd-1',
+      specialistId: 'sp-a',
+      sessionId: '',
+      workspacePath: '',
+      hostId: 'mac-mini-dev',
+      targetName: 'mac-mini-dev',
+      content: '   ',
+      source: 'agent',
+      createdAt: '2026-03-01T08:00:00.000Z',
+      state: 'remote',
+      sessionTitle: '',
+    } as unknown as Parameters<typeof describeDispatchView>[0])
+    expect(line).toContain('[remote]')
+    expect(line).toContain('remote mac-mini-dev')
+    expect(line).toContain('(empty task)')
+  })
+
+  it('非专员会话且没传 id 时报错，不返回空列表冒充成功', async () => {
+    const fixture = await setup()
+    const other = await fixture.store.createSession(fixture.store.workspaces()[0]!.path)
+    const host = await deskHost(fixture, other.id)
+    await expect(
+      runPlanTool(
+        SPECIALIST,
+        { action: 'dispatches' },
+        host,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/职责记录|does not exist|不存在/i)
   })
 })

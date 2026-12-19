@@ -7,7 +7,11 @@
 //   4. 同分时取最近有证据更新的那个，否则两个同分专员谁赢取决于数组顺序。
 
 import { describe, expect, it } from 'vitest'
-import { matchSpecialist, MIN_MATCH_SCORE } from '../src/main/agent/specialist-match'
+import {
+  deriveSpecialistKeywords,
+  matchSpecialist,
+  MIN_MATCH_SCORE,
+} from '../src/main/agent/specialist-match'
 import type { Specialist } from '../src/shared/types'
 
 /** 一条最小可用的专员记录；测试只改关心的字段。 */
@@ -221,5 +225,85 @@ describe('matchSpecialist 平局', () => {
     expect(forward?.specialist.id).toBe('sp-new')
     expect(backward?.specialist.id).toBe('sp-new')
     expect(forward?.score).toBe(backward?.score)
+  })
+})
+
+// 真实记录里 keywords 常常是空的（专员001：keywords 空、goals 0、evidence 0、11 项能力全开）。
+// 这时不能退化成只认名字：从名字 / 目标 / 能力门派生的职责词要真能参与匹配，
+// 但只是「文本里真出现了那个词」才加分，没对上照旧返回 null。
+describe('matchSpecialist keywords 为空时按职责派生词', () => {
+  const generalist = specialist({
+    id: 'sp-general',
+    name: '专员001',
+    kind: 'general',
+    primaryRoot: '',
+    goals: [],
+    keywords: [],
+    capabilities: [
+      'tools',
+      'skills',
+      'mcp',
+      'schedule',
+      'spawn',
+      'self-improve',
+      'workspace',
+      'remote',
+      'batch',
+      'delegate',
+      'memory',
+    ],
+  })
+
+  it('能力门能派生出业务词（schedule → 定时）', () => {
+    const derived = deriveSpecialistKeywords(generalist)
+    expect(derived.some((entry) => entry.word === '定时' && entry.capability === 'schedule')).toBe(
+      true,
+    )
+  })
+
+  it('真实任务句能命中，理由写明「keywords 未填」与命中的词', () => {
+    const match = matchSpecialist([generalist], { text: '帮我定时把上周的运行数据汇总一下' })
+    expect(match?.specialist.id).toBe('sp-general')
+    expect(match?.score).toBeGreaterThanOrEqual(MIN_MATCH_SCORE)
+    expect(match?.why).toContain('keywords 未填')
+    expect(match?.why).toContain('定时')
+    expect(match?.why).toContain('schedule')
+  })
+
+  it('不是无条件命中：没有任何职责词对上的普通句子返回 null', () => {
+    expect(matchSpecialist([generalist], { text: '今天天气怎么样' })).toBeNull()
+  })
+
+  it('名字去掉职务后缀后剩下的职责词参与匹配，理由说明来自名字', () => {
+    const release = specialist({
+      id: 'sp-release',
+      name: '发版专员',
+      kind: 'scenario',
+      primaryRoot: '',
+      goals: [],
+      keywords: [],
+      capabilities: [],
+    })
+    const match = matchSpecialist([release], { text: '帮我发版' })
+    expect(match?.specialist.id).toBe('sp-release')
+    expect(match?.why).toContain('keywords 未填')
+    expect(match?.why).toContain('发版')
+    expect(match?.why).toContain('名字')
+  })
+
+  it('写了 keywords 就不用派生词，理由里不出现派生说法', () => {
+    const owned = specialist({
+      id: 'sp-owned',
+      name: '发版专员',
+      kind: 'scenario',
+      primaryRoot: '',
+      goals: [{ text: '发布流程', check: '' }],
+      keywords: ['发版'],
+      capabilities: [],
+    })
+    const match = matchSpecialist([owned], { text: '帮我发版' })
+    expect(match?.specialist.id).toBe('sp-owned')
+    expect(match?.why).toContain('命中业务词')
+    expect(match?.why).not.toContain('keywords 未填')
   })
 })

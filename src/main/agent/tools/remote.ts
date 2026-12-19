@@ -6,7 +6,7 @@
 //
 // 判断（忙不忙、派给谁）在 `agent/remote-dispatch.ts` 里，是纯函数；这里只负责
 // 取数据、发请求、把回包写成模型读得懂的一行行字。协议方法名沿用远程通道已有的
-// `sessions.list` / `workspaces.list` / `sessions.create` / `chat.send`，不新增。
+// `sessions.list` / `workspaces.list` / `sessions.create` / `chat.send`。
 import type { AgentToolDefinition, ToolResult } from '../../../shared/types'
 import type { ToolHost } from './spec'
 import { REMOTE_PILOT, REMOTE_SSH } from './spec'
@@ -23,8 +23,20 @@ import {
 import {
   normalizeCreatedSession,
   normalizeHostSnapshot,
+  normalizeWorkspace,
   normalizeWorkspaceSnapshot,
+  workspaceNameFromPath,
 } from '../../remote/remote-shape'
+import { describeHostProbe, RemoteProbeCache } from '../remote-probe'
+
+// 派前探测的缓存：按主机 60 秒。模块级单例，让同一进程里连续的派单共享结果；
+// 测试用下面的 resetRemoteProbeCache() 清掉，避免用例之间串结果。
+const remoteProbeCache = new RemoteProbeCache()
+
+/** 清空派前探测缓存（测试用）。 */
+export function resetRemoteProbeCache(): void {
+  remoteProbeCache.clear()
+}
 
 const STATE_LABEL: Record<RemoteHostDescriptor['state'], string> = {
   idle: '还没连上',
@@ -35,6 +47,80 @@ const STATE_LABEL: Record<RemoteHostDescriptor['state'], string> = {
 
 function str(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
+}
+
+const ROLE_LABEL: Record<string, string> = { user: '用户', assistant: '远程 Pilot' }
+
+/** 消息正文可能是字符串，也可能是多模态片段数组：只取文字部分。 */
+function messageText(value: unknown): string {
+  if (typeof value === 'string') return value.trim()
+  if (!Array.isArray(value)) return ''
+  return value
+    .map((part) => {
+      if (typeof part === 'string') return part
+      if (part && typeof part === 'object') {
+        const text = (part as Record<string, unknown>)['text']
+        return typeof text === 'string' ? text : ''
+      }
+      return ''
+    })
+    .join(' ')
+    .trim()
+}
+
+/** `sessions.get` 回包的收窄视图：在不在跑、标题、工作区、最近几条对话。 */
+interface RemoteSessionStatus {
+  sessionId: string
+  title: string
+  workspacePath: string
+  workspaceName: string
+  running: boolean
+  startedAt: string
+  queueCount: number
+  recent: Array<{ role: string; text: string }>
+}
+
+function normalizeRemoteSessionStatus(raw: unknown): RemoteSessionStatus | null {
+  if (!raw || typeof raw !== 'object') return null
+  const value = raw as Record<string, unknown>
+  const session = (value['session'] ?? {}) as Record<string, unknown>
+  if (!session || typeof session !== 'object') return null
+  const sessionId = str(session['id']) || str(value['sessionId'])
+  if (!sessionId) return null
+  const workspacePath = str(session['workspacePath']) || str(value['workspacePath'])
+  const activeRun = value['activeRun']
+  const run =
+    activeRun && typeof activeRun === 'object' ? (activeRun as Record<string, unknown>) : null
+  const messages = Array.isArray(session['messages']) ? session['messages'] : []
+  const recent: Array<{ role: string; text: string }> = []
+  for (let index = messages.length - 1; index >= 0 && recent.length < 3; index -= 1) {
+    const item = messages[index]
+    if (!item || typeof item !== 'object') continue
+    const message = item as Record<string, unknown>
+    const role = str(message['role'])
+    if (role !== 'user' && role !== 'assistant') continue
+    // 内部控制续跑提示不是用户真正说的话，不当成「最近消息」。
+    if (message['control'] === true) continue
+    const text = messageText(message['content']).replace(/\s+/g, ' ')
+    if (!text) continue
+    recent.unshift({ role, text: text.slice(0, 160) })
+  }
+  return {
+    sessionId,
+    title: str(session['title']),
+    workspacePath,
+    workspaceName: str(value['workspaceName']) || workspaceNameFromPath(workspacePath),
+    running: run !== null || session['running'] === true,
+    startedAt: run ? str(run['startedAt']) : '',
+    // 对端 sessions.get 的 session.queueCount 是排队条数；老回包只有 queue 数组。
+    queueCount:
+      typeof session['queueCount'] === 'number'
+        ? session['queueCount']
+        : Array.isArray(session['queue'])
+          ? session['queue'].length
+          : 0,
+    recent,
+  }
 }
 
 export const remoteSshTools: AgentToolDefinition[] = [
@@ -60,13 +146,25 @@ export const remotePilotTools: AgentToolDefinition[] = [
   {
     name: REMOTE_PILOT,
     description:
-      'Hand work to another Pilot on another computer the user controls (a paired remote Pilot), so it runs there instead of here. Actions: list = remote Pilots with their online state plus how busy this machine is; sessions = that computer\'s sessions and workspaces; open = create a session on it (needs workspacePath); send = put a task into one of its sessions and let it run there (needs sessionId + content); dispatch = let Pilot decide — when this machine is busy it picks an online remote Pilot, reuses or creates a session and sends the task, otherwise it reports that locally is not busy and you should keep the work here. Use dispatch when the queue here is long and the work can be done in parallel on another machine. Never send credentials, private keys or .env contents through this tool: the task text travels to that machine as plain text.',
+      'Hand work to another Pilot on another computer the user controls (a paired remote Pilot), so it runs there instead of here. Actions: list = remote Pilots, their online state and local load; sessions = that computer\'s sessions and workspaces; open = create a session on it (needs workspacePath); send = put a task into one of its sessions and let it run there (needs sessionId + content); dispatch = let Pilot decide — when this machine is busy it picks an online remote Pilot, sends the task, reusing the last session or creating one; otherwise: keep the work here; status/stop = state or stop (needs sessionId); workspaces = that computer\'s workspaces and the folders it authorizes for new ones; workspace-create = create a workspace folder there (needs name, optional root/path); workspace-open = register an existing folder as a workspace (needs root + path); session-delete = delete one session there (needs sessionId). Workspace actions register with activate:false and never switch what that computer is working on. Use dispatch to run work in parallel on another machine. Never send credentials, private keys or .env contents through this tool: the task text travels to that machine as plain text.',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'sessions', 'open', 'send', 'dispatch'],
+          enum: [
+            'list',
+            'sessions',
+            'open',
+            'send',
+            'dispatch',
+            'status',
+            'stop',
+            'workspaces',
+            'workspace-create',
+            'workspace-open',
+            'session-delete',
+          ],
         },
         hostId: {
           type: 'string',
@@ -74,7 +172,8 @@ export const remotePilotTools: AgentToolDefinition[] = [
         },
         sessionId: {
           type: 'string',
-          description: 'send/dispatch: an existing session id on that remote computer.',
+          description:
+            'send/dispatch/status/stop: session id there.',
         },
         workspacePath: {
           type: 'string',
@@ -84,6 +183,20 @@ export const remotePilotTools: AgentToolDefinition[] = [
         content: {
           type: 'string',
           description: 'send/dispatch: the task text to hand over, written the way the user would say it.',
+        },
+        root: {
+          type: 'string',
+          description:
+            'workspace-create/workspace-open: authorized root folder on the remote computer (one of workspaces roots). Optional when it has exactly one.',
+        },
+        name: {
+          type: 'string',
+          description: 'workspace-create: folder name of the new workspace (also its label).',
+        },
+        path: {
+          type: 'string',
+          description:
+            'workspace-open: existing folder relative to the root; workspace-create: optional parent folder relative to the root.',
         },
       },
       required: ['action'],
@@ -232,6 +345,164 @@ export async function runRemotePilotTool(
     }
   }
 
+  if (action === 'workspaces' || action === 'workspace-create' || action === 'workspace-open') {
+    const target = resolveHost(hosts, hostId)
+    if ('error' in target) return { ok: false, output: '', error: target.error }
+    requireSpecialistRemote(host, target.host.id)
+    // 参数先校验再看对端：缺参数时连 workspaces.list 都不发。
+    const requestedPath = str(args['path'])
+    const name = str(args['name'])
+    if (action === 'workspace-open' && !requestedPath) {
+      return { ok: false, output: '', error: 'workspace-open 需要 path（相对授权目录的文件夹）' }
+    }
+    if (action === 'workspace-create' && !name) {
+      return { ok: false, output: '', error: 'workspace-create 需要 name（新工作区的文件夹名）' }
+    }
+    const snapshot = normalizeWorkspaceSnapshot(
+      await remote.request(target.host.id, 'workspaces.list', {}),
+    )
+    if (action === 'workspaces') {
+      const lines = [
+        `「${target.host.name}」上有 ${snapshot.workspaces.length} 个工作区：`,
+        ...snapshot.workspaces.map((workspace) => `- ${workspace.name}：${workspace.path}`),
+        snapshot.roots.length > 0
+          ? `可新建工作区的授权目录：${snapshot.roots.join('、')}`
+          : '这台电脑还没有授权任何「可新建工作区的目录」；可以在它上面授权一个目录，或先用它已有的工作区（action=sessions 能列出）。',
+      ]
+      return {
+        ok: true,
+        output: lines.join('\n'),
+        metadata: {
+          hostId: target.host.id,
+          workspaces: snapshot.workspaces.length,
+          ...(snapshot.roots.length > 0 ? { roots: snapshot.roots } : {}),
+        },
+      }
+    }
+    if (snapshot.roots.length === 0) {
+      return {
+        ok: false,
+        output: '',
+        error: `「${target.host.name}」还没有配置「可新建工作区的授权目录」：请先在那台电脑上授权一个目录`,
+      }
+    }
+    let root = str(args['root'])
+    if (!root) {
+      if (snapshot.roots.length > 1) {
+        return {
+          ok: false,
+          output: '',
+          error: `「${target.host.name}」有多个授权目录（${snapshot.roots.join('、')}），请用 root 指定用哪一个`,
+        }
+      }
+      root = snapshot.roots[0] ?? ''
+    }
+    const params: Record<string, unknown> =
+      action === 'workspace-open'
+        ? { root, path: requestedPath }
+        : { root, name, ...(requestedPath ? { path: requestedPath } : {}) }
+    const raw = await remote.request(
+      target.host.id,
+      action === 'workspace-open' ? 'workspaces.open' : 'workspaces.create',
+      params,
+    )
+    const workspace = normalizeWorkspace(raw)
+    if (!workspace) {
+      return { ok: false, output: '', error: `「${target.host.name}」没有返回工作区路径` }
+    }
+    // 对端按 activate:false 登记：不切它正在用的工作区，也不动已有会话。
+    return {
+      ok: true,
+      output: `${action === 'workspace-open' ? '已打开' : '已新建'}「${target.host.name}」上的工作区 ${workspace.name}（${workspace.path}）。下一步用 action=open 在这个工作区里建会话，或直接 action=send。`,
+      metadata: {
+        hostId: target.host.id,
+        workspacePath: workspace.path,
+        workspaceName: workspace.name,
+      },
+    }
+  }
+
+  if (action === 'session-delete') {
+    const target = resolveHost(hosts, hostId)
+    if ('error' in target) return { ok: false, output: '', error: target.error }
+    requireSpecialistRemote(host, target.host.id)
+    const sessionId = str(args['sessionId'])
+    if (!sessionId) {
+      return {
+        ok: false,
+        output: '',
+        error: 'session-delete 需要 sessionId（先 action=sessions 看它有哪些会话）',
+      }
+    }
+    await remote.request(target.host.id, 'sessions.delete', { sessionId })
+    return {
+      ok: true,
+      output: `已删除「${target.host.name}」上的会话 ${sessionId}。`,
+      metadata: { hostId: target.host.id, sessionId, deleted: true },
+    }
+  }
+
+  if (action === 'status' || action === 'stop') {
+    const target = resolveHost(hosts, hostId)
+    if ('error' in target) return { ok: false, output: '', error: target.error }
+    requireSpecialistRemote(host, target.host.id)
+    const sessionId = str(args['sessionId'])
+    if (!sessionId) {
+      return {
+        ok: false,
+        output: '',
+        error: `${action} 需要 sessionId（先 action=sessions 看它有哪些会话）`,
+      }
+    }
+    if (action === 'stop') {
+      await remote.request(target.host.id, 'chat.stop', { sessionId })
+      return {
+        ok: true,
+        output: `已请「${target.host.name}」停止会话 ${sessionId} 的任务。`,
+        metadata: { hostId: target.host.id, sessionId, stopped: true },
+      }
+    }
+    const status = normalizeRemoteSessionStatus(
+      await remote.request(target.host.id, 'sessions.get', { sessionId }),
+    )
+    if (!status) {
+      return {
+        ok: false,
+        output: '',
+        error: `「${target.host.name}」没有返回会话 ${sessionId} 的状态（可能已被删除）`,
+      }
+    }
+    const lines = [
+      `「${target.host.name}」的会话「${status.title || '(未命名)'}」：${status.running ? '运行中' : '空闲'}${
+        status.running && status.startedAt ? `（开始于 ${status.startedAt}）` : ''
+      }`,
+      ...(status.queueCount > 0 ? [`排队中的消息：${status.queueCount} 条`] : []),
+      `工作区：${status.workspaceName || '(未知)'}${
+        status.workspacePath ? `（${status.workspacePath}）` : ''
+      }`,
+      ...(status.recent.length === 0
+        ? ['最近还没有对话消息。']
+        : [
+            '最近消息：',
+            ...status.recent.map(
+              (item) => `- ${ROLE_LABEL[item.role] ?? item.role}：${item.text}`,
+            ),
+          ]),
+    ]
+    return {
+      ok: true,
+      output: lines.join('\n'),
+      metadata: {
+        hostId: target.host.id,
+        sessionId,
+        running: status.running,
+        title: status.title,
+        ...(status.workspacePath ? { workspacePath: status.workspacePath } : {}),
+        queueCount: status.queueCount,
+      },
+    }
+  }
+
   if (action === 'open') {
     const target = resolveHost(hosts, hostId)
     if ('error' in target) return { ok: false, output: '', error: target.error }
@@ -303,6 +574,41 @@ export async function runRemotePilotTool(
     // 三条分支（点名 / 自动选 / 唯一在线）都落到这里，越界的主机一律拒绝，
     // 自动选出来的那台也不例外，否则「自动」就成了绕范围的另一条路。
     requireSpecialistRemote(host, targetHost.id)
+    // 派前先探一次对端（按主机缓存 60 秒）：对端没配模型 key 时派过去也跑不起来，
+    // 以前是发出去才由对端报错，用户只看到「没发出去」。探测失败（旧版对端不认识
+    // host.probe、或这一轮网络抖动）按「未知」处理，照常派单，不挡路。
+    const probe = await remoteProbeCache.probe(
+      (id, method, params) => remote.request(id, method, params),
+      targetHost.id,
+    )
+    if (probe?.modelConfigured === false) {
+      const reason = `「${targetHost.name}」对端未配置模型，请先在其设置里填模型 key。`
+      const probeMeta = {
+        ...(probe.appVersion ? { hostVersion: probe.appVersion } : {}),
+        modelConfigured: false,
+        ...(probe.workspaces !== null ? { hostWorkspaces: probe.workspaces } : {}),
+      }
+      // dispatch 是「派不出去就退回本地」的模式：任务不丢，assigned:false；
+      // send 是点名要发：直接报错，同样不派出。
+      return action === 'dispatch'
+        ? {
+            ok: true,
+            output: `${reason} 这段活请留在本地继续做，配好模型后再派。`,
+            metadata: { assigned: false, localBusy: isLocalBusy(load), load, ...probeMeta },
+          }
+        : { ok: false, output: '', error: reason, metadata: { assigned: false, ...probeMeta } }
+    }
+    // 没有给 sessionId 时先看上一次派给这台主机的台账：命中就复用那条会话，
+    // 否则每派一次都会在对方工作区新开一条只跑过一轮的会话。
+    let reused = false
+    if (!sessionId) {
+      const recent = remote.recentDispatch?.(targetHost.id, workspacePath || undefined) ?? null
+      if (recent?.sessionId) {
+        sessionId = recent.sessionId
+        if (!workspacePath && recent.workspacePath) workspacePath = recent.workspacePath
+        reused = true
+      }
+    }
     if (action === 'dispatch' && !sessionId) {
       if (!workspacePath) {
         const snapshot = normalizeWorkspaceSnapshot(
@@ -344,6 +650,37 @@ export async function runRemotePilotTool(
     }
 
     await remote.request(targetHost.id, 'chat.send', { sessionId, content })
+    // 发出去才记台账：记录失败不影响这次派单——任务已经在那边跑了，
+    // 不该因为本地记一笔出错就报告「没派出去」。
+    try {
+      await remote.recordDispatch?.({
+        hostId: targetHost.id,
+        hostName: targetHost.name,
+        sessionId,
+        ...(workspacePath ? { workspacePath } : {}),
+        content,
+      })
+    } catch {
+      // 台账只是控制端的辅助索引，失败时静默跳过。
+    }
+    // 专员派的活要进专员台账：工作台看板读的是 specialistDispatches，不是上面那份
+    // 远程台账。不记这一笔，专员工作台上就看不到「已派给哪台机器」。普通会话不记。
+    const owner = host.specialist?.() ?? null
+    if (owner && remote.recordSpecialistDispatch) {
+      try {
+        await remote.recordSpecialistDispatch({
+          specialistId: owner.id,
+          sessionId,
+          ...(workspacePath ? { workspacePath } : {}),
+          hostId: targetHost.id,
+          targetName: targetHost.name,
+          content,
+          source: 'agent',
+        })
+      } catch {
+        // 留痕失败不影响已经发出去的派单。
+      }
+    }
     // 对方的资源也回给调用方：派完活之后，接下去再派时它已经不是刚才那台了。
     const targetLoad = targetHost.load
     const targetPressure = hostPressure(targetLoad)
@@ -351,8 +688,10 @@ export async function runRemotePilotTool(
       ok: true,
       output: [
         `已把任务交给「${targetHost.name}」的会话 ${sessionId}，它在那边接着干，本机不用等。`,
+        ...(reused ? [`复用上次派给它的会话 ${sessionId}，没有新建会话。`] : []),
         ...(why ? [`挑这一台的理由：${why}`] : []),
         ...(workspacePath ? [`落点工作区：${workspacePath}`] : []),
+        ...(probe ? [`对端情况：${describeHostProbe(probe)}`] : []),
         // 派给一台已经在忙的机器不拦，但要说出来：下一段活最好换一台或等一等。
         ...(targetPressure.level === 'busy' || targetPressure.level === 'overloaded'
           ? [`提醒：${describeHostLoad(targetLoad)}（再往它身上派只会排队）`]
@@ -363,7 +702,14 @@ export async function runRemotePilotTool(
         hostId: targetHost.id,
         hostName: targetHost.name,
         sessionId,
+        ...(reused ? { reused: true } : {}),
         ...(workspacePath ? { workspacePath } : {}),
+        // 探测结果随回执一并给出：看板/回执引用对端版本与模型是否配好。
+        ...(probe?.appVersion ? { hostVersion: probe.appVersion } : {}),
+        ...(probe && probe.modelConfigured !== null
+          ? { modelConfigured: probe.modelConfigured }
+          : {}),
+        ...(probe && probe.workspaces !== null ? { hostWorkspaces: probe.workspaces } : {}),
         localBusy: isLocalBusy(load),
         load,
         hostLoadLevel: targetPressure.level,

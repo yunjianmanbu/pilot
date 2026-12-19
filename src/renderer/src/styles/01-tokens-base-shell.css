@@ -77,34 +77,10 @@
      小面积 hover 上会有一段「按下去了但没反应」的空档。--ease-in-out 留给
      需要对称的位移（展开高度、滑入）。曲线在 :root 里定义一次，浅色档继承。 */
   --ease-out: cubic-bezier(0.2, 0, 0, 1);
-  /* 明暗切换的专用曲线：两头都有速度，不再「前段冲完、末段停住」。旧曲线
-     --ease-out 半程就走到 87.8%，这条半程 60.2%、九成 95.4%，末端斜率 0.34，
-     圆的边界一直移到快照松手前都在往外推。
-     脚本侧 theme-reveal.ts 的 REVEAL_EASE 必须是同一组数，连点续接要按它
-     反算当前半径。 */
-  --ease-reveal: cubic-bezier(0.15, 0.14, 0.62, 0.87);
   --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
   /* 反馈时长：0.14s 是本机实测「看得见又不拖」的值，比它短读不出中间帧，
      比它长会让连点两次的控件感觉粘手。 */
   --t-feedback: 0.14s;
-  /* 明暗切换的圆形展开（renderer/src/theme-reveal.ts）：圆心与半径由点击处
-     写进 <html> 的行内样式，没有点击原点时用中间这三个默认值（窗口中心、
-     足够盖住整窗的 120vmax）。时长也在这里给，脚本侧只负责设置变量。 */
-  --theme-reveal-x: 50%;
-  --theme-reveal-y: 50%;
-  --theme-reveal-r: 120vmax;
-  /* 起点半径：连点时脚本把它设成「上一段圆此刻的半径」，圆就接着长而不是
-     缩回圆心重播；单人点击时脚本写 0px。 */
-  --theme-reveal-from-r: 0px;
-  --theme-reveal-duration: 420ms;
-  /* 图标弹入要等多久才开始。只在真有展开快照时才需要等：脚本启动展开时把它
-     写成本次展开时长（两张快照叠在窗口上，弹入要等快照撕掉）；没有快照的
-     路径（无 View Transitions、双击、抛错）写 0ms，图标立刻弹。
-     它必须与 --theme-reveal-duration 分成两个变量：后者在展开结束会被脚本
-     清掉，而 animation-delay 一旦变小，浏览器会按新延迟重算正在播放的动画
-     时间轴，直接跳到中后段——实测快照撕掉后第一帧就是放大态 1.052，从 0.82
-     起手的那半段谁也看不见。 */
-  --theme-icon-delay: 0ms;
   --text-soft: #ccd2db;
   --muted: #c4cad4;
   /* Tertiary text sits on --panel-3 (#3C3F46) in cards and rows; 4.5:1 there
@@ -448,84 +424,6 @@ select {
   font: inherit;
   color: inherit;
 }
-
-/*
- * 明暗切换：新主题以点击处为圆心圆形展开，铺满窗口，前沿带着一圈圈水波纹。
- *
- * View Transitions 默认是「旧帧淡出、新帧淡入」，两层半透明叠在一起会看到
- * 中间那一瞬灰蒙蒙的，所以两层都关掉动画，只让新帧按遮罩展开——旧帧
- * 原地不动，新主题从圆心长过去盖上它。半径取「圆心到最远那个角」再留 1.5%
- * 余量（`theme-reveal.ts` 的 `REVEAL_RADIUS_MARGIN`），只为盖住圆边的抗锯齿；
- * 让圆一直长到动画结束靠的是曲线本身（`--ease-reveal` 末端仍有速度，铺满
- * 发生在 96% 的时刻），而不是先前的「提前盖满、多出来的那段落在窗口外」。
- *
- * 展开用遮罩而不是 clip-path：遮罩是一张内联 SVG（viewBox 240、中心实心圆
- * 半径 100），实心圆之外再排四道渐淡的同心细环——圆扩出去时这几道环跟着一起
- * 放大，环处被挖空、露出下面那张旧帧，看起来就是一圈圈水波荡开（旧帧还在
- * 轻微放大，环里的内容与新帧微微错位，像水面折射）。遮罩的显示半径是
- * mask-size 的 100/240，所以尺寸写成半径的 2.4 倍、左上角偏移写成半径的
- * 1.2 倍；结束帧时最外环在 1.14r 以外，已经推出窗口，不会在边上留印子。
- *
- * 层次感靠旧帧自己退一步：新帧是贴着窗口平面的那一层（圆从图标处长出来），
- * 旧帧以窗口中心为原点轻微放大成 1.025——内容稍稍「推近」再被盖住，两层分离
- * 开，不像同一张图被一块遮罩擦掉。放大而不是缩小是因为缩小会在窗口四边
- * 露出底色，看起来像旧界面被裁掉了一圈。
- *
- * `prefers-reduced-motion` 的降级在脚本侧（startThemeReveal 直接切），这里
- * 再兜一层：动画时长被全量压缩后仍会留下遮罩的最终帧，改成 none 即
- * 直接显示新帧，避免动画开关中途改变时停在半个圆上。
- */
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation: none;
-  mix-blend-mode: normal;
-}
-
-::view-transition-new(root) {
-  animation: theme-reveal var(--theme-reveal-duration) var(--ease-reveal) forwards;
-  /* 水波遮罩：中心实心圆 + 前沿前方四道渐淡的同心环。颜色只用 rgb()，
-     避免 data URI 里出现 # 需要转义；遮罩按 alpha 取。 */
-  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 240'%3E%3Ccircle cx='120' cy='120' r='100' fill='rgb(0,0,0)'/%3E%3Ccircle cx='120' cy='120' r='102.6' fill='none' stroke='rgb(0,0,0)' stroke-opacity='0.55' stroke-width='0.9'/%3E%3Ccircle cx='120' cy='120' r='106.6' fill='none' stroke='rgb(0,0,0)' stroke-opacity='0.34' stroke-width='0.75'/%3E%3Ccircle cx='120' cy='120' r='111.4' fill='none' stroke='rgb(0,0,0)' stroke-opacity='0.2' stroke-width='0.6'/%3E%3Ccircle cx='120' cy='120' r='117' fill='none' stroke='rgb(0,0,0)' stroke-opacity='0.1' stroke-width='0.5'/%3E%3C/svg%3E");
-  mask-repeat: no-repeat;
-  mask-mode: alpha;
-}
-
-/* 旧帧退让：轻微放大，注意力往圆心那颗图标上收。
-   1.015 在 1442px 宽的窗口上只挪 21px，几乎看不出「退了一步」；1.025 是
-   36px，能读出层次又不会把边缘文字拉变形。 */
-::view-transition-old(root) {
-  animation: theme-reveal-back var(--theme-reveal-duration) var(--ease-reveal)
-    forwards;
-}
-
-/* 展开期间那一层是静态快照，不该接受点击：否则连点两下会落在图片上。 */
-::view-transition {
-  pointer-events: none;
-}
-
-@keyframes theme-reveal {
-  from {
-    mask-size: calc(var(--theme-reveal-from-r, 0px) * 2.4)
-      calc(var(--theme-reveal-from-r, 0px) * 2.4);
-    mask-position: calc(var(--theme-reveal-x) - var(--theme-reveal-from-r, 0px) * 1.2)
-      calc(var(--theme-reveal-y) - var(--theme-reveal-from-r, 0px) * 1.2);
-  }
-  to {
-    mask-size: calc(var(--theme-reveal-r) * 2.4) calc(var(--theme-reveal-r) * 2.4);
-    mask-position: calc(var(--theme-reveal-x) - var(--theme-reveal-r) * 1.2)
-      calc(var(--theme-reveal-y) - var(--theme-reveal-r) * 1.2);
-  }
-}
-
-@keyframes theme-reveal-back {
-  from {
-    transform: scale(1);
-  }
-  to {
-    transform: scale(1.025);
-  }
-}
-
 
 button {
   cursor: pointer;
@@ -926,25 +824,11 @@ html[data-host='desktop'] {
   transform: scale(1);
 }
 
-/* 换主题后新图标弹入一下：稍微转小半圈再回正。
-
-   关键在于延后到展开结束才开始。View Transitions 拍下的新帧是一张静态快照，
-   它盖在真实 DOM 上面整整一段展开时长。若动画一重挂载就开播，用户看到的全程
-   是快照里那个“缩小中、半透明”的图标；若用 forwards，快照里是满尺寸图标，
-   撕掉那一瞬反而从 1.0 突降到起手帧，读起来是“抖一下”。
-
-   所以用 both（不是 forwards）：delay 期间就应用 0% 帧，快照里拍到的就是 0.82
-   的起手态，快照撕掉后从同一个值接着弹，两边连续。代价只是快照期间图标小
-   2.7px（15px 的 18%），全窗展开时看不出来。
-
-   延迟读 --theme-icon-delay，不是 --theme-reveal-duration：后者在展开结束时
-   被脚本清掉，delay 掉回默认值会让正在播的动画重算时间轴、跳过前半段（见
-   :root 里那一对的注释）。 */
+/* 换主题后新图标弹入一下：稍微转小半圈再回正。 */
 .titlebar-theme-glyph {
   display: grid;
   place-items: center;
-  animation: theme-icon-pop 240ms var(--ease-out) var(--theme-icon-delay, 0ms)
-    both;
+  animation: theme-icon-pop 240ms var(--ease-out) both;
 }
 
 @keyframes theme-icon-pop {
@@ -959,10 +843,8 @@ html[data-host='desktop'] {
   }
 }
 
-/* 按下就缩一下：View Transitions 拍快照要 40ms 上下，这段时间里圆还没开始
-   长，不给反馈的话点击先有一次「没反应」的空档。用自己一条 90ms 的过渡，
-   比按钮组默认的 140ms 更早到位，用户看到的顺序是「按下→圆长出来」，而不是
-   「按下→什么都没有→圆才动」。松手后立刻回弹，不拖到展开开始。 */
+/* 按下就缩一下：一条 90ms 的过渡比按钮组默认的 140ms 更早到位，
+   给点击一个立刻可见的反馈。 */
 .titlebar-theme:active {
   transform: scale(0.9);
   transition-duration: 90ms;

@@ -36,6 +36,11 @@ export interface PermissionInput {
    */
   allowUnattendedBuild?: boolean
   /**
+   * 本次任务（一次运行）里用户已经批准过 remote_ssh。授权只属于当前运行：
+   * 下一次任务重新验证，不落盘、不影响其它会话。
+   */
+  remoteSshApproved?: boolean
+  /**
    * 学习探索已开启：带上传意图的 shell 命令一律拒绝，
    * 让「产物不出域、不上传互联网」在权限层生效。
    */
@@ -1341,8 +1346,9 @@ export function evaluatePermission(input: PermissionInput): PermissionVerdict {
   }
 
   // 远程 SSH：命令发到另一台电脑上执行，本机沙箱与路径限制都管不到它。
-  // 每次调用都要你亲自授权，任何模式（含全部自动、显式 allow 规则）都不跳过
-  // 这一步；不能询问的模式直接拒绝，而不是悄悄放行。
+  // 每次任务先要你亲自授权一次，显式 allow 规则也不跳过这一步；不能询问的
+  // 模式直接拒绝，而不是悄悄放行。同一次运行里批准过之后不再重复弹框，
+  // 授权状态由 runner 挂在本次运行上，运行结束即失效。
   if (tool.name === REMOTE_SSH) {
     if (mode === 'plan' || mode === 'dontAsk') {
       return {
@@ -1351,10 +1357,18 @@ export function evaluatePermission(input: PermissionInput): PermissionVerdict {
         reason: '远程 SSH 需要你亲自确认授权；当前模式不能询问。',
       }
     }
+    if (input.remoteSshApproved === true) {
+      return {
+        action: 'allow',
+        source: 'mode',
+        reason: '本次任务已获得远程 SSH 授权，本次任务内不再重复询问。',
+      }
+    }
     return {
       action: 'ask',
       source: 'protected',
-      reason: '远程 SSH 会在另一台电脑上执行命令，需要你授权这一次调用。',
+      reason:
+        '远程 SSH 会在另一台电脑上执行命令，需要你授权；批准后本次任务内不再重复询问。',
     }
   }
 

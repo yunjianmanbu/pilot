@@ -28,6 +28,8 @@
  * - 一律 fail-closed：没人批准就超时拒绝；控制端连不上 `onEvent`（没有界面
  *   可弹）时立刻拒绝，而不是默认放行。
  */
+import { canManageHost, type AccessLevel } from '../access-level'
+import { reversePeerViews } from '../reverse-peers'
 import { randomId } from '../crypto'
 import { nowIso } from '../helpers'
 import { parseRemotePairingText } from '../../remote/remote-pairing'
@@ -207,21 +209,73 @@ export function enrollTokenLooksValid(token: string): boolean {
   return TOKEN_RE.test(token.trim())
 }
 
+const REMOTE_UNSUPPORTED =
+  '这台电脑的 Pilot 版本不支持在手机上管理远程 Pilot，请升级电脑端后再试'
+
+function paramText(params: Record<string, unknown>, key: string): string {
+  const value = params[key]
+  return typeof value === 'string' ? value.trim() : ''
+}
+
 /**
- * `remote.*` 域。
+ * `remote.*` 域：`remote.enroll` 给登记专用连接，其余是控制端（A 端）
+ * 「远程 Pilot 管理」的手机版，与桌面 IPC `pilot:remote-*` 同一组动作。
  *
- * 目前只有 `remote.enroll` 一项，而且调用方必须是登记专用连接；
- * 其余方法名一律拒绝，不留给后续日增字段意外放行的口子。
+ * 安全边界：客户机用户（`client`）是这台电脑上的另一个受限身份，不能改本机
+ * 的远程主机登记表与连接状态；登记专用连接在路由层已被白名单挡在外面。
  */
 export async function handleRemoteRequest(
   server: CompanionServer,
   method: string,
   params: Record<string, unknown>,
   phone: StoredPhone,
+  access: AccessLevel = 'paired',
 ): Promise<unknown> {
+  if (method === 'remote.enroll') return handleRemoteEnroll(server, phone, params)
+  if (!canManageHost(access)) throw new Error('客户机用户不能管理远程电脑')
+  if (method === 'remote.reversePeers') {
+    return reversePeerViews(server.state.phones, (phoneId) => server.byPhone.has(phoneId))
+  }
+  const remote = server.options.remote
+  if (!remote) throw new Error(REMOTE_UNSUPPORTED)
+  const needId = (): string => {
+    const id = paramText(params, 'id')
+    if (!id) throw new Error('缺少远程主机')
+    return id
+  }
+  const name = paramText(params, 'name') || undefined
   switch (method) {
-    case 'remote.enroll':
-      return handleRemoteEnroll(server, phone, params)
+    case 'remote.hosts':
+      return remote.list()
+    case 'remote.pair': {
+      const linkText = paramText(params, 'linkText')
+      if (!linkText) throw new Error('请先粘贴对方电脑生成的接入码')
+      return remote.pair(linkText, name)
+    }
+    case 'remote.pairCode':
+      return remote.pairByCode(paramText(params, 'code'), paramText(params, 'password'), name)
+    case 'remote.connect':
+      return remote.connect(needId())
+    case 'remote.disconnect':
+      return remote.disconnect(needId())
+    case 'remote.remove':
+      return remote.remove(needId())
+    case 'remote.rename':
+      return remote.rename(needId(), paramText(params, 'name'))
+    case 'remote.setReverse':
+      return remote.setReverse(needId(), params['enabled'] === true)
+    case 'remote.openSshTerminal':
+      return remote.openSshTerminal(needId())
+    case 'remote.sshFix':
+      return remote.sshFix(needId())
+    case 'remote.openSshSettings':
+      return remote.openSshSettings(needId())
+    case 'remote.stopSession': {
+      const sessionId = paramText(params, 'sessionId')
+      if (!sessionId) throw new Error('缺少要停止的会话')
+      await remote.stopRunningSession(needId(), sessionId)
+      return { ok: true }
+    }
     default:
       throw new Error(`远程节点不支持该操作：${method}`)
   }

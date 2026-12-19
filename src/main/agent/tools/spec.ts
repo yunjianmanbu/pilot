@@ -1,6 +1,6 @@
 // 工具名常量、共享 JSON schema、宿主与请求类型，以及复盘会话的工具白名单。
 // 这里不含执行逻辑：域文件从本文件取常量与类型，主 barrel 负责组装。
-import type { BatchPlan, BatchPlanInput, DynamicToolInfo, PlanItem, ProfileExplanation, ReviewRoot, ScheduledTask, ScheduledTaskInput, ShellInterpreter, Specialist, SpecialistAutonomy, SpecialistCapability, SpecialistCapacity, ToolResult } from '../../../shared/types'
+import type { BatchPlan, BatchPlanInput, DynamicToolInfo, PlanItem, ProfileExplanation, ReviewRoot, ScheduledTask, ScheduledTaskInput, ShellInterpreter, Specialist, SpecialistAutonomy, SpecialistCapability, SpecialistCapacity, SpecialistDispatchView, ToolResult } from '../../../shared/types'
 import type { RegisterToolResult } from '../toolsmith'
 import type { ProcessManager } from '../processes'
 import type { LearningPolicy, LearningSourceRecord, LearningSummary } from '../learning'
@@ -368,6 +368,19 @@ export type SpecialistRequest =
       /** 新建会话时的标题；省略取任务首行前 40 字。 */
       title?: string
     }
+  | {
+      /**
+       * 查派单进度：这条专员最近派出去的活现在是什么状态。
+       *
+       * 状态与看板同一口径（resolveDispatchView）：本地派单看落点会话，
+       * 远程派单看持久化的结算结论。只读，不轮询、不重派。
+       */
+      action: 'dispatches'
+      /** 缺省是这条会话所属的专员。 */
+      id?: string
+      /** 最多返回几条（默认 10，上限 50）。 */
+      limit?: number
+    }
 
 export interface SpecialistResult {
   /** 本次创建或更新后的记录。list 时缺省。 */
@@ -383,6 +396,10 @@ export interface SpecialistResult {
     why: string
     score: number
   } | null
+  /** action=dispatches 的结果：最近派单的看板视图（含现算的 state）。 */
+  dispatches?: SpecialistDispatchView[]
+  /** action=dispatches：这条专员一共有多少条派单（可能多于返回的条数）。 */
+  dispatchesTotal?: number
 }
 
 /**
@@ -714,6 +731,26 @@ export interface RemotePilotHost {
     params?: Record<string, unknown>,
   ): Promise<unknown>
   load?: () => LocalLoad
+  /**
+   * 记一条远端派单台账（store.recordRemoteDispatch）：控制端重启后仍能看到
+   * 上次派给哪台主机的哪条会话。缺失时只发不记。
+   */
+  recordDispatch?: (input: import('../../store-schema').RemoteDispatchInput) => Promise<unknown>
+  /**
+   * 查最近一次派单（指定主机；给了 workspacePath 则限定工作区，否则按主机取最近一条）。
+   * 命中就复用那条会话继续派活，不再让对方新建一条。
+   */
+  recentDispatch?: (
+    hostId: string,
+    workspacePath?: string,
+  ) => import('../../store-schema').PersistedRemoteDispatch | null
+  /**
+   * 记一条专员派单（store.recordSpecialistDispatch）：专员工作台的派活区读的是
+   * 这份台账，不是上面的远程台账。只有专员发起的那次 run 会传，普通会话不传。
+   */
+  recordSpecialistDispatch?: (
+    input: import('../../../shared/types').SpecialistDispatchInput,
+  ) => Promise<unknown>
   /** 在远程主机上执行一条命令：隧道优先，隧道不通回落中继。 */
   ssh?: (
     hostId: string,

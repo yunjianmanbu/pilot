@@ -20,6 +20,7 @@ import { appIconPath } from "./app-icon";
 import { closeAllAppWindows } from "./app-window";
 import { stopAppPreview } from "./app-preview";
 import { applyLoginItemEnabled } from "./login-item";
+import { ensureMacGuardian, removeMacGuardian } from "./mac-guardian";
 import { stopSharedPluginHosts } from "./plugins/shared";
 import { createStartupFallback } from "./startup-fallback";
 import { registerDevExitGuard } from "./dev-instance-guard";
@@ -492,6 +493,18 @@ app
     if (!applyLoginItemEnabled(appState.store.settings().openAtLogin)) {
       log({ area: "startup", event: "login-item-skipped" });
     }
+    // macOS 守护：已打包的 Pilot / Pilot Dev 各自装一份 LaunchAgent（label 按通道区分），
+    // 崩溃或被结束时由 launchd 拉起。用户主动退出会在 before-quit 里卸载，不会变成退不掉；
+    // 应用被卸载（.app 被删）时由 plist 里的包装脚本自检并删除 plist + bootout。
+    if (
+      ensureMacGuardian({
+        channel: buildChannel,
+        appPath: app.getAppPath(),
+        isPackaged: app.isPackaged,
+      })
+    ) {
+      log({ area: "startup", event: "mac-guardian-installed", detail: { channel: buildChannel } });
+    }
     // 应用以前装在工作区的 `.pilot/apps` 里，现在跟人走（`~/.pilot/apps`）。
     // 升级后第一次启动把旧位置的应用连同授权复制过来：只复制、不移动，
     // 目标已存在就跳过，所以重复启动是幂等的，也不会盖掉用户在新位置改过的版本。
@@ -890,6 +903,13 @@ app
     });
     appState.evolve = evolveControls;
 
+    // 远程执行机登记表由 `RemoteService` 持有，它在 companion 之后才创建，
+    // 手机端「远程 Pilot 管理」按调用时取，未就绪时给出明确错误。
+    const remoteForPhone = () => {
+      const service = appState.remote;
+      if (!service) throw new Error("远程连接服务还没有启动完成，请稍后再试");
+      return service;
+    };
     appState.companion = new CompanionServer({
       store: appState.store,
       runner: appState.runner,
@@ -961,6 +981,23 @@ app
             appState.updater.cancelInstallWhenIdle(),
             appState.store.uiLocale(),
           ),
+      },
+      // 手机端「远程 Pilot 管理」：与桌面 IPC `pilot:remote-*` 同一组动作。
+      remote: {
+        list: () => remoteForPhone().list(),
+        pair: (linkText, name) => remoteForPhone().pair(linkText, name),
+        pairByCode: (code, password, name) =>
+          remoteForPhone().pairByCode(code, password, name),
+        connect: (id) => remoteForPhone().connect(id),
+        disconnect: (id) => remoteForPhone().disconnect(id),
+        remove: (id) => remoteForPhone().remove(id),
+        rename: (id, name) => remoteForPhone().rename(id, name),
+        setReverse: (id, enabled) => remoteForPhone().setReverse(id, enabled),
+        openSshTerminal: (id) => remoteForPhone().openSshTerminal(id),
+        sshFix: (id) => remoteForPhone().sshFix(id),
+        openSshSettings: (id) => remoteForPhone().openSshSettings(id),
+        stopRunningSession: (id, sessionId) =>
+          remoteForPhone().stopRunningSession(id, sessionId),
       },
       evolution: evolution
         ? createEvolutionControls({
@@ -1057,6 +1094,9 @@ app
       appState.store,
       () => {
         broadcast({ type: "remote.changed" });
+        // 手机端的「远程 Pilot 管理」页也靠这条事件重拉；`publish` 只推手机，
+        // 不会让桌面窗口再收一次同一条事件。
+        appState.companion?.publish({ type: "remote.changed" });
       },
       undefined,
       // 反控开启后，对端（A）反向发来的非 SSH 请求交给本机被控端方法表执行。
@@ -1066,6 +1106,9 @@ app
         return companion.handleReverseRequest(method, params);
       },
     );
+    // 默认自动连接：启动就把登记表里的远程主机连起来，用户不需要逐台点
+    // 「连接」。连不上的那台在服务内部按退避持续重试，对端上线后自动回来。
+    void appState.remote.autoConnectAll();
     // 远程 Pilot 也是会话与专员可以调度的资源：工具只拿到「谁在线、怎么发
     // 一句话」，本地忙不忙由 runner 自己算（它才知道有几个会话同时跑着）。
     // 反控对端：本机配对的设备里已打开反控且在线的，作为可调用的远程 Pilot 列出。
@@ -1142,6 +1185,14 @@ app
           ...(options.cwd ? { cwd: options.cwd } : {}),
           ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
         });
+      },
+      // 远端派单台账：记下「派给哪台主机的哪条会话」，下次派活先复用那条会话，
+      // 重启后也能从 core 里读回来。写入失败不影响已经发出的任务。
+      recordDispatch: (input) => appState.store.recordRemoteDispatch(input),
+      recentDispatch: (hostId, workspacePath) => {
+        const rows = appState.store.remoteDispatches(hostId);
+        if (!workspacePath) return rows[0] ?? null;
+        return rows.find((entry) => entry.workspacePath === workspacePath) ?? null;
       },
     });
     // 「网页服务」与「手机连接」共用一个实例：任一个开关为真就监听，端口按网页
@@ -1229,6 +1280,13 @@ app
  */
 app.on("before-quit", (event) => {
   appState.quitting = true;
+  // 主动退出时卸载 LaunchAgent，否则 launchd 会在应用退出后把它重新拉起来，用户退不掉。
+  // 重复调用无害：未加载时 bootout 的失败被忽略。
+  try {
+    removeMacGuardian(buildChannel);
+  } catch {
+    // 卸载守护失败不阻断退出。
+  }
   // 长驻子进程（dev server、监听器、Electron 壳）挂在 Pilot 的生命周期上，
   // 所以退出必须先等它们真的被收完再放行。否则 Electron 会在 taskkill 返回
   // 之前就退掉，Windows 上留下孤儿进程——那正是「关掉 Pilot 后端口仍被占用」

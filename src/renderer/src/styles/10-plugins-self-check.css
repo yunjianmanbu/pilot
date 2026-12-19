@@ -158,6 +158,41 @@
   color: var(--text);
 }
 
+/* 远程连接改名：铅笔按钮跟在名字后面，编辑时输入框 + 保存/取消一行排开。 */
+.plugins-card-rename-btn {
+  display: inline-grid;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
+.plugins-card-rename {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.plugins-card-rename .text-input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+/* 「打开 SSH 终端」的结果直接写在卡片上（成功为普通文案，失败用错误色）。 */
+.plugins-ssh-notice {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+/* 对方没开 SSH 时提示旁边的「打开对方设置页」按钮：只把窗口带到对端前台。 */
+.plugins-ssh-fix-button {
+  display: inline-flex;
+  margin-top: 6px;
+  margin-left: 0;
+}
+
 .plugins-id {
   margin-left: 6px;
   padding: 1px 6px;

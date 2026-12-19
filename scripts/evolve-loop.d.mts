@@ -19,3 +19,19 @@ export declare const RUNS_DIR: string
 export declare function readRunsDir(dataDir: string): RunsDirRead
 export declare function workspaceRuns(core: unknown, dataDir?: string): RunLike[]
 export declare function defaultDataDir(): string
+
+/** 工具报错信号：按 app 版本分出 current / stale / unknown 三桶。 */
+export interface ToolErrorSignal {
+  kind: string
+  signature: string
+  title: string
+  tool: string
+  count: number
+  versions: { current: number; stale: number; unknown: number }
+  stale: boolean
+  samples: { at: string; text: string; version: string }[]
+}
+
+export declare function toolErrorSignals(messages: unknown[], latestVersion?: string): ToolErrorSignal[]
+export declare function latestRunVersion(runs: unknown[]): string
+export declare function withRunVersions(messages: unknown[], runs: unknown[]): unknown[]

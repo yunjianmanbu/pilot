@@ -17,6 +17,8 @@ const TITLE_MAX = 80
 const CONTENT_MAX = 12_000
 const PAGES_MAX = 120
 const PAGE_NAME_MAX = 120
+/** hostId / sessionId 的上限：本机登记里的 id 都是短串，超过就是脏数据。 */
+const HOST_REF_MAX = 64
 
 const STATUSES: BatchStatus[] = ['pending', 'running', 'done', 'failed', 'skipped']
 
@@ -47,6 +49,11 @@ function cleanStatus(value: unknown): BatchStatus {
   return STATUSES.includes(value as BatchStatus) ? (value as BatchStatus) : 'pending'
 }
 
+/** 远程主机引用（hostId / sessionId）：非空字符串截断 64 字，其余一律丢弃。 */
+function cleanHostRef(value: unknown): string {
+  return cleanText(value, HOST_REF_MAX)
+}
+
 /**
  * 把磁盘上读回来的未知 JSON 收敛成一份计划。
  *
@@ -70,6 +77,8 @@ export function sanitizeBatchPlan(raw: unknown): BatchPlan | null {
     const finishedAt = cleanText(item['finishedAt'], 40)
     const runId = cleanText(item['runId'], 120)
     const note = cleanText(item['note'], 300)
+    const hostId = cleanHostRef(item['hostId'])
+    const sessionId = cleanHostRef(item['sessionId'])
     items.push({
       id,
       index: items.length + 1,
@@ -81,6 +90,8 @@ export function sanitizeBatchPlan(raw: unknown): BatchPlan | null {
       ...(startedAt && status !== 'running' ? { startedAt } : {}),
       ...(finishedAt ? { finishedAt } : {}),
       ...(runId ? { runId } : {}),
+      ...(hostId ? { hostId } : {}),
+      ...(hostId && sessionId ? { sessionId } : {}),
       ...(note ? { note } : {}),
     })
     if (items.length >= BATCH_LIMIT) break
@@ -108,12 +119,16 @@ export function buildBatchPlan(
     const content = cleanText(entry?.content, CONTENT_MAX)
     if (!content) continue
     const pages = cleanPages(entry?.pages)
+    const hostId = cleanHostRef(entry?.hostId)
+    const sessionId = cleanHostRef(entry?.sessionId)
     items.push({
       id: ids[items.length] ?? `batch-${items.length + 1}`,
       index: items.length + 1,
       title: cleanText(entry?.title, TITLE_MAX) || `第 ${items.length + 1} 批`,
       content,
       ...(pages ? { pages } : {}),
+      ...(hostId ? { hostId } : {}),
+      ...(hostId && sessionId ? { sessionId } : {}),
       status: 'pending',
     })
     if (items.length >= BATCH_LIMIT) break
@@ -154,6 +169,8 @@ export function appendBatchPlan(
     const content = cleanText(entry?.content, CONTENT_MAX)
     if (!content) continue
     const pages = cleanPages(entry?.pages)
+    const hostId = cleanHostRef(entry?.hostId)
+    const sessionId = cleanHostRef(entry?.sessionId)
     const index = existing.length + appended.length + 1
     appended.push({
       id: ids[appended.length] ?? `batch-${index}`,
@@ -161,6 +178,8 @@ export function appendBatchPlan(
       title: cleanText(entry?.title, TITLE_MAX) || `第 ${index} 批`,
       content,
       ...(pages ? { pages } : {}),
+      ...(hostId ? { hostId } : {}),
+      ...(hostId && sessionId ? { sessionId } : {}),
       status: 'pending',
     })
   }
@@ -168,7 +187,13 @@ export function appendBatchPlan(
   // 已经开始跑的链条不再由这次调用决定何时起飞：settle 本来就会推进下一批，
   // 再置一次 startOnSettle 只会让它提前动起来。
   const started = existing.some((item) => Boolean(item.runId) || item.status === 'done')
-  const startOnSettle = started ? before?.startOnSettle === true : input.startOnSettle === true
+  // 追加只负责往末尾补批次，不负责把还没起飞的链条掐停：链条没开始时，
+  // 旧标记与本次显式 true 只要有一个成立就保留（本次传 false 也不清掉旧标记）。
+  // 反面案例 2026-12-15：D-客户端优化-2 先 startNow=true 建了 4 批，再 append
+  // 4 批时顺手带 startNow=false，把待起飞标记清掉，8 批全部停在 pending。
+  const startOnSettle = started
+    ? before?.startOnSettle === true
+    : input.startOnSettle === true || before?.startOnSettle === true
   return {
     id: before?.id ?? planId,
     createdAt: before?.createdAt ?? at,
@@ -357,7 +382,7 @@ export function resumeTarget(
  * "Saved a batch plan with 3 batch(es)"，原计划就被抹平了，面板与模型都看不出。
  *
  * 判据只认盘上的状态，不认模型的自述：返回拒绝理由（直接给模型看），可重写时
- * 返回 null。`replace=true` 是唯一的逃生口，且必须由调用方显式给出。
+ * 返回 null。`replace=true` 只放宽「已完成批次被作废」，不能越过正在跑的批次。
  */
 export function batchOverwriteRejection(
   before: BatchPlan | null,
@@ -365,19 +390,21 @@ export function batchOverwriteRejection(
   options: { replace?: boolean } = {},
 ): string | null {
   if (!before || before.items.length === 0) return null
-  if (options.replace === true) return null
   // 有 runId 的 running 才是「真在跑的那一批」：这一轮正是它的执行轮，
   // 重写会把「谁在跑」从盘上抹掉。只发出、还没 bind 的那一批不算——它的
   // runId 迁移逻辑仍照旧生效（下面「bind 之前重写」那条用例盖着）。
+  // 这条判据放在 replace 之前：replace=true 是「显式重排」的逃生口，但不能
+  // 越过在跑的批次把它的 runId 作废（settle 会找不到归属）。
   const running = before.items.find((item) => item.status === 'running' && Boolean(item.runId))
   if (running) {
     return (
       `拒绝重写整份分批计划：第 ${running.index} 批「${running.title}」正在跑，` +
       `重写会把它连同后面 ${Math.max(0, before.items.length - running.index)} 批一起作废。` +
       '这一轮只做本批指令里的内容；要往计划里补批次就用 append=true 只追加；' +
-      '确实要整份重排，等它停下后带上 replace=true 再调一次。'
+      '确实要整份重排，等它停下后再调一次（replace=true 也不能越过正在跑的批次）。'
     )
   }
+  if (options.replace === true) return null
   const recorded = before.items.filter(
     (item) =>
       item.status === 'done' ||
@@ -396,7 +423,7 @@ export function batchOverwriteRejection(
       `拒绝重写整份分批计划：现有 ${before.items.length} 批里有 ${lost.length} 批已经有记录` +
       `（例如「${lost[0]?.title ?? '未命名'}」），这份 ${items.length} 批的新计划会把它们和进度一起作废。` +
       '要往计划里补批次，带上 append=true 只追加（原有批次与进度都保留）；' +
-      '确实要整份重排时带上 replace=true 再调一次。'
+      '确实要整份重排时带上 replace=true 再调一次（没有批次在跑时才允许）。'
     )
   }
   if (before.items.length >= 4 && items.length * 2 < before.items.length) {
@@ -415,16 +442,127 @@ export function batchOverwriteRejection(
  * 后面还有 24 批」。缺了这句，模型会把整份计划当成只包含本批，于是又去
  * plan_batches 重建——江南金租会话 26 批变 3 批正是这样发生的。
  */
+export interface BatchDispatchTarget {
+  /** true 表示这一批交给远程 Pilot 执行；false 表示本地执行。 */
+  remote: boolean
+  hostId?: string
+  sessionId?: string
+}
+
+/**
+ * 这一批在哪儿执行：带 hostId 就交给那台远程主机，否则留在本地。
+ *
+ * 只有 hostId 与 sessionId 成对时 sessionId 才有意义：单独一个 sessionId
+ * 说明不了是哪台机器，按无效丢弃，避免把本地会话 id 当成远程会话发出去。
+ */
+export function batchDispatchTarget(item: Pick<BatchItem, 'hostId' | 'sessionId'>): BatchDispatchTarget {
+  const hostId = cleanHostRef(item.hostId)
+  if (!hostId) return { remote: false }
+  const sessionId = cleanHostRef(item.sessionId)
+  return { remote: true, hostId, ...(sessionId ? { sessionId } : {}) }
+}
+
+export interface BatchShardStats {
+  total: number
+  local: number
+  remote: number
+  /** 每台远程主机各领几批；key 是 hostId。 */
+  byHost: Record<string, number>
+}
+
+/** 分片统计：一份计划里本地跑几批、每台远程主机各领几批。 */
+export function batchShardStats(plan: BatchPlan | null): BatchShardStats {
+  const stats: BatchShardStats = { total: 0, local: 0, remote: 0, byHost: {} }
+  for (const item of plan?.items ?? []) {
+    stats.total += 1
+    const target = batchDispatchTarget(item)
+    if (!target.remote || !target.hostId) {
+      stats.local += 1
+      continue
+    }
+    stats.remote += 1
+    stats.byHost[target.hostId] = (stats.byHost[target.hostId] ?? 0) + 1
+  }
+  return stats
+}
+
+/**
+ * 批次清单文件：落在会话工作区的 `.pilot/batches/` 下，不进 git。
+ *
+ * 为什么要有它：分批计划原来只活在批次面板里，用户和后续批次都看不到
+ * 「这份计划一共哪几批」。写成工作区里的一份 Markdown，面板之外也能打开。
+ */
+export const BATCH_MANIFEST_DIR = '.pilot/batches'
+const MANIFEST_SNIPPET_MAX = 120
+
+/** 把计划 id 清洗成安全文件名：UUID 原样保留，非法字符换成 -，空则回退到创建时间。 */
+function manifestStem(plan: Pick<BatchPlan, 'id' | 'createdAt'>): string {
+  const raw = cleanText(plan.id, 120) || cleanText(plan.createdAt, 40)
+  const safe = raw.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
+  return safe || 'plan'
+}
+
+/** 清单文件相对会话工作区的路径：`.pilot/batches/<planId 或时间>.md`。 */
+export function batchManifestRelPath(plan: Pick<BatchPlan, 'id' | 'createdAt'>): string {
+  return `${BATCH_MANIFEST_DIR}/${manifestStem(plan)}.md`
+}
+
+/** 一批指令的首行摘要：换行与连续空白压成一个空格，最长 limit 字（截断时末尾保留省略号）。 */
+export function batchContentDigest(content: string, limit = MANIFEST_SNIPPET_MAX): string {
+  const flat = typeof content === 'string' ? content.replace(/\s+/g, ' ').trim() : ''
+  const max = Math.max(1, limit)
+  if (flat.length <= max) return flat
+  return `${flat.slice(0, max - 1)}…`
+}
+
+/** 表格单元格：去掉换行并转义竖线，避免把一行拆成两列。 */
+function manifestCell(value: string): string {
+  return value.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').trim()
+}
+
+/**
+ * 整份分批计划的逐项清单（Markdown）：标题、总批数，每批一行
+ * 「序号 | 标题 | 首行摘要（限 120 字）| pages」。纯函数，便于单测。
+ */
+export function batchPlanManifest(plan: BatchPlan): string {
+  const total = plan.items.length
+  const lines: string[] = [
+    `# 分批计划清单（共 ${total} 批）`,
+    '',
+    `- 计划：${plan.id || '(未命名)'}`,
+    `- 创建：${plan.createdAt || '—'}`,
+    `- 清单文件：${batchManifestRelPath(plan)}`,
+    '',
+    '| 序号 | 标题 | 首行摘要 | pages |',
+    '| --- | --- | --- | --- |',
+  ]
+  for (const item of plan.items) {
+    const pages = (item.pages ?? []).map(manifestCell).join(', ') || '—'
+    lines.push(
+      `| ${item.index} | ${manifestCell(item.title)} | ${manifestCell(batchContentDigest(item.content))} | ${pages} |`,
+    )
+  }
+  lines.push('')
+  return lines.join('\n')
+}
+
 export function batchContextPreamble(plan: BatchPlan, item: BatchItem): string {
   const total = plan.items.length
   const done = plan.items.filter((entry) => entry.status === 'done').length
   const rest = plan.items.filter(
     (entry) => entry.index > item.index && entry.status !== 'done' && entry.status !== 'skipped',
   ).length
+  const target = batchDispatchTarget(item)
   return [
     `【分批计划 · 第 ${item.index}/${total} 批：${item.title}】`,
     done > 0 ? `已完成 ${done} 批，本批之后还有 ${rest} 批按顺序执行。` : `本批之后还有 ${rest} 批按顺序执行。`,
+    `完整清单：${batchManifestRelPath(plan)}（共 ${total} 批）`,
     '本批只执行下面这一段指令；计划已经建好，不要调用 plan_batches 重建整份计划——重建会作废后面的批次和已有进度。',
+    ...(target.remote && target.hostId
+      ? [
+          `本批指定交给远程 Pilot 执行：调用 remote_pilot action=dispatch 并带上 hostId=${target.hostId}${target.sessionId ? `、sessionId=${target.sessionId}` : ''}，把下面这一段指令原样交给那台远程主机执行；不要再调用 plan_batches，也不要在本地直接执行本批。`,
+        ]
+      : []),
     '本批做不完就按本批范围收尾，并在结尾写明还差什么；推进下一批由主进程负责。',
     '',
     '—— 以下是本批指令 ——',

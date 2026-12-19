@@ -22,6 +22,9 @@ export interface ModelLimits {
 /** Claude Opus / Sonnet (1M context, 64K output). */
 export const CLAUDE_LIMITS: ModelLimits = { contextTokens: 1_000_000, outputTokens: 64_000 }
 
+/** DeepSeek V4 (deepseek-v4-pro / deepseek-flash): 1M context, up to 384K output. */
+export const DEEPSEEK_V4_LIMITS: ModelLimits = { contextTokens: 1_000_000, outputTokens: 384_000 }
+
 /** Unknown OpenAI-compatible endpoint: assume the common 200K / 8K envelope. */
 export const FALLBACK_LIMITS: ModelLimits = { contextTokens: 200_000, outputTokens: 8_192 }
 
@@ -46,7 +49,9 @@ export const MIN_SUBAGENT_CONTEXT_TOKENS = 8_000
 export const SETTING_CONTEXT_MIN = 8_000
 export const SETTING_CONTEXT_MAX = 1_000_000
 export const SETTING_OUTPUT_MIN = 512
-export const SETTING_OUTPUT_MAX = 64_000
+// DeepSeek V4 allows up to 384K output; requests for other models are clamped
+// down to their own ceiling by `effectiveOutputTokens`.
+export const SETTING_OUTPUT_MAX = 384_000
 
 /** Fresh-install defaults: the widest window, clamped per model at request time. */
 export const DEFAULT_CONTEXT_TOKENS = SETTING_CONTEXT_MAX
@@ -67,6 +72,9 @@ const MODEL_TABLE: ReadonlyArray<{ pattern: RegExp; limits: ModelLimits }> = [
   { pattern: /claude|anthropic/i, limits: CLAUDE_LIMITS },
   { pattern: /gemini/i, limits: { contextTokens: 1_000_000, outputTokens: 32_000 } },
   { pattern: /gpt-5|gpt-4\.1|gpt-4o|o3|o4/i, limits: { contextTokens: 1_000_000, outputTokens: 32_000 } },
+  // DeepSeek V4 (deepseek-v4-pro, deepseek-flash, legacy deepseek-v4-flash):
+  // 1M context and up to 384K output per the official pricing page.
+  { pattern: /deepseek-(v4|flash)/i, limits: DEEPSEEK_V4_LIMITS },
   // deepseek-reasoner accepts a much larger completion than deepseek-chat.
   { pattern: /deepseek-(reasoner|r1)/i, limits: { contextTokens: 128_000, outputTokens: 64_000 } },
   // deepseek-chat/flash accept 8K per the public docs, but the gateway in front

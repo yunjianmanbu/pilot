@@ -105,6 +105,56 @@ describe('batch gate', () => {
     expect(executed).toEqual(['w1'])
   })
 
+  it('小任务新建分批计划：第一次被软门拦下并指向 update_plan，原样重试放行', async () => {
+    const items = [{ content: '改标题' }, { content: '调整颜色' }]
+    const model = scripted([
+      response('', [call('b1', 'plan_batches', { items })]),
+      response('', [call('b2', 'plan_batches', { items })]),
+      response('done'),
+    ])
+    const executed: string[] = []
+    await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: '把标题改成蓝色' }],
+      tools: baseTools,
+      maxSteps: 8,
+      largeFromPrompt: false,
+      batchToolName: 'plan_batches',
+      verificationGate: false,
+      policy: () => 'auto',
+      executeTool: async ({ call: current }) => {
+        executed.push(current.id)
+        return { ok: true, output: 'ok' }
+      },
+    })
+    // b1 被拦下（没执行），b2 原样重试才放行；理由里要指向 update_plan
+    expect(executed).toEqual(['b2'])
+    expect(promptsSent(model)).toContain('update_plan')
+  })
+
+  it('append 往已有计划补批次不受小任务软门限制', async () => {
+    const model = scripted([
+      response('', [call('b1', 'plan_batches', { items: [{ content: '补一批' }], append: true })]),
+      response('done'),
+    ])
+    const executed: string[] = []
+    await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: '把标题改成蓝色' }],
+      tools: baseTools,
+      maxSteps: 8,
+      largeFromPrompt: false,
+      batchToolName: 'plan_batches',
+      verificationGate: false,
+      policy: () => 'auto',
+      executeTool: async ({ call: current }) => {
+        executed.push(current.id)
+        return { ok: true, output: 'ok' }
+      },
+    })
+    expect(executed).toEqual(['b1'])
+  })
+
   it('does not gate when the tool is not offered', async () => {
     const model = scripted([response('', [write('w1')]), response('done')])
     const executed: string[] = []

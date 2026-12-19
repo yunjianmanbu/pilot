@@ -1,6 +1,6 @@
 // 记忆、计划、待办、定时任务与自我改进提案。
 // 工具定义与执行放在一起：改一个工具只动这一个文件。
-import type { AgentToolDefinition, BatchPlanInput, PlanItem, ScheduledTaskInput, SpecialistAutonomy, SpecialistCapability, ToolResult } from '../../../shared/types'
+import type { AgentToolDefinition, BatchPlan, BatchPlanInput, PlanItem, ScheduledTaskInput, SpecialistAutonomy, SpecialistCapability, SpecialistDispatchView, ToolResult } from '../../../shared/types'
 import type { SpecialistRequest } from './spec'
 import { join } from 'node:path'
 import { REMEMBER, REMEMBER_PREFERENCE, UPDATE_PLAN, ADD_TODO, PLAN_BATCHES, SCHEDULE_TASK, SPECIALIST, PROPOSE_SELF_UPDATE } from './spec'
@@ -14,7 +14,7 @@ import { PLAN_ITEM_LIMIT } from '../../../shared/plan-limits'
 import { SPECIALIST_CAPABILITIES } from '../../store-schema'
 import { requireSpecialistResource, requireSpecialistWorkspace } from './resource-gate'
 import { describeSpecialistCapacity } from '../specialist-capacity'
-import { BATCH_LIMIT } from '../../../shared/batches'
+import { BATCH_LIMIT, batchManifestRelPath } from '../../../shared/batches'
 import type { ToolHost } from './spec'
 import {
   explicitKindArg,
@@ -23,6 +23,22 @@ import {
   inferScheduleKind,
   minutesArg,
 } from './host'
+
+/** 一行派单摘要：状态 + 落点 + 任务前几字。与看板同一口径，纯函数。 */
+export function describeDispatchView(view: SpecialistDispatchView): string {
+  const where = view.hostId ? `remote ${view.targetName || view.hostId}` : view.sessionTitle || view.targetName || view.workspacePath || '(unknown target)'
+  const oneLine = view.content.replace(/\s+/g, ' ').trim()
+  const excerpt = oneLine.length > 60 ? `${oneLine.slice(0, 60)}…` : oneLine
+  return `[${view.state}] ${where} — ${excerpt || '(empty task)'} (id ${view.id})`
+}
+
+/** 清单文件路径 + 各批标题：工具输出里一次给出，模型不用凭记忆罗列批次。 */
+function batchChecklistLines(plan: BatchPlan): string[] {
+  return [
+    `Full checklist file: ${batchManifestRelPath(plan)} (${plan.items.length} batch(es)):`,
+    ...plan.items.map((entry) => `  ${entry.index}. ${entry.title}`),
+  ]
+}
 
 export const planTools: AgentToolDefinition[] = [
 {
@@ -217,9 +233,9 @@ export const planTools: AgentToolDefinition[] = [
       properties: {
         action: {
           type: 'string',
-          enum: ['create', 'update', 'list', 'spawn', 'route', 'dispatch', 'capacity'],
+          enum: ['create', 'update', 'list', 'spawn', 'route', 'dispatch', 'capacity', 'dispatches'],
           description:
-            'create = make a new duty record and attach it to this session; spawn = create a subordinate specialist that gets its OWN new session and session-side desk (it inherits your scope and capabilities; depth is capped); update = change goals/stage/scope/capabilities or append evidence (defaults to the record attached to this session); list = show every specialist with its stage and goals; capacity = how much resource is left right now (limit, running, queued, free) for one specialist or all of them; route = match one incoming task against the existing specialists and answer who owns it (pass the task in text); dispatch = hand ONE task to a worker session in the target workspace (text + workspacePath, optional sessionId/title) — this is the normal move for a desk, the work runs there and not in this conversation. Route first on every task you are handed: on a match hand the work to that specialist; on no match dispatch it with action=dispatch instead of doing it yourself here; never stop to ask the user which specialist should take it. A desk never executes work itself: when capacity shows free=0, dispatch still succeeds but the task only enters the queue — say the numbers out loud and tell the user it will start on its own once a running task finishes.',
+            'create = make a new duty record and attach it to this session; spawn = create a subordinate specialist that gets its OWN new session and session-side desk (it inherits your scope and capabilities; depth is capped); update = change goals/stage/scope/capabilities or append evidence (defaults to the record attached to this session); list = show every specialist with its stage and goals; capacity = how much resource is left right now (limit, running, queued, free) for one specialist or all of them; route = match one incoming task against the existing specialists and answer who owns it (pass the task in text); dispatch = hand ONE task to a worker session in the target workspace (text + workspacePath, optional sessionId/title) — this is the normal move for a desk, the work runs there and not in this conversation. Route first on every task you are handed: on a match hand the work to that specialist; on no match dispatch it with action=dispatch instead of doing it yourself here; never stop to ask the user which specialist should take it. A desk never executes work itself: when capacity shows free=0, dispatch still succeeds but the task only enters the queue — say the numbers out loud and tell the user it will start on its own once a running task finishes. dispatches = the progress tool for this desk: it lists the most recent dispatches (your own, or id for another) with the same state the workbench board shows, the target and a short excerpt of the task. Use it when the user asks where a dispatched task got to, or before dispatching the same thing twice; it is read-only and never polls.',
         },
         id: {
           type: 'string',
@@ -368,14 +384,14 @@ export const planTools: AgentToolDefinition[] = [
 {
     name: PLAN_BATCHES,
     description:
-      "Create a batched plan for this session: an ordered list of batches where each batch runs as its OWN independent run, and when one batch ends normally the next one is sent automatically. Use it when a request is too large for a single run (for example \"implement all 59 prototype pages 1:1\", \"rewrite this 3000-line module\", \"process these 40 files\") instead of asking the user to click 继续 a dozen times. Each batch content must be a complete, self-contained instruction: a later batch sees the earlier ones only through files on disk (contract json, changelog, the code just written), never through conversation context, so repeat the facts it needs. One batch that fails or hits the step cap stops the chain and waits for the user, because the next batch would very likely repeat the same mistake. The plan is stored on the session, shown in a batch panel with progress, and survives a restart. A plan too large to fit in one call is submitted in several calls: the first without append creates it, later calls pass append=true to add batches at the end while keeping the ones already saved and their progress.",
+      'Create a batched plan for this session: ordered batches, each its OWN independent run, the next starting automatically when one ends normally. A new plan needs at least 2 batches — one is not a batched plan: use update_plan and work in this run. Only for a request too large for one run. Each batch content must stand on its own: a later batch sees earlier ones only through files on disk, never conversation context. A failed batch or step-cap hit stops the chain and waits for the user.',
     inputSchema: {
       type: 'object',
       properties: {
         items: {
           type: 'array',
           description:
-            'Batches in execution order; one item = one independent run. Max 40 in total, but keep ONE CALL small: 2-4 batches and at most ~1200 characters per content. Arguments longer than the output limit are cut off mid-JSON and the whole call is rejected, so a plan bigger than that must be submitted in several calls with append=true (first call without append creates the plan, later calls add the rest).',
+            'Batches in execution order, each its own run. 2-4 per call, ~1200 chars each, 40 max; longer calls are cut off, use append=true.',
           items: {
             type: 'object',
             properties: {
@@ -383,12 +399,21 @@ export const planTools: AgentToolDefinition[] = [
               content: {
                 type: 'string',
                 description:
-                  'The full instruction sent to a fresh run when this batch starts. It must stand on its own. Keep it under ~1200 characters: a long plan written in full here is what gets cut off at the output limit.',
+                  'Full instruction sent to that fresh run; must stand on its own, under ~1200 characters.',
               },
               pages: {
                 type: 'array',
-                description: 'Optional pages or files this batch covers, for display and review.',
+                description: 'Optional pages or files this batch covers.',
                 items: { type: 'string' },
+              },
+              hostId: {
+                type: 'string',
+                description:
+                  'Optional: run on that remote Pilot (remote_pilot list id).',
+              },
+              sessionId: {
+                type: 'string',
+                description: 'With hostId: reuse that session.',
               },
             },
             required: ['content'],
@@ -398,22 +423,22 @@ export const planTools: AgentToolDefinition[] = [
         autoAdvance: {
           type: 'boolean',
           description:
-            'Default true: start the next batch as soon as one finishes normally. false makes every batch wait for a manual start.',
+            'Default true: start the next batch when one finishes normally; false waits for a manual start.',
         },
         startNow: {
           type: 'boolean',
           description:
-            'Default true: start the first batch as soon as this run ends. false only saves the plan and waits for the user — the chain never starts by itself until the user presses 开始下一批, so pass false only when the user asked to review the plan before it runs.',
+            'Default true: start batch 1 when this run ends. false only saves the plan and waits for the user (only when they asked to review first).',
         },
         replace: {
           type: 'boolean',
           description:
-            'Default false. The plan is stored per session, so calling this while a plan already exists REPLACES it and voids its progress. When the existing plan has finished or running batches, the call is refused unless replace=true. Pass true only when the user explicitly asked to re-plan the whole thing; inside a batch run (you are executing one batch of an existing plan) never pass it — just do this batch.',
+            'Default false. Calling this while a plan exists REPLACES it and voids its progress; refused when batches are finished unless replace=true. A running batch can never be wiped: inside a batch run, or while any batch has a live run, do this batch or pass append=true. Pass true only when the user explicitly asked to re-plan the whole thing and nothing is running.',
         },
         append: {
           type: 'boolean',
           description:
-            'Default false. true adds these batches to the END of the existing plan and keeps every existing batch with its status and progress — this is how a plan too large for one call is submitted: first call writes 2-4 batches, the next call(s) pass append=true with the rest. Cannot be combined with replace. Existing batch titles/id/index are untouched.',
+            'Default false. true adds these batches to the END of the existing plan and keeps existing batches, status and progress; cannot be combined with replace. Appending never clears an already-armed auto-start. To flip auto-start on an existing plan without adding batches, pass append=true with items: [] and an explicit startNow.',
         },
       },
       required: ['items'],
@@ -633,6 +658,38 @@ export async function runPlanTool(
               .filter((line) => line !== '')
               .join('\n'),
             metadata: { capacity: snapshot },
+          }
+        }
+        if (action === 'dispatches') {
+          const id = textArg('id')
+          const rawLimit = args['limit']
+          const limit = typeof rawLimit === 'number' && Number.isFinite(rawLimit) ? rawLimit : undefined
+          const result = await pilotApp.specialist({
+            action: 'dispatches',
+            ...(id ? { id } : {}),
+            ...(limit ? { limit } : {}),
+          })
+          const rows = result.dispatches ?? []
+          const total = result.dispatchesTotal ?? rows.length
+          return {
+            ok: true,
+            output:
+              rows.length === 0
+                ? 'No dispatch yet for this specialist. Hand the task out with action=dispatch.'
+                : [
+                    `Recent dispatches${total > rows.length ? ` (showing ${rows.length} of ${total})` : ''}:`,
+                    ...rows.map((row, index) => `${index + 1}. ${describeDispatchView(row)}`),
+                    'State is the same one the workbench board shows. Read-only: report it, never poll in a loop, and never dispatch the same task again just because it has not finished.',
+                  ].join('\n'),
+            metadata: {
+              dispatches: rows.map((row) => ({
+                id: row.id,
+                state: row.state,
+                targetName: row.targetName,
+                content: row.content,
+              })),
+              total,
+            },
           }
         }
         if (action === 'create') {
@@ -961,7 +1018,7 @@ export async function runPlanTool(
             },
           }
         }
-        throw new Error('action must be create, update, list, spawn, route, dispatch or capacity')
+        throw new Error('action must be create, update, list, spawn, route, dispatch, capacity or dispatches')
       }
   }
   if (name === PLAN_BATCHES) {
@@ -978,7 +1035,48 @@ export async function runPlanTool(
       const pages = Array.isArray(record['pages'])
         ? record['pages'].filter((page): page is string => typeof page === 'string').slice(0, 120)
         : undefined
-      items.push({ ...(title ? { title } : {}), content, ...(pages?.length ? { pages } : {}) })
+      const hostId = typeof record['hostId'] === 'string' ? record['hostId'].trim() : ''
+      const sessionId =
+        hostId && typeof record['sessionId'] === 'string' ? record['sessionId'].trim() : ''
+      items.push({
+        ...(title ? { title } : {}),
+        content,
+        ...(pages?.length ? { pages } : {}),
+        ...(hostId ? { hostId } : {}),
+        ...(sessionId ? { sessionId } : {}),
+      })
+    }
+    // append + 空 items 只改计划级待起飞标记：模型在 append 阶段误传 startNow=false
+    // 后只能靠再一次调用把标记改回来。以前一律报「items must contain at least one
+    // batch」，标记再也改不回来，整份计划停在 pending（D-客户端优化-2，2026-12-15）。
+    if (
+      rawItems.length === 0 &&
+      args['append'] === true &&
+      args['replace'] !== true &&
+      typeof args['startNow'] === 'boolean'
+    ) {
+      const result = await host.planBatches({
+        items: [],
+        append: true,
+        startOnSettle: args['startNow'],
+      })
+      if (!result.plan || result.plan.items.length === 0) {
+        throw new Error(
+          '没有已有分批计划可更新：先带 items 建一份计划，再用 append=true 追加；空 items 的 append 只能改已有计划的 startNow。',
+        )
+      }
+      const total = result.plan.items.length
+      return {
+        ok: true,
+        output: [
+          args['startNow']
+            ? 'Plan updated: batch 1 starts as soon as this run ends.'
+            : 'Plan updated: automatic start is off; batch 1 waits for the user to press 开始下一批.',
+          `No batches were added (items was empty); the plan still has ${total} batch(es).`,
+          ...batchChecklistLines(result.plan),
+        ].join('\n'),
+        metadata: { batches: total },
+      }
     }
     if (items.length === 0) {
       // 区分「真的没给批次」和「参数 JSON 被截断」：后者是输出上限切断，报成
@@ -988,6 +1086,16 @@ export async function runPlanTool(
         raw === null
           ? 'items must contain at least one batch with a content string'
           : `items did not parse: the arguments are not valid JSON (${raw.length} characters received), most likely because the output was cut off at the model limit. Nothing was saved. Retry with 2-4 batches and at most ~1200 characters per content, then add the remaining batches with append=true in a second call.`,
+      )
+    }
+    // 单批不是分批：一条批次没有跨轮可拆的，多一次 plan_batches 只会挤掉真正
+    // 要交付的内容（2026-12 的真实计划里有 2 次单批计划都是小任务）。这里硬拒，
+    // 让模型回到 update_plan 直接做；确实要补 1 批时用 append=true。
+    if (items.length === 1 && args['append'] !== true) {
+      throw new Error(
+        '拒绝只建 1 批的分批计划：单批工作一轮就能做完，直接用 update_plan 列步骤并动手，不要新建分批计划。' +
+        '如果这项工作确实要拆成多条独立运行，请一次给出至少 2 批（每批是一条能独立执行的完整指令）；' +
+        '如果要往已有计划末尾补 1 批，带上 append=true。',
       )
     }
     const result = await host.planBatches({
@@ -1009,6 +1117,7 @@ export async function runPlanTool(
         appended
           ? `Appended ${items.length} batch(es); the plan now has ${total} batch(es)${pages > 0 ? ` covering ${pages} page(s)` : ''}. Existing batches and their progress were kept.`
           : `Saved a batch plan with ${total} batch(es)${pages > 0 ? ` covering ${pages} page(s)` : ''}.`,
+        ...batchChecklistLines(result.plan),
         appended
           ? 'Add any remaining batches the same way (append=true) before this run ends; they run in the order listed.'
           : 'If the plan needs batches you could not fit in this call, add them now with append=true — that keeps these batches and only adds to the end. Do not resend them without append: that would replace the plan.',

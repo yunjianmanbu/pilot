@@ -100,6 +100,10 @@ export const LOCAL_ONLY_METHODS: ReadonlySet<string> = new Set([
   // 在被控端执行 shell 命令、探测隧道、改反控开关：都是动这台电脑本身的安全边界。
   'ssh.exec',
   'ssh.tunnel',
+  // 会在被控端电脑上弹出系统设置窗口，同样属于动这台电脑本身。
+  'ssh.openSettings',
+  // 往被控端 `~/.ssh/authorized_keys` 追加公钥：改的是这台电脑的登录授权。
+  'ssh.authorizeKey',
   'reverse.set',
 ])
 

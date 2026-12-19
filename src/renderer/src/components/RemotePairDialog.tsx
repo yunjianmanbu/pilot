@@ -284,7 +284,7 @@ export function RemotePairDialog({
           {mode === 'link' ? (
             <>
               <ol className="remote-pair-steps">
-                <li>{t('在要执行任务的那台电脑上打开 Pilot，点顶栏的手机连接按钮。')}</li>
+                <li>{t('在要执行任务的那台电脑上打开 Pilot，点顶栏的设备互联按钮。')}</li>
                 <li>{t('复制其中的接入码（以 pilot://pair# 开头）。')}</li>
                 <li>{t('粘贴到下面，然后在对方电脑上确认这次接入。')}</li>
               </ol>
@@ -308,7 +308,7 @@ export function RemotePairDialog({
           ) : mode === 'code' ? (
             <>
               <ol className="remote-pair-steps">
-                <li>{t('在对方电脑上打开 Pilot 的「手机连接」，点「唯一码直连」看它的 9 位唯一码和当前密码。')}</li>
+                <li>{t('在对方电脑上打开 Pilot 的「设备互联」，点「唯一码直连」看它的 9 位唯一码和当前密码。')}</li>
                 <li>{t('密码每 5 分钟自动更换，过期就重新看一遍对方屏幕上显示的当前密码。')}</li>
                 <li>{t('输入后点接入；对方无需再点确认，凭据之后可以随时移除。')}</li>
               </ol>

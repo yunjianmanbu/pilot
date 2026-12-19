@@ -209,6 +209,43 @@ describe('watch 任务的存储与调度', () => {
     expect(loaded?.watchPath).toBe('src')
     expect(loaded?.watchDebounceMs).toBe(5_000)
   })
+
+  it('改时间被拒时任务保持原样，不留下半改的 kind', async () => {
+    const { store, sessionId } = await setup()
+    const task = await store.addScheduledTask(sessionId, {
+      content: '巡检部署状态',
+      kind: 'interval',
+      intervalMinutes: 30,
+    })
+    await expect(
+      store.updateScheduledTask(sessionId, task.id, { kind: 'watch', watchPath: '../outside' }),
+    ).rejects.toThrow(/相对路径/)
+    const after = store.scheduledTasks(sessionId).find((item) => item.id === task.id)
+    expect(after?.kind).toBe('interval')
+    expect(after?.intervalMinutes).toBe(30)
+    expect(after?.watchPath).toBeUndefined()
+    // 半成品也不能被下一次落盘带走。
+    const reopened = new Store()
+    await reopened.load()
+    const loaded = reopened.scheduledTasks(sessionId).find((item) => item.id === task.id)
+    expect(loaded?.kind).toBe('interval')
+    expect(loaded?.content).toBe('巡检部署状态')
+  })
+
+  it('无效 cron 被拒时内容也不该先改掉', async () => {
+    const { store, sessionId } = await setup()
+    const task = await store.addScheduledTask(sessionId, {
+      content: '巡检部署状态',
+      kind: 'interval',
+      intervalMinutes: 30,
+    })
+    await expect(
+      store.updateScheduledTask(sessionId, task.id, { content: '改成新内容', cron: 'bad cron' }),
+    ).rejects.toThrow()
+    const after = store.scheduledTasks(sessionId).find((item) => item.id === task.id)
+    expect(after?.content).toBe('巡检部署状态')
+    expect(after?.kind).toBe('interval')
+  })
 })
 
 describe('文件变化触发', () => {

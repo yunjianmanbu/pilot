@@ -32,6 +32,16 @@ function withPlatform<T>(platform: NodeJS.Platform, run: () => T): T {
   }
 }
 
+async function withPlatformAsync<T>(platform: NodeJS.Platform, run: () => Promise<T>): Promise<T> {
+  const original = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: platform, configurable: true })
+  try {
+    return await run()
+  } finally {
+    if (original) Object.defineProperty(process, 'platform', original)
+  }
+}
+
 describe('installer kind matching for delta bases', () => {
   it('keeps deltas inside one artifact format', () => {
     expect(sameInstallerKind('Pilot-0.1.88-x64-setup.exe', 'Pilot-0.1.89-x64-setup.exe')).toBe(true)
@@ -192,6 +202,50 @@ describe('dev channel', () => {
       // 复制到 updates/ 的副本必须与源字节一致，安装器指向的是这个副本。
       const copy = join(userDataDir, 'updates', name)
       expect((await stat(copy)).size).toBe(bytes.length)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('checks and copies a mac zip from the local folder on macOS', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pilot-dev-update-mac-'))
+    const localDir = join(root, 'dev-updates')
+    const userDataDir = join(root, 'userdata')
+    await mkdir(localDir, { recursive: true })
+    const arch = process.arch === 'arm64' ? 'arm64' : 'x64'
+    const bytes = Buffer.from('mac-zip-bytes-for-local-update')
+    const name = `Pilot-Dev-1.5.2-dev.202612011900-mac-${arch}.zip`
+    await writeFile(join(localDir, name), bytes)
+    await writeFile(
+      join(localDir, 'latest.json'),
+      JSON.stringify({
+        version: '1.5.2-dev.202612011900',
+        file: name,
+        size: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+      }),
+      'utf8',
+    )
+    try {
+      const checked = await withPlatformAsync('darwin', async () => {
+        const service = new UpdaterService({
+          currentVersion: '1.5.2-dev.202612011200',
+          userDataDir,
+          isPackaged: true,
+          channel: 'dev',
+          devUpdateDir: localDir,
+          supported: true,
+          onState: () => undefined,
+        })
+        const result = await service.check()
+        expect(result.status).toBe('available')
+        expect(result.release?.version).toBe('1.5.2-dev.202612011900')
+        const downloaded = await service.download()
+        expect(downloaded.status).toBe('ready')
+        return downloaded
+      })
+      expect(checked.message).toContain('SHA-256')
+      expect((await stat(join(userDataDir, 'updates', name))).size).toBe(bytes.length)
     } finally {
       await rm(root, { recursive: true, force: true })
     }
