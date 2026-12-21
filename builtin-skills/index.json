@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-11-30",
+  "updatedAt": "2026-12-17",
   "skills": [
     {
       "name": "excel-workbooks",
@@ -16,6 +16,22 @@
       ],
       "sha256": "66909184ee3be570937afec0875a164c5b0de5ba896fdf9a97a49ef045ed66a5",
       "bodyUrl": "./excel-workbooks/SKILL.md"
+    },
+    {
+      "name": "html-editable-slides",
+      "title": "HTML 可编辑课件（→ .pptx）",
+      "description": "写单文件可编辑 HTML 课件，逐页截图铺进 .pptx 并写入备注，HTML 里带简版编辑器可改文字。",
+      "when_to_use": "用户要做有设计感的 PPT 课件、希望先出可在线打开的 HTML、要边看边改文字再导出 pptx 时。",
+      "version": "1.0.0",
+      "tags": [
+        "office",
+        "ppt",
+        "pptx",
+        "slide",
+        "html"
+      ],
+      "sha256": "498b513a1cd2c0d5c5282d8ccc8f4bd8b7e06e16e255db282bad2a0262a3a209",
+      "bodyUrl": "./html-editable-slides/SKILL.md"
     },
     {
       "name": "image-processing",

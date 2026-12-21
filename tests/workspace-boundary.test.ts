@@ -10,6 +10,7 @@
 
 import { describe, expect, it } from 'vitest'
 import {
+  WorkspaceBoundaryError,
   foreignWorkspace,
   insideRoot,
   requireOwnCommand,
@@ -101,6 +102,20 @@ describe('requireOwnWorkspace', () => {
     expect(() => requireOwnWorkspace(host(), `${OTHER}\\README.md`, '读取路径')).toThrow(/jiangnanjinzu-workspace/)
   })
 
+  it('拒绝错误带目标与被冒犯的工作区，上层据此弹授权卡片', () => {
+    let caught: unknown
+    try {
+      requireOwnWorkspace(host(), `${OTHER}\\README.md`, '读取路径')
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(WorkspaceBoundaryError)
+    const boundary = caught as WorkspaceBoundaryError
+    expect(boundary.workspace.path).toBe(OTHER)
+    expect(boundary.workspace.name).toBe('jiangnanjinzu-workspace')
+    expect(boundary.target).toContain('jiangnanjinzu-workspace')
+  })
+
   it('相对路径按本工作区解析：跳出到别的已注册工作区被拒', () => {
     expect(() => requireOwnWorkspace(host(), '../jiangnanjinzu-workspace/README.md', 'cwd')).toThrow(
       /跨工作区访问被拒绝/,
@@ -120,6 +135,16 @@ describe('requireOwnWorkspace', () => {
     expect(() => requireOwnWorkspace(host(), `${OWN}\\memory\\x.md`)).not.toThrow()
     expect(() => requireOwnWorkspace(host(), 'C:\\Windows\\notepad.exe')).not.toThrow()
     expect(() => requireOwnWorkspace(host(), undefined)).not.toThrow()
+  })
+
+  it('Git Bash 盘符写法（/e/...、/cygdrive/e/...）也判跨工作区', () => {
+    expect(() => requireOwnWorkspace(host(), '/e/code/CMCC/jiangnanjinzu-workspace', 'cwd')).toThrow(
+      /跨工作区访问被拒绝/,
+    )
+    expect(() =>
+      requireOwnWorkspace(host(), '/cygdrive/e/code/CMCC/jiangnanjinzu-workspace/README.md', '读取路径'),
+    ).toThrow(/跨工作区访问被拒绝/)
+    expect(() => requireOwnWorkspace(host(), '/e/code/CMCC/工作日志/memory/x.md')).not.toThrow()
   })
 
   it('工作区没人注册时无从判跨，按原行为放行', () => {
@@ -162,5 +187,50 @@ describe('requireOwnCommand', () => {
   it('本工作区路径、系统命令都放行', () => {
     expect(() => requireOwnCommand(host(), `cd "${OWN}" && node x.mjs`)).not.toThrow()
     expect(() => requireOwnCommand(host(), 'node node_modules/vitest/vitest.mjs run tests/a.test.ts')).not.toThrow()
+  })
+
+  it('Git Bash 盘符写法（/e/...、/cygdrive/e/...）也被拒', () => {
+    expect(() =>
+      requireOwnCommand(host(), 'cd /e/code/CMCC/jiangnanjinzu-workspace && ls -a'),
+    ).toThrow(/跨工作区访问被拒绝/)
+    expect(() =>
+      requireOwnCommand(host(), 'cd /cygdrive/e/code/CMCC/jiangnanjinzu-workspace && ls'),
+    ).toThrow(/跨工作区访问被拒绝/)
+    expect(() =>
+      requireOwnCommand(
+        host(),
+        `node -e "require('fs').readdirSync('/e/code/CMCC/jiangnanjinzu-workspace')"`,
+      ),
+    ).toThrow(/跨工作区访问被拒绝/)
+  })
+
+  it('MSYS 写法指向本工作区或系统目录时放行', () => {
+    expect(() => requireOwnCommand(host(), 'cd /e/code/CMCC/工作日志 && ls')).not.toThrow()
+    expect(() => requireOwnCommand(host(), 'ls /usr/bin /etc/hosts /dev/null')).not.toThrow()
+  })
+})
+
+describe('requireOwnCommand：祖先工作区也注册在列时', () => {
+  // 注册表里同时有 E:\code\CMCC（name=CMCC）与它下面的 E:\code\CMCC\工作日志：
+  // 命令里写自己工作区的绝对路径就包含了祖先的路径字符串，以前会被子串匹配误判。
+  const ANCESTOR = { path: 'E:\\code\\CMCC', name: 'CMCC' }
+  const nested = () => host({ workspaces: () => [...REGISTERED, ANCESTOR] })
+
+  it('命令里写本工作区的绝对路径（发日报给微信）不算跨区', () => {
+    expect(() =>
+      requireOwnCommand(
+        nested(),
+        `powershell -NoProfile -ExecutionPolicy Bypass -File .workbuddy/tools/wx_step.ps1 -Action sendfile -Path "${OWN}\\2026-12-18-孟祥玉-工作日志.html"`,
+      ),
+    ).not.toThrow()
+  })
+
+  it('真正指向祖先工作区根目录或它下面的其它目录时仍被拒', () => {
+    expect(() => requireOwnCommand(nested(), 'ls "E:/code/CMCC"')).toThrow(/跨工作区访问被拒绝/)
+    expect(() => requireOwnCommand(nested(), 'cat "E:/code/CMCC/docs/a.md"')).toThrow(/「CMCC」/)
+  })
+
+  it('指向兄弟工作区时命中的是兄弟工作区而不是祖先', () => {
+    expect(() => requireOwnCommand(nested(), `cd "${OTHER}" && ls`)).toThrow(/jiangnanjinzu-workspace/)
   })
 })

@@ -258,6 +258,76 @@ describe('分批自动推进', () => {
   })
 })
 
+describe('暂停后继续：续跑的新一轮认回被中断的批次', () => {
+  it('暂停退回 pending 后，claimResume 把新 runId 挂回同一批；跑完自动接下一批', async () => {
+    const h = await open()
+    await h.controller.save(h.sessionId, { ...batchInput(3), startOnSettle: true })
+    await h.controller.settle(h.sessionId, 'run-setup', 'completed')
+    expect(h.host.sent).toHaveLength(1)
+
+    // 第 1 批跑到一半被暂停：settle 把它退回 pending，但保留旧 runId
+    await h.controller.bind(h.sessionId, 'run-1')
+    await h.controller.settle(h.sessionId, 'run-1', 'paused')
+    let plan = h.store.batches(h.sessionId)!
+    expect(plan.items[0]?.status).toBe('pending')
+    expect(plan.items[0]?.runId).toBe('run-1')
+
+    // 用户点「继续」：续跑带着新 runId，认回同一批而不是另起一批
+    const claimed = await h.controller.claimResume(h.sessionId, 'run-resumed')
+    expect(claimed?.index).toBe(1)
+    expect(claimed?.status).toBe('running')
+    plan = h.store.batches(h.sessionId)!
+    expect(plan.items[0]).toMatchObject({ status: 'running', runId: 'run-resumed', note: '' })
+
+    // 续跑正常结束 → 第 2 批自动起飞（全程没有人工点「开始下一批」）
+    await h.controller.settle(h.sessionId, 'run-resumed', 'completed')
+    plan = h.store.batches(h.sessionId)!
+    expect(plan.items[0]?.status).toBe('done')
+    expect(plan.items[1]?.status).toBe('running')
+    expect(h.host.sent).toHaveLength(2)
+  })
+
+  it('认领结果真落盘：重启后这一批带着新 runId 归回待跑', async () => {
+    const h = await open()
+    await h.controller.save(h.sessionId, { ...batchInput(3), startOnSettle: true })
+    await h.controller.settle(h.sessionId, 'run-setup', 'completed')
+    await h.controller.bind(h.sessionId, 'run-1')
+    await h.controller.settle(h.sessionId, 'run-1', 'paused')
+    await h.controller.claimResume(h.sessionId, 'run-resumed')
+    await h.store.flush()
+
+    const shard = await readFile(join(userDataDir, 'sessions', `${h.sessionId}.json`), 'utf8')
+    expect(shard).toContain('"runId":"run-resumed"')
+    const after = new Store()
+    await after.load()
+    expect(after.batches(h.sessionId)!.items[0]).toMatchObject({
+      status: 'pending',
+      runId: 'run-resumed',
+    })
+  })
+
+  it('有失败批时不认领，避免把失败后随手的一轮当成那一批', async () => {
+    const h = await open()
+    await h.controller.save(h.sessionId, { ...batchInput(3) })
+    const plan = h.store.batches(h.sessionId)!
+    await h.store.updateBatch(h.sessionId, plan.items[0]!.id, { status: 'failed', runId: 'run-0' })
+    await h.store.updateBatch(h.sessionId, plan.items[1]!.id, { status: 'pending', runId: 'run-old' })
+    expect(await h.controller.claimResume(h.sessionId, 'run-new')).toBeNull()
+    expect(h.store.batches(h.sessionId)!.items[1]).toMatchObject({
+      status: 'pending',
+      runId: 'run-old',
+    })
+  })
+
+  it('关掉自动推进时不认领：节奏由用户自己控', async () => {
+    const h = await open()
+    await h.controller.save(h.sessionId, { ...batchInput(3), autoAdvance: false })
+    const plan = h.store.batches(h.sessionId)!
+    await h.store.updateBatch(h.sessionId, plan.items[0]!.id, { status: 'pending', runId: 'run-old' })
+    expect(await h.controller.claimResume(h.sessionId, 'run-new')).toBeNull()
+  })
+})
+
 describe('重启后自动接上', () => {
   it('跑到一半的计划：新进程启动后自己接上下一批', async () => {
     const h = await open()

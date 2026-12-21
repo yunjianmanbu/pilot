@@ -229,6 +229,12 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     setRemoteReverse: (id: string, enabled: boolean) =>
       invoke('pilot:remote-reverse', id, enabled),
     openRemoteSshTerminal: (id: string) => invoke('pilot:remote-open-ssh-terminal', id),
+    attachRemoteTerminal: (sessionId: string) =>
+      invoke('pilot:remote-terminal-attach', sessionId),
+    writeRemoteTerminal: (sessionId: string, data: string) =>
+      invoke('pilot:remote-terminal-write', sessionId, data),
+    closeRemoteTerminal: (sessionId: string) =>
+      invoke('pilot:remote-terminal-close', sessionId),
     remoteSshFix: (id: string) => invoke('pilot:remote-ssh-fix', id),
     openRemoteSshSettings: (id: string) => invoke('pilot:remote-ssh-open-settings', id),
     remoteSessions: (id: string) => invoke('pilot:remote-sessions', id),
@@ -247,6 +253,13 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
       invoke('pilot:remote-stop-session', id, sessionId),
     deleteRemoteSession: (id: string, sessionId: string) =>
       invoke('pilot:remote-delete-session', id, sessionId),
+    openRemoteDesktop: async (id: string) =>
+      (await invoke('pilot:remote-desktop-open', id)) !== false,
+    remoteDesktopStatus: (id: string) => invoke('pilot:remote-desktop-status', id),
+    remoteDesktopScreen: (id: string, options?: { maxWidth?: number; quality?: number; sinceId?: string }) =>
+      invoke('pilot:remote-desktop-screen', id, options),
+    remoteDesktopInput: (id: string, event: unknown) =>
+      invoke('pilot:remote-desktop-input', id, event),
     createRemoteSession: (id: string, workspacePath: string) =>
       invoke('pilot:remote-create-session', id, workspacePath),
     /** 被控节点登记：控制端出登记码、看待批请求、批准或拒绝。 */
@@ -345,6 +358,7 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     sessionReport: (sessionId: string) => invoke('pilot:session-report', sessionId),
     saveSessionReport: (sessionId: string) => invoke('pilot:session-report-save', sessionId),
     writeClipboard: (text: string) => invoke('pilot:clipboard-write', text),
+    readClipboard: () => invoke('pilot:clipboard-read'),
     createSession: (workspacePath: string) => invoke('pilot:session-create', workspacePath),
     createReviewSession: (input: ReviewSessionInput) =>
       invoke('pilot:review-create', input),

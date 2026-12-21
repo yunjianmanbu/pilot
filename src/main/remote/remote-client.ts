@@ -53,7 +53,15 @@ export interface RemoteCredentials {
   pcToPhone: string
   /** 发方向密钥（base64url）。 */
   phoneToPc: string
+  /**
+   * 局域网直连地址（`ws://<ip>:<port>/ws`）。来自接入码的 `l` 或上次握手时
+   * 对端报的 `welcome.lan`；同网段时先连它，不通再回退中继房间。
+   */
+  lanHint?: string
 }
+
+/** 控制端到被控端实际走的传输方式：同网段走 `lan`，否则走 `relay`。 */
+export type RemoteTransport = 'lan' | 'relay'
 
 export interface RemoteRequestOptions {
   timeoutMs?: number
@@ -467,6 +475,7 @@ async function completeRemotePairing(
       token,
       pcToPhone: keys.pcToPhone.toString('base64url'),
       phoneToPc: keys.phoneToPc.toString('base64url'),
+      ...(target.lanHint ? { lanHint: target.lanHint } : {}),
     }
   } finally {
     await channel.close()
@@ -494,6 +503,11 @@ export interface RemoteLinkOptions {
     method: string,
     params: Record<string, unknown>,
   ) => Promise<unknown>
+  /**
+   * 握手通过后调一次：实际走的传输方式（局域网/中继）与对端当前报的局域网地址。
+   * 上层据此把 `welcome.lan` 回写到主机记录，下次直接从局域网起连。
+   */
+  onWelcome?: (info: { transport: RemoteTransport; lan: string[] }) => void
 }
 
 export class RemotePilotLink {
@@ -503,6 +517,8 @@ export class RemotePilotLink {
   private counter = 0
   /** 本机正在主动关闭：此时 `close` 事件不是断线。 */
   private closing = false
+  /** 当前这条连接实际走的传输方式。 */
+  private transportValue: RemoteTransport = 'relay'
   /** 收到了几条加密业务帧、其中多少条解不开；只用于失败诊断。 */
   private messageFrames = 0
   private decryptFailed = 0
@@ -520,6 +536,10 @@ export class RemotePilotLink {
     return Boolean(this.channel)
   }
 
+  get transport(): RemoteTransport {
+    return this.transportValue
+  }
+
   async connect(): Promise<void> {
     if (this.channel) return
     this.closing = false
@@ -528,7 +548,8 @@ export class RemotePilotLink {
     if (this.handlers.heartbeatMissLimit !== undefined) {
       timing.heartbeatMissLimit = this.handlers.heartbeatMissLimit
     }
-    const channel = await RelayPhoneChannel.open({
+    // 中继目标：房间号 + 房间密钥 + 准入码，走 relay.hello 那一层。
+    const relayTarget: RemotePairingTarget = {
       relayUrl: this.credentials.relayUrl,
       access: this.credentials.access,
       room: this.credentials.room,
@@ -538,7 +559,46 @@ export class RemotePilotLink {
       lookup: '',
       secret: '',
       hostPublicKey: '',
-    }, timing)
+    }
+    const lan = this.credentials.lanHint
+    if (lan) {
+      // 局域网优先：`lanHint` 就是被控端自己的 `/ws`，同网段时不必绕中继。
+      // 连不上（跨网段 / IP 已变）时把两边的失败原因一起抛出，界面才看得出
+      // 是地址过期还是中继不通。
+      const lanTarget: RemotePairingTarget = {
+        ...relayTarget,
+        relayUrl: lan,
+        access: '',
+        room: '',
+        roomKey: '',
+      }
+      try {
+        await this.openChannel(lanTarget, timing, 'lan')
+        return
+      } catch (lanError) {
+        const lanMessage = lanError instanceof Error ? lanError.message : String(lanError)
+        if (!this.credentials.room || !this.credentials.roomKey) {
+          throw new Error(`局域网直连失败：${lanMessage}`)
+        }
+        try {
+          await this.openChannel(relayTarget, timing, 'relay')
+          return
+        } catch (relayError) {
+          const relayMessage =
+            relayError instanceof Error ? relayError.message : String(relayError)
+          throw new Error(`局域网直连失败（${lanMessage}），中继连接也失败（${relayMessage}）`)
+        }
+      }
+    }
+    await this.openChannel(relayTarget, timing, 'relay')
+  }
+
+  private async openChannel(
+    target: RemotePairingTarget,
+    timing: { heartbeatMs?: number; heartbeatMissLimit?: number },
+    transport: RemoteTransport,
+  ): Promise<void> {
+    const channel = await RelayPhoneChannel.open(target, timing)
     this.channel = channel
     channel.onFrame((frame) => this.handleFrame(frame))
     try {
@@ -579,6 +639,11 @@ export class RemotePilotLink {
       if (welcome['type'] === 'error') {
         throw new Error(this.errorText(welcome, '电脑没有接受这次连接'))
       }
+      this.transportValue = transport
+      const lanUrls = Array.isArray(welcome['lan'])
+        ? welcome['lan'].filter((item): item is string => typeof item === 'string' && item.length > 0)
+        : []
+      this.handlers.onWelcome?.({ transport, lan: lanUrls })
       // 断链只在这一条 socket 真正关闭时上报：pending 请求立即失败，
       // `connected` 也随之变成 false，不必等下一次请求超时才暴露。
       channel.onClose((error) => {

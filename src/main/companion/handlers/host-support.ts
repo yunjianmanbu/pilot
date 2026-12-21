@@ -80,6 +80,24 @@ export function requireSelfHeal(
   return selfHeal
 }
 
+export function requireApp(host: CompanionServer): NonNullable<CompanionOptions['app']> {
+  const app = host.options.app
+  if (!app) {
+    throw new Error('这台电脑的 Pilot 版本较旧，不支持从手机重启，请先在电脑上更新 Pilot。')
+  }
+  return app
+}
+
+export function requireSuperPilot(
+  host: CompanionServer,
+): NonNullable<CompanionOptions['superPilot']> {
+  const superPilot = host.options.superPilot
+  if (!superPilot) {
+    throw new Error('这台电脑的 Pilot 版本较旧，不支持从手机使用超级 Pilot。')
+  }
+  return superPilot
+}
+
 export function scheduleInput(
   host: CompanionServer,
   params: Record<string, unknown>,

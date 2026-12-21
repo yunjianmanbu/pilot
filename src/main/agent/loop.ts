@@ -1958,7 +1958,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
             messages = nextMessages
             // The rewritten transcript invalidates remembered message indexes,
             // and the next summary should be allowed once the new tail grows,
-            // not only after the pre-summary length is reached again.
+            // not only after the previous summary length is reached again.
             lastSummaryLength = messages.length
             // Kept so the caller can persist it: the summary is the only
             // compact form of the turns that were just folded away, and

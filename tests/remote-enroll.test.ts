@@ -50,6 +50,7 @@ interface TestStore {
   remoteHosts: () => PersistedRemoteHost[]
   addRemoteHost: (row: PersistedRemoteHost) => Promise<PersistedRemoteHost[]>
   removeRemoteHost: (id: string) => Promise<PersistedRemoteHost[]>
+  setRemoteHostLanHint: (id: string, lanHint: string) => Promise<PersistedRemoteHost[]>
 }
 
 function createStore(): TestStore {
@@ -72,6 +73,14 @@ function createStore(): TestStore {
     async removeRemoteHost(id: string) {
       const at = this.hosts.findIndex((host) => host.id === id)
       if (at >= 0) this.hosts.splice(at, 1)
+      return this.hosts
+    },
+    async setRemoteHostLanHint(id: string, lanHint: string) {
+      const clean = String(lanHint ?? '').trim().slice(0, 200)
+      const host = this.hosts.find((entry) => entry.id === id)
+      if (!host) throw new Error('这台远程电脑不在列表里，可能已经被移除')
+      if (clean) host.lanHint = clean
+      else delete host.lanHint
       return this.hosts
     },
   }

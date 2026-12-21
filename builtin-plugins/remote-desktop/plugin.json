@@ -1,0 +1,53 @@
+{
+  "id": "remote-desktop",
+  "name": "远程桌面",
+  "version": 1,
+  "api": 1,
+  "runtime": "node",
+  "entry": "index.mjs",
+  "description": "让已配对的另一台 Pilot 或手机查看并操作这台电脑的屏幕：抓取当前主屏画面、注入鼠标与键盘事件。两端都安装并启用本插件后才能建立远程桌面；抓屏与输入分别需要 host:screen 与 host:input 权限。",
+  "permissions": ["host:screen", "host:input"],
+  "provides": null,
+  "roles": [],
+  "routes": [
+    {
+      "method": "POST",
+      "path": "screen",
+      "auth": "required",
+      "permission": "host:screen",
+      "description": "抓取一次主屏画面（JPEG data URL 与逻辑尺寸）"
+    },
+    {
+      "method": "POST",
+      "path": "input",
+      "auth": "required",
+      "permission": "host:input",
+      "description": "注入一次鼠标或键盘事件"
+    },
+    {
+      "method": "GET",
+      "path": "health",
+      "auth": "public",
+      "description": "存活检查"
+    }
+  ],
+  "tools": [],
+  "settings": [
+    {
+      "key": "maxWidth",
+      "label": "画面宽度",
+      "type": "number",
+      "placeholder": "1280",
+      "description": "抓屏缩略图的最大宽度，范围 320-2560；中继一帧 1MB，画面太大时调低它。"
+    },
+    {
+      "key": "quality",
+      "label": "JPEG 质量",
+      "type": "number",
+      "placeholder": "55",
+      "description": "抓屏 JPEG 压缩质量，范围 20-90。"
+    }
+  ],
+  "triggers": [],
+  "limits": { "timeoutMs": 15000, "rateLimitPerMinute": 600 }
+}

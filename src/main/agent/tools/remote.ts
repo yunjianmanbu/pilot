@@ -14,12 +14,16 @@ import { requireSpecialistRemote, requireSpecialistResource } from './resource-g
 import {
   describeHostLoad,
   describeLocalLoad,
+  hostLoadTrusted,
   hostPressure,
   isLocalBusy,
+  pickHostByCapability,
   pickRemoteHost,
   type LocalLoad,
   type RemoteHostDescriptor,
+  type RemotePick,
 } from '../remote-dispatch'
+import { hostProfile } from '../../host-profile'
 import {
   normalizeCreatedSession,
   normalizeHostSnapshot,
@@ -235,7 +239,9 @@ function hostLines(hosts: RemoteHostDescriptor[], now: number = Date.now()): str
     (host) =>
       `- ${host.name}（id ${host.id}，${STATE_LABEL[host.state]}，${
         host.kind === 'cli' ? '常驻节点' : '桌面版'
-      }${host.error ? `，上次错误：${host.error}` : ''}）\n  ${describeHostLoad(host.load, now)}`,
+      }${host.error ? `，上次错误：${host.error}` : ''}）\n  ${describeHostLoad(host.load, now)}${
+        host.loadError ? `\n  最近一次资源上报失败：${host.loadError}（上面的数字可能是更早一次成功的结果）` : ''
+      }`,
   )
 }
 
@@ -305,6 +311,25 @@ export async function runRemotePilotTool(
   const load: LocalLoad = remote.load?.() ?? { activeRuns: 0, queuedMessages: 0 }
 
   if (action === 'list') {
+    // 在线主机顺手探一次（结果按主机缓存 60 秒）：把「哪台配了模型、有哪些工作区」
+    // 摊在列表里，派单前不必再逐台问人。探测失败（旧对端 / 网络抖动）只是不写这一行。
+    const probeSummaries = await Promise.all(
+      hosts.map(async (host) => {
+        if (host.state !== 'online') return ''
+        const probe = await remoteProbeCache.probe(
+          (id, method, params) => remote.request(id, method, params),
+          host.id,
+        )
+        return probe ? describeHostProbe(probe) : ''
+      }),
+    )
+    const lines = hostLines(hosts).flatMap((line, index) => {
+      const summary = probeSummaries[index]
+      return summary ? [line, `  对端情况：${summary}`] : [line]
+    })
+    const inventory = hosts
+      .map((host, index) => ({ hostId: host.id, name: host.name, probe: probeSummaries[index] }))
+      .filter((entry) => entry.probe !== '')
     return {
       ok: true,
       output: [
@@ -312,9 +337,9 @@ export async function runRemotePilotTool(
         hosts.length === 0
           ? '这台电脑还没有配对任何远程 Pilot：先在「远程」面板配对，之后就能把活派过去。'
           : `远程 Pilot（${hosts.length} 台）：`,
-        ...hostLines(hosts),
+        ...lines,
       ].join('\n'),
-      metadata: { hosts: hosts.length, localBusy: isLocalBusy(load), load },
+      metadata: { hosts: hosts.length, localBusy: isLocalBusy(load), load, inventory },
     }
   }
 
@@ -532,11 +557,17 @@ export async function runRemotePilotTool(
     const explicitHost = hostId !== ''
     const explicitSession = str(args['sessionId']) !== ''
     // dispatch 的自动分支：本地不忙、也不是用户点名要派，就不动，让当前会话自己干。
+    // 例外：这件事对主机有硬要求（如 iOS 打包要 darwin + xcodebuild），本机不满足而
+    // 有在线主机满足——本机再不忙也做不了，照样派出（理由会写进回执）。
+    let capabilityPick: RemotePick | null = null
     if (action === 'dispatch' && !explicitHost && !explicitSession && !isLocalBusy(load)) {
-      return {
-        ok: true,
-        output: `${describeLocalLoad(load)}。这段活留在本地做更合适；确实要并行时给 hostId 再调一次 dispatch。`,
-        metadata: { assigned: false, localBusy: false, load },
+      capabilityPick = pickHostByCapability(hosts, { text: content, local: hostProfile() })
+      if (!capabilityPick) {
+        return {
+          ok: true,
+          output: `${describeLocalLoad(load)}。这段活留在本地做更合适；确实要并行时给 hostId 再调一次 dispatch。`,
+          metadata: { assigned: false, localBusy: false, load },
+        }
       }
     }
 
@@ -559,7 +590,7 @@ export async function runRemotePilotTool(
       if ('error' in resolved) return stayLocal(resolved.error)
       targetHost = resolved.host
     } else if (action === 'dispatch') {
-      const pick = pickRemoteHost(hosts, { text: content })
+      const pick = capabilityPick ?? pickRemoteHost(hosts, { text: content })
       if (!pick) return stayLocal('现在没有在线的远程 Pilot。')
       targetHost = pick.host
       why = pick.why
@@ -696,6 +727,10 @@ export async function runRemotePilotTool(
         ...(targetPressure.level === 'busy' || targetPressure.level === 'overloaded'
           ? [`提醒：${describeHostLoad(targetLoad)}（再往它身上派只会排队）`]
           : []),
+        // 资源上报失败时，回执里的负载数字是旧值：明说，免得下一轮调度拿它当现状。
+        ...(targetHost.loadError
+          ? [`提醒：最近一次资源上报失败（${targetHost.loadError}），上面的负载数字可能已过时。`]
+          : []),
       ].join('\n'),
       metadata: {
         assigned: true,
@@ -713,6 +748,8 @@ export async function runRemotePilotTool(
         localBusy: isLocalBusy(load),
         load,
         hostLoadLevel: targetPressure.level,
+        // false = 回执里的 hostLoad 不可信（上报失败、没报过或已过期）。
+        hostLoadTrusted: hostLoadTrusted(targetLoad) && !targetHost.loadError,
         ...(targetLoad ? { hostLoad: targetLoad } : {}),
       },
     }

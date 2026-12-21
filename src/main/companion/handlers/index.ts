@@ -15,8 +15,11 @@ import { handleSettingsRequest } from './settings'
 import { handleReflectRequest } from './reflect'
 import { handleSelfHealRequest } from './self-heal'
 import { handleRemoteRequest } from './enroll'
+import { handleAppRequest } from './app-control'
+import { handleSuperPilotRequest } from './super-pilot'
 import { handleAppsRequest } from './apps'
 import { handleAsrRequest } from './asr'
+import { handleRemoteDesktopRequest } from './remote-desktop'
 import { handleSshRequest } from './ssh'
 import { handleReverseRequest } from './reverse'
 import { CLIENT_NO_SPACE_ERROR } from '../access-level'
@@ -61,8 +64,11 @@ const byDomain: Record<string, RequestHandler> = {
   remote: handleRemoteRequest,
   apps: handleAppsRequest,
   asr: handleAsrRequest,
+  remoteDesktop: handleRemoteDesktopRequest,
   ssh: handleSshRequest,
   reverse: handleReverseRequest,
+  app: handleAppRequest,
+  super: handleSuperPilotRequest,
   ping: handleSettingsRequest,
 }
 

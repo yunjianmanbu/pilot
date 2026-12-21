@@ -3,15 +3,14 @@
 // 起因是「我也有访问其他工作区的需求」：给每条会话长期勾一个设置太重，忘收回就是
 // 长期开口。所以授权改由用户在对话里说一句完成，只对本会话、本进程有效。
 //
-// 这里的断言只落在判据与记账（`workspace-grant.ts`）以及它与工具边界的联动：
-// 授权后放行、撤销后立刻恢复隔离、否定句不授权、闲聊不授权。
+// 这里的断言落在授权记账与工具边界的联动（判据本身的意图识别测试见
+// `workspace-grant-intent.test.ts`）：授权后放行、撤销后立刻恢复隔离。
 
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   addGrant,
   clearGrants,
   grantRoots,
-  readWorkspaceGrant,
 } from '../src/main/agent/workspace-grant'
 import {
   requireOwnCommand,
@@ -41,56 +40,6 @@ function host(): ToolHost {
 
 beforeEach(() => {
   clearGrants(SESSION)
-})
-
-describe('readWorkspaceGrant', () => {
-  it('点名已注册工作区就算授权', () => {
-    expect(readWorkspaceGrant('允许你访问 jiangnanjinzu-workspace', CANDIDATES)).toEqual({
-      action: 'grant',
-      roots: [OTHER],
-    })
-    expect(readWorkspaceGrant('我授权你读工作日志那边的文件', CANDIDATES)).toEqual({
-      action: 'grant',
-      roots: [OWN],
-    })
-  })
-
-  it('直接写绝对路径也认（那个工作区还没注册时同样可用）', () => {
-    const command = readWorkspaceGrant('允许你访问 E:\\code\\CMCC\\other-project', CANDIDATES)
-    expect(command?.action).toBe('grant')
-    expect(command?.roots).toEqual(['E:\\code\\CMCC\\other-project'])
-  })
-
-  it('否定句一律不授权', () => {
-    for (const text of [
-      '不要访问 jiangnanjinzu-workspace',
-      '不允许你去 manbu-agent-workspace',
-      '不需要授权工作日志',
-    ]) {
-      expect(readWorkspaceGrant(text, CANDIDATES)).toBeNull()
-    }
-  })
-
-  it('撤销意图优先于授权动词', () => {
-    expect(readWorkspaceGrant('撤销跨工作区授权', CANDIDATES)).toEqual({
-      action: 'revoke',
-      roots: [],
-    })
-    expect(readWorkspaceGrant('取消访问 jiangnanjinzu-workspace 的授权', CANDIDATES)?.action).toBe(
-      'revoke',
-    )
-  })
-
-  it('闲聊、没点名的授权、只提工作区名字都不动边界', () => {
-    for (const text of [
-      '这个功能做得怎么样',
-      '允许你继续',
-      '工作日志里的日报还没写完',
-      '你可以看一下这段代码',
-    ]) {
-      expect(readWorkspaceGrant(text, CANDIDATES)).toBeNull()
-    }
-  })
 })
 
 describe('授权记账', () => {

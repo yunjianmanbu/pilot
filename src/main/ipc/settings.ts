@@ -103,9 +103,15 @@ export function registerSettingsIpc(ctx: IpcContext): void {
       // 品牌标与窗口/安装包图标共用同一套通道配色（产品版白点、开发版绿点），
       // 所以渲染层也要拿到通道，而不是只靠「是否开自进化」反推。
       channel: processBuildChannel(),
-      // 桌面端带原生窗口（含右上角三按钮）；`pilot serve` 的 `app` 是 shim，
-      // 它自报 `pilotHost: 'server'`，面板据此改用浏览器自己的能力。
-      host: (app as unknown as { pilotHost?: HostKind }).pilotHost ?? "desktop",
+      // 桌面窗口带原生窗口（含右上角三按钮）；浏览器界面没有——包括桌面端
+      // 自己托管的网页服务（`/bridge` 调用带 `rendererSurface === 'web'`）和
+      // `pilot serve` 的 shim（自报 `pilotHost: 'server'`）。只认 `pilotHost`
+      // 会把桌面端托管的网页服务当成桌面窗口，标题栏留下 170px 原生按钮空白。
+      host:
+        ctx.rendererSurface === "web" ||
+        (app as unknown as { pilotHost?: HostKind }).pilotHost === "server"
+          ? "server"
+          : "desktop",
       // 产品版关整套自进化：渲染层据此隐藏进化入口与进化类通知。
       evolution: evolutionEnabled(),
       // 专员暂时只在开发版开放：渲染层据此隐藏专员入口、面板与顶栏标签。
@@ -468,6 +474,9 @@ export function registerSettingsIpc(ctx: IpcContext): void {
     clipboard.writeText(text);
     return true;
   });
+
+  // 读取剪贴板：内嵌终端的粘贴走这里（渲染进程的 Clipboard API 需要权限且可能静默失败）。
+  ctx.handle("pilot:clipboard-read", async (): Promise<string> => clipboard.readText());
 
   ctx.handle("pilot:review-create", async (input: ReviewSessionInput) => {
     if (

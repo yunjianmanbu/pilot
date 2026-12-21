@@ -6,12 +6,15 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   buildSshFix,
-  buildSshTerminalLaunch,
   buildSshTunnelUnavailableMessage,
   normalizeTunnelProbe,
   resolveSshTerminalTarget,
 } from '../src/main/remote/ssh-terminal'
-import { RemoteService, type SshShellRelayDeps } from '../src/main/remote/remote-service'
+import {
+  RemoteService,
+  type RemoteTerminalDeps,
+} from '../src/main/remote/remote-service'
+import type { RemoteTerminalEvent } from '../src/shared/types'
 import type { Store } from '../src/main/store'
 
 describe('normalizeTunnelProbe', () => {
@@ -89,40 +92,41 @@ describe('buildSshTunnelUnavailableMessage', () => {
   })
 })
 
-describe('buildSshTerminalLaunch', () => {
-  it('Windows 用 cmd 的 start 新开控制台窗口跑 ssh，退出后保留窗口', () => {
-    expect(buildSshTerminalLaunch('user@192.168.0.112', 2222, 'win32')).toEqual({
-      command: 'cmd.exe',
-      args: ['/c', 'start', '', 'cmd.exe', '/k', 'ssh', '-p', '2222', 'user@192.168.0.112'],
-    })
-  })
-
-  it('22 端口不额外写 -p，macOS 交给终端应用', () => {
-    const mac = buildSshTerminalLaunch('user@192.168.0.112', 22, 'darwin')
-    expect(mac.command).toBe('osascript')
-    expect(mac.args.join(' ')).toContain('do script "ssh user@192.168.0.112"')
-  })
-
-  it('Linux 用 x-terminal-emulator 执行 ssh', () => {
-    expect(buildSshTerminalLaunch('user@mac', undefined, 'linux')).toEqual({
-      command: 'x-terminal-emulator',
-      args: ['-e', 'ssh', 'user@mac'],
-    })
-  })
-})
-
 const TEST_PUBLIC_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyMaterial pilot-test'
+
+interface OpenedDirect {
+  target: string
+  port?: number
+  onData: (chunk: string) => void
+  onExit: (code: number | null) => void
+}
 
 function serviceWithLink(
   probe: unknown,
   deviceInfo?: unknown,
-  relay: SshShellRelayDeps = {},
+  deps: RemoteTerminalDeps = {},
 ): {
   service: RemoteService
-  openTerminal: ReturnType<typeof vi.fn>
+  directOpener: ReturnType<typeof vi.fn>
+  opened: OpenedDirect[]
+  written: string[]
+  closedHandle: ReturnType<typeof vi.fn>
   request: ReturnType<typeof vi.fn>
+  events: RemoteTerminalEvent[]
 } {
-  const openTerminal = vi.fn(async () => {})
+  const opened: OpenedDirect[] = []
+  const written: string[] = []
+  const closedHandle = vi.fn()
+  const directOpener = vi.fn(async (options: OpenedDirect) => {
+    opened.push(options)
+    return {
+      write: (data: string) => {
+        written.push(data)
+      },
+      close: closedHandle,
+    }
+  })
+  const events: RemoteTerminalEvent[] = []
   const store = {
     remoteHosts: () => [
       {
@@ -140,262 +144,117 @@ function serviceWithLink(
     () => {},
     undefined,
     undefined,
-    openTerminal,
-    // 默认按「直连可达」处理：不真的做 TCP 探测，也不弹中继终端。
+    // 默认按「局域网直连可达」处理：不真的做 TCP 探测、不真起 ssh 子进程。
     // 公钥固定成一份测试值，避免单测去读或生成真实的 ~/.ssh 密钥。
     {
       isAlias: () => false,
       probe: async () => true,
       publicKey: () => TEST_PUBLIC_KEY,
-      ...relay,
+      directOpener,
+      onEvent: (event) => events.push(event),
+      ...deps,
     },
   )
-  const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-    if (method === 'ssh.tunnel') {
-      if (probe instanceof Error) throw probe
-      return probe
-    }
+  const request = vi.fn(async (method: string) => {
+    if (method === 'ssh.tunnel') return probe
     if (method === 'device.info') {
       if (deviceInfo instanceof Error) throw deviceInfo
-      return deviceInfo
+      return deviceInfo ?? { platform: 'darwin' }
     }
-    if (method === 'ssh.exec') {
-      return {
-        stdout: `ran:${String(params?.['command'] ?? '')}`,
-        stderr: '',
-        exitCode: 0,
-        timedOut: false,
-      }
-    }
-    if (method === 'ssh.authorizeKey') {
-      return { added: true, keyType: 'ssh-ed25519' }
-    }
-    throw new Error(`unexpected ${method}`)
+    if (method === 'ssh.authorizeKey') return { ok: true }
+    if (method === 'ssh.openSettings') return { ok: true }
+    if (method === 'ssh.exec') return { stdout: 'ran', stderr: '', exitCode: 0 }
+    throw new Error(`不支持的请求：${method}`)
   })
-  const link = { state: 'online', link: { connected: true, request, close: async () => {} } }
-  ;(service as unknown as { links: Map<string, unknown> }).links.set('h1', link)
-  return { service, openTerminal, request }
+  const link = { request, close: async () => {} }
+  ;(service as unknown as { links: Map<string, unknown> }).links.set('h1', {
+    link,
+    state: 'online',
+  })
+  return { service, directOpener, opened, written, closedHandle, request, events }
 }
 
-/** 调一次 openSshTerminal，把抛出的错误文本取出来（没抛就返回空串）。 */
-async function failureText(service: RemoteService): Promise<string> {
-  try {
-    await service.openSshTerminal('h1')
-    return ''
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error)
-  }
-}
-
-describe('RemoteService.openSshTerminal', () => {
-  it('在线且对方有 SSH 目标时，用该目标与端口调用系统终端', async () => {
-    const { service, openTerminal } = serviceWithLink({
+describe('RemoteService.openSshTerminal：局域网直连优先', () => {
+  it('探测可达时开直连会话：本机 ssh -tt 子进程，不进中继', async () => {
+    const { service, opened, request } = serviceWithLink({
       available: true,
       target: 'user@192.168.0.112',
       port: 2222,
     })
     const result = await service.openSshTerminal('h1')
-    expect(result).toEqual({
-      target: 'user@192.168.0.112',
-      port: 2222,
-      transport: 'system-terminal',
-    })
-    expect(openTerminal).toHaveBeenCalledWith('user@192.168.0.112', 2222)
-  })
-
-  it('对方只探测到 127.0.0.1 时拒绝，不打开终端', async () => {
-    const { service, openTerminal } = serviceWithLink({
-      available: true,
-      target: '127.0.0.1',
-      port: 22,
-    })
-    await expect(service.openSshTerminal('h1')).rejects.toThrow('回环地址')
-    expect(openTerminal).not.toHaveBeenCalled()
-  })
-
-  it('对方没有 SSH 目标时给出可操作的指引并带上原因', async () => {
-    const { service, openTerminal } = serviceWithLink({
-      available: false,
-      reason: '未配置 PILOT_SSH_TUNNEL_TARGET',
-    })
-    const text = await failureText(service)
-    expect(text).toContain('未配置 PILOT_SSH_TUNNEL_TARGET')
-    expect(text).toContain('开启 SSH 服务')
-    expect(openTerminal).not.toHaveBeenCalled()
-  })
-
-  it('对方没开 SSH 时按对方系统给出开启步骤', async () => {
-    const { service, openTerminal } = serviceWithLink(
-      { available: false, platform: 'darwin', reason: '22 端口没有 sshd' },
-      { platform: 'darwin' },
-    )
-    const text = await failureText(service)
-    expect(text).toContain('系统设置 → 通用 → 共享 → 远程登录')
-    expect(text).toContain('22 端口没有 sshd')
-    expect(openTerminal).not.toHaveBeenCalled()
-  })
-
-  it('旧对端不带平台时补问 device.info 取系统；拿不到就给出通用指引', async () => {
-    const withInfo = serviceWithLink({ available: false, reason: 'no sshd' }, { platform: 'linux' })
-    expect(await failureText(withInfo.service)).toContain('systemctl enable --now ssh')
-    expect(withInfo.request.mock.calls.map((call) => call[0])).toEqual([
-      'ssh.tunnel',
-      'device.info',
-    ])
-
-    const noInfo = serviceWithLink(
-      { available: false, reason: 'no sshd' },
-      new Error('不支持该操作'),
-    )
-    expect(await failureText(noInfo.service)).toContain('开启 SSH 服务')
-  })
-
-  it('对方有可用 SSH 目标时不多问平台', async () => {
-    const { service, request } = serviceWithLink({ available: true, target: 'user@192.168.0.112' })
-    await service.openSshTerminal('h1')
+    expect(result.transport).toBe('direct')
+    expect(result.target).toBe('user@192.168.0.112')
+    expect(result.port).toBe(2222)
+    expect(result.sessionId).toBeTruthy()
+    expect(opened).toHaveLength(1)
+    expect(opened[0]!.target).toBe('user@192.168.0.112')
+    expect(opened[0]!.port).toBe(2222)
     expect(request.mock.calls.map((call) => call[0])).toEqual(['ssh.tunnel', 'ssh.authorizeKey'])
   })
 
-  it('旧对端不支持 ssh.authorizeKey 时仍照常打开终端', async () => {
-    const { service, request, openTerminal } = serviceWithLink({
-      available: true,
-      target: 'user@192.168.0.112',
-    })
-    request.mockImplementation(async (method: string) => {
-      if (method === 'ssh.tunnel') return { available: true, target: 'user@192.168.0.112' }
-      throw new Error('不支持该操作')
-    })
-    const result = await service.openSshTerminal('h1')
-    expect(result.transport).toBe('system-terminal')
-    expect(openTerminal).toHaveBeenCalledWith('user@192.168.0.112', undefined)
-  })
-
-  it('直连打开系统终端前先把本机公钥推给对端，用户只需输一次密码', async () => {
+  it('直连前先把本机公钥推给对端，用户只需输一次密码', async () => {
     const { service, request } = serviceWithLink({ available: true, target: 'user@192.168.0.112' })
     await service.openSshTerminal('h1')
     const authorize = request.mock.calls.find((call) => call[0] === 'ssh.authorizeKey')
     expect(authorize?.[1]).toEqual({ publicKey: TEST_PUBLIC_KEY })
   })
 
-  it('还没连接时提示先点连接', async () => {
-    const service = new RemoteService({} as Store)
-    await expect(service.openSshTerminal('h1')).rejects.toThrow('还没有连接')
-  })
-
-  it('查询对端 SSH 目标失败时给出可读原因', async () => {
-    const { service, openTerminal } = serviceWithLink(new Error('请求超时'))
-    await expect(service.openSshTerminal('h1')).rejects.toThrow('向对方查询 SSH 目标失败：请求超时')
-    expect(openTerminal).not.toHaveBeenCalled()
-  })
-
-  it('对方没开 SSH 且支持 ssh.openSettings 时，记住「打开设置页」的修复动作', async () => {
-    const { service } = serviceWithLink({
-      available: false,
-      platform: 'darwin',
-      canOpenSettings: true,
-      reason: '22 端口没有 sshd',
+  it('旧对端不支持 ssh.authorizeKey 时仍照常开直连终端', async () => {
+    const { service, request, opened } = serviceWithLink({
+      available: true,
+      target: 'user@192.168.0.112',
     })
-    expect(await failureText(service)).toContain('远程登录')
-    expect(service.sshFix('h1')).toEqual({
-      kind: 'open-ssh-settings',
-      label: '在对方 Mac 上打开「共享」设置页',
-      platform: 'darwin',
+    request.mockImplementation(async (method: string) => {
+      if (method === 'ssh.tunnel') return { available: true, target: 'user@192.168.0.112' }
+      if (method === 'ssh.authorizeKey') throw new Error('不支持该操作')
+      throw new Error('不支持该操作')
     })
-  })
-
-  it('旧对端不带 canOpenSettings 时不提供修复动作，只留文字指引', async () => {
-    const { service } = serviceWithLink(
-      { available: false, platform: 'darwin', reason: '22 端口没有 sshd' },
-      { platform: 'darwin' },
-    )
-    await failureText(service)
-    expect(service.sshFix('h1')).toBeNull()
-  })
-
-  it('之后成功打开会清掉旧的修复动作', async () => {
-    const { service, request } = serviceWithLink({
-      available: false,
-      platform: 'win32',
-      canOpenSettings: true,
-    })
-    await failureText(service)
-    expect(service.sshFix('h1')?.platform).toBe('win32')
-    request.mockImplementation(async () => ({ available: true, target: 'u@10.0.0.2' }))
-    await service.openSshTerminal('h1')
-    expect(service.sshFix('h1')).toBeNull()
-  })
-})
-
-describe('RemoteService.openSshTerminal：直连不通改走中继', () => {
-  it('TCP 探测不通时打开中继终端，命令经 ssh.exec 交给对端', async () => {
-    const close = vi.fn(async () => {})
-    let openCalls = 0
-    let capturedExec:
-      | ((command: string, cwd?: string, timeoutMs?: number) => Promise<unknown>)
-      | null = null
-    const { service, openTerminal, request } = serviceWithLink(
-      { available: true, target: 'embeddedmeng@192.168.0.105', port: 22 },
-      undefined,
-      {
-        probe: async () => false,
-        open: async (exec) => {
-          openCalls += 1
-          capturedExec = exec
-          return { close }
-        },
-      },
-    )
-
     const result = await service.openSshTerminal('h1')
-    expect(result).toEqual({
-      target: 'embeddedmeng@192.168.0.105',
+    expect(result.transport).toBe('direct')
+    expect(opened).toHaveLength(1)
+  })
+
+  it('attach 之前到达的输出先攒着，attach 时一次补发；之后实时推送', async () => {
+    const { service, opened, events } = serviceWithLink({
+      available: true,
+      target: 'user@192.168.0.112',
       port: 22,
-      transport: 'relay-terminal',
     })
-    expect(openTerminal).not.toHaveBeenCalled()
-    expect(openCalls).toBe(1)
-    expect(capturedExec).toBeTruthy()
-
-    const outcome = await capturedExec!('pwd', '/Users/embeddedmeng', 30_000)
-    expect(outcome).toEqual({ stdout: 'ran:pwd', stderr: '', exitCode: 0, timedOut: false })
-    const execCall = request.mock.calls.find((call) => call[0] === 'ssh.exec')
-    expect(execCall?.[1]).toEqual({
-      command: 'pwd',
-      cwd: '/Users/embeddedmeng',
-      timeoutMs: 30_000,
-    })
-    // 外层请求比命令自身超时多留 5 秒，避免命令还在跑外层先断。
-    expect(execCall?.[2]).toEqual({ timeoutMs: 35_000 })
-
-    // 断开连接时收掉这台机器的中继终端。
-    await service.disconnect('h1')
-    expect(close).toHaveBeenCalled()
-  })
-
-  it('直连探测可达时仍走系统终端，不启中继', async () => {
-    let openCalls = 0
-    const { service, openTerminal, request } = serviceWithLink(
-      { available: true, target: 'user@192.168.0.112', port: 22 },
-      undefined,
-      {
-        probe: async () => true,
-        open: async () => {
-          openCalls += 1
-          return { close: async () => {} }
-        },
-      },
-    )
     const result = await service.openSshTerminal('h1')
-    expect(result.transport).toBe('system-terminal')
-    expect(openTerminal).toHaveBeenCalledWith('user@192.168.0.112', 22)
-    expect(openCalls).toBe(0)
-    expect(request.mock.calls.map((call) => call[0])).toEqual(['ssh.tunnel', 'ssh.authorizeKey'])
+    opened[0]!.onData('Welcome\r\n')
+    expect(events).toEqual([])
+    service.attachTerminal(result.sessionId)
+    expect(events).toEqual([{ kind: 'data', sessionId: result.sessionId, data: 'Welcome\r\n' }])
+    opened[0]!.onData('$ ')
+    expect(events[events.length - 1]).toEqual({
+      kind: 'data',
+      sessionId: result.sessionId,
+      data: '$ ',
+    })
   })
 
-  it('ssh 配置别名不做探测也不回退中继', async () => {
-    let openCalls = 0
+  it('writeTerminal 把按键写进 ssh 子进程，closeTerminal 收掉它并推 exit', async () => {
+    const { service, opened, written, closedHandle, events } = serviceWithLink({
+      available: true,
+      target: 'user@192.168.0.112',
+      port: 22,
+    })
+    const result = await service.openSshTerminal('h1')
+    service.attachTerminal(result.sessionId)
+    service.writeTerminal(result.sessionId, 'ls\r')
+    expect(written).toEqual(['ls\r'])
+    await service.closeTerminal(result.sessionId)
+    expect(closedHandle).toHaveBeenCalledTimes(1)
+    expect(events[events.length - 1]).toMatchObject({
+      kind: 'exit',
+      sessionId: result.sessionId,
+    })
+    expect(opened).toHaveLength(1)
+  })
+
+  it('ssh 配置别名不做 TCP 探测，直接当可达交给 ssh 自己连', async () => {
     let probes = 0
-    const { service, openTerminal } = serviceWithLink(
+    const { service, opened } = serviceWithLink(
       { available: true, target: 'devbox' },
       undefined,
       {
@@ -404,34 +263,157 @@ describe('RemoteService.openSshTerminal：直连不通改走中继', () => {
           probes += 1
           return false
         },
-        open: async () => {
-          openCalls += 1
-          return { close: async () => {} }
+      },
+    )
+    const result = await service.openSshTerminal('h1')
+    expect(result.transport).toBe('direct')
+    expect(probes).toBe(0)
+    expect(opened[0]!.target).toBe('devbox')
+  })
+
+  it('还没连接时提示先点连接', async () => {
+    const service = new RemoteService({} as Store)
+    await expect(service.openSshTerminal('h1')).rejects.toThrow('还没有连接')
+  })
+
+  it('查询对端 SSH 目标失败时给出可读原因', async () => {
+    const { service, request } = serviceWithLink({ available: true, target: 'u@10.0.0.2' })
+    request.mockImplementation(async (method: string) => {
+      if (method === 'ssh.tunnel') throw new Error('请求超时')
+      return { ok: true }
+    })
+    await expect(service.openSshTerminal('h1')).rejects.toThrow(
+      '向对方查询 SSH 目标失败：请求超时',
+    )
+  })
+})
+
+describe('RemoteService.openSshTerminal：直连连不上回退中继', () => {
+  it('TCP 探测不通时开经中继的逐行终端，命令经 ssh.exec 交给对端', async () => {
+    const { service, request, opened, events } = serviceWithLink(
+      { available: true, target: 'embeddedmeng@192.168.0.105', port: 22 },
+      undefined,
+      { probe: async () => false },
+    )
+    const result = await service.openSshTerminal('h1')
+    expect(result.transport).toBe('relay')
+    expect(result.target).toBe('embeddedmeng@192.168.0.105')
+    expect(result.port).toBe(22)
+    expect(opened).toHaveLength(0)
+
+    service.attachTerminal(result.sessionId)
+    service.writeTerminal(result.sessionId, 'pwd\r')
+    await vi.waitFor(() => {
+      const execCall = request.mock.calls.find((call) => call[0] === 'ssh.exec')
+      expect(execCall).toBeTruthy()
+    })
+    const execCall = request.mock.calls.find((call) => call[0] === 'ssh.exec')
+    expect(execCall?.[1]).toMatchObject({ command: 'pwd' })
+    expect(execCall?.[2]).toEqual({ timeoutMs: 125_000 })
+    await vi.waitFor(() => {
+      expect(events.some((event) => event.kind === 'data' && event.data.includes('ran'))).toBe(true)
+    })
+  })
+
+  it('本机起不来 ssh 子进程（没装 ssh）时回退中继', async () => {
+    const { service, request, events } = serviceWithLink(
+      { available: true, target: 'user@192.168.0.112', port: 22 },
+      undefined,
+      {
+        directOpener: async () => {
+          throw new Error('spawn ssh ENOENT')
         },
       },
     )
     const result = await service.openSshTerminal('h1')
-    expect(result.transport).toBe('system-terminal')
-    expect(openTerminal).toHaveBeenCalledWith('devbox', undefined)
-    expect(probes).toBe(0)
-    expect(openCalls).toBe(0)
+    expect(result.transport).toBe('relay')
+    service.attachTerminal(result.sessionId)
+    await vi.waitFor(() => {
+      expect(events.some((event) => event.kind === 'data')).toBe(true)
+    })
+    expect(request.mock.calls.some((call) => call[0] === 'ssh.exec')).toBe(false)
   })
 
-  it('closeAll 一并收掉开着的经中继终端', async () => {
-    const close = vi.fn(async () => {})
-    const { service, openTerminal } = serviceWithLink(
-      { available: true, target: 'u@10.0.0.9', port: 22 },
-      undefined,
+  it('对方只探测到 127.0.0.1 时不直连，回退中继终端', async () => {
+    const { service, opened } = serviceWithLink({
+      available: true,
+      target: '127.0.0.1',
+      port: 22,
+    })
+    const result = await service.openSshTerminal('h1')
+    expect(result.transport).toBe('relay')
+    expect(opened).toHaveLength(0)
+  })
+
+  it('对方没开 SSH 也照样开出中继终端，并带回「打开设置页」的修复动作', async () => {
+    const { service } = serviceWithLink(
       {
-        probe: async () => false,
-        open: async () => ({ close }),
+        available: false,
+        platform: 'darwin',
+        canOpenSettings: true,
+        reason: '22 端口没有 sshd',
       },
+      { platform: 'darwin' },
     )
     const result = await service.openSshTerminal('h1')
-    expect(result.transport).toBe('relay-terminal')
-    expect(openTerminal).not.toHaveBeenCalled()
+    expect(result.transport).toBe('relay')
+    expect(result.fix).toEqual({
+      kind: 'open-ssh-settings',
+      label: '在对方 Mac 上打开「共享」设置页',
+      platform: 'darwin',
+    })
+    expect(service.sshFix('h1')).toEqual(result.fix)
+  })
+
+  it('之后直连成功会清掉旧的修复动作', async () => {
+    const { service, request } = serviceWithLink({
+      available: false,
+      platform: 'win32',
+      canOpenSettings: true,
+    })
+    await service.openSshTerminal('h1')
+    expect(service.sshFix('h1')?.platform).toBe('win32')
+    request.mockImplementation(async (method: string) => {
+      if (method === 'ssh.tunnel') return { available: true, target: 'u@10.0.0.2' }
+      return { ok: true }
+    })
+    const result = await service.openSshTerminal('h1')
+    expect(result.transport).toBe('direct')
+    expect(service.sshFix('h1')).toBeNull()
+  })
+
+  it('断开连接时收掉这台机器的终端', async () => {
+    const { service, closedHandle } = serviceWithLink({
+      available: true,
+      target: 'user@192.168.0.112',
+      port: 22,
+    })
+    await service.openSshTerminal('h1')
+    await service.disconnect('h1')
+    expect(closedHandle).toHaveBeenCalled()
+  })
+
+  it('closeAll 一并收掉开着的终端', async () => {
+    const { service, closedHandle } = serviceWithLink({
+      available: true,
+      target: 'u@10.0.0.9',
+      port: 22,
+    })
+    await service.openSshTerminal('h1')
     await service.closeAll()
-    expect(close).toHaveBeenCalled()
+    expect(closedHandle).toHaveBeenCalled()
+  })
+
+  it('对端没开 SSH 时按对方系统给出开启提示（旧对端补问 device.info）', async () => {
+    const { service, request } = serviceWithLink(
+      { available: false, reason: 'no sshd' },
+      { platform: 'linux' },
+    )
+    const result = await service.openSshTerminal('h1')
+    expect(result.transport).toBe('relay')
+    expect(request.mock.calls.map((call) => call[0])).toEqual(['ssh.tunnel', 'device.info'])
+    expect(buildSshTunnelUnavailableMessage({ available: false, platform: 'linux', reason: 'no sshd' }))
+      .toContain('systemctl enable --now ssh')
   })
 })
 

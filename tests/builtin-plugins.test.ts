@@ -70,11 +70,13 @@ describe('bundled plugin catalog', () => {
     const items = await listBuiltinPlugins({ roots })
     const byId = new Map(items.map((item) => [item.id, item]))
     // 插件只放客户端扩展；账本那种独立业务在应用包里，不混进这一条。
-    expect([...byId.keys()].sort()).toEqual(['healthcheck', 'snippet', 'worklog'])
+    expect([...byId.keys()].sort()).toEqual(['healthcheck', 'remote-desktop', 'snippet', 'worklog'])
     for (const item of items) {
       expect(item.error).toBeNull()
       expect(item.version).toBeGreaterThan(0)
-      expect(item.tools.length).toBeGreaterThan(0)
+      // 远程桌面插件只给宿主路由（抓屏 / 输入），没有 agent 工具。
+      if (item.id === 'remote-desktop') expect(item.tools).toEqual([])
+      else expect(item.tools.length).toBeGreaterThan(0)
       expect(item.settings.length).toBeGreaterThan(0)
       expect(item.installed).toBe(false)
     }

@@ -12,7 +12,13 @@
 //   不会因为一个人退出而让另一个人的通知消失。
 //
 // 生命周期只在应用退出时收尾（stopSharedPluginHosts）。
-import { PluginHost, type PluginHostOptions, type PluginVisionHandler } from './runtime'
+import {
+  PluginHost,
+  type PluginHostOptions,
+  type PluginInputHandler,
+  type PluginScreenHandler,
+  type PluginVisionHandler,
+} from './runtime'
 import type { ToolCatalogInputPlugin } from '../../shared/tools-catalog'
 import { pilotAppsRoot, pilotHomeDir } from '../pilot-home'
 import { dirname, resolve } from 'node:path'
@@ -36,6 +42,25 @@ let appVision: PluginVisionHandler | null = null
 
 export function setAppVisionProvider(provider: PluginVisionHandler | null): void {
   appVision = provider
+}
+
+/**
+ * 远程桌面插件的两个宿主能力（`host.screen.capture` / `host.input`）。
+ *
+ * 与 `host.ai.vision` 同一个注入方式：实现只有主进程里有（Electron 的
+ * desktopCapturer、系统级输入注入），插件子进程拿不到，所以由主进程
+ * 注册 IPC 时调 setter 挂上来。providers 在每次调用时转一手，宿主先建
+ * 后注入也能生效。
+ */
+let hostScreen: PluginScreenHandler | null = null
+let hostInput: PluginInputHandler | null = null
+
+export function setHostScreenProvider(provider: PluginScreenHandler | null): void {
+  hostScreen = provider
+}
+
+export function setHostInputProvider(provider: PluginInputHandler | null): void {
+  hostInput = provider
 }
 
 export function appHostOptions(
@@ -78,7 +103,17 @@ export function pluginHostOptions(
 ): PluginHostOptions {
   const home = pilotHomeDir(input)
   const root = home ? dirname(home) : workspacePath ? resolve(workspacePath) : ''
-  return { root }
+  return {
+    root,
+    screen: (request) =>
+      hostScreen
+        ? hostScreen(request)
+        : Promise.reject(new Error('这台电脑的宿主没有提供抓屏能力，请升级 Pilot')),
+    input: (event) =>
+      hostInput
+        ? hostInput(event)
+        : Promise.reject(new Error('这台电脑的宿主没有提供输入注入能力，请升级 Pilot')),
+  }
 }
 
 /** 插件宿主：全局一份；`workspacePath` 只在拿不到用户主目录时兜底。 */

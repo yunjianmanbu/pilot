@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildSystemPrompt, wantsSelfUpdate } from '../src/main/agent/prompt'
+import { buildSystemPrompt } from '../src/main/agent/prompt'
 import { ADVICE_PROTOCOL_LINES, ADVICE_PROTOCOL_TITLE } from '../src/main/agent/prompt'
 import { ANSWER_SHAPE_LINES, ANSWER_SHAPE_TITLE } from '../src/main/agent/prompt'
 import { summarizeLearning } from '../src/main/agent/learning'
@@ -155,6 +155,19 @@ describe('buildSystemPrompt analysis gate', () => {
     expect(change).not.toContain('Do not edit files')
     expect(change).not.toContain('Target at most about 20 tool calls')
     expect(change).toContain('Request type comes from the newest user message alone')
+  })
+
+  it('two paths carry the runtime-check rules and the ask-for-missing-credentials rule', () => {
+    const analysis = buildSystemPrompt({ ...base, analysis: true })
+    const change = buildSystemPrompt({ ...base, analysis: false })
+    for (const text of [analysis, change]) {
+      expect(text).toContain('Runtime checks (when the user asks whether something actually works')
+      expect(text).toContain('ask the user for exactly that in one short message')
+      expect(text).toContain('Ask the user for a missing credential by name')
+      expect(text).toContain('within about 10 tool calls you should have made the first real call')
+    }
+    // 被误判成只读分析时，真实接口调用不能被只读规则卡死。
+    expect(analysis).toContain('make the real call and ask for any missing credential')
   })
 })
 
@@ -491,24 +504,43 @@ describe('buildSystemPrompt fact-before-command', () => {
   })
 })
 
-describe('wantsSelfUpdate', () => {
-  it('recognizes a request aimed at the agent itself', () => {
-    expect(wantsSelfUpdate('帮我优化一下你自己')).toBe(true)
-    expect(wantsSelfUpdate('优化你自己')).toBe(true)
-    expect(wantsSelfUpdate('自我升级')).toBe(true)
-    expect(wantsSelfUpdate('把你自己进化一下')).toBe(true)
-    expect(wantsSelfUpdate('你继续进化')).toBe(true)
-    expect(wantsSelfUpdate('evolve yourself')).toBe(true)
-    expect(wantsSelfUpdate('optimize yourself for large repos')).toBe(true)
-  })
+describe('temporary file convention', () => {
+  const base = {
+    root: 'E:\\work\\acme',
+    topLevel: 'src/',
+    memory: [],
+    profile: null,
+    plan: null,
+    selfUpdate: false,
+  }
 
-  it('does not fire on ordinary development wording', () => {
-    // 「进化」作裸词时在这类句子里很常见，命中会把普通任务改道成
-    // propose_self_update。
-    expect(wantsSelfUpdate('优化这个查询')).toBe(false)
-    expect(wantsSelfUpdate('提升一下性能')).toBe(false)
-    expect(wantsSelfUpdate('让这个模块进化一下')).toBe(false)
-    expect(wantsSelfUpdate('人类进化史的资料整理一下')).toBe(false)
-    expect(wantsSelfUpdate('把这个函数重构得更短')).toBe(false)
+  it('ships a built-in rule that scratch output goes under tmp/', () => {
+    // 内置在系统提示里而不是只写用户级 PILOT.md：新机器、新工作区默认就带。
+    const text = buildSystemPrompt(base)
+    expect(text).toContain('Temporary files: put one-off scripts, logs, screenshots and probe output under the workspace `tmp/` directory')
+    expect(text).toContain('never loose in the workspace root or named `.tmp_*`')
+    expect(text).toContain('the root holds only real project files')
+  })
+})
+
+describe('self-evolution prompt', () => {
+  const base = {
+    root: 'E:\\work\\acme',
+    topLevel: 'src',
+    memory: [],
+    profile: null,
+    plan: null,
+    selfUpdate: false,
+  }
+
+  it('only asks for propose_self_update when the intent classifier flagged the turn', () => {
+    // 意图由 user-intent.ts 的模型判定转入 selfUpdate，这里只锁定提示词侧的开关：
+    // 普通任务不能收到「去改进你自己」的指令。
+    const plain = buildSystemPrompt(base)
+    expect(plain).not.toContain('Self-evolution request')
+
+    const asked = buildSystemPrompt({ ...base, selfUpdate: true })
+    expect(asked).toContain('Self-evolution request')
+    expect(asked).toContain('propose_self_update')
   })
 })

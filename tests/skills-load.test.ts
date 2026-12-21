@@ -229,4 +229,27 @@ description: 只有工作区这一条
     expect(list.map((skill) => skill.name)).toEqual(['only'])
     expect(list[0]!.scope).toBe('workspace')
   })
+
+  it('也能读到 .claude/skills，且同名时 .pilot/skills 优先', async () => {
+    const workspace = await makeWorkspace({
+      'shared/SKILL.md': `---\nname: shared\ndescription: pilot 版\n---\n\npilot 正文\n`,
+    })
+    const compat = join(workspace, '.claude', 'skills', 'shared')
+    await mkdir(compat, { recursive: true })
+    await writeFile(
+      join(compat, 'SKILL.md'),
+      `---\nname: shared\ndescription: claude 版\n---\n\nclaude 正文\n`,
+      'utf8',
+    )
+    const claudeOnly = join(workspace, '.claude', 'skills', 'from-claude')
+    await mkdir(claudeOnly, { recursive: true })
+    await writeFile(
+      join(claudeOnly, 'SKILL.md'),
+      `---\nname: from-claude\ndescription: 只有 claude 目录有\n---\n\n正文\n`,
+      'utf8',
+    )
+    const list = await new SkillsService(workspace).load()
+    expect(list.map((skill) => skill.name)).toEqual(['from-claude', 'shared'])
+    expect(list.find((skill) => skill.name === 'shared')?.description).toBe('pilot 版')
+  })
 })

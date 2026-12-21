@@ -47,7 +47,7 @@
 | `sindresorhus/awesome-electron` | `pilot` | 条目需带一句话说明且不加营销词；只收 Electron 应用，不收「AI 概念」 |
 | `e2b-dev/awesome-ai-agents` | `pilot` | 分类要对（Coding agents）；表格行需一行写完 |
 | `awesome-selfhosted/awesome-selfhosted` | `pilot-connector` | 要求有明确的自托管部署文档 + 许可证；「中继」这类基础设施不一定被收 |
-| `jaywcjlove/awesome-mac` | `pilot` | 需提供可直接下载的 macOS 包；本项目目前只有 Windows 安装包 → **暂不提交** |
+| `jaywcjlove/awesome-mac` | `pilot` | 需提供可直接下载的 macOS 包；2.7.0 起有 dmg（Developer ID 签名并通过 Apple 公证） → **可以提交** |
 | `rust-unofficial/awesome-rust` 等语言向列表 | — | 语言向列表只看库，不看应用 → **不提交** |
 
 ### 2.2 条目文案（改分类名后直接粘贴）
@@ -138,13 +138,15 @@ HelloGitHub 的收录是编辑人工挑选，自荐入口在 <https://hellogithu
    - 改动必须过审，回答与改动长得不一样（`change-review.png`、`answer-changes.png`）
    - 执行前有回退点（`checkpoint-dialog.png`）
 3. **一个具体例子**：跑一次真实任务，贴出 diff、验收命令和回退点。
-4. **边界**：明确列出尚未接通的能力（如系统级自动化），主动写出限制比藏起来更可信。
+4. **边界**：明确列出尚未接通的能力（如系统级自动化），主动写出限制比藏起来更可信；Windows 安装包暂未签名，首次运行会弹一次 SmartScreen，放行步骤链到 `docs/windows-unsigned-install.md`。
 5. **文末**：GitHub 与 Gitee 双链接 + 下载页；说明中继默认走局域网，跨网可用官方共享中继试用、长期建议自建。
 
 ---
 
 ## 5. 发布节奏与禁忌
 
+- **暂不做商用或付费推广**（2026-12-21 起）：不买信息流 / DOU+ / 薯条，不找 KOL 约稿，不买社群或群发广告。
+  只做自然流量：官网、GitHub、社区发帖、小红书。连续四周每周至少一条、官网周下载点击超过 50 时再重新评估。
 - **一个渠道一周最多一次**：同一天把同一个项目贴到五个群，会被当成广告号，后续账号内容都会被折叠。
 - **Release 之后 24 小时内发帖**：读者点进去要能看到 `v<最新版本>`，而不是半年前的最后一次提交。
 - **不要买 star、不要互 star**：GitHub 会识别，且 awesome 列表审查会看贡献者构成。

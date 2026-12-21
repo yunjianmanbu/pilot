@@ -8,6 +8,7 @@ import type { ToolHost } from './spec'
 import { rootFor } from './host'
 import { requireOwnWorkspace } from '../workspace-boundary'
 import { shouldStampPilotFooter, withPilotFooter } from '../../../shared/pilot-markdown'
+import { formatAfterSave } from '../format-after-save'
 
 /**
  * 批量读取的上限。
@@ -96,6 +97,9 @@ async function applyPatchBatch(
       patched.push(rel)
       sections.push(`===== ${rel} =====\n${result.output}`)
       if (result.diff) diffs.push(result.diff)
+      if ((await formatAfterSave(target.root, rel)) === 'formatted') {
+        sections.push(`(${rel} 已按项目 prettier 规则自动格式化)`)
+      }
     } catch (error) {
       failed.push({ path: rawPath, error: error instanceof Error ? error.message : String(error) })
     }
@@ -509,9 +513,13 @@ export async function runFileTool(
           path,
           shouldStampPilotFooter(path) ? withPilotFooter(content) : content,
         )
+        const format = await formatAfterSave(root, path)
         return {
           ok: true,
-          output: result.output,
+          output:
+            format === 'formatted'
+              ? `${result.output}\n(已按项目 prettier 规则自动格式化)`
+              : result.output,
           ...(result.diff ? { metadata: { ...result.metadata, diff: result.diff } } : { metadata: result.metadata }),
         }
       }
@@ -522,9 +530,16 @@ export async function runFileTool(
         if (batch.length > 0) return await applyPatchBatch(host, batch)
         const target = await writeTarget(host, args)
         const result = await applyPatch(target.root, { ...args, path: target.path })
+        const format = await formatAfterSave(
+          target.root,
+          typeof result.metadata['path'] === 'string' ? result.metadata['path'] : target.path,
+        )
         return {
           ok: true,
-          output: result.output,
+          output:
+            format === 'formatted'
+              ? `${result.output}\n(已按项目 prettier 规则自动格式化)`
+              : result.output,
           metadata: { ...result.metadata, ...(result.diff ? { diff: result.diff } : {}) },
         }
       }

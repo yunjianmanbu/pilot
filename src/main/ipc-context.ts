@@ -3,6 +3,7 @@ import { appState } from './app-state'
 import type { ReviewSessionScope, RunEvent } from '../shared/types'
 import { log, benchmarkRows, benchmarkRuler, broadcast, collectSelfCheck, toolRegistryFor } from './diagnostics'
 import { isDocumentWindowContents } from './document-window'
+import { isRemoteDesktopWindowContents } from './remote-desktop-window'
 import { isSuperWindowContents } from './super-window'
 import { localizeMain } from './localize'
 import { encodeMessageImage, uploadBytes, importUploadBatch } from './media-upload'
@@ -57,6 +58,19 @@ const SUPER_CHANNELS = new Set([
 ])
 
 /**
+ * 远程桌面窗口能调的通道：只看对端插件状态、拉一帧、发一次输入。
+ *
+ * 刻意不包含 `pilot:remote-hosts`、连接/断连或任何会话通道：这个窗口是给「一台
+ * 已经连上的主机」开的画面，不该能改配对表、跑任务或读本机会话。
+ */
+const REMOTE_DESKTOP_CHANNELS = new Set([
+  'pilot:remote-desktop-status',
+  'pilot:remote-desktop-screen',
+  'pilot:remote-desktop-input',
+  'pilot:renderer-error',
+])
+
+/**
  * `pilot serve` 的 `/bridge` 调用：没有窗口，靠事件对象上的标记认来源。
  *
  * 浏览器无法构造它——只有服务器主进程自己的 `invokeIpc()` 会带上这个字段
@@ -72,6 +86,7 @@ function assertTrustedSender(event: IpcMainInvokeEvent, channel: string): void {
   if (appState.mainWindow && !appState.mainWindow.isDestroyed() && event.sender === appState.mainWindow.webContents) return
   if (DOCUMENT_CHANNELS.has(channel) && isDocumentWindowContents(event.sender.id)) return
   if (SUPER_CHANNELS.has(channel) && isSuperWindowContents(event.sender.id)) return
+  if (REMOTE_DESKTOP_CHANNELS.has(channel) && isRemoteDesktopWindowContents(event.sender.id)) return
   throw new Error('Rejected IPC call from an unknown page')
 }
 

@@ -141,7 +141,7 @@ describe('RemotePilotsPanel：远程 Pilot 管理面板', () => {
   it('每台机器都有「打开 SSH 终端」按钮，离线时禁用并提示先连接', () => {
     const online = renderPanel([host({ state: 'online' })], {}, null)
     expect(online).toContain('打开 SSH 终端')
-    expect(online).toContain('在系统终端里 ssh 到这台机器')
+    expect(online).toContain('在本机内嵌终端里 ssh 到这台机器')
     const offline = renderPanel([host({ state: 'idle' })], {}, null)
     expect(offline).toContain('先连上这台机器再打开 SSH 终端')
     expect(offline).toMatch(/disabled=""[^>]*title="先连上这台机器再打开 SSH 终端"/)

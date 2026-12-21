@@ -125,3 +125,21 @@ describe('loadGlobalInstructions', () => {
     expect(await readFile(path, 'utf8')).toBe('Keep my rule.\n')
   })
 })
+
+describe('CLAUDE.md 兼容', () => {
+  it('loads CLAUDE.md alongside PILOT.md and AGENTS.md', async () => {
+    const root = await makeRoot()
+    await writeFile(join(root, 'CLAUDE.md'), 'claude rules\n', 'utf8')
+    const files = await loadProjectInstructions(root)
+    expect(files.map((file) => file.name)).toEqual(['CLAUDE.md'])
+    expect(files[0]?.content).toContain('claude rules')
+  })
+
+  it('keeps PILOT.md ahead of CLAUDE.md in injection order', async () => {
+    const root = await makeRoot()
+    await writeFile(join(root, 'CLAUDE.md'), 'claude rules\n', 'utf8')
+    await writeFile(join(root, 'PILOT.md'), 'pilot rules\n', 'utf8')
+    const files = await loadProjectInstructions(root)
+    expect(files.map((file) => file.name)).toEqual(['PILOT.md', 'CLAUDE.md'])
+  })
+})

@@ -29,7 +29,7 @@ import type {
   RemoteSessionSummary,
 } from '../../../shared/types'
 import { hostPressure } from '../../../shared/remote-load'
-import { ChevronDownIcon, PlugIcon, TrashIcon } from '../icons'
+import { ChevronDownIcon, MonitorIcon, PlugIcon, TrashIcon } from '../icons'
 import { t } from '../i18n'
 import { Highlighted } from '../search-highlight'
 import { buildRemoteWorkspaceGroups, type RemoteWorkspaceGroup } from '../remote-workspace-groups'
@@ -63,6 +63,11 @@ interface RemoteHostsGroupProps {
   onDeleteSession: (hostId: string, session: RemoteSessionSummary) => void
   /** 反控开关：开启后对方（被控端）也能反过来控制/SSH 回本机。仅在已连接时可用。 */
   onSetReverse?: (hostId: string, enabled: boolean) => void
+  /**
+   * 打开远程桌面：经这条已建立的连接看对端屏幕并操作它。
+   * 要不要开、对端插件就绪与否由弹窗自己检查，这里只负责入口。
+   */
+  onOpenDesktop?: (host: RemoteHostView) => void
   /**
    * 已允许反控本机的设备（被控端视角）。
    *
@@ -137,6 +142,7 @@ export function RemoteHostsGroup({
   onSelectSession,
   onDeleteSession,
   onSetReverse,
+  onOpenDesktop,
   reversePeers = [],
 }: RemoteHostsGroupProps): ReactElement | null {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => readSet(COLLAPSED_KEY))
@@ -475,6 +481,20 @@ export function RemoteHostsGroup({
             <PlugIcon width={13} height={13} />
             {menu.host.state === 'online' ? t('断开') : t('连接')}
           </button>
+          {onOpenDesktop && menu.host.state === 'online' ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="sidebar-context-item"
+              onClick={() => {
+                onOpenDesktop(menu.host)
+                setMenu(null)
+              }}
+            >
+              <MonitorIcon width={13} height={13} />
+              {t('远程桌面')}
+            </button>
+          ) : null}
           {onSetReverse && menu.host.state === 'online' ? (
             <button
               type="button"

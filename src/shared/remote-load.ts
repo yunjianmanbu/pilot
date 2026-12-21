@@ -110,6 +110,20 @@ export function gb(bytes: number | null | undefined): string | null {
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`
 }
 
+/**
+ * 这份资源快照能不能拿来做调度判断：没上报或已过期都不算可信。
+ *
+ * 与 `hostPressure` 同一口径——它说不参与打分的那两档（unknown / stale），
+ * 这里就返回 false，派单回执据此提醒「数字可能已过时」。
+ */
+export function hostLoadTrusted(
+  load: RemoteHostLoad | undefined,
+  now: number = Date.now(),
+): boolean {
+  const level = hostPressure(load, now).level
+  return level !== 'unknown' && level !== 'stale'
+}
+
 /** 给模型/日志看的一行资源描述。没上报、过期、有数字三种情况各说各的。 */
 export function describeHostLoad(
   load: RemoteHostLoad | undefined,

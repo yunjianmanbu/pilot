@@ -20,6 +20,11 @@ export interface HostProbeResult {
   modelName?: string
   /** 这台电脑上登记的工作区数量。 */
   workspaces: number
+  /**
+   * 工作区名字（最多 16 个）：对端 `remote_pilot action=list` 据此显示「哪台有
+   * 哪个仓库」。只回名字，不回路径与任何密钥。
+   */
+  workspaceNames?: string[]
 }
 
 /**
@@ -33,11 +38,17 @@ export function hostProbePayload(host: CompanionServer): HostProbeResult {
   const store = host.options.store
   const target = typeof store.sessionModelTarget === 'function' ? store.sessionModelTarget() : null
   const modelName = target?.model ?? store.settingsView()?.model ?? ''
+  const workspaces = store.workspaces()
+  const workspaceNames = workspaces
+    .map((item) => (typeof item.name === 'string' ? item.name.trim() : ''))
+    .filter(Boolean)
+    .slice(0, 16)
   return {
     appVersion: host.options.appVersion,
     modelConfigured: Boolean(target),
     ...(modelName ? { modelName } : {}),
-    workspaces: store.workspaces().length,
+    workspaces: workspaces.length,
+    workspaceNames,
   }
 }
 

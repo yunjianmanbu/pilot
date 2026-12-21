@@ -1,5 +1,13 @@
-import { app, safeStorage } from 'electron'
+import { app } from 'electron'
 import { existsSync } from 'node:fs'
+import {
+  decryptSecret,
+  encryptSecret,
+  fileSecretBoxActive,
+  resealLegacyPrefixedSecret,
+  resealLegacySecret,
+  secretStorageAvailable,
+} from './local-secret'
 import { mkdir, cp, readdir, realpath, stat } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -162,6 +170,19 @@ function workspacePathKey(path: string): string {
   return path.trim().replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase()
 }
 
+/**
+ * 当前 app 版本，用来给运行记录盖章（`RunRecord.appVersion`）。
+ * 测试里的 electron `app` 桩可能没有 `getVersion`，取不到就返回空串（不写字段）。
+ */
+function processAppVersion(): string {
+  try {
+    const version = app.getVersion()
+    return typeof version === 'string' ? version.trim() : ''
+  } catch {
+    return ''
+  }
+}
+
 export class Store {
   /**
    * Data directory holding this store's files. Defaults to the Electron
@@ -248,6 +269,9 @@ export class Store {
     await this.readFromDisk()
     this.loaded = true
     this.sealPlaintextKeys()
+    // macOS 从系统钥匙串切到本机文件密钥：加载时把旧的、能解开的密文重封一次
+    // （迁移必须排在 sealPlaintextKeys 之后，先加密明文，再换掉钥匙串密文）。
+    this.resealLegacySecrets()
     for (const workspace of this.state.workspaces) {
       for (const profile of workspace.profiles) {
         if (profile.status === 'active') {
@@ -359,7 +383,7 @@ export class Store {
    * by the next ordinary save, so opening the app still does not touch the disk.
    */
   private sealPlaintextKeys(): boolean {
-    if (!safeStorage.isEncryptionAvailable()) return false
+    if (!secretStorageAvailable()) return false
     const settings = this.state.settings
     let changed = false
     if (settings.apiKeyCipher && settings.apiKeyPlain) {
@@ -386,6 +410,48 @@ export class Store {
     if (sealedResource) {
       this.syncLegacyModelFields()
       changed = true
+    }
+    return changed
+  }
+
+  /**
+   * 把旧版用系统钥匙串（`electron.safeStorage`）封的密文改用本机文件密钥重封。
+   *
+   * macOS 上钥匙串条目按「哪个程序签的名」授权，每次升级换签名后读它都要重新
+   * 授权；文件密钥只在数据目录里，升级不触发任何弹窗。能解开的旧密文就地重封，
+   * 随后 `load()` 末尾的 `save()` 落盘；解不开的（钥匙串条目已丢、授权被拒）保持
+   * 原样，仍由 `keyStateOf` 如实报「配过但本机解不开」。
+   */
+  private resealLegacySecrets(): boolean {
+    if (!fileSecretBoxActive()) return false
+    const settings = this.state.settings
+    let changed = false
+    const reseal = (cipher: string | null, plain: boolean): string | null => {
+      if (!cipher || plain) return null
+      const next = resealLegacySecret(cipher)
+      if (!next || next === cipher) return null
+      changed = true
+      return next
+    }
+    const apiKey = reseal(settings.apiKeyCipher, settings.apiKeyPlain)
+    if (apiKey) settings.apiKeyCipher = apiKey
+    for (const resource of settings.modelResources) {
+      const next = reseal(resource.keyCipher, resource.keyPlain)
+      if (next) resource.keyCipher = next
+    }
+    for (const provider of settings.judgeProviders) {
+      const next = reseal(provider.keyCipher, provider.keyPlain)
+      if (next) provider.keyCipher = next
+    }
+    const captcha = reseal(settings.testCaptchaCipher, settings.testCaptchaPlain)
+    if (captcha) settings.testCaptchaCipher = captcha
+    const smtp = reseal(settings.reflectSmtpPasswordCipher, settings.reflectSmtpPasswordPlain)
+    if (smtp) settings.reflectSmtpPasswordCipher = smtp
+    for (const host of settings.remoteHosts) {
+      const token = resealLegacyPrefixedSecret(host.tokenSealed)
+      if (token) host.tokenSealed = token
+      const keys = resealLegacyPrefixedSecret(host.keysSealed)
+      if (keys) host.keysSealed = keys
     }
     return changed
   }
@@ -767,7 +833,7 @@ export class Store {
     if (!holder.keyCipher) return null
     try {
       const buffer = Buffer.from(holder.keyCipher, 'base64')
-      return holder.keyPlain ? buffer.toString('utf8') : safeStorage.decryptString(buffer)
+      return holder.keyPlain ? buffer.toString('utf8') : decryptSecret(buffer)
     } catch {
       return null
     }
@@ -797,8 +863,8 @@ export class Store {
       holder.keyPlain = false
       return
     }
-    if (safeStorage.isEncryptionAvailable()) {
-      holder.keyCipher = safeStorage.encryptString(key).toString('base64')
+    if (secretStorageAvailable()) {
+      holder.keyCipher = encryptSecret(key).toString('base64')
       holder.keyPlain = false
     } else {
       holder.keyCipher = Buffer.from(key, 'utf8').toString('base64')
@@ -861,7 +927,7 @@ export class Store {
     try {
       const buffer = Buffer.from(apiKeyCipher, 'base64')
       if (apiKeyPlain) return buffer.toString('utf8')
-      return safeStorage.decryptString(buffer)
+      return decryptSecret(buffer)
     } catch {
       return null
     }
@@ -1209,7 +1275,7 @@ export class Store {
     try {
       const buffer = Buffer.from(testCaptchaCipher, 'base64')
       if (testCaptchaPlain) return buffer.toString('utf8')
-      return safeStorage.decryptString(buffer)
+      return decryptSecret(buffer)
     } catch {
       return null
     }
@@ -1221,8 +1287,8 @@ export class Store {
       this.state.settings.testCaptchaPlain = false
       return
     }
-    if (safeStorage.isEncryptionAvailable()) {
-      this.state.settings.testCaptchaCipher = safeStorage.encryptString(value).toString('base64')
+    if (secretStorageAvailable()) {
+      this.state.settings.testCaptchaCipher = encryptSecret(value).toString('base64')
       this.state.settings.testCaptchaPlain = false
     } else {
       this.state.settings.testCaptchaCipher = Buffer.from(value, 'utf8').toString('base64')
@@ -1237,7 +1303,7 @@ export class Store {
     try {
       const buffer = Buffer.from(reflectSmtpPasswordCipher, 'base64')
       if (reflectSmtpPasswordPlain) return buffer.toString('utf8')
-      return safeStorage.decryptString(buffer)
+      return decryptSecret(buffer)
     } catch {
       return null
     }
@@ -1249,10 +1315,8 @@ export class Store {
       this.state.settings.reflectSmtpPasswordPlain = false
       return
     }
-    if (safeStorage.isEncryptionAvailable()) {
-      this.state.settings.reflectSmtpPasswordCipher = safeStorage
-        .encryptString(value)
-        .toString('base64')
+    if (secretStorageAvailable()) {
+      this.state.settings.reflectSmtpPasswordCipher = encryptSecret(value).toString('base64')
       this.state.settings.reflectSmtpPasswordPlain = false
     } else {
       this.state.settings.reflectSmtpPasswordCipher = Buffer.from(value, 'utf8').toString('base64')
@@ -1592,6 +1656,31 @@ export class Store {
         return next
       }
       return { ...entry, alias: clean }
+    })
+    if (!found) throw new Error('这台远程电脑不在列表里，可能已经被移除')
+    if (changed) await this.save()
+    return this.remoteHosts()
+  }
+
+  /**
+   * 记下远程主机的局域网直连地址（接入码里的 `l` 或握手时对端自报的 `welcome.lan`）。
+   * 传空字符串表示清掉。写盘后重启仍保留：读侧白名单在 `normalizeRemoteHosts`。
+   */
+  async setRemoteHostLanHint(id: string, lanHint: string): Promise<PersistedRemoteHost[]> {
+    const clean = String(lanHint ?? '').trim().slice(0, 200)
+    let found = false
+    let changed = false
+    this.state.settings.remoteHosts = this.state.settings.remoteHosts.map((entry) => {
+      if (entry.id !== id) return entry
+      found = true
+      if ((entry.lanHint ?? '') === clean) return entry
+      changed = true
+      if (!clean) {
+        const next = { ...entry }
+        delete next.lanHint
+        return next
+      }
+      return { ...entry, lanHint: clean }
     })
     if (!found) throw new Error('这台远程电脑不在列表里，可能已经被移除')
     if (changed) await this.save()
@@ -4350,8 +4439,12 @@ export class Store {
     // 先读回已有记录：否则 `appendRun` 会把一个未加载的空列表写进文件，
     // 把该工作区之前的运行记录整批抹掉。
     this.ensureRuns(workspace)
-    await this.appendRun(workspace, { t: 'run', run })
-    workspace.runs.unshift(run)
+    // 记下写下这条记录的 app 版本：周报与进化信号据此把「当前版本的失败」和
+    // 「旧版本残留的报错」分开，改掉的旧文案才不会一直排在新文案前面。
+    const appVersion = run.appVersion ?? processAppVersion()
+    const record: RunRecord = appVersion ? { ...run, appVersion } : run
+    await this.appendRun(workspace, { t: 'run', run: record })
+    workspace.runs.unshift(record)
     workspace.runs = workspace.runs.slice(0, MAX_RUNS_PER_WORKSPACE)
     this.maybeCompactRuns(workspace)
   }

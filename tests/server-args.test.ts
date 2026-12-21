@@ -66,6 +66,14 @@ describe('headless CLI arguments', () => {
     expect(parseArgs(['serve', '--port'], env).errors.join()).toContain('需要一个值')
   })
 
+  it('starts the server when the command is run with no arguments', () => {
+    expect(parseArgs([], env).command).toBe('serve')
+    expect(parseArgs([], env).errors).toEqual([])
+    expect(parseArgs(['--port', '8080'], env).command).toBe('serve')
+    expect(parseArgs(['--port', '8080'], env).options.port).toBe(8080)
+    expect(helpText()).toContain('pilot [选项]')
+  })
+
   it('supports --check, --help and --version without starting a server', () => {
     expect(parseArgs(['serve', '--check'], env).options.checkOnly).toBe(true)
     expect(parseArgs(['--help'], env).command).toBe('help')

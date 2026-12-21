@@ -1,0 +1,420 @@
+// 远程桌面插件（`remote-desktop`）的两个宿主能力：
+// - `host.screen.capture`：用 Electron 的 desktopCapturer 抓主屏，压成 JPEG data URL；
+// - `host.input`：把鼠标点击与键盘事件注入到本机（Windows 用常驻 PowerShell，
+//   macOS 用 osascript / JXA）。
+//
+// 为什么要宿主来做：desktopCapturer 只在主进程可用，屏幕录制权限也归属
+// Electron app；插件是 node 子进程，做不了这两件事。输入注入按平台分派，
+// 由主进程统一维护常驻进程，避免每点一下都起一个 PowerShell。
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { clipboard, desktopCapturer, screen } from 'electron'
+import type { PluginInputEvent, PluginScreenRequest, PluginScreenResult } from './runtime'
+import { describeScreenCaptureFailure, parseIoregScreenLocked } from './screen-diagnosis'
+import { MAC_FLAG_COMMAND, MAC_INPUT_SCRIPT, planMacInput } from './host-desktop-mac'
+import { frameFingerprint, nextEncodeStep, planCapture, type EncodeStep } from './host-desktop-frame'
+
+/**
+ * 一帧 JPEG data URL 的字符上限。
+ *
+ * 中继一帧 1MB（`shared/bridge.ts` 的 BRIDGE_MAX_FRAME_BYTES），加密后还要
+ * 加信封，所以画面本身留 700K 字符；超了就让调用方调低 maxWidth / quality。
+ */
+export const MAX_DESKTOP_FRAME_CHARS = 700_000
+
+/** 上次成功返回的帧：下一次请求带同一个 frameId 时只回「没变」，不再重传图像。 */
+let lastFrame: { frameId: string; width: number; height: number } | null = null
+
+/** 抓一次主屏画面。`width/height` 是图像像素（物理像素，受 maxWidth 限制），`screenWidth/screenHeight` 是逻辑屏幕尺寸。 */
+export async function captureHostScreen(request: PluginScreenRequest): Promise<PluginScreenResult> {
+  const display = screen.getPrimaryDisplay()
+  const screenWidth = Math.max(1, Math.round(display.size.width))
+  const screenHeight = Math.max(1, Math.round(display.size.height))
+  const scaleFactor = display.scaleFactor || 1
+  const plan = planCapture({
+    displayWidth: screenWidth,
+    displayHeight: screenHeight,
+    scaleFactor,
+    maxWidth: request.maxWidth,
+    quality: request.quality,
+  })
+  let sources: Electron.DesktopCapturerSource[]
+  try {
+    sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: plan.targetWidth, height: plan.targetHeight },
+      fetchWindowIcons: false,
+    })
+  } catch {
+    // Electron 在无源可抓时只会抛 `Failed to get sources.`；锁屏与没授权长得一样，
+    // 查一次锁屏状态再给出能照着做的提示。
+    throw new Error(describeScreenCaptureFailure({ locked: await screenLockedNow(), platform: process.platform }))
+  }
+  const source = sources.find((item) => item.display_id === String(display.id)) ?? sources[0]
+  if (!source || source.thumbnail.isEmpty()) {
+    throw new Error(describeScreenCaptureFailure({ locked: await screenLockedNow(), platform: process.platform }))
+  }
+  const size = source.thumbnail.getSize()
+  const frameId = frameFingerprint(source.thumbnail.toBitmap(), `${size.width}x${size.height}@${plan.quality}`)
+  const sinceId = typeof request.sinceId === 'string' ? request.sinceId.slice(0, 64) : ''
+  if (sinceId && lastFrame && sinceId === frameId && lastFrame.frameId === frameId) {
+    return {
+      dataUrl: '',
+      width: lastFrame.width,
+      height: lastFrame.height,
+      screenWidth,
+      screenHeight,
+      scaleFactor,
+      frameId,
+      unchanged: true,
+    }
+  }
+  const encoded = encodeWithinBudget(source.thumbnail, plan.quality)
+  lastFrame = { frameId, width: encoded.width, height: encoded.height }
+  return {
+    dataUrl: encoded.dataUrl,
+    width: encoded.width,
+    height: encoded.height,
+    screenWidth,
+    screenHeight,
+    scaleFactor,
+    frameId,
+    unchanged: false,
+  }
+}
+
+/**
+ * 在单帧字符预算内编码：超了先降 JPEG 质量、再缩尺寸，而不是把「画面太大」抛给用户。
+ * 预算按 dataUrl.length 算（base64 后约是 JPEG 字节数的 4/3）。
+ */
+function encodeWithinBudget(
+  thumbnail: Electron.NativeImage,
+  startQuality: number,
+): { dataUrl: string; width: number; height: number } {
+  const size = thumbnail.getSize()
+  let current = thumbnail
+  let step: EncodeStep = { width: size.width, height: size.height, quality: startQuality }
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    const dataUrl = `data:image/jpeg;base64,${current.toJPEG(step.quality).toString('base64')}`
+    if (dataUrl.length <= MAX_DESKTOP_FRAME_CHARS) return { dataUrl, width: step.width, height: step.height }
+    const next = nextEncodeStep(step, startQuality)
+    if (!next) {
+      throw new Error(`画面太大（${Math.round(dataUrl.length / 1024)}KB），请调低 maxWidth 或 quality 再试`)
+    }
+    current = current.resize({ width: next.width, height: next.height, quality: 'good' })
+    step = next
+  }
+  throw new Error('画面太大：已经降到最低画质仍超出单帧预算，请调低 maxWidth 或 quality 再试')
+}
+
+/** macOS 上屏幕此刻是否锁定（其它平台一律 false）。仅抓屏失败后调用，超时也算未锁定。 */
+async function screenLockedNow(): Promise<boolean> {
+  if (process.platform !== 'darwin') return false
+  try {
+    const result = await runProcess('ioreg', ['-n', 'Root', '-d1'])
+    return parseIoregScreenLocked(result.stdout)
+  } catch {
+    return false
+  }
+}
+
+/** 往本机注入一次输入。坐标以逻辑屏幕尺寸（captureHostScreen 返回的那组）为准。 */
+export async function injectHostInput(event: PluginInputEvent): Promise<{ ok: boolean }> {
+  if (process.platform === 'win32') return injectWindows(event)
+  if (process.platform === 'darwin') return injectMac(event)
+  throw new Error('当前系统暂不支持远程输入注入')
+}
+
+// ---------------------------------------------------------------------------
+// Windows：常驻 PowerShell 进程（Add-Type 声明 user32），从 stdin 收一行 JSON、
+// stdout 回一行 JSON。进程惰性创建，失败后下次调用重建。
+// ---------------------------------------------------------------------------
+
+const WIN_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class PilotDeskInput {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  // data 用 int：滚轮量要能传负数（DWORD 位模式由运行时原样传递）。
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, int data, UIntPtr extra);
+}
+"@
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  if ($line.Trim().Length -eq 0) { continue }
+  try {
+    $e = $line | ConvertFrom-Json
+    $action = [string]$e.action
+    if ($action -eq 'click' -or $action -eq 'move') {
+      [void][PilotDeskInput]::SetCursorPos([int]$e.x, [int]$e.y)
+      if ($action -eq 'click') {
+        Start-Sleep -Milliseconds 20
+        if ([string]$e.button -eq 'right') {
+          [PilotDeskInput]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero)
+          Start-Sleep -Milliseconds 30
+          [PilotDeskInput]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
+        } else {
+          [PilotDeskInput]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+          Start-Sleep -Milliseconds 30
+          [PilotDeskInput]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        }
+      }
+      [Console]::Out.WriteLine('{"ok":true}')
+    } elseif ($action -eq 'wheel') {
+      [void][PilotDeskInput]::SetCursorPos([int]$e.x, [int]$e.y)
+      Start-Sleep -Milliseconds 10
+      # 协议里正数表示内容向上/向左移（浏览器 deltaY/deltaX 同向），Windows 的 WHEEL 正数反之。
+      $up = -[int]$e.deltaY
+      $side = -[int]$e.deltaX
+      if ($up -ne 0) { [PilotDeskInput]::mouse_event(0x0800, 0, 0, $up, [UIntPtr]::Zero) }
+      if ($side -ne 0) { [PilotDeskInput]::mouse_event(0x1000, 0, 0, $side, [UIntPtr]::Zero) }
+      [Console]::Out.WriteLine('{"ok":true}')
+    } elseif ($action -eq 'sendkeys') {
+      [System.Windows.Forms.SendKeys]::SendWait([string]$e.send)
+      [Console]::Out.WriteLine('{"ok":true}')
+    } else {
+      [Console]::Out.WriteLine('{"ok":false,"error":"unsupported action"}')
+    }
+  } catch {
+    $msg = $_.Exception.Message -replace '["\\]', "'"
+    [Console]::Out.WriteLine('{"ok":false,"error":"' + $msg + '"}')
+  }
+}
+`
+
+let winInput: ChildProcessWithoutNullStreams | null = null
+let winQueue: Promise<unknown> = Promise.resolve()
+
+function winProcess(): ChildProcessWithoutNullStreams {
+  if (winInput && winInput.exitCode === null && !winInput.killed) return winInput
+  const child = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(WIN_SCRIPT, 'utf16le').toString('base64')],
+    { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
+  )
+  child.once('exit', () => {
+    if (winInput === child) winInput = null
+  })
+  child.stderr.on('data', () => undefined)
+  winInput = child
+  return child
+}
+
+function winSend(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const child = winProcess()
+    let buffer = ''
+    const cleanup = (): void => {
+      clearTimeout(timer)
+      child.stdout.off('data', onData)
+      child.off('exit', onExit)
+    }
+    const onData = (chunk: Buffer): void => {
+      buffer += chunk.toString('utf8')
+      const index = buffer.indexOf('\n')
+      if (index === -1) return
+      const line = buffer.slice(0, index).trim()
+      cleanup()
+      try {
+        resolve(JSON.parse(line) as Record<string, unknown>)
+      } catch {
+        reject(new Error(`输入注入返回了无法解析的内容：${line.slice(0, 120)}`))
+      }
+    }
+    const onExit = (): void => {
+      cleanup()
+      reject(new Error('输入注入进程已退出'))
+    }
+    const timer = setTimeout(() => {
+      cleanup()
+      reject(new Error('输入注入超时'))
+    }, 8_000)
+    child.stdout.on('data', onData)
+    child.once('exit', onExit)
+    try {
+      child.stdin.write(`${JSON.stringify(payload)}\n`)
+    } catch (error) {
+      cleanup()
+      reject(error instanceof Error ? error : new Error(String(error)))
+    }
+  })
+}
+
+function winRequest(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const next = winQueue.then(() => winSend(payload))
+  winQueue = next.catch(() => undefined)
+  return next
+}
+
+async function injectWindows(event: PluginInputEvent): Promise<{ ok: boolean }> {
+  if (event.action === 'type') {
+    return winChecked(await winRequest({ action: 'sendkeys', send: sendKeysText(event.text ?? '') }))
+  }
+  if (event.action === 'key') {
+    return winChecked(await winRequest({ action: 'sendkeys', send: sendKeysFor(event.key ?? '') }))
+  }
+  if (event.action === 'move' || event.action === 'click') {
+    const scale = screen.getPrimaryDisplay().scaleFactor || 1
+    const x = Math.round((event.x ?? 0) * scale)
+    const y = Math.round((event.y ?? 0) * scale)
+    return winChecked(await winRequest({ action: event.action, x, y, button: event.button ?? 'left' }))
+  }
+  if (event.action === 'wheel') {
+    const deltaX = clampWheelDelta(event.deltaX)
+    const deltaY = clampWheelDelta(event.deltaY)
+    if (deltaX === 0 && deltaY === 0) return { ok: true }
+    const scale = screen.getPrimaryDisplay().scaleFactor || 1
+    const x = Math.round((event.x ?? 0) * scale)
+    const y = Math.round((event.y ?? 0) * scale)
+    return winChecked(await winRequest({ action: 'wheel', x, y, deltaX, deltaY }))
+  }
+  throw new Error(`不支持的输入动作 ${String(event.action)}`)
+}
+
+/** 滚轮量：协议单位是像素（120 = 一格），限制在 ±1200 并取整。 */
+export function clampWheelDelta(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0
+  return Math.max(-1200, Math.min(1200, Math.round(value)))
+}
+
+function winChecked(answer: Record<string, unknown>): { ok: boolean } {
+  if (answer['ok'] === true) return { ok: true }
+  throw new Error(typeof answer['error'] === 'string' ? answer['error'] : '输入注入失败')
+}
+
+/** 把普通文本转成 SendKeys 语法（特殊字符要用 {} 包起来）。 */
+export function sendKeysText(text: string): string {
+  let out = ''
+  for (const char of text) {
+    if ('{}+^%~()'.includes(char)) out += `{${char}}`
+    else if (char === '\n') out += '{ENTER}'
+    else if (char === '\r') continue
+    else if (char === '\t') out += '{TAB}'
+    else out += char
+  }
+  return out
+}
+
+const SENDKEYS_NAMED: Record<string, string> = {
+  enter: '{ENTER}',
+  return: '{ENTER}',
+  tab: '{TAB}',
+  esc: '{ESC}',
+  escape: '{ESC}',
+  space: ' ',
+  backspace: '{BACKSPACE}',
+  delete: '{DELETE}',
+  insert: '{INSERT}',
+  home: '{HOME}',
+  end: '{END}',
+  pageup: '{PGUP}',
+  pagedown: '{PGDN}',
+  arrowup: '{UP}',
+  arrowdown: '{DOWN}',
+  arrowleft: '{LEFT}',
+  arrowright: '{RIGHT}',
+  up: '{UP}',
+  down: '{DOWN}',
+  left: '{LEFT}',
+  right: '{RIGHT}',
+}
+
+/** `ctrl+c` / `Enter` / `a` → SendKeys 表达式。 */
+export function sendKeysFor(key: string): string {
+  const parts = key
+    .split('+')
+    .map((item) => item.trim())
+    .filter(Boolean)
+  const main = parts[parts.length - 1]
+  if (!main) throw new Error('host.input key 需要 key')
+  let prefix = ''
+  for (const modifier of parts.slice(0, -1)) {
+    const lower = modifier.toLowerCase()
+    if (lower === 'ctrl' || lower === 'control') prefix += '^'
+    else if (lower === 'alt' || lower === 'option') prefix += '%'
+    else if (lower === 'shift') prefix += '+'
+    else throw new Error(`不认识这个修饰键 ${modifier}`)
+  }
+  const lower = main.toLowerCase()
+  const named = SENDKEYS_NAMED[lower]
+  if (named) return prefix + named
+  if (/^f([1-9]|1[0-2])$/.test(lower)) return `${prefix}{${lower.toUpperCase()}}`
+  if (main.length === 1) return prefix + sendKeysText(main)
+  throw new Error(`不认识这个按键 ${main}`)
+}
+
+// ---------------------------------------------------------------------------
+// macOS：键盘与鼠标都走 JXA 的 CGEvent（只依赖「辅助功能」权限），计划由
+// host-desktop-mac.ts 生成。每次调用起一个 osascript 进程（约 100ms）。
+// ---------------------------------------------------------------------------
+
+async function injectMac(event: PluginInputEvent): Promise<{ ok: boolean }> {
+  const plan = planMacInput(event)
+  if (plan.kind === 'paste') return pasteViaClipboard(plan.text)
+  const result = await runProcess('osascript', [
+    '-l',
+    'JavaScript',
+    '-e',
+    MAC_INPUT_SCRIPT,
+    JSON.stringify(plan),
+  ])
+  if (result.code !== 0) throw new Error(result.stderr.trim() || 'osascript 执行失败')
+  return { ok: true }
+}
+
+/**
+ * 映射不到键码的文字（中文等）：放进剪贴板、发 Cmd+V，再把原剪贴板内容写回。
+ *
+ * 剪贴板走 Electron 的 `clipboard`，不用 pbcopy/pbpaste：2026-12-18 在 mac-mini 上
+ * 实测 pbcopy 写中文、pbpaste 读回成了乱码，Electron 的读写则正常。
+ */
+async function pasteViaClipboard(text: string): Promise<{ ok: boolean }> {
+  const previous = String(await clipboard.readText())
+  await clipboard.writeText(text)
+  try {
+    const paste = await runProcess('osascript', [
+      '-l',
+      'JavaScript',
+      '-e',
+      MAC_INPUT_SCRIPT,
+      JSON.stringify({ kind: 'keys', steps: [{ code: 9, flags: MAC_FLAG_COMMAND }] }),
+    ])
+    if (paste.code !== 0) throw new Error(paste.stderr.trim() || 'osascript 执行失败')
+    await sleep(200)
+  } finally {
+    await clipboard.writeText(previous)
+  }
+  return { ok: true }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function runProcess(
+  command: string,
+  args: string[],
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { windowsHide: true })
+    let stdout = ''
+    let stderr = ''
+    const timer = setTimeout(() => {
+      child.kill()
+      reject(new Error(`${command} 执行超时`))
+    }, 8_000)
+    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString('utf8')))
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')))
+    child.once('error', (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.once('exit', (code) => {
+      clearTimeout(timer)
+      resolve({ code: code ?? 0, stdout, stderr })
+    })
+  })
+}

@@ -1,8 +1,9 @@
-import { appendFile, mkdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, unlink } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import type { RunRecord } from '../shared/types'
+import { writeFileAtomic } from './atomic-write'
 
 /**
  * 运行记录（runs）的独立存储。
@@ -143,9 +144,7 @@ export class RunsStorage {
     return this.enqueue(workspacePath, async () => {
       const file = this.runsPath(workspacePath)
       await mkdir(dirname(file), { recursive: true })
-      const temp = `${file}.tmp`
-      await writeFile(temp, serializeRuns(workspacePath, runs), { encoding: 'utf8', mode: FILE_MODE })
-      await rename(temp, file)
+      await writeFileAtomic(file, serializeRuns(workspacePath, runs), { mode: FILE_MODE })
       this.appends.set(workspacePath, 0)
     })
   }

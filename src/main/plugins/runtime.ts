@@ -148,6 +148,52 @@ export interface PluginVisionResult {
 /** 宿主侧注入的识别实现。拿不到模型时返回 reject，由 capability 转成 403。 */
 export type PluginVisionHandler = (request: PluginVisionRequest) => Promise<PluginVisionResult>
 
+/**
+ * `host.screen.capture`：远程桌面插件要的整屏画面。
+ *
+ * 抓屏只能由宿主主进程做（Electron desktopCapturer / 系统权限都在那边），
+ * 插件进程只负责把它转发给自己的路由。返回的 `width/height` 是缩略图
+ * 像素，`screenWidth/screenHeight` 是逻辑屏幕尺寸，调用方用它换算点击坐标。
+ */
+export interface PluginScreenRequest {
+  maxWidth?: number
+  quality?: number
+  /** 上一帧的 frameId：内容未变时宿主只回 `unchanged: true`，不重传图像。 */
+  sinceId?: string
+}
+
+export interface PluginScreenResult {
+  dataUrl: string
+  width: number
+  height: number
+  screenWidth: number
+  screenHeight: number
+  scaleFactor: number
+  /** 抓取内容指纹（含尺寸与质量参数），供下一次请求带去 `sinceId`。 */
+  frameId?: string
+  /** true：内容与上一帧相同，`dataUrl` 为空。 */
+  unchanged?: boolean
+}
+
+export type PluginScreenHandler = (request: PluginScreenRequest) => Promise<PluginScreenResult>
+
+/** `host.input`：一次鼠标/键盘注入，坐标与被控端逻辑屏幕一致。 */
+export type PluginInputAction = 'move' | 'click' | 'key' | 'type' | 'wheel'
+
+export interface PluginInputEvent {
+  action: PluginInputAction
+  x?: number
+  y?: number
+  button?: 'left' | 'right'
+  key?: string
+  text?: string
+  /** wheel：滚动量，正数表示向下/向右滚动（与浏览器 WheelEvent 的 deltaY/deltaX 同向）。 */
+  deltaX?: number
+  deltaY?: number
+}
+
+export type PluginInputHandler = (event: PluginInputEvent) => Promise<{ ok: boolean }>
+
 export interface PluginHostOptions {
   /** Workspace root holding `.pilot/plugins`. */
   root: string
@@ -180,6 +226,10 @@ export interface PluginHostOptions {
    * 由主进程把这个函数注进来，runtime 只管校验和转发。
    */
   vision?: PluginVisionHandler
+  /** `host.screen.capture`：抓屏实现，由主进程注入（见 plugins/host-desktop.ts）。 */
+  screen?: PluginScreenHandler
+  /** `host.input`：输入注入实现，同样由主进程注入。 */
+  input?: PluginInputHandler
 }
 
 interface PendingCall {
@@ -1010,8 +1060,69 @@ export class PluginHost {
       reply({ result: { ok: true } })
       return
     }
+    if (capability === 'host.screen.capture') {
+      // 抓屏等于把这台电脑的屏幕交给插件，必须显式授权。
+      if (!allowed('host:screen')) return deny('host.screen.capture needs the host:screen permission')
+      const capture = this.options.screen
+      if (!capture) return deny('host.screen.capture is unavailable: this host has no screen injected')
+      const rawWidth = typeof payload.maxWidth === 'number' && Number.isFinite(payload.maxWidth) ? payload.maxWidth : 1280
+      const rawQuality = typeof payload.quality === 'number' && Number.isFinite(payload.quality) ? payload.quality : 55
+      const request: PluginScreenRequest = {
+        maxWidth: Math.min(2_560, Math.max(320, Math.round(rawWidth))),
+        quality: Math.min(90, Math.max(20, Math.round(rawQuality))),
+      }
+      if (typeof payload.sinceId === 'string' && payload.sinceId) request.sinceId = payload.sinceId.slice(0, 64)
+      void capture(request)
+        .then((result) => reply({ result }))
+        .catch((error: unknown) =>
+          reply({ error: { code: 502, message: error instanceof Error ? error.message : String(error) } }),
+        )
+      return
+    }
+    if (capability === 'host.input') {
+      // 注入鼠标键盘等于替用户操作这台电脑，单独一把权限，不和抓屏混用。
+      if (!allowed('host:input')) return deny('host.input needs the host:input permission')
+      const inject = this.options.input
+      if (!inject) return deny('host.input is unavailable: this host has no input injected')
+      const action = typeof payload.action === 'string' ? payload.action : ''
+      if (
+        action !== 'move' &&
+        action !== 'click' &&
+        action !== 'key' &&
+        action !== 'type' &&
+        action !== 'wheel'
+      ) {
+        return deny('host.input action must be move, click, key, type or wheel')
+      }
+      const coordinate = (value: unknown): number | undefined =>
+        typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : undefined
+      const scroll = (value: unknown): number | undefined => {
+        if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+        return Math.max(-1200, Math.min(1200, Math.round(value)))
+      }
+      const x = coordinate(payload.x)
+      const y = coordinate(payload.y)
+      const deltaX = scroll(payload.deltaX)
+      const deltaY = scroll(payload.deltaY)
+      const event: PluginInputEvent = {
+        action: action as PluginInputAction,
+        ...(x !== undefined ? { x } : {}),
+        ...(y !== undefined ? { y } : {}),
+        ...(payload.button === 'right' ? { button: 'right' as const } : {}),
+        ...(typeof payload.key === 'string' ? { key: payload.key.slice(0, 64) } : {}),
+        ...(typeof payload.text === 'string' ? { text: payload.text.slice(0, 500) } : {}),
+        ...(deltaX !== undefined ? { deltaX } : {}),
+        ...(deltaY !== undefined ? { deltaY } : {}),
+      }
+      void inject(event)
+        .then((result) => reply({ result }))
+        .catch((error: unknown) =>
+          reply({ error: { code: 502, message: error instanceof Error ? error.message : String(error) } }),
+        )
+      return
+    }
     deny(
-      `unsupported capability "${capability}"; this build supports host.store.get, host.store.set, host.store.delete, host.store.keys, host.notify, host.emit and host.ai.vision`,
+      `unsupported capability "${capability}"; this build supports host.store.get, host.store.set, host.store.delete, host.store.keys, host.notify, host.emit, host.ai.vision, host.screen.capture and host.input`,
     )
   }
 

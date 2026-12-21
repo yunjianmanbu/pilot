@@ -21,7 +21,12 @@ export interface RemoteHostProbe {
   modelName: string
   /** 对端工作区数（`null` 表示对端没给出这一项）。 */
   workspaces: number | null
+  /** 对端工作区名字（对端没报时为空数组）：能看出哪台有哪个仓库。 */
+  workspaceNames: string[]
 }
+
+/** 工作区名字最多带多少个：目录只用于辨认，不追求列完。 */
+export const MAX_PROBE_WORKSPACE_NAMES = 16
 
 /**
  * `host.probe` 的回包 → 探测结果。
@@ -41,14 +46,28 @@ export function parseHostProbe(raw: unknown): RemoteHostProbe | null {
   const count = value['workspaces']
   const workspaces =
     typeof count === 'number' && Number.isFinite(count) && count >= 0 ? Math.floor(count) : null
-  return { appVersion, modelConfigured, modelName, workspaces }
+  const namesRaw = value['workspaceNames']
+  const workspaceNames = Array.isArray(namesRaw)
+    ? namesRaw
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.trim())
+        .filter(Boolean)
+        .slice(0, MAX_PROBE_WORKSPACE_NAMES)
+    : []
+  return { appVersion, modelConfigured, modelName, workspaces, workspaceNames }
 }
 
 /** 一句人能看懂的探测摘要，例如「对端版本 2.4.1，3 个工作区，会话模型 deepseek-chat」。 */
 export function describeHostProbe(probe: RemoteHostProbe): string {
   const parts: string[] = []
   if (probe.appVersion) parts.push(`对端版本 ${probe.appVersion}`)
-  if (probe.workspaces !== null) parts.push(`${probe.workspaces} 个工作区`)
+  if (probe.workspaces !== null) {
+    const names =
+      probe.workspaceNames.length > 0 ? `（${probe.workspaceNames.join('、')}）` : ''
+    parts.push(`${probe.workspaces} 个工作区${names}`)
+  } else if (probe.workspaceNames.length > 0) {
+    parts.push(`工作区 ${probe.workspaceNames.join('、')}`)
+  }
   if (probe.modelConfigured === true) parts.push(`会话模型 ${probe.modelName || '(已配置)'}`)
   return parts.join('，')
 }

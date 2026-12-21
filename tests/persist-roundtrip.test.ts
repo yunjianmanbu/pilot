@@ -24,6 +24,7 @@ vi.mock('electron', () => ({
   app: {
     getPath: () => userDataDir,
     getLocale: () => 'zh-CN',
+    getVersion: () => '2.6.16-test',
   },
   safeStorage: {
     isEncryptionAvailable: () => false,
@@ -1228,6 +1229,8 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
     expect(runsDisk).toContain('"checkedAfterLastEdit":true')
     expect(runsDisk).toContain('"dedupedReads":3')
     expect(runsDisk).toContain('"rating":"up"')
+    // 写入时盖章的 app 版本：周报/进化信号靠它区分当前失败与旧版残留。
+    expect(runsDisk).toContain('"appVersion":"2.6.16-test"')
     expect(await coreText()).not.toContain('修一下失败的测试')
 
     const after = await restart()
@@ -1236,6 +1239,7 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
     expect(run).toMatchObject({ cacheHitTokens: 60, cacheMissTokens: 20, cacheCreationTokens: 20 })
     expect(run?.usageSteps?.[0]?.cacheCreationTokens).toBe(20)
     expect(run?.dedupedReads).toBe(3)
+    expect(run?.appVersion).toBe('2.6.16-test')
     expect(run).toMatchObject({
       continuationReason: 'step-limit', continuationAttempt: 1,
       verification: { attempted: 2, passed: 2, failed: 0, checkedAfterLastEdit: true, lastStep: 8 },

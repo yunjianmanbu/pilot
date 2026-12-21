@@ -265,7 +265,9 @@ export async function handleRemoteRequest(
     case 'remote.setReverse':
       return remote.setReverse(needId(), params['enabled'] === true)
     case 'remote.openSshTerminal':
-      return remote.openSshTerminal(needId())
+      // 终端已经改成控制端窗口里的内嵌面板（xterm），手机端没有终端面板可挂，
+      // 也没有 attach / write 的入口；让手机调用只会建出一条无人接管的会话。
+      throw new Error('远程终端在电脑端的 Pilot 窗口里打开，请在那台电脑上点「打开 SSH 终端」')
     case 'remote.sshFix':
       return remote.sshFix(needId())
     case 'remote.openSshSettings':

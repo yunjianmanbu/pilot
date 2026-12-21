@@ -25,6 +25,12 @@ interface ParsedSkill {
   body: string
 }
 
+/** 工作区兼容技能目录（只读发现，不写入）：`.claude/skills`、`.agents/skills`。 */
+const COMPAT_WORKSPACE_SKILL_DIRS: readonly (readonly [string, string])[] = [
+  ['.claude', 'skills'],
+  ['.agents', 'skills'],
+]
+
 const MAX_SKILLS = 50
 /**
  * 模型侧一次注入的正文上限。导入外部技能时也用同一把尺子判断「太长」，
@@ -285,6 +291,11 @@ export class SkillsService {
     if (this.loaded) return this.list()
     this.loaded = true
     await this.loadDir(join(this.root, '.pilot', 'skills'), 'workspace')
+    // 兼容 Claude Code 等生态的技能目录：工作区里没有同名 .pilot 技能时也能用。
+    // `.pilot/skills` 先加载，所以同一技能仍以 Pilot 自己的目录为准。
+    for (const dir of COMPAT_WORKSPACE_SKILL_DIRS) {
+      await this.loadDir(join(this.root, ...dir), 'workspace')
+    }
     if (this.globalRoot && this.globalRoot !== join(this.root, '.pilot', 'skills')) {
       await this.loadDir(this.globalRoot, 'global')
     }

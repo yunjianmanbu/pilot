@@ -15,6 +15,7 @@ import type {
   RemoteReversePeer,
   RemoteSessionSummary,
   RemoteSshFix,
+  RemoteTerminalEvent,
   RemoteWorkspaceSummary,
   ReviewReport,
   RunEvent,
@@ -57,7 +58,12 @@ import { SessionAccountBar } from "./components/SessionAccountBar";
 import { ChatView } from "./components/ChatView";
 import { RemoteChatView } from "./components/RemoteChatView";
 import { RemotePairDialog } from "./components/RemotePairDialog";
+import { RemoteDesktopDialog } from "./components/RemoteDesktopDialog";
 import { RemotePilotsPanel } from "./components/RemotePilotsPanel";
+import {
+  RemoteSshTerminalPanel,
+  type EmbeddedTerminalInfo,
+} from "./components/RemoteSshTerminalPanel";
 import { orderProcessesForSession, scopeProcessesToWorkspace } from "./components/RunningProcessBar";
 import { CheckpointDialog } from "./components/CheckpointDialog";
 import { DeleteInstructionDialog } from "./components/DeleteInstructionDialog";
@@ -142,8 +148,10 @@ import { WorkspacePackDialog } from "./components/WorkspacePackDialog";
 import {
   CopyIcon,
   ClockIcon,
+  CollapseIcon,
   DiffIcon,
   DownloadIcon,
+  ExpandIcon,
   FileIcon,
   FilesIcon,
   BookmarkIcon,
@@ -290,9 +298,31 @@ export function App() {
     /** 对方没开 SSH 且对端支持远程打开设置页时的修复动作；界面据此显示按钮。 */
     fix?: RemoteSshFix | null;
   } | null>(null);
+  /**
+   * 打开着的内嵌远程终端：非空时全窗浮层显示 xterm 面板。
+   * 输出与退出事件不进 state，经 `remoteTerminalSinkRef` 直接交给面板，
+   * 免得几百字节一段的终端输出反复触发整页重画。
+   */
+  const [remoteTerminal, setRemoteTerminal] =
+    useState<EmbeddedTerminalInfo | null>(null);
+  const remoteTerminalSinkRef = useRef<
+    ((event: RemoteTerminalEvent) => void) | null
+  >(null);
+  const subscribeRemoteTerminal = useCallback(
+    (sink: (event: RemoteTerminalEvent) => void): (() => void) => {
+      remoteTerminalSinkRef.current = sink;
+      return () => {
+        if (remoteTerminalSinkRef.current === sink)
+          remoteTerminalSinkRef.current = null;
+      };
+    },
+    [],
+  );
   const [remotePairOpen, setRemotePairOpen] = useState(false);
   const [remotePairBusy, setRemotePairBusy] = useState(false);
   const [remotePairError, setRemotePairError] = useState("");
+  /** 网页版退回的页内浮层用；桌面端由主进程另开一个独立窗口，这里保持 null。 */
+  const [remoteDesktopHost, setRemoteDesktopHost] = useState<RemoteHostView | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [detail, setDetail] = useState<WorkspaceDetail | null>(null);
   /** 质量闸门正在评估/打包：质量弹窗里的按钮在此期间不能重入。 */
@@ -612,6 +642,23 @@ export function App() {
   );
 
   /**
+   * 右键「远程桌面」：桌面端让主进程开一个可最小化的独立窗口（不挡主界面）；
+   * 只有网页版（开不了应用窗口，桥返回 false）才退回主界面里的浮层。
+   */
+  const openRemoteDesktopWindow = useCallback(
+    async (host: RemoteHostView) => {
+      try {
+        if (await window.pilot.openRemoteDesktop(host.id)) return;
+      } catch (reason: unknown) {
+        showError(reason instanceof Error ? reason.message : String(reason));
+        return;
+      }
+      setRemoteDesktopHost(host);
+    },
+    [showError],
+  );
+
+  /**
    * 重读专员记录。顶栏只用它做一件事：认出「当前这条会话是某个专员的工作台」，
    * 并在标题旁显示专员名字；面板自己另存一份快照（含工作台详情），两不干扰。
    * 切换页面时重读一次，从面板回来的改动立刻反映在顶栏上。
@@ -755,8 +802,8 @@ export function App() {
   /**
    * 浏览器里没有原生窗口按钮，全屏只能走 Fullscreen API。必须由用户手势触发
    * （双击顶栏算手势，但还是可能被策略或 iframe 拒绝，要告诉用户而不是静默失败）。
-   * 顶栏不放全屏按钮：那条只剩系统级入口，多一个四角箭头容易被读成
-   * 「展开/收拢」这类面板开关，真正的开关留在任务资源抽屉头部。
+   * 网页端标题栏最右放一颗全屏/退出全屏按钮，顶替桌面的原生最大化键；
+   * 双击顶栏仍是同一条捷径，两处都走这一个函数。
    */
   const toggleFullscreen = useCallback(() => {
     const enter = document.fullscreenElement === null;
@@ -1817,6 +1864,11 @@ export function App() {
           }
           return;
         }
+        case "remote.terminal": {
+          // 内嵌终端的输出/退出：只交给当前挂着的那块 xterm 面板。
+          remoteTerminalSinkRef.current?.(event.event);
+          return;
+        }
         case "remote.changed": {
           // 连接状态或一次新的资源采样到了：重拉列表，主机行上的「忙不忙」
           // 与顶部计数跟着变，不用等用户再点一次连接。
@@ -2717,21 +2769,43 @@ export function App() {
     [notify, remoteHosts],
   );
 
-  /** 打开 SSH 终端：主进程用系统终端 ssh 到那台机器，这里只负责提示结果。 */
+  /**
+   * 打开 SSH 终端：主进程在本机内嵌终端里连到那台机器（同一局域网直连优先，
+   * 直连不通才走中继逐行），这里负责把 xterm 面板挂出来；只有失败才在卡片上提示。
+   */
   const openRemoteSshTerminal = useCallback(
     async (hostId: string): Promise<void> => {
       const host = remoteHosts.find((entry) => entry.id === hostId);
       setRemoteBusyId(hostId);
       try {
         const result = await window.pilot.openRemoteSshTerminal(hostId);
-        const target = result.port
-          ? `${result.target}:${result.port}`
-          : result.target;
-        const opened = result.transport === "relay-terminal"
-          ? t("直连 SSH 不通，已通过中继打开远程终端：{v1}", { v1: target })
-          : t("已在新终端里打开 SSH：{v1}", { v1: target });
-        setRemoteSshNotice({ hostId, level: "info", text: opened });
-        notify(opened);
+        const target = result.target
+          ? result.port
+            ? `${result.target}:${result.port}`
+            : result.target
+          : host?.deviceName ?? t("远程电脑");
+        const previous = remoteTerminal;
+        setRemoteSshNotice(null);
+        setRemoteTerminal({
+          sessionId: result.sessionId,
+          hostId,
+          hostName: host?.deviceName ?? t("远程电脑"),
+          ...(result.target ? { target: result.target } : {}),
+          ...(result.port ? { port: result.port } : {}),
+          transport: result.transport,
+          ...(result.fix ? { fix: result.fix } : {}),
+        });
+        // 同一时间只开一块终端面板：换一台机器前先把上一条会话关掉。
+        if (previous && previous.sessionId !== result.sessionId) {
+          void window.pilot
+            .closeRemoteTerminal(previous.sessionId)
+            .catch(() => undefined);
+        }
+        notify(
+          result.transport === "relay"
+            ? t("直连 SSH 不通，已改经中继打开内嵌终端（逐行执行）：{v1}", { v1: target ?? "" })
+            : t("已在本机内嵌终端里直连 SSH：{v1}", { v1: target ?? "" }),
+        );
       } catch (error) {
         const reason = errorMessage(error);
         // 对方没开 SSH 时主进程已经算好修复动作（打开对方设置页的按钮）；
@@ -2759,8 +2833,16 @@ export function App() {
         setRemoteBusyId(null);
       }
     },
-    [notify, remoteHosts],
+    [notify, remoteHosts, remoteTerminal],
   );
+
+  /** 关掉内嵌终端面板：先卸浮层，再让主进程结束那条终端会话。 */
+  const closeRemoteTerminalPanel = useCallback((): void => {
+    if (!remoteTerminal) return;
+    const sessionId = remoteTerminal.sessionId;
+    setRemoteTerminal(null);
+    void window.pilot.closeRemoteTerminal(sessionId).catch(() => undefined);
+  }, [remoteTerminal]);
 
   /**
    * 远程电脑没开 SSH 时的「一键跳到授权处」：让对面那台电脑自己把系统设置页
@@ -2782,6 +2864,12 @@ export function App() {
             { v1: page },
           );
           setRemoteSshNotice({ hostId, level: "info", text, fix: null });
+          // 终端面板正开着同一台机器时，对方开启后把面板上的修复提示摘掉。
+          setRemoteTerminal((current) =>
+            current && current.hostId === hostId
+              ? { ...current, fix: undefined }
+              : current,
+          );
           notify(text);
           return;
         }
@@ -5349,6 +5437,23 @@ export function App() {
           >
             <SettingsIcon width={15} height={15} />
           </button>
+
+          {/* 网页端没有原生最大化键：全屏按钮替它站在最右，点一下整页全屏。 */}
+          {host === "server" ? (
+            <button
+              type="button"
+              className="titlebar-icon titlebar-fullscreen"
+              title={fullscreen ? t("退出全屏") : t("全屏")}
+              aria-label={fullscreen ? t("退出全屏") : t("全屏")}
+              onClick={toggleFullscreen}
+            >
+              {fullscreen ? (
+                <CollapseIcon width={15} height={15} />
+              ) : (
+                <ExpandIcon width={15} height={15} />
+              )}
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -5401,6 +5506,7 @@ export function App() {
           onDisconnectRemote={(hostId) => void disconnectRemoteHost(hostId)}
           onRemoveRemote={(host) => void removeRemoteHost(host)}
           onSetRemoteReverse={(hostId, enabled) => void setRemoteReverse(hostId, enabled)}
+          onOpenRemoteDesktop={(host) => void openRemoteDesktopWindow(host)}
           onSelectRemoteSession={selectRemoteSession}
           onDeleteRemoteSession={(hostId, target) => void deleteRemoteSession(hostId, target)}
         />
@@ -6082,6 +6188,13 @@ export function App() {
         />
       ) : null}
 
+      {remoteDesktopHost ? (
+        <RemoteDesktopDialog
+          host={remoteDesktopHost}
+          onClose={() => setRemoteDesktopHost(null)}
+        />
+      ) : null}
+
       <RemotePairDialog
         open={remotePairOpen}
         busy={remotePairBusy}
@@ -6098,6 +6211,16 @@ export function App() {
         onEnrollSelf={enrollSelfToController}
         onEnrollSelfCancel={cancelRemoteEnrollSelf}
       />
+
+      {remoteTerminal ? (
+        <RemoteSshTerminalPanel
+          terminal={remoteTerminal}
+          subscribe={subscribeRemoteTerminal}
+          onClose={closeRemoteTerminalPanel}
+          onReconnect={() => void openRemoteSshTerminal(remoteTerminal.hostId)}
+          onRunSshFix={(hostId, fix) => void runRemoteSshFix(hostId, fix)}
+        />
+      ) : null}
 
       {settingsOpen && settings ? (
         <SettingsDialog

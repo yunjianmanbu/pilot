@@ -17,6 +17,7 @@ import { mkdir, stat } from "node:fs/promises";
 import { hostname, release } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { appIconPath } from "./app-icon";
+import { AppRestartScheduler } from "./app-restart";
 import { closeAllAppWindows } from "./app-window";
 import { stopAppPreview } from "./app-preview";
 import { applyLoginItemEnabled } from "./login-item";
@@ -144,6 +145,7 @@ import {
   closeSuperWindow,
   openSuperWindow,
 } from "./super-window";
+import { closeRemoteDesktopWindow } from "./remote-desktop-window";
 import { registerSuperIpc } from "./ipc/super";
 import type {
   SupervisorReflectionSample,
@@ -623,6 +625,15 @@ app
       // 标记入口，普通会话和超级 Pilot 的 run 都记在这里。
       busyCount: () => appState.store?.runningCount?.() ?? 0,
     });
+    // 手机端「无任务时重启电脑端」：与更新安装解耦，只重启 Pilot 本身。
+    // 空不空闲与更新同口径（含普通会话与超级 Pilot 的 run）。
+    appState.appRestart = new AppRestartScheduler({
+      busyCount: () => appState.store?.runningCount?.() ?? 0,
+      relaunch: () => {
+        app.relaunch();
+        app.quit();
+      },
+    });
     // 任务开始/结束时重发一次更新状态：手机与桌面的「空闲时重启」按钮靠
     // `activeRuns` 决定，不重发就会停在点开面板那一刻的忙数上。
     if (appState.store) {
@@ -910,9 +921,32 @@ app
       if (!service) throw new Error("远程连接服务还没有启动完成，请稍后再试");
       return service;
     };
+    const appRestartForPhone = () => {
+      const scheduler = appState.appRestart;
+      if (!scheduler) throw new Error("客户端重启服务还没有启动完成，请稍后再试");
+      return scheduler;
+    };
+    const superPilotForPhone = () => {
+      const pilot = appState.superPilot;
+      if (!pilot) throw new Error("超级 Pilot 未装配");
+      return pilot;
+    };
     appState.companion = new CompanionServer({
       store: appState.store,
       runner: appState.runner,
+      app: {
+        state: () => appRestartForPhone().state(),
+        restartWhenIdle: () => appRestartForPhone().restartWhenIdle(),
+        cancelRestartWhenIdle: () => appRestartForPhone().cancelRestartWhenIdle(),
+      },
+      superPilot: {
+        status: () => superPilotForPhone().status(),
+        messages: () => superPilotForPhone().messages(),
+        send: (prompt) => superPilotForPhone().send(prompt),
+        cancel: () => superPilotForPhone().cancel(),
+        reset: () => superPilotForPhone().reset(),
+        rescue: () => superPilotForPhone().rescue(),
+      },
       billing: appState.billing,
       checkpoints: checkpointBridge(engine),
       changes: changesBridge(engine),
@@ -1105,6 +1139,11 @@ app
         if (!companion) throw new Error("被控端服务还没有启动完成，请稍后再试");
         return companion.handleReverseRequest(method, params);
       },
+      {
+        // 内嵌远程终端的输出/退出：推到桌面窗口，由终端面板按 sessionId 过滤。
+        // 不 publish 给手机：手机端不渲染终端面板。
+        onEvent: (event) => broadcast({ type: "remote.terminal", event }),
+      },
     );
     // 默认自动连接：启动就把登记表里的远程主机连起来，用户不需要逐台点
     // 「连接」。连不上的那台在服务内部按退避持续重试，对端上线后自动回来。
@@ -1134,6 +1173,9 @@ app
           state: host.state,
           kind: host.kind,
           ...(host.error ? { error: host.error } : {}),
+          // 资源查询失败但连接还在时，load 是上一次成功的旧值：一起带过去，
+          // 派单回执要说明「数字可能已过时」。
+          ...(host.loadError ? { loadError: host.loadError } : {}),
           // 调度靠这份快照决定把活派给哪台：少了它，`remote_pilot` 永远
           // 认为对方「资源未知」，降权规则一条也不会生效。
           ...(host.load ? { load: host.load } : {}),
@@ -1311,6 +1353,7 @@ app.on("before-quit", (event) => {
     appState.superPilot = null;
   }
   closeSuperWindow();
+  closeRemoteDesktopWindow();
   appState.lagMonitor?.stop();
   appState.background?.dispose();
   if (appState.checkpointMaintenanceTimer)

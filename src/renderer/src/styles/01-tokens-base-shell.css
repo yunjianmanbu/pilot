@@ -13,6 +13,9 @@
 :root {
   /* 字号设置：标准为 1；大/特大只改这一个乘数，字体声明统一走 calc。 */
   --font-scale: 1;
+  /* 块与块之间的统一间隔：卡片内分块（如技能全文弹框）一律走
+     var(--mk-gap, 14px)，只在两套主题共用的这里定义一次（明暗同值）。 */
+  --mk-gap: 14px;
   /* 系统滚动条的槽位宽度（::-webkit-scrollbar 用它取值）。会话区开了
      scrollbar-gutter: stable，槽位常驻占宽；不滚动的输入框列要把同样的
      宽度补进内边距，两边的内容才能落在同一条竖线上。 */
@@ -1173,10 +1176,9 @@ html[data-host='desktop'] {
 
 .filter-row {
   display: flex;
-  /* 侧栏 264/300px 下工作区、排序、执行中三个控件一行放不下（265px > 235px），
-     硬挤会把「全部工作区」截成「全部工…」。允许换行：工作区选择占满第一行，
-     排序与执行中（margin-left:auto）落到第二行。 */
-  flex-wrap: wrap;
+  /* 只剩工作区筛选与「执行中」两个控件，同一行：工作区下拉吃掉剩余宽度
+     （最小可缩到 0），「执行中」紧跟在其后。 */
+  align-items: center;
   gap: 7px;
   margin-top: 8px;
 }
@@ -1199,8 +1201,9 @@ html[data-host='desktop'] {
 }
 
 .filter-menu {
-  /* 占满一整行：见 .filter-row 的换行说明。 */
-  flex: 1 1 100%;
+  /* 占满除「执行中」以外的宽度：见 .filter-row 的说明。 */
+  flex: 1 1 auto;
+  min-width: 0;
   /* 侧栏面板比主面板暗一档，控件沿用侧栏自己的描边与底色。 */
   --select-line: var(--sidebar-line);
   --select-line-strong: var(--sidebar-line-strong);
@@ -1215,12 +1218,6 @@ html[data-host='desktop'] {
   --select-scroll: var(--sidebar-scroll);
 }
 
-.filter-menu-sort {
-  flex: none;
-  /* 侧栏只有 300px：排序控件要放得下「最近活动」四个字，
-     同时把剩余宽度让给工作区筛选。84px 是 11.5px 字号下不省略的最小值。 */
-  width: 86px;
-}
 
 .select-trigger {
   width: 100%;

@@ -13,12 +13,16 @@ import { randomUUID } from 'node:crypto'
 import { seal, unseal } from '../companion/helpers'
 import type { PersistedRemoteHost } from '../store-schema'
 import type {
+  RemoteDesktopFrame,
+  RemoteDesktopInputEvent,
+  RemoteDesktopStatus,
   RemoteHostLoad,
   RemoteHostView,
   RemoteRunningSession,
   RemoteSshFix,
   RemoteSshSettingsResult,
   RemoteSshTerminalResult,
+  RemoteTerminalEvent,
 } from '../../shared/types'
 import type { Store } from '../store'
 import {
@@ -26,6 +30,7 @@ import {
   pairRemoteDesktopByCode,
   RemotePilotLink,
   type RemoteCredentials,
+  type RemoteTransport,
 } from './remote-client'
 import {
   parseRemoteCodePairing,
@@ -37,34 +42,34 @@ import {
   buildSshFix,
   normalizePlatform,
   normalizeTunnelProbe,
-  openSystemSshTerminal,
   resolveSshTerminalTarget,
 } from './ssh-terminal'
+import { looksLikeSshAlias, probeDirectSsh } from './relay-shell'
 import {
-  looksLikeSshAlias,
-  openRelayShellTerminal,
-  probeDirectSsh,
-  RELAY_SHELL_TIMEOUT_MS,
-  type RelayShellExec,
-} from './relay-shell'
+  RELAY_TERMINAL_TIMEOUT_MS,
+  RemoteTerminalManager,
+  type DirectSshOpener,
+  type TerminalExec,
+} from './embedded-terminal'
 import { runShellCommand } from '../companion/handlers/ssh'
 import { looksLikeSshPublicKey, pilotSshPublicKey } from './ssh-key'
 
 export type RemoteHostState = RemoteHostView['state']
 
-/** 在本机打开系统终端执行 ssh 的方法；测试里换成记录调用的假实现，避免真弹窗口。 */
-export type SshTerminalOpener = (target: string, port?: number) => Promise<void> | void
-
-/** 「打开 SSH 终端」直连不通时的中继回退；测试里整体注入假实现。 */
-export interface SshShellRelayDeps {
-  /** 目标是否 ssh 配置别名：别名由 ssh 自己解析地址，不做 TCP 探测也不回退。 */
+/** 内嵌远程终端的外围依赖；测试里整体注入假实现。 */
+export interface RemoteTerminalDeps {
+  /** 目标是否 ssh 配置别名：别名由 ssh 自己解析地址，不做 TCP 探测。 */
   isAlias?: (target: string) => boolean
   /** 从控制端探测 SSH 端口是否可达。 */
   probe?: (target: string, port?: number) => Promise<boolean>
-  /** 打开经中继的远程命令终端；返回收尾函数。 */
-  open?: (exec: RelayShellExec) => Promise<{ close: () => Promise<void> }>
+  /** 直连 ssh 子进程的启动器；默认 spawn 本机 ssh。测试里可注入假实现。 */
+  directOpener?: DirectSshOpener
   /** 推送本机 SSH 公钥给对方；默认读 `~/.ssh/id_ed25519.pub`，没有就生成。测试可注入。 */
   publicKey?: () => string
+  /** 终端事件（data / exit）回调：宿主接 broadcast 推给界面。 */
+  onEvent?: (event: RemoteTerminalEvent) => void
+  /** 经中继每条命令的超时；默认 120s（对端 ssh.exec 自身上限 600s）。 */
+  relayTimeoutMs?: number
 }
 
 /**
@@ -119,6 +124,8 @@ const RECONNECT_DELAYS_MS = [1_000, 3_000, 6_000, 12_000, 20_000, 30_000, 60_000
 interface LinkEntry {
   link: RemotePilotLink
   state: RemoteHostState
+  /** 当前链路实际走的传输方式：同网段走 `lan`，否则走 `relay`。 */
+  transport?: RemoteTransport
   error?: string
   connectedAt?: string
   /** 对端自报的最新一份资源状态。 */
@@ -163,8 +170,9 @@ export class RemoteService {
   private readonly links = new Map<string, LinkEntry>()
   /** 每台机器最近一次「打开 SSH 终端」失败时算好的修复动作；只在内存里。 */
   private readonly sshFixes = new Map<string, RemoteSshFix>()
-  /** 每台机器当前开着的经中继远程终端；断开或重开时收掉。 */
-  private readonly shellSessions = new Map<string, () => Promise<void>>()
+  /** 内嵌远程终端的会话表：直连 ssh 子进程与经中继的逐行终端都在这里。 */
+  private readonly terminals: RemoteTerminalManager
+  private readonly terminalDeps: RemoteTerminalDeps
 
   /**
    * `onChange` 在每次连接状态或资源上报变化后调一次：宿主用它把
@@ -192,11 +200,15 @@ export class RemoteService {
       method: string,
       params: Record<string, unknown>,
     ) => Promise<unknown>,
-    /** 「打开 SSH 终端」在哪个系统上弹窗；默认调用系统终端。 */
-    private readonly openTerminal: SshTerminalOpener = openSystemSshTerminal,
-    /** 直连 ssh 不通时的中继回退；默认 TCP 探测 + 回环中继终端。 */
-    private readonly shellRelay: SshShellRelayDeps = {},
+    /** 内嵌远程终端的外围依赖；默认 TCP 探测 + 本机 ssh 子进程 + 中继逐行回退。 */
+    terminals: RemoteTerminalDeps = {},
   ) {
+    this.terminalDeps = terminals
+    this.terminals = new RemoteTerminalManager({
+      emit: (event) => terminals.onEvent?.(event),
+      ...(terminals.directOpener ? { directOpener: terminals.directOpener } : {}),
+      ...(terminals.relayTimeoutMs ? { relayTimeoutMs: terminals.relayTimeoutMs } : {}),
+    })
     this.loadTimeoutMs = timing.loadTimeoutMs ?? LOAD_TIMEOUT_MS
     this.loadRetryMs = timing.loadRetryMs ?? LOAD_RETRY_MS
     this.loadPollMs = timing.loadPollMs ?? LOAD_POLL_MS
@@ -218,6 +230,8 @@ export class RemoteService {
       addedAt: host.addedAt,
       kind: host.kind,
       ...(host.reverse === true ? { reverse: true } : {}),
+      ...(host.lanHint ? { lanHint: host.lanHint } : {}),
+      ...(entry?.transport ? { transport: entry.transport } : {}),
       state: entry?.state ?? 'idle',
       ...(entry?.error ? { error: entry.error } : {}),
       ...(entry?.connectedAt ? { connectedAt: entry.connectedAt } : {}),
@@ -290,6 +304,7 @@ export class RemoteService {
       access: credentials.access,
       room: credentials.room,
       roomKey: credentials.roomKey,
+      ...(credentials.lanHint ? { lanHint: credentials.lanHint } : {}),
       phoneId: credentials.phoneId,
       tokenSealed: seal(credentials.token),
       keysSealed: seal(JSON.stringify(keys)),
@@ -325,10 +340,31 @@ export class RemoteService {
       deviceId: host.deviceId,
       deviceName: host.deviceName,
       phoneId: host.phoneId,
+      ...(host.lanHint ? { lanHint: host.lanHint } : {}),
       token: unseal(host.tokenSealed),
       pcToPhone: keys.pcToPhone,
       phoneToPc: keys.phoneToPc,
     }
+  }
+
+  /**
+   * 握手通过：记下这条链路实际走的传输方式，并把对端报的局域网地址回写到记录。
+   *
+   * 回写只为下一次连接省一跳：对端 IP 变了时 `welcome.lan` 会把过期地址刷新；
+   * 本次走的是什么传输不影响已经建立的这条连接。
+   */
+  private handleWelcome(id: string, transport: RemoteTransport, lan: string[]): void {
+    const entry = this.links.get(id)
+    if (entry) entry.transport = transport
+    const host = this.store.remoteHosts().find((item) => item.id === id)
+    if (!host) return
+    // 这次已经走局域网就连到当前的地址，不要被对端报的第一条换掉。
+    const next = transport === 'lan' ? host.lanHint ?? lan[0] ?? '' : lan[0] ?? ''
+    if (next === (host.lanHint ?? '')) return
+    void this.store
+      .setRemoteHostLanHint(id, next)
+      .then(() => this.onChange())
+      .catch(() => undefined)
   }
 
   /** 已连上就直接返回同一条连接，重复点击「连接」不会开出第二条中继房间。 */
@@ -345,6 +381,8 @@ export class RemoteService {
       onLost: (reason) => this.handleLost(id, reason),
       // 反控：被控端（A）反向发来的请求在这台电脑上执行；开关以本机记录为准。
       onRequest: (method, params) => this.handleReverseRequest(id, method, params),
+      // 握手后回写实际传输方式与对端报的局域网地址。
+      onWelcome: (info) => this.handleWelcome(id, info.transport, info.lan),
     })
     const entry: LinkEntry = { link, state: 'connecting', retries: 0 }
     this.links.set(id, entry)
@@ -409,17 +447,9 @@ export class RemoteService {
     const entry = this.links.get(id)
     this.stopLoadWatch(id)
     this.links.delete(id)
-    await this.closeShellSession(id)
+    await this.terminals.closeHost(id).catch(() => undefined)
     if (entry?.retryTimer) clearTimeout(entry.retryTimer)
     await entry?.link.close().catch(() => undefined)
-  }
-
-  /** 收掉某台机器上开着的经中继终端（没有就什么都不做）。 */
-  private async closeShellSession(id: string): Promise<void> {
-    const existing = this.shellSessions.get(id)
-    if (!existing) return
-    this.shellSessions.delete(id)
-    await existing().catch(() => undefined)
   }
 
   /**
@@ -642,6 +672,82 @@ export class RemoteService {
     return this.link(id).request('chat.stop', { sessionId })
   }
 
+  /**
+   * 远程桌面：先问对端 `remote-desktop` 插件是否已就绪。
+   *
+   * 抓屏与输入都是被控端插件的能力，两端都装了并启用才能开；这里只转发，
+   * 不把「没装插件」当成链路错误，也不自己缓存结果——插件可能在期间被装/被停。
+   */
+  async remoteDesktopStatus(id: string): Promise<RemoteDesktopStatus> {
+    const answer = await this.link(id).request('remoteDesktop.status', {})
+    const record = answer && typeof answer === 'object' ? (answer as Record<string, unknown>) : {}
+    const reason = String(record['reason'] ?? '')
+    return {
+      available: record['available'] === true,
+      installed: record['installed'] === true,
+      enabled: record['enabled'] === true,
+      granted: record['granted'] === true,
+      reason: (['ready', 'missing', 'disabled', 'unauthorized', 'invalid', 'no-host'].includes(reason)
+        ? reason
+        : 'no-host') as RemoteDesktopStatus['reason'],
+      hint: typeof record['hint'] === 'string' ? record['hint'] : '',
+      pluginId: typeof record['pluginId'] === 'string' ? record['pluginId'] : 'remote-desktop',
+      permissions: Array.isArray(record['permissions'])
+        ? record['permissions'].filter((item): item is string => typeof item === 'string')
+        : [],
+    }
+  }
+
+  /** 远程桌面：取一帧画面。图像大小由对端插件限额（中继单帧 1MB），这里只转发。 */
+  async remoteDesktopScreen(
+    id: string,
+    options?: { maxWidth?: number; quality?: number; sinceId?: string },
+  ): Promise<RemoteDesktopFrame> {
+    const params: Record<string, unknown> = {}
+    if (typeof options?.maxWidth === 'number') params['maxWidth'] = options.maxWidth
+    if (typeof options?.quality === 'number') params['quality'] = options.quality
+    if (typeof options?.sinceId === 'string' && options.sinceId) params['sinceId'] = options.sinceId.slice(0, 64)
+    const answer = await this.link(id).request('remoteDesktop.screen', params)
+    const record = answer && typeof answer === 'object' ? (answer as Record<string, unknown>) : {}
+    const dataUrl = typeof record['dataUrl'] === 'string' ? record['dataUrl'] : ''
+    const num = (value: unknown, fallback: number): number =>
+      typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
+    const width = num(record['width'], 1)
+    const height = num(record['height'], 1)
+    const frameId = typeof record['frameId'] === 'string' && record['frameId'] ? record['frameId'] : undefined
+    const base = {
+      width,
+      height,
+      screenWidth: num(record['screenWidth'], width),
+      screenHeight: num(record['screenHeight'], height),
+      scaleFactor: num(record['scaleFactor'], 1),
+      ...(frameId ? { frameId } : {}),
+    }
+    // 对端内容没变：只回一个空壳，调用方保留上一张图。
+    if (record['unchanged'] === true) return { ...base, dataUrl: '', unchanged: true }
+    if (!dataUrl.startsWith('data:image/')) throw new Error('对端没有返回画面')
+    return { ...base, dataUrl, unchanged: false }
+  }
+
+  /** 远程桌面：把一次鼠标/键盘事件转给对端注入（坐标是被控端逻辑屏幕坐标）。 */
+  async remoteDesktopInput(id: string, event: RemoteDesktopInputEvent): Promise<{ ok: boolean }> {
+    const params: Record<string, unknown> = { action: event.action }
+    if (typeof event.x === 'number' && Number.isFinite(event.x)) params['x'] = event.x
+    if (typeof event.y === 'number' && Number.isFinite(event.y)) params['y'] = event.y
+    if (event.button === 'right') params['button'] = 'right'
+    if (typeof event.key === 'string' && event.key) params['key'] = event.key
+    if (typeof event.text === 'string' && event.text) params['text'] = event.text
+    const scroll = (value: unknown): number | undefined =>
+      typeof value === 'number' && Number.isFinite(value) ? Math.max(-1200, Math.min(1200, Math.round(value))) : undefined
+    const deltaX = scroll(event.deltaX)
+    const deltaY = scroll(event.deltaY)
+    if (deltaX !== undefined) params['deltaX'] = deltaX
+    if (deltaY !== undefined) params['deltaY'] = deltaY
+    const answer = await this.link(id).request('remoteDesktop.input', params)
+    const record = answer && typeof answer === 'object' ? (answer as Record<string, unknown>) : {}
+    return { ok: record['ok'] === true }
+  }
+
   isOnline(id: string): boolean {
     const entry = this.links.get(id)
     return Boolean(entry && entry.state === 'online' && entry.link.connected)
@@ -694,12 +800,6 @@ export class RemoteService {
   }
 
   /**
-   * 在这台电脑上打开一个系统终端窗口，ssh 到被控端。
-   *
-   * 目标由被控端的 `ssh.tunnel` 回答决定；回环地址会被拒绝（那会连到本机自己）。
-   * 返回实际使用的目标与端口，界面据此提示用户「已在新终端里打开」。
-   */
-  /**
    * 问被控端要它的操作系统（`device.info` 的 `platform`），返回认识的平台名。
    *
    * 新版 `ssh.tunnel` 已经带上平台；只有旧版对端没带时才补问这一下。
@@ -718,6 +818,15 @@ export class RemoteService {
     }
   }
 
+  /**
+   * 在应用内的终端面板里开一条到远程电脑的终端。
+   *
+   * 优先局域网直连：对方 `ssh.tunnel` 给的目标 TCP 可达时，本机起 `ssh -tt`
+   * 子进程直连（真正的 pty，vim / top 这类交互程序也能用）；直连连不上、本机
+   * 没有 ssh、或对方没开 sshd 时回退到经中继的逐行终端（走已有 companion
+   * 通道的 `ssh.exec`，不需要对端开 sshd）。两条路都返回 sessionId，界面挂上
+   * 终端面板后收 `remote.terminal` 事件。
+   */
   async openSshTerminal(id: string): Promise<RemoteSshTerminalResult> {
     const link = this.link(id)
     let raw: unknown
@@ -733,54 +842,113 @@ export class RemoteService {
     const platform =
       probe.platform ?? (probe.available ? undefined : await this.remotePlatform(link))
     const resolved = platform ? { ...probe, platform } : probe
-    // 对方开不了 SSH 时先算好「一键跳转授权页」的动作，界面在失败提示旁显示按钮。
+    // 对方开不了 SSH 时先算好「一键跳转授权页」的动作，界面在终端面板上显示按钮。
     const fix = buildSshFix(resolved)
     if (fix) this.sshFixes.set(id, fix)
     else this.sshFixes.delete(id)
-    const target = resolveSshTerminalTarget(resolved)
     const port = probe.port
-    // 直连不通（跨网段 / 对端没开 sshd 以外的情况，如 TCP 22 被拦）时改走中继：
-    // 由对端 Pilot 经 companion 通道逐条执行命令。ssh 配置别名无法在控制端探测，
-    // 仍按原来的直连方式打开。
-    const alias = (this.shellRelay.isAlias ?? looksLikeSshAlias)(target)
-    const reachable =
-      alias || (await (this.shellRelay.probe ?? probeDirectSsh)(target, port ?? 22))
-    if (!reachable) {
-      const open =
-        this.shellRelay.open ??
-        ((exec: RelayShellExec) => openRelayShellTerminal({ exec }))
-      const session = await open((command, cwd, timeoutMs) => {
-        const budget = timeoutMs ?? RELAY_SHELL_TIMEOUT_MS
-        return link.request(
-          'ssh.exec',
-          {
-            command,
-            ...(cwd ? { cwd } : {}),
-            timeoutMs: budget,
-          },
-          { timeoutMs: budget + 5_000 },
-        )
-      })
-      await this.closeShellSession(id)
-      this.shellSessions.set(id, session.close)
-      this.sshFixes.delete(id)
-      return { target, ...(port ? { port } : {}), transport: 'relay-terminal' }
+
+    let target: string | undefined
+    let unresolved: Error | null = null
+    try {
+      target = resolveSshTerminalTarget(resolved)
+    } catch (error) {
+      // 没开 sshd / 只探到回环地址 / 没配 PILOT_SSH_TUNNEL_TARGET：直连这条路
+      // 用不了，下面直接走中继。中继本身不依赖 sshd，仍能开出一个可用终端。
+      target = undefined
+      unresolved = error instanceof Error ? error : new Error(String(error))
     }
-    await this.pushSshPublicKey(link)
-    await this.openTerminal(target, port)
-    this.sshFixes.delete(id)
-    return { target, ...(port ? { port } : {}), transport: 'system-terminal' }
+
+    if (target) {
+      // ssh 配置别名由 ssh 自己解析地址，控制端做 TCP 探测只会得到「解析不到」，
+      // 所以别名直接当可达，交给 ssh 自己连。
+      const alias = (this.terminalDeps.isAlias ?? looksLikeSshAlias)(target)
+      let reachable = alias
+      if (!reachable) {
+        try {
+          reachable = await (this.terminalDeps.probe ?? probeDirectSsh)(target, port ?? 22)
+        } catch {
+          reachable = false
+        }
+      }
+      if (reachable) {
+        // 先把本机公钥推过去，用户只输一次密码就能免密直连。
+        await this.pushSshPublicKey(link)
+        try {
+          const sessionId = await this.terminals.openDirect(id, target, port)
+          this.sshFixes.delete(id)
+          return { sessionId, target, ...(port ? { port } : {}), transport: 'direct' }
+        } catch {
+          // 本机没有 ssh、或子进程起不来：退回经中继的逐行终端。
+        }
+      }
+    }
+
+    try {
+      return await this.openRelayTerminal(id, link, {
+        ...(target ? { target } : {}),
+        ...(port ? { port } : {}),
+        ...(fix ? { fix } : {}),
+      })
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      const hint = unresolved ? `（直连不可用：${unresolved.message}）` : ''
+      throw new Error(`打开远程终端失败：${reason}${hint}`)
+    }
+  }
+
+  /** 经中继的逐行终端：每条命令交给对端 `ssh.exec` 执行，不需要对端开 sshd。 */
+  private async openRelayTerminal(
+    id: string,
+    link: RemotePilotLink,
+    meta: { target?: string; port?: number; fix?: RemoteSshFix },
+  ): Promise<RemoteSshTerminalResult> {
+    const exec: TerminalExec = (command, cwd, timeoutMs) => {
+      const budget = timeoutMs ?? RELAY_TERMINAL_TIMEOUT_MS
+      return link.request(
+        'ssh.exec',
+        {
+          command,
+          ...(cwd ? { cwd } : {}),
+          timeoutMs: budget,
+        },
+        { timeoutMs: budget + 5_000 },
+      )
+    }
+    const sessionId = await this.terminals.openRelay(id, exec)
+    return {
+      sessionId,
+      ...(meta.target ? { target: meta.target } : {}),
+      ...(meta.port ? { port: meta.port } : {}),
+      transport: 'relay',
+      ...(meta.fix ? { fix: meta.fix } : {}),
+    }
+  }
+
+  /** 界面挂好终端面板后调用：补发挂载之前攒下的输出。 */
+  attachTerminal(sessionId: string): void {
+    this.terminals.attach(sessionId)
+  }
+
+  /** 键盘输入：直连写到 ssh 子进程的 stdin，中继交给逐行终端处理。 */
+  writeTerminal(sessionId: string, data: string): void {
+    this.terminals.write(sessionId, data)
+  }
+
+  /** 关掉一条内嵌终端（标签页关闭按钮、断开连接、退出应用都会走到）。 */
+  async closeTerminal(sessionId: string): Promise<void> {
+    await this.terminals.close(sessionId)
   }
 
   /**
    * 把本机公钥追加到对方的 `~/.ssh/authorized_keys`（经 `ssh.authorizeKey`）。
    *
-   * 打开系统终端前先推一次，用户只输一次密码就能免密直连；对方那条记录已经在里面时
+   * 直连终端前先推一次，用户只输一次密码就能免密直连；对方那条记录已经在里面时
    * 对端按 base64 主体去重。旧版对端不认识这个方法、或写不进去，都不影响打开终端。
    */
   private async pushSshPublicKey(link: RemotePilotLink): Promise<void> {
     try {
-      const publicKey = (this.shellRelay.publicKey ?? pilotSshPublicKey)()
+      const publicKey = (this.terminalDeps.publicKey ?? pilotSshPublicKey)()
       if (!looksLikeSshPublicKey(publicKey)) return
       await link.request('ssh.authorizeKey', { publicKey }, { timeoutMs: 4_000 })
     } catch {
@@ -846,10 +1014,9 @@ export class RemoteService {
 
   async closeAll(): Promise<void> {
     const ids = [...this.links.keys()]
-    const sessions = [...this.shellSessions.keys()]
     await Promise.all([
       ...ids.map((id) => this.dropLink(id)),
-      ...sessions.map((id) => this.closeShellSession(id)),
+      this.terminals.closeAll(),
     ])
   }
 }

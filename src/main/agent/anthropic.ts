@@ -25,11 +25,28 @@ export const ANTHROPIC_FALLBACK_MAX_TOKENS = 8_192
 const MESSAGES_URL = /\/v1\/messages\/?$/i
 const ANTHROPIC_SEGMENT = /\/anthropic(?:\/|$)/i
 
+/** Anthropic prompt caching 断点：把此前缀标记为可跨请求复用，命中后按缓存价计费。 */
+export interface AnthropicCacheControl {
+  type: 'ephemeral'
+}
+
 export type AnthropicBlock =
-  | { type: 'text'; text: string }
-  | { type: 'image'; source: AnthropicImageSource }
-  | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
-  | { type: 'tool_result'; tool_use_id: string; content: string; is_error?: boolean }
+  | { type: 'text'; text: string; cache_control?: AnthropicCacheControl }
+  | { type: 'image'; source: AnthropicImageSource; cache_control?: AnthropicCacheControl }
+  | {
+      type: 'tool_use'
+      id: string
+      name: string
+      input: Record<string, unknown>
+      cache_control?: AnthropicCacheControl
+    }
+  | {
+      type: 'tool_result'
+      tool_use_id: string
+      content: string
+      is_error?: boolean
+      cache_control?: AnthropicCacheControl
+    }
 
 export type AnthropicImageSource =
   | { type: 'base64'; media_type: string; data: string }
@@ -44,6 +61,7 @@ export interface AnthropicTool {
   name: string
   description: string
   input_schema: Record<string, unknown>
+  cache_control?: AnthropicCacheControl
 }
 
 /**
@@ -190,6 +208,12 @@ export function buildAnthropicBody(input: {
   tools: AgentToolDefinition[]
   maxOutputTokens: number
   temperature?: number
+  /**
+   * 开启 prompt caching：在 system、最后一个工具、最后一条消息的最后一个
+   * 可缓存块上各放一个断点（共 3 个，Anthropic 上限 4 个）。前缀不变时
+   * 后续每轮按缓存价复用，系统提示与工具定义越长省得越多。
+   */
+  promptCaching?: boolean
 }): Record<string, unknown> {
   const converted = toAnthropicMessages(input.messages)
   const body: Record<string, unknown> = {
@@ -199,8 +223,27 @@ export function buildAnthropicBody(input: {
     stream: true,
     messages: converted.messages,
   }
-  if (converted.system) body['system'] = converted.system
-  if (input.tools.length > 0) body['tools'] = toAnthropicTools(input.tools)
+  const cacheControl: AnthropicCacheControl | undefined = input.promptCaching
+    ? { type: 'ephemeral' }
+    : undefined
+  if (converted.system) {
+    body['system'] = cacheControl
+      ? [{ type: 'text', text: converted.system, cache_control: cacheControl }]
+      : converted.system
+  }
+  if (input.tools.length > 0) {
+    const tools = toAnthropicTools(input.tools)
+    const lastTool = tools[tools.length - 1]
+    if (cacheControl && lastTool) lastTool.cache_control = cacheControl
+    body['tools'] = tools
+  }
+  if (cacheControl) {
+    const lastMessage = converted.messages[converted.messages.length - 1]
+    // 图片块不支持 cache_control，取最后一个非图片块打断点。
+    const cacheable = lastMessage?.content.filter((block) => block.type !== 'image') ?? []
+    const lastBlock = cacheable[cacheable.length - 1]
+    if (lastBlock) lastBlock.cache_control = cacheControl
+  }
   if (input.temperature !== undefined) {
     // Anthropic 的 temperature 上限是 1（OpenAI 是 2）。Pilot 的 store 侧已经
     // 夹到 [0,1]，这里再夹一次，防止旧配置把整个请求打成 400。

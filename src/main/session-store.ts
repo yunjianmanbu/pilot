@@ -1,7 +1,8 @@
-import { appendFile, mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile, rename, unlink } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Session } from '../shared/types'
+import { writeFileAtomic } from './atomic-write'
 import { searchableText } from './search'
 
 /**
@@ -285,11 +286,10 @@ export class SessionStorage {
     // instead of a temp file plus rename (which dominates on Windows).
     if (this.lastBodies.get(path) === body) return
     await mkdir(dirname(path), { recursive: true })
-    const temp = `${path}.tmp`
     // Compact JSON: indentation can double the bytes on disk without helping
     // any reader (the UI parses it; humans rarely open these files).
-    await writeFile(temp, body, { encoding: 'utf8', mode: FILE_MODE })
-    await rename(temp, path)
+    // 唯一临时名 + rename 退避重试：Windows 上外部进程短暂占用不再让保存硬失败。
+    await writeFileAtomic(path, body, { mode: FILE_MODE })
     this.lastBodies.set(path, body)
   }
 
@@ -349,10 +349,8 @@ export class SessionStorage {
   async writeSessionMessages(id: string, messages: Session['messages']): Promise<void> {
     const path = this.messagesPath(id)
     await mkdir(dirname(path), { recursive: true })
-    const temp = `${path}.tmp`
     const body = messages.length > 0 ? `${messages.map((item) => JSON.stringify(item)).join('\n')}\n` : ''
-    await writeFile(temp, body, { encoding: 'utf8', mode: FILE_MODE })
-    await rename(temp, path)
+    await writeFileAtomic(path, body, { mode: FILE_MODE })
   }
 
   /** Append new messages without touching the existing transcript. */

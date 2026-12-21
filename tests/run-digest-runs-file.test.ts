@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { readRunsDir, workspaceRuns } from '../scripts/evolve-loop.mjs'
+import { latestRunVersion, readRunsDir, toolErrorSignals, withRunVersions, workspaceRuns } from '../scripts/evolve-loop.mjs'
 
 /**
  * run 记录已从 `pilot-core.json` 外置到 `<userData>/runs/<哈希>.jsonl`。
@@ -164,5 +164,90 @@ describe('run-digest 端到端', () => {
     const report = JSON.parse(stdout)
     expect(report.summary.runs).toBe(2)
     expect(report.summary.statuses.max_steps).toBe(1)
+  })
+})
+
+describe('报错信号按 app 版本区分旧版残留', () => {
+  const staleSignature = 'ERROR: 计划门：这是本轮第一次修改操作。请先调用 update_plan'
+  const currentSignature = 'ERROR: 计划门：本轮已执行过一次改动，请先更新计划'
+
+  it('只有旧版本写下的同一句报错才标 stale，拿不到版本算未知', () => {
+    const messages = [
+      { id: 'm1', role: 'tool', name: 'update_plan', isError: true, content: staleSignature, runId: 'old', createdAt: '2026-12-01T00:00:00Z' },
+      { id: 'm2', role: 'tool', name: 'update_plan', isError: true, content: currentSignature, runId: 'new', createdAt: '2026-12-02T00:00:00Z' },
+      { id: 'm3', role: 'tool', name: 'update_plan', isError: true, content: 'ERROR: 未知来源的报错', runId: 'gone', createdAt: '2026-12-02T00:00:00Z' },
+    ]
+    const runs = [
+      { id: 'old', appVersion: '2.6.15-dev.1', startedAt: '2026-12-01T00:00:00Z' },
+      { id: 'new', appVersion: '2.6.16-dev.2', startedAt: '2026-12-02T00:00:00Z' },
+    ]
+    expect(latestRunVersion(runs)).toBe('2.6.16-dev.2')
+    const signals = toolErrorSignals(withRunVersions(messages, runs), latestRunVersion(runs)) as {
+      signature: string
+      stale: boolean
+      versions: { current: number; stale: number; unknown: number }
+    }[]
+    const old = signals.find((signal) => signal.signature.includes('这是本轮第一次修改操作'))
+    expect(old?.stale).toBe(true)
+    expect(old?.versions).toEqual({ current: 0, stale: 1, unknown: 0 })
+    const current = signals.find((signal) => signal.signature.includes('本轮已执行过一次改动'))
+    expect(current?.stale).toBe(false)
+    expect(current?.versions).toEqual({ current: 1, stale: 0, unknown: 0 })
+    const unknown = signals.find((signal) => signal.signature.includes('未知来源'))
+    expect(unknown?.stale).toBe(false)
+    expect(unknown?.versions.unknown).toBe(1)
+  })
+
+  it('周报把只在旧版本出现的报错单列，不放进「需要动手的」', () => {
+    const at = nowIso()
+    const { dir } = makeDataDir({
+      fileEvents: (workspacePath) => [
+        { t: 'meta', path: '' },
+        { t: 'run', run: { id: 'r-old', startedAt: at, status: 'completed', workspacePath, appVersion: '2.6.15-dev.1' } },
+        {
+          t: 'run',
+          run: {
+            id: 'r-new',
+            startedAt: new Date(Date.now() + 1000).toISOString(),
+            status: 'completed',
+            workspacePath,
+            appVersion: '2.6.16-dev.2',
+          },
+        },
+      ],
+    })
+    mkdirSync(join(dir, 'sessions'), { recursive: true })
+    const message = (id: string, content: string, runId: string) => ({
+      id,
+      role: 'tool',
+      name: 'update_plan',
+      isError: true,
+      content,
+      runId,
+      createdAt: at,
+    })
+    writeFileSync(
+      join(dir, 'sessions', 's1.messages.jsonl'),
+      [
+        message('m1', staleSignature, 'r-old'),
+        message('m2', staleSignature, 'r-old'),
+        message('m3', currentSignature, 'r-new'),
+        message('m4', currentSignature, 'r-new'),
+      ]
+        .map((row) => JSON.stringify(row))
+        .join('\n') + '\n',
+    )
+    const stdout = execFileSync(
+      process.execPath,
+      [digestScript, '--data-dir', dir, '--days', '7', '--no-save', '--no-source'],
+      { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 },
+    )
+    const start = stdout.indexOf('## 需要动手的')
+    const staleAt = stdout.indexOf('旧版本残留信号')
+    expect(start).toBeGreaterThanOrEqual(0)
+    expect(staleAt).toBeGreaterThan(start)
+    const actionable = stdout.slice(start, staleAt)
+    expect(actionable).not.toContain('这是本轮第一次修改操作')
+    expect(actionable).toContain('本轮已执行过一次改动')
   })
 })

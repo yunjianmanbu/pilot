@@ -97,6 +97,7 @@ const HELP = `Pilot 服务器模式
 
 用法：
   pilot run "任务文字"      跑一次任务后退出（非交互；Key 读 PILOT_API_KEY）
+  pilot [选项]              直接启动无界面服务（等同 pilot serve，最常用的写法）
   pilot serve [选项]        启动无界面服务，浏览器打开控制台面板
   pilot remote enroll <登记码>
                             作为被控节点把自己登记到一台 Pilot（需已配置中继）
@@ -188,7 +189,9 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
   }
   let hostGiven = Boolean(options.host)
   if (!options.host) options.host = options.serverMode ? SERVER_MODE_HOST : DEFAULT_HOST
-  let command: ParsedArgs['command'] = 'help'
+  // 不带参数直接 `pilot` 就启动服务：安装后一条命令即可打开控制台。
+  // 想要帮助请用 `pilot --help`。
+  let command: ParsedArgs['command'] = 'serve'
   let hasCommand = false
   const run = defaultRunOptions()
 

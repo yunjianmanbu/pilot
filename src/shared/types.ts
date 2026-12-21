@@ -1996,6 +1996,12 @@ export interface RunRecord {
   totalTokens: number;
   /** Model that served this run; absent in records written before 0.1.30. */
   model?: string;
+  /**
+   * App version that wrote this run (e.g. `2.6.16-dev.202612162030`); absent in
+   * records written before this field existed. The weekly digest and evolution
+   * signals use it to tell current failures from leftovers of an older build.
+   */
+  appVersion?: string;
   /** Prompt tokens billed at the cache-hit rate (DeepSeek context cache). */
   cacheHitTokens?: number;
   /** Prompt tokens billed at the cache-miss rate; promptTokens is the sum. */
@@ -3447,6 +3453,10 @@ export interface RemoteHostView {
   kind: "desktop" | "cli";
   /** 反控开关：允许这台被控端反向控制/SSH 回本机。默认关闭。 */
   reverse?: boolean;
+  /** 局域网直连地址（`ws://<ip>:<port>/ws`）；同网段时优先走它，不通回退中继。 */
+  lanHint?: string;
+  /** 当前连接实际走的传输方式；未连接时省略。 */
+  transport?: "lan" | "relay";
   /** 上一次连接失败的原因。 */
   error?: string;
   connectedAt?: string;
@@ -3462,6 +3472,46 @@ export interface RemoteHostView {
    * 断线后不再带出旧列表，避免界面把已经停掉的任务说成还在跑。
    */
   runningSessions?: RemoteRunningSession[];
+}
+
+/** 远程桌面：被控端插件是否已就绪——两端都安装并启用 `remote-desktop` 才能开。 */
+export interface RemoteDesktopStatus {
+  available: boolean;
+  installed: boolean;
+  enabled: boolean;
+  granted: boolean;
+  reason: "ready" | "missing" | "disabled" | "unauthorized" | "invalid" | "no-host";
+  /** 一句给控制端记日志/排查用的话；界面文案由界面自己决定。 */
+  hint: string;
+  pluginId: string;
+  permissions: string[];
+}
+
+/** 远程桌面一帧画面：JPEG data URL 与换算点击坐标用的尺寸。 */
+export interface RemoteDesktopFrame {
+  dataUrl: string;
+  width: number;
+  height: number;
+  screenWidth: number;
+  screenHeight: number;
+  scaleFactor: number;
+  /** 抓取内容指纹：下一次请求带回去，内容没变时对端只回 `unchanged: true`。 */
+  frameId?: string;
+  /** true：与上一帧相同，`dataUrl` 为空，调用方保留上一张图。 */
+  unchanged?: boolean;
+}
+
+/** 一次鼠标/键盘事件；坐标是被控端逻辑屏幕坐标。 */
+export interface RemoteDesktopInputEvent {
+  action: "move" | "click" | "key" | "type" | "wheel";
+  x?: number;
+  y?: number;
+  button?: "left" | "right";
+  key?: string;
+  text?: string;
+  /** wheel：横向/纵向滚动量，正数表示内容向上/向左移动（与浏览器 WheelEvent 的 deltaY/deltaX 同向），单位像素。 */
+  deltaX?: number;
+  deltaY?: number;
 }
 
 /** 远程电脑上正在运行的会话：界面列表只需要的三项。 */
@@ -3511,12 +3561,26 @@ export interface RemoteWorkspaceSnapshot {
   roots: string[];
 }
 
-/** 「打开 SSH 终端」的结果：实际 ssh 的目标与端口。 */
+/** 内嵌远程终端的数据通道：direct = 局域网直连（本机 ssh 到对端）；relay = 直连不通时经中继逐行执行。 */
+export type RemoteTerminalTransport = "direct" | "relay";
+
+/** 内嵌远程终端推给界面的事件（`RunEvent` 里 `remote.terminal` 的载荷）。 */
+export type RemoteTerminalEvent =
+  | { kind: "data"; sessionId: string; data: string }
+  | { kind: "exit"; sessionId: string; code: number | null; reason?: string };
+
+/**
+ * 「打开 SSH 终端」的结果：新建的内嵌终端会话。
+ * 界面拿到 sessionId 后先挂上终端面板，再调 `attachRemoteTerminal`，之后的输出经 `remote.terminal` 事件到达。
+ */
 export interface RemoteSshTerminalResult {
-  target: string;
+  sessionId: string;
+  /** 实际直连（或原本要直连但不可达）的 ssh 目标；被控端没给出可用目标时缺省。 */
+  target?: string;
   port?: number;
-  /** system-terminal = 直连 ssh 的系统终端；relay-terminal = 直连不通、经中继的远程命令终端。 */
-  transport: "system-terminal" | "relay-terminal";
+  transport: RemoteTerminalTransport;
+  /** 走中继且对方没开 SSH 时的修复动作；界面据此在终端面板上显示「在对方电脑上开启」按钮。 */
+  fix?: RemoteSshFix;
 }
 
 /**
@@ -3945,6 +4009,11 @@ export type RunEvent =
    * 没有 sessionId：远程主机是 Pilot 级别的资源，和当前打开哪条会话无关。
    */
   | { type: "remote.changed" }
+  /**
+   * 应用内远程终端的一条输出或退出事件。没有顶层 sessionId：终端会话由面板
+   * 按 `event.sessionId` 自己过滤，和当前打开哪条聊天会话无关。
+   */
+  | { type: "remote.terminal"; event: RemoteTerminalEvent }
   | {
       type: "notice";
       level: "info" | "warn" | "error";
@@ -4598,8 +4667,14 @@ export interface PilotBridge {
   setRemoteReverse(id: string, enabled: boolean): Promise<RemoteHostView>;
   /** 给这台远程电脑改名（只改本机显示名；传空字符串恢复对端自报的设备名）。 */
   renameRemoteHost(id: string, name: string): Promise<RemoteHostView>;
-  /** 在本机打开系统终端，ssh 到这台已连接的远程电脑。 */
+  /** 在本机应用内打开到这台已连接远程电脑的终端：局域网直连优先，连不上再经中继。 */
   openRemoteSshTerminal(id: string): Promise<RemoteSshTerminalResult>;
+  /** 内嵌终端面板挂好后调用：补发此前缓冲的输出，之后的输出实时推过来。 */
+  attachRemoteTerminal(sessionId: string): Promise<void>;
+  /** 向内嵌终端写入用户输入（按键文本原样透传）。 */
+  writeRemoteTerminal(sessionId: string, data: string): Promise<void>;
+  /** 关闭内嵌终端会话。 */
+  closeRemoteTerminal(sessionId: string): Promise<void>;
   /** 最近一次「打开 SSH 终端」失败后，对端可执行的修复动作；没有则 null。 */
   remoteSshFix(id: string): Promise<RemoteSshFix | null>;
   /** 让这台远程电脑打开系统授权设置页（macOS「共享」/ Windows「可选功能」）。 */
@@ -4623,6 +4698,20 @@ export interface PilotBridge {
   /** 删除远程会话：转发给被控端的 `sessions.delete`，成功与否由对端决定。 */
   deleteRemoteSession(id: string, sessionId: string): Promise<unknown>;
   createRemoteSession(id: string, workspacePath: string): Promise<RemoteCreatedSession>;
+  /**
+   * 远程桌面：在独立窗口里打开这台主机。返回 true 表示已经开了窗口；
+   * 网页版没有应用窗口，返回 false，调用方退回页内浮层。
+   */
+  openRemoteDesktop(id: string): Promise<boolean>;
+  /** 远程桌面：对端 `remote-desktop` 插件是否已就绪（两端都装并启用才能开）。 */
+  remoteDesktopStatus(id: string): Promise<RemoteDesktopStatus>;
+  /** 远程桌面：取一帧画面（JPEG data URL），经已建立的 Pilot 连接返回。 */
+  remoteDesktopScreen(
+    id: string,
+    options?: { maxWidth?: number; quality?: number; sinceId?: string },
+  ): Promise<RemoteDesktopFrame>;
+  /** 远程桌面：把一次鼠标/键盘事件转给对端注入（坐标是被控端逻辑屏幕坐标）。 */
+  remoteDesktopInput(id: string, event: RemoteDesktopInputEvent): Promise<{ ok: boolean }>;
 
   pickFolder(title?: string): Promise<string | null>;
   /**
@@ -4693,6 +4782,8 @@ export interface PilotBridge {
   saveSessionReport(sessionId: string): Promise<string | null>;
   /** Copy text through the main process (works without renderer permissions). */
   writeClipboard(text: string): Promise<boolean>;
+  /** Read the clipboard through the main process (terminal paste). */
+  readClipboard(): Promise<string>;
   searchMessages(
     query: string,
     limit?: number,

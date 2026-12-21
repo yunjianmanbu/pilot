@@ -26,6 +26,7 @@ import type { SelfHealService } from './self-heal'
 import type { resolveSelfSource } from './self-source-git'
 import type { Store } from './store'
 import type { RemoteService } from './remote/remote-service'
+import type { AppRestartScheduler } from './app-restart'
 import type { SupervisorService } from './supervisor'
 import type { SuperPilot } from './super-pilot'
 import type { UpdaterService } from './updater'
@@ -52,6 +53,8 @@ export const appState = {
   companion: null as CompanionServer | null,
   /** A 端（只当界面的电脑）连接的远程执行机；装配前为 null。 */
   remote: null as RemoteService | null,
+  /** 客户端「无任务时重启」的排定器；装配前为 null。 */
+  appRestart: null as AppRestartScheduler | null,
   /**
    * 桌面端「网页服务」开关的协调器：手机连接的 `enabled` 与设置里的
    * `serverMode` 共用同一个 CompanionServer，由它统一决定启停与监听选项。

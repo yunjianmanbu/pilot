@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isAnalysisRequest, isAnalysisRun, policyFor, shouldRequirePlan } from '../src/main/agent/runner'
+import { isAnalysisRun, policyFor, shouldRequirePlan } from '../src/main/agent/runner'
 import {
   evaluatePermission,
   globToRegExp,
@@ -662,54 +662,21 @@ describe('command classification helpers', () => {
   })
 })
 
-describe('isAnalysisRequest', () => {
-  it('recognizes read-only analysis requests in both languages', () => {
-    for (const prompt of [
-      '分析一下这个项目',
-      '帮我梳理架构',
-      'review this codebase',
-      'give me an overview of the architecture',
-      'what does the runner do',
-      '诊断一下这个模块的问题',
-      'look at this module for issues',
-    ]) {
-      expect(isAnalysisRequest(prompt), prompt).toBe(true)
-    }
-  })
-
-  it('does not classify change requests as analysis', () => {
-    for (const prompt of [
-      '分析后修复这个 bug',
-      'review and fix the login flow',
-      '实现一个项目分析页面',
-      '打包发布',
-      'fix the failing test',
-    ]) {
-      expect(isAnalysisRequest(prompt), prompt).toBe(false)
-    }
-  })
-})
-
 describe('isAnalysisRun', () => {
-  // 真实事故里那次续跑就是这样被降级成 analysis 的：用户手写的暂停指令带了
-  // 「排查」，而续跑正文里没有任何修改类词汇。
-  const CONTINUATION =
-    '从上次中断的地方继续完成当前任务。先检查工作区当前状态，不要重复已经完成或已经验证过的步骤，直接推进剩余工作。 已知：上一轮已经用掉 3 步。已经确认过的文件不要重读，已经给出结论的排查不要重做。'
-
-  it('keeps the keyword verdict for a prompt the user actually sent', () => {
-    // 锁定成因：这句话单独看确实命中分析关键词，才会被降级。
-    expect(isAnalysisRequest(CONTINUATION)).toBe(true)
-    expect(isAnalysisRun({ prompt: CONTINUATION })).toBe(true)
+  // 意图本身由 user-intent.ts 的模型读；这里只锁机械门控：评审会话与续跑
+  // 永远不算只读分析，不管模型怎么判。
+  it('follows the model verdict on a user instruction', () => {
+    expect(isAnalysisRun({ analysis: true })).toBe(true)
+    expect(isAnalysisRun({ analysis: false })).toBe(false)
   })
 
   it('never downgrades a continuation message to read-only analysis', () => {
-    expect(isAnalysisRun({ prompt: CONTINUATION, continuation: true })).toBe(false)
-    expect(isAnalysisRun({ prompt: '分析一下这个项目', continuation: true })).toBe(false)
+    expect(isAnalysisRun({ analysis: true, continuation: true })).toBe(false)
   })
 
   it('leaves review sessions on the review path', () => {
-    expect(isAnalysisRun({ prompt: CONTINUATION, review: true })).toBe(false)
-    expect(isAnalysisRun({ prompt: '分析这个项目', review: true, continuation: true })).toBe(false)
+    expect(isAnalysisRun({ analysis: true, review: true })).toBe(false)
+    expect(isAnalysisRun({ analysis: true, review: true, continuation: true })).toBe(false)
   })
 })
 

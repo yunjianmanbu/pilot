@@ -17,12 +17,20 @@ import {
   REMOTE_LOAD_STALE_MS,
   describeHostLoad,
   describeLocalLoad,
+  hostLoadTrusted,
   hostPressure,
   isLocalBusy,
+  pickHostByCapability,
   pickRemoteHost,
   rankRemoteHosts,
   type RemoteHostDescriptor,
 } from '../src/main/agent/remote-dispatch'
+
+// 本机画像探的是真实 PATH：钉成一台没有 xcodebuild 的 Windows，用例才不会在装了
+// Xcode 的 mac 上得到相反结果（工具层那条「本地不忙也按能力派」依赖它）。
+vi.mock('../src/main/host-profile', () => ({
+  hostProfile: () => ({ platform: 'win32', arch: 'x64', toolchain: ['node', 'pnpm'] }),
+}))
 import { normalizeHostLoad } from '../src/main/remote/remote-shape'
 import type { RemoteHostLoad } from '../src/shared/types'
 import { resetRemoteProbeCache, runRemotePilotTool } from '../src/main/agent/tools/remote'
@@ -58,6 +66,13 @@ const load = (
 
 /** 固定「现在」：快照有效期是相对的，用真实时钟会让用例在边界上抖。 */
 const NOW = Date.parse('2026-12-10T12:00:00.000Z')
+
+/** 一份带环境画像的资源快照：`system.load` 回包归一化后就是这个形状。 */
+const hostWithProfile = (profile: {
+  platform: string
+  arch: string
+  toolchain: string[]
+}): RemoteHostLoad => ({ ...load({ activeRuns: 0 }), ...profile }) as RemoteHostLoad
 
 /** 假对端默认自报的版本：模拟一台已升级、模型也配好的远程 Pilot。 */
 const DEFAULT_PROBE_VERSION = '2.6.16-dev.test'
@@ -253,6 +268,50 @@ describe('挑一台远程主机', () => {
   })
 })
 
+describe('按能力换机：本地不忙时的第二种理由', () => {
+  const mac = (id: string): RemoteHostDescriptor => ({
+    ...online(id, 'mac-mini'),
+    load: hostWithProfile({ platform: 'darwin', arch: 'arm64', toolchain: ['xcodebuild'] }),
+  })
+  const win = (id: string): RemoteHostDescriptor => ({
+    ...online(id, 'win-box'),
+    load: hostWithProfile({ platform: 'win32', arch: 'x64', toolchain: ['node'] }),
+  })
+  const localWin = { platform: 'win32', arch: 'x64', toolchain: ['node'] }
+  const iosTask = '把 iOS 打包上传到 TestFlight'
+
+  it('本机是 Windows、任务要 darwin + xcodebuild：挑那台在线 mac', () => {
+    const pick = pickHostByCapability([mac('h1')], { text: iosTask, local: localWin })
+    expect(pick?.host.id).toBe('h1')
+    expect(pick?.why).toContain('本机不适合')
+    expect(pick?.why).toContain('mac-mini')
+  })
+
+  it('本机自己就有 Xcode：不换机', () => {
+    expect(
+      pickHostByCapability([mac('h1')], {
+        text: iosTask,
+        local: { platform: 'darwin', arch: 'arm64', toolchain: ['xcodebuild'] },
+      }),
+    ).toBeNull()
+  })
+
+  it('任务没提主机要求、或在线主机都不比本机强：不换机', () => {
+    expect(pickHostByCapability([mac('h1')], { text: '整理发布记录', local: localWin })).toBeNull()
+    expect(pickHostByCapability([win('h1')], { text: iosTask, local: localWin })).toBeNull()
+  })
+
+  it('本机画像未知时不据此换机：不知道它行不行，就没理由说它不行', () => {
+    expect(pickHostByCapability([mac('h1')], { text: iosTask, local: {} })).toBeNull()
+  })
+
+  it('匹配的那台不在线：不换机', () => {
+    expect(
+      pickHostByCapability([{ ...mac('h1'), state: 'idle' }], { text: iosTask, local: localWin }),
+    ).toBeNull()
+  })
+})
+
 describe('按对方自报的资源挑机器', () => {
   it('空闲的往前排，正在忙的往后排', () => {
     const hosts: RemoteHostDescriptor[] = [
@@ -366,6 +425,51 @@ describe('remote_pilot 工具', () => {
     expect(calls).toEqual([])
   })
 
+  it('本地不忙但任务是 iOS 打包、在线有一台有 Xcode 的 mac：照样派出，并在回执写明原因', async () => {
+    const { host, calls } = fakeRemote({
+      hosts: [
+        {
+          ...online('h1', 'mac-mini'),
+          load: hostWithProfile({ platform: 'darwin', arch: 'arm64', toolchain: ['xcodebuild'] }),
+        },
+      ],
+      load: { activeRuns: 0, queuedMessages: 0 },
+    })
+    const result = await runRemotePilotTool(
+      'remote_pilot',
+      { action: 'dispatch', content: '把 iOS 打包上传到 TestFlight' },
+      host,
+    )
+    expect(result?.ok).toBe(true)
+    expect(result?.metadata).toMatchObject({ assigned: true, hostId: 'h1' })
+    expect(result?.output ?? '').toContain('本机不适合')
+    expect(calls.map((call) => call.method)).toEqual([
+      'host.probe',
+      'workspaces.list',
+      'sessions.create',
+      'chat.send',
+    ])
+  })
+
+  it('本地不忙、在线只有一台同样做不了这件事的 Windows：不比本机强，仍留在本地', async () => {
+    const { host, calls } = fakeRemote({
+      hosts: [
+        {
+          ...online('h1', 'win-box'),
+          load: hostWithProfile({ platform: 'win32', arch: 'x64', toolchain: ['node'] }),
+        },
+      ],
+      load: { activeRuns: 0, queuedMessages: 0 },
+    })
+    const result = await runRemotePilotTool(
+      'remote_pilot',
+      { action: 'dispatch', content: '把 iOS 打包上传到 TestFlight' },
+      host,
+    )
+    expect(result?.metadata?.assigned).toBe(false)
+    expect(calls).toEqual([])
+  })
+
   it('本地忙时自动挑一台在线主机，必要时在那边建会话再把任务发进去', async () => {
     const { host, calls } = fakeRemote({
       hosts: [online('h1', '构建机', 'cli')],
@@ -399,6 +503,40 @@ describe('remote_pilot 工具', () => {
     expect(result?.output ?? '').toContain('运行 1 个会话、排队 0 条')
   })
 
+  it('list 探测在线主机：写出对端版本、模型与工作区名字，并放进 metadata.inventory', async () => {
+    const { host, calls } = fakeRemote({
+      hosts: [online('h1', 'mac-mini'), { id: 'h2', name: '离线机', state: 'error', kind: 'cli' }],
+      probe: {
+        appVersion: '2.8.0',
+        modelConfigured: true,
+        modelName: 'deepseek-chat',
+        workspaces: 2,
+        workspaceNames: ['Pilot', '官网'],
+      },
+    })
+    const result = await runRemotePilotTool('remote_pilot', { action: 'list' }, host)
+    expect(result?.ok).toBe(true)
+    expect(result?.output ?? '').toContain('对端情况：对端版本 2.8.0，2 个工作区（Pilot、官网），会话模型 deepseek-chat')
+    // 只探在线主机：离线机不发 host.probe。
+    expect(calls.map((call) => `${call.hostId}:${call.method}`)).toEqual(['h1:host.probe'])
+    expect(result?.metadata?.inventory).toEqual([
+      {
+        hostId: 'h1',
+        name: 'mac-mini',
+        probe: '对端版本 2.8.0，2 个工作区（Pilot、官网），会话模型 deepseek-chat',
+      },
+    ])
+  })
+
+  it('list 探测失败（旧对端不认识 host.probe）：照样列出主机，不写对端情况也不进 inventory', async () => {
+    const { host } = fakeRemote({ hosts: [online('h1', '旧版本')], probe: null })
+    const result = await runRemotePilotTool('remote_pilot', { action: 'list' }, host)
+    expect(result?.ok).toBe(true)
+    expect(result?.output ?? '').toContain('旧版本')
+    expect(result?.output ?? '').not.toContain('对端情况')
+    expect(result?.metadata?.inventory).toEqual([])
+  })
+
   it('对方已经在忙时仍然派，但回执里说明会排队', async () => {
     const { host } = fakeRemote({
       hosts: [{ ...online('h1', '构建机'), load: load({ activeRuns: 4, queuedMessages: 3 }) }],
@@ -412,6 +550,41 @@ describe('remote_pilot 工具', () => {
     expect(result?.metadata?.assigned).toBe(true)
     expect(result?.metadata?.hostLoadLevel).toBe('busy')
     expect(result?.output ?? '').toContain('只会排队')
+  })
+
+  it('R2 资源上报失败时：list 写明失败原因，dispatch 回执标 hostLoadTrusted:false 并提醒数字可能过时', async () => {
+    const hostWithError = {
+      ...online('h1', '构建机'),
+      load: load({ activeRuns: 1, queuedMessages: 0 }),
+      loadError: '对端没有回应 system.load（超时）',
+    }
+    const listed = await runRemotePilotTool(
+      'remote_pilot',
+      { action: 'list' },
+      fakeRemote({ hosts: [hostWithError] }).host,
+    )
+    expect(listed?.output ?? '').toContain('最近一次资源上报失败：对端没有回应 system.load（超时）')
+
+    const { host } = fakeRemote({
+      hosts: [hostWithError],
+      load: { activeRuns: 3, queuedMessages: 2 },
+    })
+    const result = await runRemotePilotTool(
+      'remote_pilot',
+      { action: 'dispatch', content: '把这批改动跑一遍回归' },
+      host,
+    )
+    expect(result?.metadata?.assigned).toBe(true)
+    expect(result?.metadata?.hostLoadTrusted).toBe(false)
+    expect(result?.output ?? '').toContain('负载数字可能已过时')
+  })
+
+  it('R2 负载可信判定与压力同一口径：没上报或过快照有效期都不算可信', () => {
+    expect(hostLoadTrusted(undefined, NOW)).toBe(false)
+    expect(hostLoadTrusted(load({ activeRuns: 0, cpuPercent: 10 }, 0, NOW), NOW)).toBe(true)
+    expect(
+      hostLoadTrusted(load({ activeRuns: 0, cpuPercent: 10 }, REMOTE_LOAD_STALE_MS + 1_000, NOW), NOW),
+    ).toBe(false)
   })
 
   it('本地忙但没有在线远程：回退本地，不抛错也不丢任务', async () => {

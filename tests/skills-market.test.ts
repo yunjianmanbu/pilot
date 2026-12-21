@@ -525,6 +525,7 @@ describe('builtin pack shipped with the app', () => {
     const index = JSON.parse(await readFile(join(pack, 'index.json'), 'utf8')) as SkillIndex
     expect(index.skills.map((skill) => skill.name).sort()).toEqual([
       'excel-workbooks',
+      'html-editable-slides',
       'image-processing',
       'markdown-docs',
       'pdf-documents',
@@ -544,7 +545,7 @@ describe('builtin pack shipped with the app', () => {
     const workspace = await tempDir('pilot-skills-ws-')
     const skillsRoot = workspaceSkillsRoot(workspace)
     const installed = await ensureBuiltinSkills(skillsRoot, { roots: [pack], cache: false })
-    expect(installed).toHaveLength(6)
+    expect(installed).toHaveLength(7)
     const list = await new SkillsService(workspace).load()
     expect(list.map((item) => item.name).sort()).toEqual(index.skills.map((skill) => skill.name).sort())
     // 落盘字节与索引一致，重启（新实例）也读得回来。

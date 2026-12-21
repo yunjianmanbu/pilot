@@ -26,7 +26,11 @@ const PUBLIC_KEY_BYTES = 64
 const KEY_BYTES = 32
 const IV_BYTES = 12
 const TAG_BYTES = 16
-const MAX_ENVELOPE_BYTES = 512 * 1024
+// 与手机端 `pilot-link/lib/e2e.js` 的 MAX_ENVELOPE_BYTES 保持同一上限：
+// 控制端读远程会话时 `sessions.get`/`sessions.history` 的回包是一整条加密信封，
+// 120 条历史消息轻易超过 512 KiB（mac-mini 上一个 169 条消息的会话密文 642 KB），
+// 之前按 512 KiB 截断会判「密文长度不正确」，控制端只看到「解不开」后等满 60 秒。
+const MAX_ENVELOPE_BYTES = 5 * 1024 * 1024
 
 export const INFO_PC_TO_PHONE = 'pilot-link-e2e-v1:pc-to-phone'
 export const INFO_PHONE_TO_PC = 'pilot-link-e2e-v1:phone-to-pc'

@@ -610,6 +610,9 @@ function adaptToBrowser(bridge: PilotBridge, invoke: BridgeRpc['invoke']): void 
   // 模式下降级为内置解析器，界面据此隐藏「本机渲染」标注。
   bridge.renderFile = async () => ({ engine: null, reason: 'server' })
 
+  // 浏览器标签页开不了 Electron 的应用窗口：远程桌面退回主界面里的浮层。
+  bridge.openRemoteDesktop = async () => false
+
   bridge.openDocument = async (workspace: string, file: string) => {
     const url = new URL('/doc.html', location.origin)
     url.searchParams.set('workspace', workspace)

@@ -29,7 +29,8 @@ function dispatch(overrides: Partial<SpecialistDispatch> = {}): SpecialistDispat
     targetName: 'mac-mini-dev',
     content: '把构建脚本改好',
     source: 'agent',
-    createdAt: '2026-12-16T10:00:00.000Z',
+    // 相对当前时间，避免写死日期过了 24 小时超时阈值后把「还在跑」的用例判成 timeout。
+    createdAt: new Date(Date.now() - 60_000).toISOString(),
     ...overrides,
   }
 }

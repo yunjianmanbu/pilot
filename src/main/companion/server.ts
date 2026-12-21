@@ -77,6 +77,7 @@ import {
   preferredLanAddress,
   publicPhone,
   readRequestBody,
+  resealLegacyCompanionSecrets,
   seal,
   STATIC_ROUTES,
   unseal,
@@ -201,6 +202,8 @@ import {
   requireEvolve,
   requireReflect,
   requireSelfHeal,
+  requireApp,
+  requireSuperPilot,
   scheduleInput,
   pruneUploads,
   assertUploadFresh,
@@ -353,6 +356,9 @@ export class CompanionServer {
         this.lastError = error instanceof Error ? error.message : String(error)
       }
     }
+    // macOS 改用本机文件密钥后，把旧版（系统钥匙串）封的凭据就地重封一次，
+    // 之后读回不再触发钥匙串授权弹窗。
+    if (resealLegacyCompanionSecrets(this.state)) await this.saveNow()
   }
 
   async startIfEnabled(): Promise<void> {
@@ -951,6 +957,10 @@ export class CompanionServer {
     return requireReflect(this)
   }requireSelfHeal(): NonNullable<CompanionOptions['selfHeal']> {
     return requireSelfHeal(this)
+  }requireApp(): NonNullable<CompanionOptions['app']> {
+    return requireApp(this)
+  }requireSuperPilot(): NonNullable<CompanionOptions['superPilot']> {
+    return requireSuperPilot(this)
   }scheduleInput(
     params: Record<string, unknown>,
     requireContent: boolean,

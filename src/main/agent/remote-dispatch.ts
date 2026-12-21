@@ -14,11 +14,17 @@
 //   一份过了 5 分钟的快照不参与打分，旧数字不该改变今天的决定。
 import type { RemoteHostLoad } from '../../shared/types'
 import { hostPressure } from '../../shared/remote-load'
-import { hostFit, hostProfileOf, taskHostDemand } from '../../shared/host-profile'
+import {
+  hostFit,
+  hostProfileOf,
+  taskHostDemand,
+  type HostProfileFields,
+} from '../../shared/host-profile'
 
 // 资源阈值与判定只有一份，放在 shared：界面也要用它显示「忙 / 空闲」。
 export {
   describeHostLoad,
+  hostLoadTrusted,
   hostPressure,
   REMOTE_BUSY_ACTIVE_RUNS,
   REMOTE_BUSY_QUEUED_MESSAGES,
@@ -41,6 +47,11 @@ export interface RemoteHostDescriptor {
   /** desktop = 有界面的那台；cli = `pilot serve` 常驻节点，更适合挂长任务。 */
   kind: 'desktop' | 'cli'
   error?: string
+  /**
+   * 最近一次 `system.load` 查询失败的原因（socket 还连着时会一直记着）。
+   * 有它说明 `load` 可能是上一次成功拿到的数字，调度不能把它当现状。
+   */
+  loadError?: string
   /** 对端自报的资源；旧版本对端或还没上报过时为空。 */
   load?: RemoteHostLoad
 }
@@ -157,4 +168,42 @@ export function pickRemoteHost(
   // 指定了但连不上、或全部不达标时视为没有目标：派过去只会等到超时。
   if (first.host.state !== 'online') return null
   return first
+}
+
+/**
+ * 本地不忙时仍值得换机的第二种理由：这件事本机做不了。
+ *
+ * `rankRemoteHosts` 的「能力匹配」只影响排序，前提是已经决定要派出（本地忙）。
+ * 但「iOS 打包要找那台有 Xcode 的 mac」这种事，本机再不忙也做不了：本机画像对
+ * 这件事的要求不符（`hostFit` 分数为负），而有一台在线主机比本机更匹配时，返回它；
+ * 否则返回 null，调用方照旧留在本地。
+ *
+ * 先筛掉不比本机强的主机再排序：名字出现在任务里、或更空闲，都不是「换一台更
+ * 能做事」的理由——换机器等于换工作区，用户看不出为什么。
+ */
+export function pickHostByCapability(
+  hosts: RemoteHostDescriptor[],
+  options: { text?: string; local?: HostProfileFields; now?: number } = {},
+): RemotePick | null {
+  const demand = taskHostDemand(options.text ?? '')
+  if (demand.platforms.length === 0 && demand.tools.length === 0) return null
+  const localFit = hostFit(options.local ?? {}, demand)
+  // 本机画像未知时 hostFit 不扣分（score 0）：不知道它行不行，就没有理由说它不行。
+  if (localFit.score >= 0) return null
+  const candidates = hosts.filter(
+    (host) =>
+      host.state === 'online' && hostFit(hostProfileOf(host.load), demand).score > localFit.score,
+  )
+  if (candidates.length === 0) return null
+  const [best] = rankRemoteHosts(candidates, {
+    text: options.text,
+    ...(options.now !== undefined ? { now: options.now } : {}),
+  })
+  if (!best || best.host.state !== 'online') return null
+  const bestFit = hostFit(hostProfileOf(best.host.load), demand)
+  return {
+    host: best.host,
+    score: best.score,
+    why: `本机不适合（${localFit.notes.join('、')}），「${best.host.name}」更合适（${bestFit.notes.join('、')}）`,
+  }
 }

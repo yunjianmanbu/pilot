@@ -3,8 +3,12 @@ import { describe, expect, it } from 'vitest'
 import { setLocale } from '../src/renderer/src/i18n'
 import {
   buildPilotTopology,
+  machineNameKeyOf,
   PilotTopology,
+  TOPOLOGY_BADGE_OFFSET,
+  TOPOLOGY_BADGE_RING,
   TOPOLOGY_HEIGHT,
+  TOPOLOGY_ICON_OFFSET,
   TOPOLOGY_WIDTH,
   wrapTopologyName,
 } from '../src/renderer/src/components/PilotTopology'
@@ -246,6 +250,61 @@ describe('wrapTopologyName：节点名折行完整显示', () => {
   })
 })
 
+describe('pilot-topology：同机判断', () => {
+  it('名称去掉开发版后缀后归一化，用来合并 UUID 不同的同一台电脑', () => {
+    expect(machineNameKeyOf('Mac mini-dev')).toBe('mac mini')
+    expect(machineNameKeyOf('Mac mini')).toBe('mac mini')
+    expect(machineNameKeyOf('192.168.0.105-dev')).toBe('192.168.0.105')
+    expect(machineNameKeyOf(' Mac mini ')).toBe('mac mini')
+    expect(machineNameKeyOf('Mac mini（开发版）')).toBe('mac mini')
+    expect(machineNameKeyOf('mini dev')).toBe('mini')
+    expect(machineNameKeyOf('mac-pro')).toBe('mac-pro')
+  })
+
+  it('真实设备：正式版与开发版 UUID 不同、名字只差 -dev 后缀，仍归同一台电脑一个图标', () => {
+    const model = buildPilotTopology(
+      [
+        host({
+          id: 'mini',
+          deviceId: 'eca0c210-5db7-4da4-982c-a2c060dbb869',
+          deviceName: 'mac-mini',
+          state: 'error',
+        }),
+        host({
+          id: 'mini-dev',
+          deviceId: '4e63ed8d-18b4-4947-8372-5ba6958b44b6-dev',
+          deviceName: 'mac-mini-dev',
+          state: 'online',
+        }),
+      ],
+      [],
+    )
+    expect(model.machineGroups).toHaveLength(1)
+    const group = model.machineGroups[0]!
+    expect(group.nodeIds).toEqual(['host:mini', 'host:mini-dev'])
+    expect(group.name).toBe('mac-mini')
+    const release = model.nodes.find((node) => node.id === 'host:mini')!
+    const devNode = model.nodes.find((node) => node.id === 'host:mini-dev')!
+    expect(release.machineId).toBe('eca0c210-5db7-4da4-982c-a2c060dbb869')
+    expect(devNode.machineId).toBe(release.machineId)
+    expect(release.sameMachine).toBe(true)
+    expect(devNode.sameMachine).toBe(true)
+    expect(release.y).toBe(devNode.y)
+    expect(Math.abs(release.x - devNode.x)).toBe(96)
+    expect(group.links).toHaveLength(2)
+  })
+
+  it('没有正式版同名主机时，开发版单独一组不误合并', () => {
+    const model = buildPilotTopology(
+      [host({ id: 'solo', deviceId: 'uuid-solo-dev', deviceName: 'Mac mini-dev' })],
+      [],
+    )
+    expect(model.machineGroups).toHaveLength(1)
+    expect(model.machineGroups[0]!.nodeIds).toEqual(['host:solo'])
+    expect(model.nodes.find((node) => node.id === 'host:solo')!.sameMachine).toBe(false)
+  })
+})
+
 describe('PilotTopology：SVG 渲染', () => {
   it('渲染本机、远程节点、三类方向标签与图例', () => {
     const html = renderToStaticMarkup(
@@ -325,13 +384,13 @@ describe('PilotTopology：SVG 渲染', () => {
     expect(group.links).toHaveLength(2)
     expect(group.name).toBe('Mac mini')
     expect(group.state).toBe('online')
-    // 立方体在电脑图标下方（图标中心到立方体中心 60），水平居中对齐图标。
-    expect(release.y - group.y).toBeCloseTo(60, 1)
+    // 立方体在电脑图标下方（图标中心到立方体中心 TOPOLOGY_ICON_OFFSET），水平居中对齐图标。
+    expect(release.y - group.y).toBeCloseTo(TOPOLOGY_ICON_OFFSET, 1)
     expect(group.x).toBeCloseTo((release.x + devNode.x) / 2, 1)
     for (const link of group.links) {
       expect(link.x1).toBe(group.x)
       expect(link.y1).toBeCloseTo(group.y + 17.5, 1)
-      expect(link.y2).toBeCloseTo(group.y + 60 - 23 - 9, 1)
+      expect(link.y2).toBeCloseTo(group.y + TOPOLOGY_ICON_OFFSET - TOPOLOGY_BADGE_OFFSET - TOPOLOGY_BADGE_RING, 1)
     }
     const html = renderToStaticMarkup(
       <PilotTopology
@@ -368,7 +427,7 @@ describe('PilotTopology：SVG 渲染', () => {
     for (const group of model.machineGroups) {
       for (const id of group.nodeIds) {
         const node = model.nodes.find((entry) => entry.id === id)!
-        expect(node.y - group.y).toBeCloseTo(60, 1)
+        expect(node.y - group.y).toBeCloseTo(TOPOLOGY_ICON_OFFSET, 1)
       }
     }
     const html = renderToStaticMarkup(

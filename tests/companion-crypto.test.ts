@@ -92,4 +92,23 @@ describe('Pilot Link end-to-end crypto', () => {
     expect(mobile.publicBase64).toHaveLength(86)
     expect(fromBase64url(mobile.publicBase64, '公钥')).toHaveLength(64)
   })
+
+  it('accepts session payloads larger than 512 KiB up to the shared 5 MiB envelope cap', () => {
+    const key = Buffer.alloc(32, 7)
+    // 一个 169 条消息的远程会话回包约 642 KB 密文，旧上限 512 KiB 会直接判「密文长度不正确」。
+    const large = { messages: Array.from({ length: 120 }, (_, i) => ({ i, text: '好'.repeat(1_500) })) }
+    const envelope = encryptPayload(key, large, 5)
+    expect(fromBase64url(envelope.data, '密文').length).toBeGreaterThan(512 * 1024)
+    const opened = decryptPayload(key, envelope)
+    expect(opened.seq).toBe(5)
+    expect(opened.value).toEqual(large)
+  })
+
+  it('still rejects envelopes larger than the cap', () => {
+    const key = Buffer.alloc(32, 7)
+    const oversized = Buffer.alloc(5 * 1024 * 1024 + 1).toString('base64url')
+    expect(() => decryptPayload(key, { n: 1, iv: 'A'.repeat(16), data: oversized })).toThrow(
+      '密文长度不正确',
+    )
+  })
 })

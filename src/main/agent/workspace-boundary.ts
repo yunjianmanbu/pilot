@@ -20,6 +20,22 @@ function normalize(value: string): string {
   return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed
 }
 
+/**
+ * Git Bash / MSYS 的盘符路径还原成 Windows 绝对路径：`/e/code/x` → `E:\code\x`，
+ * `/cygdrive/e/code/x` 同理。模型在 shell 里常按 Git Bash 习惯写这种路径：
+ * `path.win32.isAbsolute('/e/...')` 虽然为真，但 `resolve` 出来是「当前盘符:\e\...」，
+ * 和注册表里的 `E:\...` 不是同一个字符串，子串匹配和相对跳转都看不到它。
+ */
+export function msysToWindowsPath(value: string): string | null {
+  if (process.platform !== 'win32') return null
+  const match = /^(?:\/cygdrive)?\/([a-zA-Z])(?:\/(.*))?$/.exec(value.trim())
+  const letter = match?.[1]
+  if (!letter) return null
+  const drive = `${letter.toUpperCase()}:\\`
+  const rest = (match[2] ?? '').replace(/\//g, '\\')
+  return rest ? `${drive}${rest}` : drive
+}
+
 /** `target` 是 `root` 本身或它下面的路径。只看路径分段，不做字符串前缀比较。 */
 export function insideRoot(target: string, root: string): boolean {
   const t = normalize(target)
@@ -32,6 +48,8 @@ export function insideRoot(target: string, root: string): boolean {
 /** 命令 cwd 的绝对基准：相对路径按工作区根解析，绝对路径原样规范化。 */
 export function commandBase(host: ToolHost, cwd: unknown): string {
   const raw = typeof cwd === 'string' && cwd.trim() !== '' ? cwd.trim() : '.'
+  const msys = msysToWindowsPath(raw)
+  if (msys) return msys
   return isAbsolute(raw) ? resolve(raw) : resolve(host.root, raw)
 }
 
@@ -65,15 +83,40 @@ export function foreignWorkspace(
   return { path: hit.path, name: hit.name || hit.path }
 }
 
-function refused(host: ToolHost, target: string, hit: { path: string; name: string }, label: string): Error {
-  return new Error(
+/**
+ * 越界拒绝。带上是哪个工作区、哪个目标，调用方（runner 的 executeTool）据此弹出
+ * 授权卡片；没有审批通道的地方（子智能体等）照旧把 message 交给模型看。
+ */
+export class WorkspaceBoundaryError extends Error {
+  readonly target: string
+  readonly workspace: { path: string; name: string }
+
+  constructor(message: string, target: string, workspace: { path: string; name: string }) {
+    super(message)
+    this.name = 'WorkspaceBoundaryError'
+    this.target = target
+    this.workspace = workspace
+  }
+}
+
+export function isWorkspaceBoundaryError(error: unknown): error is WorkspaceBoundaryError {
+  return error instanceof WorkspaceBoundaryError
+}
+
+function refused(
+  host: ToolHost,
+  target: string,
+  hit: { path: string; name: string },
+  label: string,
+): WorkspaceBoundaryError {
+  return new WorkspaceBoundaryError(
     `跨工作区访问被拒绝：${label}指向 ${target}，那是另一个工作区「${hit.name}」（${hit.path}）。` +
       `本会话的工作区是 ${host.root}，工作区之间默认不互通。` +
       '正确做法：到那个工作区里新开会话做这件事，或者交给专员派单——专员可以跨工作区调度。' +
-      '用户确实要在这个会话里做的话，请他回一句「允许你访问 ' +
-      hit.name +
-      '」——那是本会话的临时授权，说到就生效、说一句撤销就收回，不需要改设置；他授权之前不要动手。' +
-      '不要换路径、换命令或改调用方式绕开这条边界。',
+      '如果用户确实要在这个会话里做，系统会在跨区工具调用前弹出授权卡片，用户点允许后本会话即可继续访问那个工作区。' +
+      '卡片没被允许之前不要动手，也不要换路径、换命令或改调用方式绕开这条边界。',
+    target,
+    hit,
   )
 }
 
@@ -89,13 +132,61 @@ export function requireOwnWorkspace(host: ToolHost, path: unknown, label = '这�
   const target = path.trim()
   if (!target) return
   if (host.roots && host.roots.length > 0) return
-  const absolute = isAbsolute(target) ? target : resolve(host.root, target)
+  const msys = msysToWindowsPath(target)
+  const absolute = msys ?? (isAbsolute(target) ? target : resolve(host.root, target))
   const hit = foreignWorkspace(absolute, host)
-  if (hit) throw refused(host, target, hit, label)
+  if (hit) throw refused(host, msys ?? target, hit, label)
 }
 
 /** 命令串里以 `..` 开头的跳转：`../别的项目`、`..`、`..\\x`（已归一成 `/`）。 */
 const RELATIVE_JUMP = /(?:^|[\s"'`(=;|&,*\[])(\.\.(?:\/[^\s"'`;|&)\]]*)?)/g
+
+/** 命令串里的 MSYS 盘符路径 token：`/e/code/x`、`/cygdrive/e/code/x`。 */
+const MSYS_PATH_TOKEN = /(?:^|[\s"'`(=;|&,<>:])((?:\/cygdrive)?\/[a-zA-Z](?:\/[^\s"'`;|&)<>]*)?)/g
+
+/** 路径 token 的结束字符：空白、引号、shell 分隔符与常见中文标点。 */
+const PATH_TOKEN_STOP = /[\s"'`;|&<>),\]}，。；：、！？（）【】「」]/
+
+/**
+ * 命令文本里以 `root` 开头的完整路径 token（每个出现位置向后延伸到分隔符，去重）。
+ *
+ * 只拿 `root` 本身判跨区会误伤「祖先工作区」：注册表里同时存在 `E:\code\CMCC`
+ * 与它下面的 `E:\code\CMCC\工作日志` 时，命令里写自己工作区的绝对路径就包含了
+ * 祖先的路径字符串。判的必须是命令真正指向的完整路径，而不是它的一段前缀。
+ */
+function pathTokensFrom(text: string, root: string): string[] {
+  const seen = new Set<string>()
+  const found: string[] = []
+  let from = 0
+  for (;;) {
+    const at = text.indexOf(root, from)
+    if (at < 0) break
+    from = at + root.length
+    let end = from
+    while (end < text.length && !PATH_TOKEN_STOP.test(text[end] ?? '')) end += 1
+    const token = text.slice(at, end)
+    if (seen.has(token)) continue
+    seen.add(token)
+    found.push(token)
+  }
+  return found
+}
+
+/** 取出命令行里所有 MSYS 盘符路径并还原成 Windows 绝对路径（去重）。 */
+function msysPathsInCommand(text: string): string[] {
+  if (process.platform !== 'win32') return []
+  const seen = new Set<string>()
+  const found: string[] = []
+  for (const match of text.matchAll(MSYS_PATH_TOKEN)) {
+    const windows = msysToWindowsPath(match[1] ?? '')
+    if (!windows) continue
+    const key = normalize(windows)
+    if (seen.has(key)) continue
+    seen.add(key)
+    found.push(windows)
+  }
+  return found
+}
 
 /** 取出命令串里所有相对跳转目标，按出现顺序去重。 */
 function relativeJumps(text: string): string[] {
@@ -126,14 +217,22 @@ export function requireOwnCommand(
   for (const entry of host.workspaces?.() ?? []) {
     const root = normalize(entry.path)
     if (root === '' || !text.includes(root)) continue
-    const hit = foreignWorkspace(entry.path, host)
-    if (!hit) continue
-    throw refused(host, entry.path, hit, label)
+    for (const token of pathTokensFrom(text, root)) {
+      const absolute = resolve(token)
+      const hit = foreignWorkspace(absolute, host)
+      if (hit) throw refused(host, absolute, hit, label)
+    }
   }
   // 相对跳转不含工作区绝对路径，上面的子串匹配看不到；按 cwd 基准解析后再判一次。
   for (const token of relativeJumps(text)) {
     const absolute = resolve(base, token)
     const hit = foreignWorkspace(absolute, host)
     if (hit) throw refused(host, absolute, hit, label)
+  }
+  // Git Bash 里模型常写 `cd /e/code/别的项目`：它既不是注册表里的 `E:/...` 形态，
+  // 也不含 `..`，上面两轮扫描都看不到；还原成 Windows 路径后再判一次。
+  for (const windows of msysPathsInCommand(text)) {
+    const hit = foreignWorkspace(windows, host)
+    if (hit) throw refused(host, windows, hit, label)
   }
 }

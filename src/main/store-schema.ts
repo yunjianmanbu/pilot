@@ -470,7 +470,8 @@ export const MAX_SPECIALIST_KEYWORD_CHARS = 40
  * 一次 run 里判范围要遍历它，无上限就等于给了一条能拖慢每个工具调用的路。
  */
 export const MAX_SPECIALIST_WORKSPACE_PATHS = 32
-export const MAX_SPECIALIST_REMOTE_HOSTS = 16
+/** 与 `MAX_REMOTE_HOSTS` 对齐：远程主机上限提到 64 台后，专员勾选不应先于它卡住。 */
+export const MAX_SPECIALIST_REMOTE_HOSTS = 64
 /** 派生层级上限：父 → 子 → 孙，再往下就不许派生，否则一条链能顶满 20 条记录。 */
 export const MAX_SPECIALIST_DEPTH = 2
 /**
@@ -828,6 +829,8 @@ export interface PersistedRemoteHost {
   access: string
   room: string
   roomKey: string
+  /** 局域网直连地址（`ws://<ip>:<port>/ws`）：同网段优先走它，不通再回退中继。 */
+  lanHint?: string
   phoneId: string
   tokenSealed: string
   keysSealed: string
@@ -850,7 +853,13 @@ export interface PersistedRemoteHost {
   alias?: string
 }
 
-export const MAX_REMOTE_HOSTS = 8
+/**
+ * 一台控制端最多登记的远程主机数。
+ *
+ * 8 台是早期拍的上限，集群场景下（多台开发机、Mac 构建机、云服务器节点）
+ * 很快就撞上。放到 64：够用，同时仍是无上限问题的护栏。
+ */
+export const MAX_REMOTE_HOSTS = 64
 
 /** 读侧白名单：字段缺失或格式不对的那条记录直接丢掉，不让残记录进内存。 */
 export function normalizeRemoteHosts(value: unknown): PersistedRemoteHost[] {
@@ -887,6 +896,7 @@ export function normalizeRemoteHosts(value: unknown): PersistedRemoteHost[] {
       access: text('access', 200),
       room,
       roomKey,
+      ...(text('lanHint', 200) ? { lanHint: text('lanHint', 200) } : {}),
       phoneId,
       tokenSealed,
       keysSealed,

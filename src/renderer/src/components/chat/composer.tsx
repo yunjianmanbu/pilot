@@ -8,6 +8,7 @@ import {
   type DragEvent as ReactDragEvent,
   type KeyboardEvent,
 } from 'react'
+import { matchComposerEnter } from './composer-keys'
 import type {
   ApiKeyState,
   MessageDelivery,
@@ -516,7 +517,7 @@ export function Composer({
     }, 0)
   }
 
-  const submit = async () => {
+  const submit = async (overrideDelivery?: MessageDelivery) => {
     const original = draft.trim()
     // `@名称` 在发送时翻成一句明确指令，原文保留在后面；用户回看仍认得自己写的话。
     const text = withSkillDirective(
@@ -533,7 +534,10 @@ export function Composer({
     // 主进程会把它们跟这条消息一起交给下一步。
     setSubmitting(true)
     try {
-      const sent = await onSend(text, delivery, { images, references })
+      // Ctrl+Enter 固定按「插入当前任务」发送，不跟随「排队 / 插入」按钮当前选中哪个。
+      // 不在运行中时主进程不区分两者，照常当一条新消息执行；暂停/停止收尾中的轮次
+      // 会由主进程降级为排队（runner.sendMessage），消息不会丢。
+      const sent = await onSend(text, overrideDelivery ?? delivery, { images, references })
       if (sent) {
         // 历史里记用户原话，不记上面拼出来的指令，否则上下键翻出来的都是提示词。
         // 记在**当前会话**那一格：上下键只翻本会话发过的指令。
@@ -551,6 +555,13 @@ export function Composer({
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Ctrl+Enter（macOS 上是 Cmd+Enter）不管「排队 / 插入」选中哪个，都按插入发送：
+    // 运行中插话不用每次先点一下「插入」按钮。判定规则见 composer-keys.ts。
+    if (matchComposerEnter(event) === 'send-insert') {
+      event.preventDefault()
+      void submit('insert')
+      return
+    }
     // 候选面板开着时，上下键与 Enter/Tab/Esc 属于面板，不能漏给输入框
     // （Enter 会把 `@exc` 直接发出去、Tab 会挪走焦点，两种都是用户没想要的）。
     if (mentionOpen && !event.nativeEvent.isComposing && suggestions.length > 0) {
@@ -926,8 +937,9 @@ export function Composer({
             {inputFocused && draft.trim() === '' ? (
               <span className="key-hint">
                 <span className="key-hint-full">
-                  {t("Enter 发送 · Shift+Enter 换行 · 可附图/参照 · @ 调技能")}</span>
-                <span className="key-hint-short">{t("Enter 发送 · Shift+Enter 换行")}</span>
+                  {t("Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 插入当前任务 · @ 调技能")}</span>
+                <span className="key-hint-short">
+                  {t("Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 插入")}</span>
               </span>
             ) : null}
             {running ? (

@@ -58,13 +58,10 @@ import {
 export { PlanMarks } from './SessionRow'
 
 const COLLAPSED_KEY = 'pilot.collapsed-projects.v1'
-const SORT_KEY = 'pilot.session-sort.v1'
 /** 左下角按钮网格的展开态；默认展开，只有用户明确收起过才写 closed。 */
 export const FOOTER_NAV_OPEN_KEY = 'pilot.footer-nav-open.v1'
 /** 「本地」基线的收起态：本地工作区与会话整块只留一行，好让远程执行机露出来。 */
 export const LOCAL_SECTION_COLLAPSED_KEY = 'pilot.local-section-collapsed.v1'
-
-type SortMode = 'updated' | 'created'
 
 interface SessionGroupView {
   key: string
@@ -139,6 +136,8 @@ interface SidebarProps {
   onRemoveRemote: (host: RemoteHostView) => void
   /** 反控开关：把右键菜单里的切换动作交回上层（App 负责调主进程并刷新列表）。 */
   onSetRemoteReverse?: (hostId: string, enabled: boolean) => void
+  /** 打开「远程桌面」：经已建立的连接看对端屏幕并操作它。 */
+  onOpenRemoteDesktop?: (host: RemoteHostView) => void
   onSelectRemoteSession: (hostId: string, session: RemoteSessionSummary) => void
   onDeleteRemoteSession: (hostId: string, session: RemoteSessionSummary) => void
 }
@@ -179,10 +178,6 @@ function readCollapsed(): Set<string> {
   } catch {
     return new Set()
   }
-}
-
-function readSort(): SortMode {
-  return window.localStorage.getItem(SORT_KEY) === 'created' ? 'created' : 'updated'
 }
 
 /** 只依赖 getItem/setItem，测试可以塞一个内存实现进来验证落盘与冷启动回显。 */
@@ -439,6 +434,7 @@ export function Sidebar({
   onDisconnectRemote,
   onRemoveRemote,
   onSetRemoteReverse,
+  onOpenRemoteDesktop,
   onSelectRemoteSession,
   onDeleteRemoteSession,
   onOpenUnreadSession,
@@ -447,7 +443,6 @@ export function Sidebar({
 }: SidebarProps) {
   const [query, setQuery] = useState('')
   const [project, setProject] = useState('')
-  const [sort, setSort] = useState<SortMode>(readSort)
   const [collapsed, setCollapsed] = useState<Set<string>>(readCollapsed)
   const [localCollapsed, setLocalCollapsed] = useState(readLocalSectionCollapsed)
   const [runningOnly, setRunningOnly] = useState(false)
@@ -594,11 +589,10 @@ export function Sidebar({
         project: activeProject,
         query,
         runningOnly,
-        sort,
         kind: kindNow,
         specialistSessionIds: specialistIds,
       }),
-    [activeProject, kindNow, query, runningOnly, sessions, sort, specialistIds, workspaceByKey, workspaces],
+    [activeProject, kindNow, query, runningOnly, sessions, specialistIds, workspaceByKey, workspaces],
   )
 
   /**
@@ -708,15 +702,6 @@ export function Sidebar({
     setNavFocus({ id: nextId, seq: ++navSeq.current })
     onSelectSession(next)
     onView('chat')
-  }
-
-  const changeSort = (value: SortMode) => {
-    setSort(value)
-    try {
-      window.localStorage.setItem(SORT_KEY, value)
-    } catch {
-      // Keep the in-memory sort even when storage is unavailable.
-    }
   }
 
   const toggleFooterNav = () => {
@@ -924,18 +909,6 @@ export function Sidebar({
               })),
             ]}
           />
-          <SelectMenu
-            className="filter-menu filter-menu-sort"
-            value={sort}
-            onChange={(value) => changeSort(value === 'created' ? 'created' : 'updated')}
-            ariaLabel={t("会话排序")}
-            title={t("会话排序")}
-            align="end"
-            options={[
-              { value: 'updated', label: t("最近活动") },
-              { value: 'created', label: t("创建时间") },
-            ]}
-          />
           <button
             type="button"
             className={`filter-running${runningOnly ? ' is-active' : ''}`}
@@ -949,8 +922,8 @@ export function Sidebar({
         </div>
 
         {/*
-         * 类别筛选单独占一行：上面那一行已经放了工作区下拉、排序和「执行中」，
-         * 侧栏 300px 再塞三个按钮会把工作区名挤成省略号。只在真的有专员会话时
+         * 类别筛选单独占一行：上面那一行已经放了工作区下拉与「执行中」，
+         * 侧栏 300px 再塞按钮会把工作区名挤成省略号。只在真的有专员会话时
          * 出现——没有专员时这一行全是废按钮。
          * 三档是互斥视图，所以按 tab 组织（选中项底下有指示条），不再是按钮组。
          */}
@@ -1157,6 +1130,7 @@ export function Sidebar({
             onDisconnect={onDisconnectRemote}
             onRemove={onRemoveRemote}
             onSetReverse={onSetRemoteReverse}
+            onOpenDesktop={onOpenRemoteDesktop}
             onSelectSession={onSelectRemoteSession}
             onDeleteSession={onDeleteRemoteSession}
           />

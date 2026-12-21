@@ -31,7 +31,13 @@ import { join, resolve } from 'node:path'
 import { DeepSeekClient } from '../agent/model'
 import { draftPlugin, installDraftPlugin, DRAFT_MAX_OUTPUT_TOKENS } from '../plugins/assistant'
 import { exportResources, importResourcePack } from '../plugins/transfer'
-import { reloadSharedPluginHosts, setAppVisionProvider } from '../plugins/shared'
+import {
+  reloadSharedPluginHosts,
+  setAppVisionProvider,
+  setHostInputProvider,
+  setHostScreenProvider,
+} from '../plugins/shared'
+import { captureHostScreen, injectHostInput } from '../plugins/host-desktop'
 import type { PluginVisionRequest } from '../plugins/runtime'
 import { resolveExisting } from '../workspace'
 import { pilotAppsStateRoot } from '../pilot-home'
@@ -84,6 +90,10 @@ export function registerCompanionIpc(ctx: IpcContext): void {
   }
 
   setAppVisionProvider(runAppVision)
+  // 远程桌面插件（remote-desktop）的宿主能力：只在这里注入，插件子进程通过
+  // host.call 调到它们，且分别受 host:screen / host:input 授权限制。
+  setHostScreenProvider(captureHostScreen)
+  setHostInputProvider(injectHostInput)
 
   /**
    * 插件目录变了：通知界面，同时让常驻的插件宿主重读磁盘。

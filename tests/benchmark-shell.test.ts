@@ -53,7 +53,7 @@ describe('benchmark shell access', () => {
     const names = request.tools.map((tool) => tool.name)
     expect(names).toContain('run_shell')
     expect(names).toContain('run_command')
-    expect(systemOf(request)).toContain('run_shell is enabled')
+    expect(systemOf(request)).toContain('run_shell executes a full command line')
     // Unsandboxed is the honest label: a benchmark workspace has no OS sandbox.
     expect(systemOf(request)).toContain('UNSANDBOXED SHELL')
   })
@@ -61,7 +61,7 @@ describe('benchmark shell access', () => {
   it('hides run_shell when shellMode is off', async () => {
     const { request } = await runOnce({ shellMode: false })
     expect(request.tools.map((tool) => tool.name)).not.toContain('run_shell')
-    expect(systemOf(request)).not.toContain('run_shell is enabled')
+    expect(systemOf(request)).not.toContain('run_shell executes a full command line')
     expect(systemOf(request)).toContain('runs one program without a shell')
   })
 

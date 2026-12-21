@@ -280,6 +280,11 @@ const CONTEXT_OVERFLOW_PATTERN =
  * the field, so a wording change costs one wasted call instead of a failed run.
  */
 const TEMPERATURE_REJECTED_PATTERN = /temperature.{0,40}only 1|invalid temperature/i
+/**
+ * Anthropic 兼容网关不认 cache_control（或者不接受该字段）时的 400 文案。
+ * 遇到就关掉缓存重试一次，并在该实例后续请求里记住。
+ */
+const PROMPT_CACHE_REJECTED_PATTERN = /cache_control|prompt.?cach|ephemeral/i
 
 function isAbort(error: unknown, signal: AbortSignal | undefined): boolean {
   return Boolean(
@@ -731,6 +736,8 @@ async function handleSseEvent(
 
 export class DeepSeekClient implements ModelClient {
   private readonly provider: string
+  /** 这个端点拒绝过 prompt cache 字段后记住，后续请求不再反复试探。 */
+  private promptCacheDisabled = false
 
   constructor(private readonly config: DeepSeekConfig) {
     this.provider = providerLabel(config.baseUrl, config.model)
@@ -761,6 +768,7 @@ export class DeepSeekClient implements ModelClient {
       ? undefined
       : request.temperature ?? this.config.temperature
     let requestMessages = request.messages
+    let promptCache = anthropic && !this.promptCacheDisabled
     const reasoningEffort = anthropic ? undefined : reasoningEffortParam(this.config.reasoningEffort)
     const buildBody = (messages: AgentMessage[]): Record<string, unknown> =>
       anthropic
@@ -769,6 +777,7 @@ export class DeepSeekClient implements ModelClient {
             messages,
             tools: request.tools,
             maxOutputTokens,
+            promptCaching: promptCache,
             ...(temperature !== undefined ? { temperature } : {}),
           })
         : {
@@ -801,6 +810,19 @@ export class DeepSeekClient implements ModelClient {
       // screenshot must not fail the whole run: retry once without images.
       const hadImages = requestMessages.some((message) => (message.images?.length ?? 0) > 0)
       if (
+        error instanceof ModelError &&
+        error.status === 400 &&
+        promptCache &&
+        PROMPT_CACHE_REJECTED_PATTERN.test(error.message)
+      ) {
+        // 有的 Anthropic 兼容网关不认 cache_control。缓存只是省钱优化，
+        // 不能因为它让整个运行失败：关掉缓存重发一次，并记住这个端点。
+        promptCache = false
+        this.promptCacheDisabled = true
+        const posted = await postCompletion(this.config, buildBody(requestMessages), request.signal)
+        response = posted.response
+        attempts += posted.attempts
+      } else if (
         error instanceof ModelError &&
         error.status === 400 &&
         temperature !== undefined &&

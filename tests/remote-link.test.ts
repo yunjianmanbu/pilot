@@ -332,11 +332,30 @@ describe.skipIf(!CONNECTOR)('remote pilot link over the relay', () => {
     expect(listed.sessions).toHaveLength(1)
   }, 40_000)
 
+  it('同局域网时优先走局域网直连，中继挂掉也不断链', async () => {
+    const { url: relayUrl, stop } = await startConnector()
+    const host = await createHostServer(relayUrl)
+    const pairing = await host.createPairing()
+    const credentials = await pairRemoteDesktop(parseRemotePairingText(pairing.url))
+    expect(credentials.lanHint).toBeTruthy()
+    const lost: string[] = []
+    const link = new RemotePilotLink(credentials, { onLost: (reason) => lost.push(reason) })
+    cleanups.push(() => link.close())
+    await link.connect()
+    expect(link.transport).toBe('lan')
+    await stop()
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    expect(lost).toEqual([])
+    expect(link.connected).toBe(true)
+  }, 40_000)
+
   it('中继进程挂掉时 A 端立刻收到断链通知而不是一直显示已连接', async () => {
     const { url: relayUrl, stop } = await startConnector()
     const host = await createHostServer(relayUrl)
     const pairing = await host.createPairing()
     const credentials = await pairRemoteDesktop(parseRemotePairingText(pairing.url))
+    // 本机测试里局域网地址可达，会被优先走通；这里显式去掉，模拟跨网段只能走中继。
+    delete credentials.lanHint
     const lost: string[] = []
     const link = new RemotePilotLink(credentials, { onLost: (reason) => lost.push(reason) })
     cleanups.push(() => link.close())

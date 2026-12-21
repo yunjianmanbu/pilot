@@ -30,19 +30,21 @@ import { hostProbePayload } from '../src/main/companion/handlers/settings'
 import type { CompanionServer } from '../src/main/companion/server'
 
 describe('parseHostProbe：只读探测回包的收窄', () => {
-  it('完整回包 → 读出四个字段', () => {
+  it('完整回包 → 读出全部字段', () => {
     expect(
       parseHostProbe({
         appVersion: '2.6.16-dev.test',
         modelConfigured: true,
         modelName: 'deepseek-chat',
         workspaces: 3,
+        workspaceNames: ['Pilot', '官网'],
       }),
     ).toEqual({
       appVersion: '2.6.16-dev.test',
       modelConfigured: true,
       modelName: 'deepseek-chat',
       workspaces: 3,
+      workspaceNames: ['Pilot', '官网'],
     })
   })
 
@@ -52,7 +54,21 @@ describe('parseHostProbe：只读探测回包的收窄', () => {
       modelConfigured: false,
       modelName: '',
       workspaces: null,
+      workspaceNames: [],
     })
+  })
+
+  it('workspaceNames：去首尾空白、丢掉非字符串与空串、最多 16 条', () => {
+    expect(
+      parseHostProbe({ appVersion: '1', workspaceNames: [' Pilot ', '', 3, null, '官网'] })
+        ?.workspaceNames,
+    ).toEqual(['Pilot', '官网'])
+    const many = Array.from({ length: 20 }, (_, i) => `w${i}`)
+    expect(parseHostProbe({ appVersion: '1', workspaceNames: many })?.workspaceNames).toEqual(
+      many.slice(0, 16),
+    )
+    expect(parseHostProbe({ appVersion: '1', workspaceNames: 'Pilot' })?.workspaceNames).toEqual([])
+    expect(parseHostProbe({ appVersion: '1' })?.workspaceNames).toEqual([])
   })
 
   it('旧对端只回 { ok: true } → 视为探测失败 null', () => {
@@ -95,19 +111,44 @@ describe('describeHostProbe：一句人能看懂的探测摘要', () => {
         modelConfigured: true,
         modelName: 'deepseek-chat',
         workspaces: 3,
+        workspaceNames: [],
       }),
     ).toBe('对端版本 2.6.16，3 个工作区，会话模型 deepseek-chat')
   })
 
+  it('带工作区名字时括在数量后面，能看出哪台有哪个仓库', () => {
+    expect(
+      describeHostProbe({
+        appVersion: '2.6.16',
+        modelConfigured: false,
+        modelName: '',
+        workspaces: 2,
+        workspaceNames: ['Pilot', '官网'],
+      }),
+    ).toBe('对端版本 2.6.16，2 个工作区（Pilot、官网）')
+  })
+
   it('没报模型名时写「已配置」占位', () => {
     expect(
-      describeHostProbe({ appVersion: '2.6.16', modelConfigured: true, modelName: '', workspaces: null }),
+      describeHostProbe({
+        appVersion: '2.6.16',
+        modelConfigured: true,
+        modelName: '',
+        workspaces: null,
+        workspaceNames: [],
+      }),
     ).toBe('对端版本 2.6.16，会话模型 (已配置)')
   })
 
   it('未配置模型不写进摘要，由调用方单独拦截', () => {
     expect(
-      describeHostProbe({ appVersion: '2.6.16', modelConfigured: false, modelName: '', workspaces: 1 }),
+      describeHostProbe({
+        appVersion: '2.6.16',
+        modelConfigured: false,
+        modelName: '',
+        workspaces: 1,
+        workspaceNames: [],
+      }),
     ).toBe('对端版本 2.6.16，1 个工作区')
   })
 })
@@ -119,6 +160,7 @@ describe('RemoteProbeCache：按主机缓存 60 秒，失败也不阻断', () =>
     modelConfigured: true,
     modelName: 'deepseek-chat',
     workspaces: 2,
+    workspaceNames: [],
   }
 
   it('默认有效期就是 60 秒', () => {
@@ -207,6 +249,7 @@ describe('对端 host.probe：hostProbePayload 只回版本、模型与工作区
     target: { model: string } | null
     model?: string
     workspaces?: number
+    workspaceNames?: string[]
   }): CompanionServer =>
     ({
       options: {
@@ -214,7 +257,11 @@ describe('对端 host.probe：hostProbePayload 只回版本、模型与工作区
         store: {
           sessionModelTarget: () => options.target,
           settingsView: () => ({ model: options.model ?? '' }),
-          workspaces: () => Array.from({ length: options.workspaces ?? 0 }, (_, i) => ({ path: `E:/w${i}` })),
+          workspaces: () =>
+            Array.from({ length: options.workspaces ?? 0 }, (_, i) => ({
+              path: `E:/w${i}`,
+              name: options.workspaceNames?.[i],
+            })),
         },
       },
     }) as unknown as CompanionServer
@@ -226,7 +273,15 @@ describe('对端 host.probe：hostProbePayload 只回版本、模型与工作区
       modelConfigured: true,
       modelName: 'deepseek-chat',
       workspaces: 3,
+      workspaceNames: [],
     })
+  })
+
+  it('带工作区名字时一并回报，最多 16 个', () => {
+    const payload = hostProbePayload(
+      fakeServer({ target: { model: 'deepseek-chat' }, workspaces: 2, workspaceNames: ['Pilot', '官网'] }),
+    )
+    expect(payload.workspaceNames).toEqual(['Pilot', '官网'])
   })
 
   it('选中端点没有可用 key（target 为空）：modelConfigured:false，不写模型名', () => {
@@ -236,6 +291,7 @@ describe('对端 host.probe：hostProbePayload 只回版本、模型与工作区
       modelConfigured: false,
       modelName: 'deepseek-chat',
       workspaces: 1,
+      workspaceNames: [],
     })
   })
 
@@ -245,6 +301,7 @@ describe('对端 host.probe：hostProbePayload 只回版本、模型与工作区
       appVersion: '2.6.16-dev.test',
       modelConfigured: false,
       workspaces: 0,
+      workspaceNames: [],
     })
     expect('modelName' in payload).toBe(false)
   })
@@ -256,6 +313,7 @@ describe('对端 host.probe：hostProbePayload 只回版本、模型与工作区
       modelConfigured: true,
       modelName: 'deepseek-chat',
       workspaces: 2,
+      workspaceNames: [],
     })
   })
 })

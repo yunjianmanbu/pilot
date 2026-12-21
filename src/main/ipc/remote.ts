@@ -5,6 +5,7 @@
 import type { IpcContext } from '../ipc-context'
 import { hostname } from 'node:os'
 import type {
+  RemoteDesktopInputEvent,
   RemoteEnrollAsk,
   RemoteEnrollInvite,
   RemoteEnrollSelfResult,
@@ -12,6 +13,7 @@ import type {
   RemoteReversePeer,
 } from '../../shared/types'
 import { reversePeerViews } from '../companion/reverse-peers'
+import { openRemoteDesktopWindow } from '../remote-desktop-window'
 import { enrollNodeToController } from '../remote/remote-enroll-client'
 import {
   normalizeCreatedSession,
@@ -71,6 +73,17 @@ export function registerRemoteIpc(ctx: IpcContext): void {
   ctx.handle('pilot:remote-reverse', (id: string, enabled: boolean) =>
     service().setReverse(id, enabled === true),)
   ctx.handle('pilot:remote-open-ssh-terminal', (id: string) => service().openSshTerminal(id))
+  // 内嵌终端面板的输入输出：面板挂载后 attach 一次，键盘输入走 write，关标签页走 close。
+  // 输出不经 invoke 返回，而是经 `remote.terminal` 事件（index.ts 的 onEvent 里广播）。
+  ctx.handle('pilot:remote-terminal-attach', (sessionId: string) => {
+    service().attachTerminal(String(sessionId ?? ''))
+  })
+  ctx.handle('pilot:remote-terminal-write', (sessionId: string, data: string) => {
+    service().writeTerminal(String(sessionId ?? ''), typeof data === 'string' ? data : '')
+  })
+  ctx.handle('pilot:remote-terminal-close', (sessionId: string) =>
+    service().closeTerminal(String(sessionId ?? '')),
+  )
   // 对方没开 SSH 时，界面上「打开设置页」按钮：先取回可执行的修复动作，
   // 再由用户点按钮让对面那台电脑自己打开系统授权页。
   ctx.handle('pilot:remote-ssh-fix', (id: string) => service().sshFix(id))
@@ -144,6 +157,36 @@ export function registerRemoteIpc(ctx: IpcContext): void {
    */
   ctx.handle('pilot:remote-delete-session', (id: string, sessionId: string) =>
     service().link(id).request('sessions.delete', { sessionId }),
+  )
+
+  // 远程桌面：两端都装并启用 `remote-desktop` 插件后，控制端经已建立的连接
+  // 转发抓屏与输入（方法名与手机端同一张表）。不是 SSH 终端，也不开第二个端口。
+  //
+  // 桌面端把远程桌面开成独立 BrowserWindow（可最小化、不挡主界面）；这个入口
+  // 只负责开窗并回 true。网页版（`pilot serve`）在 browser-bridge 里把它覆盖修为
+  // 返回 false，主界面据此退回页内浮层。
+  ctx.handle('pilot:remote-desktop-open', (id: string): boolean => {
+    const hostId = typeof id === 'string' ? id : ''
+    const host = service()
+      .list()
+      .find((item) => item.id === hostId)
+    if (!host) throw new Error('找不到这台远程主机，请刷新远程主机列表后重试')
+    openRemoteDesktopWindow({
+      hostId: host.id,
+      deviceName: host.deviceName,
+      transport: host.transport,
+      theme: ctx.store.settingsView().theme,
+    })
+    return true
+  })
+  ctx.handle('pilot:remote-desktop-status', (id: string) => service().remoteDesktopStatus(id))
+  ctx.handle(
+    'pilot:remote-desktop-screen',
+    (id: string, options?: { maxWidth?: number; quality?: number }) =>
+      service().remoteDesktopScreen(id, options),
+  )
+  ctx.handle('pilot:remote-desktop-input', (id: string, event: RemoteDesktopInputEvent) =>
+    service().remoteDesktopInput(id, event),
   )
 
   /**

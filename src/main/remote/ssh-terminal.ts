@@ -1,15 +1,12 @@
-// 在系统终端里打开一条到被控端的交互式 SSH 连接。
+// 被控端 `ssh.tunnel` 回答的归一化与校验：目标地址能不能拿来在控制端直连 ssh。
 //
-// 与 `remote-ssh.ts` 的区别：那边执行「一条命令、收完输出就返回」，适合工具调用；
-// 这里要的是一个真正的终端窗口——由用户自己输入命令、看目录、用 ssh 的
-// 密码/密钥提示。所以做法是把系统 ssh 客户端放进一个新开的终端窗口里，
-// Pilot 不接管这条连接的输入输出。
+// 终端本身（应用内嵌终端、直连 ssh 子进程或中继逐行执行）在
+// `embedded-terminal.ts`；这里只留在两边都会用到的纯判断与文案。
 //
 // 目标地址来自被控端对 `ssh.tunnel` 的回答：
 // - `PILOT_SSH_TUNNEL_TARGET`（`user@host` 或 ssh 配置里的 Host 名）可以直接用；
 // - 只探测到本机 22 端口时，被控端回的是 127.0.0.1——那是它自己的回环地址，
 //   拿到控制端来执行只会连到控制端自己，必须拒绝，并说明怎么提供可用目标。
-import { spawn } from 'node:child_process'
 import type { RemoteSshFix } from '../../shared/types'
 
 /** 被控端 `ssh.tunnel` 回答的形状（归一化后）。 */
@@ -22,12 +19,6 @@ export interface SshTunnelProbe {
   platform?: string
   /** 被控端支持 `ssh.openSettings`：可以让它自己打开系统设置页。 */
   canOpenSettings?: boolean
-}
-
-/** 一条「打开终端执行 ssh」的命令，拆成可执行文件与参数。 */
-export interface SshTerminalLaunch {
-  command: string
-  args: string[]
 }
 
 /**
@@ -145,64 +136,3 @@ export function resolveSshTerminalTarget(probe: SshTunnelProbe): string {
   return target
 }
 
-/**
- * 按平台生成「打开一个新终端窗口并运行 ssh」的命令。
- *
- * - Windows：`cmd /c start "" cmd /k ssh ...`，新开一个控制台窗口，退出 ssh 后窗口保留；
- * - macOS：用 AppleScript 让「终端」应用新开标签执行 ssh；
- * - Linux：`x-terminal-emulator -e ssh ...`（Debian/Ubuntu 的终端选择入口）。
- */
-export function buildSshTerminalLaunch(
-  target: string,
-  port?: number,
-  platform: NodeJS.Platform = process.platform,
-): SshTerminalLaunch {
-  const sshArgs = [
-    ...(typeof port === 'number' && port > 0 && port !== 22 ? ['-p', String(port)] : []),
-    target,
-  ]
-  if (platform === 'win32') {
-    return {
-      command: 'cmd.exe',
-      args: ['/c', 'start', '', 'cmd.exe', '/k', 'ssh', ...sshArgs],
-    }
-  }
-  if (platform === 'darwin') {
-    const script = `ssh ${sshArgs.join(' ')}`
-    return {
-      command: 'osascript',
-      args: [
-        '-e',
-        `tell application "Terminal" to do script "${script}"`,
-        '-e',
-        'tell application "Terminal" to activate',
-      ],
-    }
-  }
-  return { command: 'x-terminal-emulator', args: ['-e', 'ssh', ...sshArgs] }
-}
-
-/** 在本机打开一个系统终端窗口并运行 ssh（不等它结束；窗口归用户关）。 */
-export function openSystemSshTerminal(target: string, port?: number): Promise<void> {
-  const launch = buildSshTerminalLaunch(target, port)
-  return new Promise<void>((resolve, reject) => {
-    let child
-    try {
-      child = spawn(launch.command, launch.args, {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: false,
-      })
-    } catch (error) {
-      reject(new Error(`打开终端失败：${error instanceof Error ? error.message : String(error)}`))
-      return
-    }
-    child.once('error', (error) => {
-      reject(new Error(`打开终端失败：${error.message}`))
-    })
-    child.once('spawn', () => {
-      child.unref()
-      resolve()
-    })
-  })
-}

@@ -53,6 +53,12 @@ import type { Store } from '../store'
 import type { KeyPair } from './crypto'
 import type { RelayHostChannel } from './relay'
 import type { RelaySocket } from './relay-socket'
+import type { AppRestartState } from '../app-restart'
+import type {
+  SuperPilotMessage,
+  SuperPilotRescueResult,
+  SuperPilotStatus,
+} from '../../shared/super'
 
 export interface StoredPhone {
   phoneId: string
@@ -347,6 +353,28 @@ export interface CompanionOptions {
     install(): Promise<void>
     installWhenIdle?(): UpdateState
     cancelInstallWhenIdle?(): UpdateState
+  }
+  /**
+   * 客户端自身的「无任务时重启」：只重启 Pilot，不安装更新。与 `update.*`
+   * 一样属于 HOST_ONLY（客户机用户禁止）。旧宿主没有这组方法，手机端
+   * 收到「手机端不支持该操作」后隐藏入口。
+   */
+  app?: {
+    state(): AppRestartState
+    restartWhenIdle(): { ok: boolean; state: AppRestartState }
+    cancelRestartWhenIdle(): { state: AppRestartState }
+  }
+  /**
+   * 超级 Pilot：主引擎故障时的应急通道。与桌面 IPC `pilot:super-*` 共用
+   * 同一个实例；`super.*` 属于 HOST_ONLY（客户机用户禁止）。
+   */
+  superPilot?: {
+    status(): Promise<SuperPilotStatus>
+    messages(): Promise<SuperPilotMessage[]>
+    send(prompt: string): Promise<{ ok: boolean; error?: string }>
+    cancel(): Promise<void>
+    reset(): Promise<string>
+    rescue(): Promise<SuperPilotRescueResult>
   }
   /**
    * Snapshot access for the paired phone. Optional so a host without the

@@ -47,7 +47,8 @@ import {
   type RemoteDispatchReport,
 } from './remote-dispatch-monitor'
 import { resolveSeat } from './specialist-seat'
-import { addGrant, clearGrants, grantRoots, readWorkspaceGrant } from './workspace-grant'
+import { addGrant, clearGrants, grantRoots, recognizeWorkspaceGrant, type WorkspaceGrantIntent } from './workspace-grant'
+import { isWorkspaceBoundaryError } from './workspace-boundary'
 import { toolRisk } from './tools/risk'
 import { evolutionEnabled } from '../evolution-gate'
 import { specialistsEnabled } from '../specialists-gate'
@@ -117,7 +118,8 @@ import { createScheduleTaskBridge } from './schedule-bridge'
 import { deliverTask } from './dispatch'
 import { moveQueuedTask, sameQueueOrder, type QueueMoveDirection } from './queue-order'
 import { canPromoteQueuedTask, shouldPromoteQueue, insertMustQueue } from './queue-policy'
-import { buildSystemPrompt, finalLanguageReminder, wantsSelfUpdate } from './prompt'
+import { buildSystemPrompt, finalLanguageReminder } from './prompt'
+import { recognizeUserIntent, type UserIntent } from './user-intent'
 import { looksLikeCorrection, selectMemories } from './memory'
 import { userProfileService } from '../user-profile-service'
 import { globalMemoryService } from '../global-memory-service'
@@ -241,6 +243,16 @@ const AUTO_CONTINUE_DELAY_MS = 5_000
  * WebSocket traffic by roughly two orders of magnitude.
  */
 const DELTA_FLUSH_INTERVAL_MS = 60
+/**
+ * 每轮读用户这句是不是授权时，模型这次小调用最多等多久。超时当「不改边界」，
+ * 不拖慢开工：真正要用的越界调用还有审批卡片那条路。
+ */
+const WORKSPACE_GRANT_TIMEOUT_MS = 8_000
+/**
+ * 每轮读用户这句是不是只读分析/要求改进自己时，模型这次小调用最多等多久。
+ * 超时当「普通路径」，不拖慢开工。
+ */
+const USER_INTENT_TIMEOUT_MS = 8_000
 /**
  * 多久问一次远程派单的会话快照（见 remote-dispatch-monitor.ts）。
  *
@@ -526,25 +538,6 @@ export function policyFor(mode: ApprovalMode) {
   }
 }
 
-// Wording that asks for inspection rather than a workspace change. A prompt
-// containing both kinds stays on the normal change path.
-const ANALYSIS_INTENT =
-  /(分析|梳理|评估|审计|解读|盘点|调研|审阅|评审|诊断|排查|讲解|介绍|架构|代码质量|技术债|看看|看下|看一下|了解一下|analy[sz]e|analysis|review|audit|assess|architecture|overview|walk me through|look at|find issues|what does .+ do|how does .+ work)/i
-const MUTATION_INTENT =
-  /(修改|修复|实现|重构|新增|删除|移除|发布|打包|提交|部署|升级|迁移|写入|创建|改成|改一下|加一个|去掉|fix|implement|refactor|add|remove|delete|build|release|deploy|commit|write|create|change|migrate|upgrade)/i
-
-/**
- * Read-only analysis runs get a tighter loop: no plan, a smaller step ceiling
- * and an explicit wrap-up. A prompt that also asks for a change stays on the
- * normal path so the change still gets a plan and verification.
- */
-export function isAnalysisRequest(prompt: string): boolean {
-  const text = prompt.trim()
-  if (!text) return false
-  if (MUTATION_INTENT.test(text)) return false
-  return ANALYSIS_INTENT.test(text)
-}
-
 /**
  * 只读分析与评审这一轮不下发 plan_batches。
  *
@@ -562,18 +555,16 @@ export function dropBatchToolForReadOnly<T extends { name: string }>(
 /**
  * 这一轮是否该按只读分析来跑（小步数预算、无计划、不自动续跑）。
  *
- * 关键词判定只对**用户真正发出的新指令**有意义。续跑消息是循环自己拼的控制
- * 文本（resume / auto-continue / stop-hook），里面既有 `CONTINUE_PROMPT` 的
- * 原话，也可能带着用户手写的暂停指令；那些词描述的是上一轮**做过什么**，不是
- * 要求这一轮只做只读分析。
+ * 意图判定（`user-intent.ts`）只对**用户真正发出的新指令**有意义。续跑消息是
+ * 循环自己拼的控制文本（resume / auto-continue / stop-hook），里面既有
+ * `CONTINUE_PROMPT` 的原话，也可能带着用户手写的暂停指令；那些词描述的是上一轮
+ * **做过什么**，不是要求这一轮只做只读分析。
  *
- * 不排除续跑会造成一串连锁反应：一次开发任务被降级成 analysis，只拿到
- * `34 + 10×(任务数-1)` 步预算（首轮 30 步），跑到 34 步就 `max_steps`；而
- * `autoEligible` 对 analysis 刻意关掉了 max_steps 的自动续跑，于是运行停在那里，
- * 用户看到的是「跑了 35 步就断了，也不会自己接着跑」。
+ * 这道门只是「评审会话与续跑永远不算只读分析」的机械判据，意图本身由模型读。
  */
 export function isAnalysisRun(input: {
-  prompt: string
+  /** 模型对用户这句话的意图结论：只读分析、不要改动。 */
+  analysis: boolean
   /** 代码评审会话固定走评审路径，不参与分析判定。 */
   review?: boolean | null
   /** 控制消息续跑（resume / auto-continue / stop-hook）。 */
@@ -581,7 +572,7 @@ export function isAnalysisRun(input: {
 }): boolean {
   if (input.review) return false
   if (input.continuation) return false
-  return isAnalysisRequest(input.prompt)
+  return input.analysis === true
 }
 
 /**
@@ -1233,6 +1224,31 @@ export class AgentRunner {
   }
 
   /**
+   * 读用户这句话的意图（只读分析 / 要求改进 Pilot 自己），交给模型判断
+   * （`user-intent.ts`），不写关键词表。失败/超时/没配模型时返回 null，
+   * 调用方按普通路径处理。
+   */
+  private async recognizeRunIntent(
+    sessionId: string,
+    text: string,
+    signal?: AbortSignal,
+  ): Promise<UserIntent | null> {
+    if (!text.trim()) return null
+    const target = this.store.sessionModelTarget(sessionId)
+    if (!target) return null
+    const timeout = AbortSignal.timeout(USER_INTENT_TIMEOUT_MS)
+    try {
+      return await recognizeUserIntent({
+        client: this.makeClassifierClient(target.model, sessionId),
+        text,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      })
+    } catch {
+      return null
+    }
+  }
+
+  /**
    * 安装 `pilot run --max-steps` 的硬帽（0 = 不设）。
    *
    * 只由 CLI 入口调用：那是「本次最多几步」的显式要求，不能被动态预算抬掉。
@@ -1261,9 +1277,7 @@ export class AgentRunner {
     }
     this.clearAutoContinue(sessionId)
     this.autoContinueAttempts.delete(sessionId)
-    // 用户在自己的命令里点名授权另一个工作区：先记到这条会话上，本轮的工具调用
-    // 就按新授权判（host 每次现取），不用改设置、不用重启。
-    this.applyWorkspaceGrant(sessionId, text)
+    // 跨工作区授权的意图识别放在 execute 开头（不阻塞发送返回）。
 
     if (this.active.has(sessionId)) {
       const live = this.active.get(sessionId)
@@ -1324,19 +1338,35 @@ export class AgentRunner {
   /**
    * 把用户这一句里的跨工作区授权落到本会话。
    *
-   * 只在这条会话、这个进程里有效：不写设置、不落盘，用户说一句「撤销跨工作区
-   * 授权」或重启 Pilot 就恢复隔离。判据见 `workspace-grant.ts`，误判的代价是往里
-   * 多一句说明，不会改变任何文件。
+   * 判据是模型对这句话的意图识别（`workspace-grant.ts`）：同一件事有无数种说法，
+   * 关键字表只认有限几种。模型调用失败/超时时什么都不改（越界调用还有授权卡片兜底）。
+   * 只在这条会话、这个进程里有效：不写设置、不落盘，用户说一句「撤销跨工作区授权」
+   * 或重启 Pilot 就恢复隔离。
    */
-  private applyWorkspaceGrant(sessionId: string, text: string): void {
+  private async applyWorkspaceGrant(sessionId: string, text: string, signal?: AbortSignal): Promise<void> {
     if (!text.trim()) return
+    const target = this.store.sessionModelTarget(sessionId)
+    if (!target) return
     const candidates = this.store.workspaces().map((entry) => ({
       path: entry.path,
       name: entry.name ?? entry.path,
     }))
-    const command = readWorkspaceGrant(text, candidates)
-    if (!command) return
-    if (command.action === 'revoke') {
+    const before = grantRoots(sessionId)
+    const timeout = AbortSignal.timeout(WORKSPACE_GRANT_TIMEOUT_MS)
+    let intent: WorkspaceGrantIntent | null
+    try {
+      intent = await recognizeWorkspaceGrant({
+        client: this.makeClassifierClient(target.model, sessionId),
+        text,
+        candidates,
+        granted: before,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      })
+    } catch {
+      return
+    }
+    if (!intent) return
+    if (intent.action === 'revoke') {
       const removed = clearGrants(sessionId)
       if (removed.length === 0) return
       this.emit({
@@ -1346,11 +1376,12 @@ export class AgentRunner {
       })
       return
     }
-    addGrant(sessionId, command.roots)
+    const next = addGrant(sessionId, intent.roots)
+    if (next.length === before.length) return
     this.emit({
       type: 'notice',
       level: 'info',
-      message: `已授权本会话访问 ${command.roots.join('、')}（只对这条会话、本次运行有效；说「撤销跨工作区授权」即可收回）。`,
+      message: `已授权本会话访问 ${intent.roots.join('、')}（只对这条会话、本次运行有效；说「撤销跨工作区授权」即可收回）。`,
     })
   }
 
@@ -1446,6 +1477,9 @@ export class AgentRunner {
     if (this.remoteSshGrants.has(sessionId)) ctx.remoteSshApproved = true
     this.active.set(sessionId, ctx)
     try {
+      // 暂停后点「继续」：续跑的是被中断的那一批，把新 runId 挂回批次。不这样
+      // 做的话 bind/settle 都认不出这一轮，跑完只是单独结束、不推进下一批。
+      if (this.batches) await this.batches.claimResume(sessionId, ctx.runId).catch(() => null)
       const stored = storedUser(prompt, ctx.runId, reason)
       await this.store.addMessage(sessionId, stored)
       this.emit({ type: 'session.changed', sessionId })
@@ -2136,6 +2170,11 @@ export class AgentRunner {
   ): Promise<void> {
     const sessionId = ctx.sessionId
     const workspacePath = ctx.workspacePath
+    // 用户发的这句话是不是在授权/撤销跨工作区访问，交给模型读意图（workspace-grant.ts）。
+    // 放在这里而不是发送时：不拖慢发送返回，识别结果在本轮第一次工具调用之前就位。
+    if (userStored && userStored.content.trim()) {
+      await this.applyWorkspaceGrant(sessionId, userStored.content, ctx.controller.signal)
+    }
     let runStarted = false
     const reasoningTurns: string[] = []
     let toolCalls = 0
@@ -2213,6 +2252,17 @@ export class AgentRunner {
       const review = session.kind === 'review' ? session.review : null
       if (!options.skipUserMessage && !userStored) {
         throw new Error('Missing user message')
+      }
+      // 用户这句话的意图（只读分析 / 要求 Pilot 改进自己）交给模型读，
+      // 不再用关键词表（user-intent.ts）。续跑消息不是新指令、评审会话固定走
+      // 评审路径，两者都不调用；识别失败时按普通路径继续。
+      let userIntent: UserIntent | null = null
+      if (userStored && !userStored.control && review === null && userStored.content.trim()) {
+        userIntent = await this.recognizeRunIntent(
+          sessionId,
+          userStored.content,
+          ctx.controller.signal,
+        )
       }
       // A new user instruction opens a new turn, so the previous turn's plan is
       // history: it already lives on that turn's final answer. Keeping it on the
@@ -2573,7 +2623,7 @@ export class AgentRunner {
       // 续跑不是新指令：任务性质由它正在续的那一轮决定，续跑话术里的「排查」
       // 「分析」不能把开发任务降级成只读分析（见 isAnalysisRun 的注释）。
       const analysisRun = isAnalysisRun({
-        prompt,
+        analysis: userIntent?.analysis === true,
         review: review !== null,
         continuation: userStored?.control === true,
       })
@@ -2626,7 +2676,7 @@ export class AgentRunner {
               // be sent with it.
               continuation: Boolean(userStored?.control),
               verificationWindow: settings.verificationWindow,
-              selfUpdate: wantsSelfUpdate(prompt),
+              selfUpdate: userIntent?.selfUpdate === true,
               projectInstructions,
               skills: skillList,
               dynamicTools: dynamicTools.map((tool) => ({
@@ -2790,8 +2840,8 @@ export class AgentRunner {
         // 范围覆盖（workspace-boundary.ts）。每次现取，用户刚加的工作区立刻生效。
         workspaces: () =>
           this.store.workspaces().map((entry) => ({ path: entry.path, name: entry.name ?? entry.path })),
-        // 用户在本会话里授权的跨区工作区；每次现取，他刚说的那句「允许你访问
-        // X」对下一次工具调用就生效（见 `workspace-grant.ts`）。
+        // 用户在本会话里授权的跨区工作区；每次现取，他刚说的那句授权对
+        // 下一次工具调用就生效（见 `workspace-grant.ts`）。
         crossWorkspaceRoots: () => grantRoots(sessionId),
         // 座位每次现取：专员可能在这次 run 中途才认领这条会话，缓存一份会让
         // 资源判据停在「还没有座位」的那一刻。
@@ -3534,7 +3584,12 @@ export class AgentRunner {
           if (pluginTools?.has(call.name)) {
             return pluginTools.call(call.name, call.arguments ?? {})
           }
-          const result = await executePilotTool(call.name, call.arguments, host, signal)
+          let result: ToolResult
+          try {
+            result = await executePilotTool(call.name, call.arguments, host, signal)
+          } catch (error) {
+            result = await this.acquireWorkspaceAccess(ctx, { call, tool, host, signal }, error)
+          }
           if (result.ok && tool.risk === 'write') {
             const edited =
               typeof call.arguments['path'] === 'string' ? call.arguments['path'].trim() : ''
@@ -4420,6 +4475,74 @@ export class AgentRunner {
         output: '',
         error: error instanceof Error ? error.message : String(error),
       }
+    }
+  }
+
+  /**
+   * 越界工具调用的授权通道：弹一张审批卡片，用户点允许后把那个工作区记进本会话
+   * 并重试这一次调用。没批准就按原错误返回，不往工作区边界外迈半步。
+   */
+  private async acquireWorkspaceAccess(
+    ctx: ActiveRun,
+    input: { call: ToolCall; tool: AgentToolDefinition; host: ToolHost; signal: AbortSignal },
+    error: unknown,
+  ): Promise<ToolResult> {
+    if (!isWorkspaceBoundaryError(error)) throw error
+    const { call, tool, host, signal } = input
+    const { workspace } = error
+    const timeout = this.approvalTimeout()
+    const reason = `跨工作区访问：这次「${call.name}」要访问另一个工作区「${workspace.name}」（${workspace.path}）。允许后本会话在本次运行里可以访问它，拒绝则继续隔离。`
+    this.emit({
+      sessionId: ctx.sessionId,
+      runId: ctx.runId,
+      type: 'tool.approval_required',
+      call,
+      risk: tool.risk,
+      reason,
+      ...(timeout.expiresAt ? { expiresAt: timeout.expiresAt } : {}),
+    })
+    const approval = await this.requestApproval(ctx, {
+      call,
+      tool,
+      arguments: call.arguments ?? {},
+      reason,
+    })
+    this.emit({
+      sessionId: ctx.sessionId,
+      runId: ctx.runId,
+      type: 'tool.approval_resolved',
+      callId: call.id,
+      name: call.name,
+      approved: approval.approved,
+      ...(approval.reason ? { reason: approval.reason } : {}),
+      ...(approval.decidedBy ? { decidedBy: approval.decidedBy } : {}),
+    })
+    if (!approval.approved) {
+      if (approval.decidedBy === 'interrupted') {
+        return { ok: false, output: '', error: 'Run cancelled', risk: tool.risk, interrupted: true }
+      }
+      return {
+        ok: false,
+        output: '',
+        error: `用户没有允许访问另一个工作区「${workspace.name}」，本次调用未执行。`,
+        risk: tool.risk,
+      }
+    }
+    addGrant(ctx.sessionId, [workspace.path])
+    this.emit({
+      type: 'notice',
+      level: 'info',
+      message: `已授权本会话访问 ${workspace.path}（仅本次运行有效；说一句撤销授权即可收回）。`,
+    })
+    try {
+      return await executePilotTool(call.name, call.arguments, host, signal)
+    } catch (retryError) {
+      // 一次授权只放行这次点名的那个工作区；重试又越到别的工作区就如实报错，
+      // 不再弹第二张卡片。
+      if (isWorkspaceBoundaryError(retryError)) {
+        return { ok: false, output: '', error: retryError.message, risk: tool.risk }
+      }
+      throw retryError
     }
   }
 

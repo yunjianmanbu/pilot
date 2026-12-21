@@ -4,7 +4,7 @@ import type { AppLocale } from '../shared/i18n'
 import type { ProjectInstructionFile } from '../shared/types'
 import { resolveExisting } from './workspace'
 
-const INSTRUCTION_FILES = ['PILOT.md', 'AGENTS.md'] as const
+const INSTRUCTION_FILES = ['PILOT.md', 'AGENTS.md', 'CLAUDE.md'] as const
 /**
  * How much of each instruction file reaches the model. Exported so the guard
  * rail around it has one source of truth: pilot/scripts/verify-instructions.mjs
@@ -119,7 +119,7 @@ This file is injected into every workspace. Put cross-project behavior here, suc
 - Answer in the app language pinned in Settings; when no language is pinned, follow the language the user writes in. Lead with the conclusion.
 - After changing code, run the narrowest useful verification.
 - When a tool fails, read the error before switching approach; do not repeat the same failing call.
-Put project-specific commands, paths and conventions in each workspace's PILOT.md or AGENTS.md.
+Put project-specific commands, paths and conventions in each workspace's PILOT.md, AGENTS.md or CLAUDE.md.
 Safety, approval, credential and evidence rules are enforced by the program and cannot be disabled here.
 -->
 `

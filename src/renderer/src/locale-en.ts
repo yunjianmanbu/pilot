@@ -5,6 +5,11 @@
  * placeholders that match the variables passed to `t()`.
  */
 export const en: Record<string, string> = {
+  "清晰": "Sharp",
+  "均衡": "Balanced",
+  "流畅": "Fast",
+  "画面档位": "Quality",
+  "{width}×{height} · {fps} fps": "{width}×{height} · {fps} fps",
   " · 含思考": " · includes thinking",
   " · 有项目记忆": " · has project memory",
   " 先在设置中配置 API Key。": " Set an API key in Settings first.",
@@ -15,9 +20,10 @@ export const en: Record<string, string> = {
   "3 分钟": "3 minutes",
   "30 分钟": "30 minutes",
   "5 分钟": "5 minutes",
-  "Enter 发送 · Shift+Enter 换行 · 可附图/参照 · @ 调技能":
-    "Enter to send · Shift+Enter for a new line · attach images/references · @ for skills",
-  "Enter 发送 · Shift+Enter 换行": "Enter to send · Shift+Enter for a new line",
+  "Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 插入当前任务 · @ 调技能":
+    "Enter to send · Shift+Enter for a new line · Ctrl+Enter to insert into the current task · @ for skills",
+  "Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 插入":
+    "Enter to send · Shift+Enter for a new line · Ctrl+Enter to insert",
   "Linux 版": "Linux",
   "MCP 服务器": "MCP servers",
   "OS 沙箱": "OS sandbox",
@@ -208,7 +214,6 @@ export const en: Record<string, string> = {
   "会话": "Session",
   "会话不存在，可能已被删除": "Session not found; it may have been deleted",
   "会话已删除。": "Session deleted.",
-  "会话排序": "Session order",
   "会话索引": "Session index",
   "会话操作": "Session actions",
   "更多会话操作": "More session actions",
@@ -296,7 +301,6 @@ export const en: Record<string, string> = {
   "刚刚": "just now",
   "创建中…": "Creating…",
   "创建副本": "Duplicate",
-  "创建时间": "Created",
   "删除": "Delete",
   "删除会话": "Delete session",
   "删除定时任务": "Delete scheduled task",
@@ -578,6 +582,14 @@ export const en: Record<string, string> = {
   "远程会话的历史消息不能在本机修改":
     "History of a remote session cannot be edited on this computer",
   "局域网直连": "Direct LAN",
+  "终端字号": "Terminal font size",
+  "放大字号": "Increase font size",
+  "缩小字号": "Decrease font size",
+  "重置字号": "Reset font size",
+  "当前字号": "Current font size",
+  "粘贴": "Paste",
+  "清屏": "Clear screen",
+  "重新连接": "Reconnect",
   "展开": "Expand",
   "详情": "Details",
   "工作区": "Workspace",
@@ -895,7 +907,6 @@ export const en: Record<string, string> = {
   "最近 30 天": "Last 30 days",
   "最近 7 天": "Last 7 days",
   "最近会话": "Recent sessions",
-  "最近活动": "Recent",
   "有": "Yes",
   "未命名会话": "Untitled session",
   "线上正在跑": "Running on the remote machine",
@@ -1301,6 +1312,8 @@ export const en: Record<string, string> = {
   "打开设置": "Open settings",
   "打开自愈记录": "Open the self-heal log",
   "双击顶栏切换全屏": "Double-click the title bar to toggle full screen",
+  "全屏": "Full screen",
+  "退出全屏": "Exit full screen",
   "设置已保存。": "Settings saved.",
   "证据": "Evidence",
   "证据受阻": "Evidence blocked",
@@ -2388,6 +2401,8 @@ export const en: Record<string, string> = {
   "已打开的文件": "Open files",
   "关闭这个文件": "Close this file",
   "重新读取文件": "Reload the file",
+  "缺少远程主机参数，请从主界面重新打开。":
+    "Missing the remote host parameter; reopen this from the main window.",
   "缺少文件参数，请从主界面重新打开。":
     "No file was given; open it again from the main window.",
 
@@ -4668,10 +4683,28 @@ export const en: Record<string, string> = {
   "关闭反控": "Turn reverse control off",
   "开启反控": "Turn reverse control on",
   "打开 SSH 终端": "Open SSH terminal",
-  "在系统终端里 ssh 到这台机器": "Open a system terminal and ssh into this machine",
+  "在本机内嵌终端里 ssh 到这台机器": "Open the built-in terminal and ssh into this machine",
   "先连上这台机器再打开 SSH 终端": "Connect to this machine before opening an SSH terminal",
-  "已在新终端里打开 SSH：{v1}": "Opened SSH in a new terminal: {v1}",
-  "直连 SSH 不通，已通过中继打开远程终端：{v1}": "Direct SSH unreachable; opened a relayed remote terminal: {v1}",
+  "已在本机内嵌终端里直连 SSH：{v1}": "Connected SSH directly in the built-in terminal: {v1}",
+  "直连 SSH 不通，已改经中继打开内嵌终端（逐行执行）：{v1}":
+    "Direct SSH unreachable; opened the built-in terminal via relay (line-by-line): {v1}",
+  "远程终端": "Remote terminal",
+  "经中继": "Via relay",
+  "关闭终端": "Close terminal",
+  "与对方在同一局域网，已走直连 SSH（完整交互）":
+    "Same LAN as the peer: direct SSH with full interactivity",
+  "直连不通，已改经中继逐行执行；对方开启 SSH 后可直连":
+    "Direct connection failed; running line-by-line via relay. Enable SSH on the peer to connect directly.",
+  "对方没有开启 SSH，当前经中继逐行执行。":
+    "SSH is not enabled on the peer; running line-by-line via relay.",
+  "会话已结束": "Session ended",
+  "连接已断开": "Connection closed",
+  "会话已结束：{v1}": "Session ended: {v1}",
+  "{v1}（exit {v2}）": "{v1} (exit {v2})",
+  "已退出": "Exited",
+  "已关闭": "Closed",
+  "SSH 连接失败或已断开（请检查对方 SSH 服务与网络后重连）":
+    "SSH connection failed or was lost (check the peer's SSH service and network, then reconnect)",
   "打开 SSH 终端失败（{v1}）：{v2}": "Failed to open the SSH terminal ({v1}): {v2}",
   "远程 Pilot：接入、连接、反控开关与远程会话入口": "Remote Pilot: pairing, connections, reverse control and remote session entry",
   "打开 SSH 终端失败：{v1}": "Failed to open the SSH terminal: {v1}",
@@ -4736,5 +4769,27 @@ export const en: Record<string, string> = {
   "不开启时，电脑重启后 Pilot 不会自动启动，定时任务、设备互联和远程控制要等手动打开 Pilot 后才恢复。":
     "When off, Pilot does not start by itself after a reboot; scheduled tasks, device link and remote control resume only after Pilot is opened by hand.",
   "打开启动项设置": "Open startup settings",
-  "反控本机的设备": "Devices that control this computer"
+  "反控本机的设备": "Devices that control this computer",
+  "远程桌面": "Remote desktop",
+  "远程桌面：{name}": "Remote desktop: {name}",
+  "远程屏幕": "Remote screen",
+  "两端都安装并启用「远程桌面」插件后才能开始。":
+    "Both sides need the Remote desktop plugin installed and enabled before this can start.",
+  "对端还没有安装「远程桌面」插件：请先在那台电脑上安装并启用它。":
+    "The peer has not installed the Remote desktop plugin: install and enable it on that computer first.",
+  "对端装了「远程桌面」插件但还没启用：请在那台电脑的插件页里启用。":
+    "The peer has the Remote desktop plugin installed but not enabled: enable it on that computer's plugins page.",
+  "对端还没有授予远程桌面权限：请在那边允许抓屏与输入。":
+    "The peer has not granted remote desktop permissions: allow screen capture and input there.",
+  "对端的「远程桌面」插件清单无效：请把插件更新到最新版本。":
+    "The peer's Remote desktop plugin manifest is invalid: update the plugin to the latest version.",
+  "对端的插件宿主还没准备好：请先在那台电脑的设置里启用插件功能。":
+    "The peer's plugin host is not ready: enable plugins in that computer's settings first.",
+  "正在检查对端的远程桌面插件…": "Checking the peer's Remote desktop plugin…",
+  "取不到对端的远程桌面状态：{reason}": "Could not read the peer's remote desktop status: {reason}",
+  "重新检查": "Check again",
+  "正在取第一帧画面…": "Fetching the first frame…",
+  "拉取画面失败：{reason}": "Failed to fetch a frame: {reason}",
+  "要发送的文字（回车发送）": "Text to send (Enter to send)",
+  "发送文字": "Send text"
 }

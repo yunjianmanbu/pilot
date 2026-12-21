@@ -60,6 +60,9 @@ export const LOCAL_ONLY_PREFIXES: readonly string[] = [
   'moduleCheck.',
   // 自愈记录带本机错误原文与文件路径；确认后会在电脑上开一个改源码的修复会话。
   'selfHeal.',
+  // 远程桌面＝看这块屏幕并在上面点键盘鼠标，属于动这台电脑本身；
+  // 客户机用户（独立身份的浏览器访客）不该拿它。
+  'remoteDesktop.',
 ]
 
 /** 挂载本机目录、写长期记忆、改全局设置：单条功能，不按前缀放行。 */
@@ -122,6 +125,10 @@ export const HOST_ONLY_PREFIXES: readonly string[] = [
   // 安装是一次真实的软件替换。本体来自官方清单 + HTTPS + SHA-256 校验，
   // 目标版本不可由调用方指定，但决定权仍属于这台电脑的主人。
   'update.',
+  // 重启 / 结束这台电脑客户端本身：决定权只属于主人，客户机用户不给入口。
+  'app.',
+  // 超级 Pilot 是电脑故障时的应急自修复通道，会直接动本机，同样只给主人。
+  'super.',
 ]
 
 export function isHostOnlyMethod(method: string): boolean {

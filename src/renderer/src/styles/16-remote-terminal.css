@@ -1,0 +1,203 @@
+/* ── 内嵌远程 SSH 终端 ─────────────────────────────────────────────────────
+ *
+ * 「远程面板 → 打开 SSH 终端」弹出的全窗浮层：头部一行标题 + 通道标记 + 关闭，
+ * 中间是 xterm 占满的终端区，底部只在会话结束时出现一行状态。
+ * 遮罩复用 `.modal-backdrop`（z-index 100），再加收窄的 `.remote-terminal-backdrop`
+ * 与留白；浮层内部配色全部取自主题变量，xterm 自身的背景由组件按 `--bg` / `--text`
+ * 传进 canvas 主题里，所以明暗两套主题不用各写一份。
+ */
+
+.remote-terminal-backdrop {
+  padding: 22px;
+  /* 兜底：浮层自身高度已锁在视口内，但窗口极小或字号放大时仍可能挤不下，
+   * 允许遮罩滚动，别把头部（含「关闭终端」）推到够不着的地方。 */
+  overflow: auto;
+}
+
+.remote-terminal {
+  width: min(1160px, 100%);
+  /* 高度必须由视口定死，不能随内容涨：xterm 的行数由 fit() 按容器高度反推，
+   * 容器高度若跟内容走，fit 算出的行数越多、内容越高，下一轮 fit 又更大，
+   * 一路把浮层拉出屏幕，头部连同关闭按钮都滚到视口外（2026-12-18 实测）。
+   * 由视口定高后，终端区尺寸与内容脱钩，fit 只会在固定盒子里排满行。 */
+  height: min(760px, calc(100vh - 44px));
+  max-height: calc(100vh - 44px);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--surface-border);
+  border-radius: 12px;
+  background: var(--bg);
+  box-shadow: var(--float-shadow);
+  overflow: hidden;
+}
+
+.remote-terminal-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--surface-border);
+  background: var(--panel);
+}
+
+.remote-terminal-title {
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.remote-terminal-endpoint {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--font-scale));
+  white-space: nowrap;
+}
+
+.remote-terminal-chip {
+  margin-left: auto;
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-size: calc(11px * var(--font-scale));
+  white-space: nowrap;
+}
+
+.remote-terminal-chip.direct {
+  color: var(--accent);
+}
+
+.remote-terminal-chip.relay {
+  color: var(--warn);
+}
+
+.remote-terminal-close {
+  flex: none;
+}
+
+/* 字号缩放：头部里一组 A− / 当前字号 / A+，与终端区的 Ctrl+= / Ctrl+- 共用同一状态。 */
+.remote-terminal-font {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.remote-terminal-font-button {
+  padding: 1px 6px;
+  border: 1px solid var(--surface-border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.remote-terminal-font-button:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.remote-terminal-font-value {
+  min-width: 18px;
+  text-align: center;
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  font-variant-numeric: tabular-nums;
+}
+
+.remote-terminal-fix {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--surface-border);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+}
+
+.remote-terminal-body {
+  /* flex-basis 用 0 且 min-height 归零：flex 子项默认 min-height:auto 会被内容
+   * （xterm 的行栈）撑开，高度就再也不是父容器说了算。 */
+  flex: 1 1 0;
+  min-height: 0;
+  padding: 8px 10px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.remote-terminal-body .xterm {
+  height: 100%;
+}
+
+.remote-terminal-exit {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+  border-top: 1px solid var(--surface-border);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+}
+
+.remote-terminal-reconnect {
+  flex: none;
+}
+
+/* 右键菜单：固定定位浮在终端上方，z-index 高于遮罩（100）。 */
+.remote-terminal-menu {
+  position: fixed;
+  z-index: 140;
+  min-width: 168px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border: 1px solid var(--surface-border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: var(--float-shadow);
+}
+
+.remote-terminal-menu button {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(12px * var(--font-scale));
+  text-align: left;
+  cursor: pointer;
+}
+
+.remote-terminal-menu button:hover:not(:disabled) {
+  background: var(--hover, rgba(128, 128, 128, 0.14));
+}
+
+.remote-terminal-menu button:disabled {
+  color: var(--muted);
+  opacity: 0.55;
+  cursor: default;
+}
+
+.remote-terminal-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--surface-border);
+}

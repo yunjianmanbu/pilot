@@ -614,6 +614,14 @@ export const PhoneIcon = (props: IconProps) => (
  * 单个手机轮廓会把范围说窄。两台大小不同的设备并排、不重叠，
  * 15px 下仍是两个分得清的长方形。
  */
+/** 远程桌面：一台显示器（屏幕 + 底座），与 DevicesIcon（屏幕 + 手机）区分开。 */
+export const MonitorIcon = (props: IconProps) => (
+  <Base {...props}>
+    <rect x="2.8" y="4.2" width="18.4" height="12.2" rx="2" />
+    <path d="M9 20h6M12 16.4V20" />
+  </Base>
+)
+
 export const DevicesIcon = (props: IconProps) => (
   <Base {...props}>
     <rect x="2.5" y="5" width="12.5" height="9" rx="1.8" />

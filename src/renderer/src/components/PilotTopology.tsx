@@ -86,7 +86,7 @@ export interface TopologyMachineGroup {
   name: string
   /** 组内任一 Pilot 在线即在线；否则按连接中、失败、离线的顺序取。 */
   state: TopologyNodeState
-  /** 电脑图标中心坐标；所属立方体的 y 在它下方 60 处。 */
+  /** 电脑图标中心坐标；所属立方体的 y 在它下方 `TOPOLOGY_ICON_OFFSET` 处。 */
   x: number
   y: number
   nodeIds: string[]
@@ -105,49 +105,54 @@ export interface PilotTopologyModel {
 }
 
 const CENTER_X = TOPOLOGY_WIDTH / 2
-const CENTER_Y = TOPOLOGY_HEIGHT / 2
-/** 卫星节点所在的椭圆半径：立方体半宽 20、半高 33，电脑图标在立方体上方 54。 */
-const ORBIT_X = 252
-const ORBIT_Y = 124
-const SELF_HALF_W = 20
-const SELF_HALF_H = 33
-const NODE_HALF_W = 20
-const NODE_HALF_H = 33
+/** 摆位：上带（电脑组）、中带（本机）、下带（反控对端与移动端）三段之间的容差。 */
+const ROW_GAP = 14
+const MIN_SELF_GAP = 22
+const MAX_SELF_GAP = 64
+const SELF_HALF_W = 10
+const SELF_HALF_H = 18
+const NODE_HALF_W = 10
+const NODE_HALF_H = 18
 /** 同一台电脑上相邻立方体中心的水平间距：留出完整名称的宽度。 */
 const CUBE_SPACING = 96
-/** 曲线鼓出量的上下限与弦长比例。 */
-const BEND_MIN = 14
-const BEND_MAX = 48
-const BEND_RATIO = 0.34
+/** 曲线鼓出量的上下限与弦长比例：分层后连线多是短斜线，弯度收小更清爽。 */
+const BEND_MIN = 8
+const BEND_MAX = 24
+const BEND_RATIO = 0.16
 /** 节点实体（立方体 + 顶部徽标）的裁剪矩形：连线到实体边缘为止，不穿过下方的名字。 */
-const CROP_HALF_W = 19
-const CROP_HALF_TOP = 33
-const CROP_HALF_BOTTOM = 33
-/** 立方体几何：顶面半宽 18、顶面半高 10、侧面高 18。 */
-const CUBE_HALF_W = 18
-const CUBE_TOP_HALF_H = 10
-const CUBE_SIDE_H = 18
-/** 徽标中心在立方体中心上方 23、外圈 / 内盘半径 9 / 7.2；阴影在中心下方 29。 */
-const BADGE_OFFSET = 23
-const BADGE_RING = 9
-const BADGE_DISC = 7.2
-const SHADOW_OFFSET = 29
-const SHADOW_RX = 16
-const SHADOW_RY = 3.6
-/** 节点名首行基线、行高与状态行与末行的间距。 */
-const NAME_OFFSET = 40
+const CROP_HALF_W = 10
+const CROP_HALF_TOP = 18
+const CROP_HALF_BOTTOM = 18
+/** 立方体几何：顶面半宽 9、顶面半高 5、侧面高 9（约为原先的一半，面积四分之一）。 */
+const CUBE_HALF_W = 9
+const CUBE_TOP_HALF_H = 5
+const CUBE_SIDE_H = 9
+/** 徽标中心在立方体中心上方 12、外圈 / 内盘半径 4.5 / 3.6；阴影在中心下方 15。 */
+const BADGE_OFFSET = 12
+const BADGE_RING = 4.5
+const BADGE_DISC = 3.6
+const SHADOW_OFFSET = 15
+const SHADOW_RX = 8
+const SHADOW_RY = 1.8
+/** 徽标内图标的缩放：徽标整体缩成一半，图标跟着缩。 */
+const BADGE_GLYPH_SCALE = 0.5
+/** 节点名首行基线、行高与状态行与末行的间距；名字与立方体阴影留出空隙。 */
+const NAME_OFFSET = 28
 const NAME_LINE_HEIGHT = 12
 const STATE_OFFSET = 12
 /** 节点名每行最多占多少 em 宽（中文 1em、字母数字 0.6em）。 */
 const NAME_LINE_UNITS = 8
-/** 电脑图标中心在所属立方体中心正上方 60；图标半宽 18，向上 12 到屏幕顶，
+/** 电脑图标中心在所属立方体中心正上方 46；图标半宽 18，向上 12 到屏幕顶，
  *  中心向下 17.5 到底座底边。 */
-const ICON_OFFSET = 60
+export const TOPOLOGY_ICON_OFFSET = 46
+export const TOPOLOGY_BADGE_OFFSET = BADGE_OFFSET
+export const TOPOLOGY_BADGE_RING = BADGE_RING
+const ICON_OFFSET = TOPOLOGY_ICON_OFFSET
 const ICON_HALF_W = 18
 const ICON_TOP = 12
 const ICON_BOTTOM = 17.5
-/** 相邻两个轨位单元之间至少留的间隙，以及占位盒到画布边缘的距离。 */
-const GROUP_GAP = 8
+/** 相邻两个单元之间至少留的间隙（名字之间要看得出来分属两台机器），以及占位盒到画布边缘的距离。 */
+const GROUP_GAP = 24
 const CANVAS_MARGIN = 4
 const EDGE_KINDS: readonly TopologyEdgeKind[] = ['control', 'reverse', 'attach']
 
@@ -172,6 +177,22 @@ export function machineIdOf(deviceId: string): string {
   const id = deviceId.trim().toLowerCase()
   const suffix = DEV_DEVICE_ID_SUFFIX.toLowerCase()
   return id.endsWith(suffix) ? id.slice(0, -suffix.length) : id
+}
+
+/**
+ * 名称归一化：去掉开发版尾巴（`-dev`、` dev`、`(dev)`、`开发版`），压成小写。
+ *
+ * deviceId 是每次安装随机生成的 UUID，同一台电脑上的正式版与开发版只有开发版的
+ * UUID 尾部多一个 `-dev`，彼此不相同；但设备名（自报主机名或用户改的别名）通常
+ * 只差一个 `-dev` 后缀（`mac-mini` / `mac-mini-dev`、`192.168.0.105` / `192.168.0.105-dev`），
+ * 靠它把两个版本归到同一台电脑。
+ */
+export function machineNameKeyOf(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[\s\-_]*[\(\uff08]?(?:dev|开发版)[\)\uff09]?$/, '')
+    .trim()
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -257,7 +278,7 @@ export function buildPilotTopology(
     sameMachine: false,
     detail: '',
     x: CENTER_X,
-    y: CENTER_Y,
+    y: 0,
     halfWidth: SELF_HALF_W,
     halfHeight: SELF_HALF_H,
   }
@@ -280,9 +301,13 @@ export function buildPilotTopology(
     halfHeight: NODE_HALF_H,
   }))
 
-  // 远程主机按电脑分组：同一台电脑上的 Pilot 与 Pilot Dev 的 deviceId 只差 `-dev`
-  // 后缀，共用同一个电脑标识与同一个电脑图标。`sameMachine` 只在成对的「正式版 +
-  // 开发版」上标，供悬浮提示区分同一台电脑上的两个版本。
+  // 远程主机按电脑分组：同一台电脑上的 Pilot 与 Pilot Dev 共用同一个电脑标识与
+  // 同一个电脑图标。
+  // - 先按 deviceId 去 `-dev` 后缀分组：老数据里两个版本的 UUID 可能相同，只差后缀。
+  // - deviceId 是每次安装随机生成的 UUID，真实设备上两个版本并不相同，所以再按
+  //   名称归并：全是开发版的组，若它的设备名去掉 `-dev` 尾巴后与某个正式版组的
+  //   设备名（或别名）一致，就并进那个正式版组。
+  // `sameMachine` 只在成对的「正式版 + 开发版」上标，供悬浮提示区分同一台电脑上的两个版本。
   const hostNodesByMachine = new Map<string, TopologyNode[]>()
   hosts.forEach((host, index) => {
     const node = hostNodes[index]!
@@ -292,6 +317,30 @@ export function buildPilotTopology(
     if (list) list.push(node)
     else hostNodesByMachine.set(key, [node])
   })
+  const releaseGroupByName = new Map<string, string>()
+  for (const [key, list] of hostNodesByMachine) {
+    if (list.every((node) => node.dev)) continue
+    for (const node of list) {
+      const nameKey = machineNameKeyOf(node.name)
+      if (nameKey.length > 0 && !releaseGroupByName.has(nameKey)) {
+        releaseGroupByName.set(nameKey, key)
+      }
+    }
+  }
+  for (const [key, list] of [...hostNodesByMachine]) {
+    if (!list.every((node) => node.dev)) continue
+    const target = list
+      .map((node) => releaseGroupByName.get(machineNameKeyOf(node.name)))
+      .find((candidate): candidate is string => Boolean(candidate) && candidate !== key)
+    if (!target) continue
+    const merged = hostNodesByMachine.get(target)
+    if (!merged) continue
+    hostNodesByMachine.delete(key)
+    for (const node of list) {
+      node.machineId = target
+      merged.push(node)
+    }
+  }
   for (const [, list] of hostNodesByMachine) {
     if (list.length < 2) continue
     const hasDev = list.some((node) => node.dev)
@@ -335,8 +384,7 @@ export function buildPilotTopology(
   ]
 
   // 主机按电脑分组：一组 = 一个电脑图标 + 它的一个或多个 Pilot 立方体；反控对端与
-  // 移动端各自单独占一个轨位。轨道按「组」均分，只有一组时放在正上方，其余从
-  // 正上方顺时针铺满一圈。
+  // 移动端各自单独占一个单元。
   interface OrbitUnit {
     machineId: string | null
     nodes: TopologyNode[]
@@ -363,7 +411,6 @@ export function buildPilotTopology(
   for (const node of satellites) {
     if (node.kind !== 'host') orbitUnits.push({ machineId: null, nodes: [node], group: null })
   }
-  const unitCount = orbitUnits.length
   const machineGroups: TopologyMachineGroup[] = []
   const onlineHosts = hosts.filter((host) => host.state === 'online').length
 
@@ -412,77 +459,105 @@ export function buildPilotTopology(
     }
   }
 
+  /** 摆位结果：单元基准点（组中心 x 与立方体 y）。 */
   interface UnitPlace {
     unit: OrbitUnit
-    /** 轨位基准：组中心（立方体组的基准 x）与立方体 y 坐标。 */
     ux: number
     uy: number
-    box: Box
-  }
-  const places: UnitPlace[] = orbitUnits.map((unit, index) => {
-    const angle = unitCount === 1 ? -Math.PI / 2 : -Math.PI / 2 + (Math.PI * 2 * index) / unitCount
-    const ux = CENTER_X + Math.cos(angle) * ORBIT_X
-    const uy = round1(CENTER_Y + Math.sin(angle) * ORBIT_Y)
-    return { unit, ux, uy, box: unitBox(unit, ux, uy) }
-  })
-
-  /** 把占位盒拉回画布内；整组比画布还宽（或高）时居中。 */
-  const pullInside = (place: UnitPlace): void => {
-    const box = place.box
-    let dx = 0
-    if (box.x2 - box.x1 > TOPOLOGY_WIDTH - CANVAS_MARGIN * 2) {
-      dx = CENTER_X - (box.x1 + box.x2) / 2
-    } else if (box.x1 < CANVAS_MARGIN) {
-      dx = CANVAS_MARGIN - box.x1
-    } else if (box.x2 > TOPOLOGY_WIDTH - CANVAS_MARGIN) {
-      dx = TOPOLOGY_WIDTH - CANVAS_MARGIN - box.x2
-    }
-    let dy = 0
-    if (box.y2 - box.y1 > TOPOLOGY_HEIGHT - CANVAS_MARGIN * 2) {
-      dy = CENTER_Y - (box.y1 + box.y2) / 2
-    } else if (box.y1 < CANVAS_MARGIN) {
-      dy = CANVAS_MARGIN - box.y1
-    } else if (box.y2 > TOPOLOGY_HEIGHT - CANVAS_MARGIN) {
-      dy = TOPOLOGY_HEIGHT - CANVAS_MARGIN - box.y2
-    }
-    if (dx !== 0 || dy !== 0) {
-      place.ux += dx
-      place.uy += dy
-      place.box = unitBox(place.unit, place.ux, place.uy)
-    }
   }
 
-  // 电脑图标比原来的方块高，椭圆摆位后相邻两组可能压到彼此的图标/文字，
-  // 这里沿重叠较小的轴把两组各推开一半（含最小间隙），再拉回画布内，直到不压。
-  for (let pass = 0; pass < 80; pass++) {
-    let moved = false
-    for (let i = 0; i < places.length; i++) {
-      for (let j = i + 1; j < places.length; j++) {
-        const a = places[i]!
-        const b = places[j]!
-        const overlapX = Math.min(a.box.x2, b.box.x2) - Math.max(a.box.x1, b.box.x1)
-        const overlapY = Math.min(a.box.y2, b.box.y2) - Math.max(a.box.y1, b.box.y1)
-        if (overlapX <= -GROUP_GAP || overlapY <= -GROUP_GAP) continue
-        if (overlapX <= overlapY) {
-          const shift = (overlapX + GROUP_GAP) / 2
-          const dir = (a.box.x1 + a.box.x2) / 2 <= (b.box.x1 + b.box.x2) / 2 ? 1 : -1
-          a.ux -= dir * shift
-          b.ux += dir * shift
-        } else {
-          const shift = (overlapY + GROUP_GAP) / 2
-          const dir = (a.box.y1 + a.box.y2) / 2 <= (b.box.y1 + b.box.y2) / 2 ? 1 : -1
-          a.uy -= dir * shift
-          b.uy += dir * shift
-        }
-        a.box = unitBox(a.unit, a.ux, a.uy)
-        b.box = unitBox(b.unit, b.ux, b.uy)
-        pullInside(a)
-        pullInside(b)
-        moved = true
+  // 摆位分三带，不再绕本机排一圈：
+  // - 上带：电脑组（电脑图标 + 它的一到多个 Pilot 立方体）
+  // - 中间：本机
+  // - 下带：反控对端与移动端
+  // 每带内按占位盒实际宽度从左到右排，放不下就换行，行内水平居中；上下带相对
+  // 本机对称拉开。所有连线都从同一侧汇入本机，不会横穿整张图，相邻单元之间
+  // 至少隔 GROUP_GAP，名字不会互相压住。
+  const AVAIL_WIDTH = TOPOLOGY_WIDTH - CANVAS_MARGIN * 2
+  const SELF_LABEL_BOTTOM = NAME_OFFSET + STATE_OFFSET + 3
+  const SELF_BLOCK = CROP_HALF_TOP + SELF_LABEL_BOTTOM
+
+  const bandTopUnits = orbitUnits.filter((unit) => unit.group !== null)
+  const bandBottomUnits = orbitUnits.filter((unit) => unit.group === null)
+
+  /** 按可用宽度把一带的单元分成若干行，返回每行与整带高度。 */
+  const packRows = (units: OrbitUnit[]): { rows: OrbitUnit[][]; height: number } => {
+    const rows: OrbitUnit[][] = []
+    let current: OrbitUnit[] = []
+    let currentWidth = 0
+    for (const unit of units) {
+      const box = unitBox(unit, 0, 0)
+      const width = box.x2 - box.x1
+      const needed = current.length > 0 ? currentWidth + GROUP_GAP + width : width
+      if (current.length > 0 && needed > AVAIL_WIDTH) {
+        rows.push(current)
+        current = []
+        currentWidth = 0
       }
+      currentWidth += (current.length > 0 ? GROUP_GAP : 0) + width
+      current.push(unit)
     }
-    if (!moved) break
+    if (current.length > 0) rows.push(current)
+    let height = 0
+    rows.forEach((row, index) => {
+      const rowHeight = Math.max(
+        ...row.map((unit) => {
+          const box = unitBox(unit, 0, 0)
+          return box.y2 - box.y1
+        }),
+      )
+      height += rowHeight + (index > 0 ? ROW_GAP : 0)
+    })
+    return { rows, height }
   }
+
+  const topBand = packRows(bandTopUnits)
+  const bottomBand = packRows(bandBottomUnits)
+  const contentHeight = topBand.height + SELF_BLOCK + bottomBand.height
+  // 内容装得下就用默认画布高，装不下就按需加高（模型把实际高度交给渲染做 viewBox）。
+  const needHeight = contentHeight + MIN_SELF_GAP * 2 + CANVAS_MARGIN * 2
+  const height = Math.max(TOPOLOGY_HEIGHT, needHeight)
+  const freeHeight = height - CANVAS_MARGIN * 2 - contentHeight
+  const selfGap = clamp(freeHeight / 2, MIN_SELF_GAP, MAX_SELF_GAP)
+  const contentTop = Math.max(CANVAS_MARGIN, (height - contentHeight - selfGap * 2) / 2)
+
+  const places: UnitPlace[] = []
+  /** 把一带有序地摆到 [top, …] 上，返回带底 y。 */
+  const layBand = (rows: OrbitUnit[][], top: number): number => {
+    let cursorY = top
+    for (const row of rows) {
+      const dims = row.map((unit) => {
+        const box = unitBox(unit, 0, 0)
+        return {
+          unit,
+          width: box.x2 - box.x1,
+          height: box.y2 - box.y1,
+          relTop: box.y1,
+          relCenterX: (box.x1 + box.x2) / 2,
+        }
+      })
+      const rowHeight = Math.max(...dims.map((d) => d.height))
+      const rowWidth =
+        dims.reduce((sum, d) => sum + d.width, 0) + GROUP_GAP * (dims.length - 1)
+      let cursorX = (TOPOLOGY_WIDTH - rowWidth) / 2
+      for (const d of dims) {
+        const boxCenterX = cursorX + d.width / 2
+        places.push({
+          unit: d.unit,
+          ux: round1(boxCenterX - d.relCenterX),
+          uy: round1(cursorY + (rowHeight - d.height) / 2 - d.relTop),
+        })
+        cursorX += d.width + GROUP_GAP
+      }
+      cursorY += rowHeight + ROW_GAP
+    }
+    return cursorY - (rows.length > 0 ? ROW_GAP : 0)
+  }
+
+  layBand(topBand.rows, contentTop)
+  self.x = CENTER_X
+  self.y = round1(contentTop + topBand.height + selfGap + CROP_HALF_TOP)
+  layBand(bottomBand.rows, contentTop + topBand.height + selfGap + SELF_BLOCK + selfGap)
 
   places.forEach((place) => {
     const unit = place.unit
@@ -495,7 +570,7 @@ export function buildPilotTopology(
     if (!group) return
     group.x = round1(place.ux)
     group.y = round1(place.uy - ICON_OFFSET)
-    group.box = place.box
+    group.box = unitBox(unit, place.ux, place.uy)
     group.links = [...unit.nodes]
       .sort((a, b) => a.x - b.x)
       .map((node) => ({
@@ -563,7 +638,7 @@ export function buildPilotTopology(
       nx = -nx
       ny = -ny
     }
-    if ((mid.x - CENTER_X) * nx + (mid.y - CENTER_Y) * ny < 0) {
+    if ((mid.x - CENTER_X) * nx + (mid.y - height / 2) * ny < 0) {
       nx = -nx
       ny = -ny
     }
@@ -631,11 +706,11 @@ export function buildPilotTopology(
       path:
         `M ${round1(start.x)} ${round1(start.y)} ` +
         `Q ${round1(control.x)} ${round1(control.y)} ${round1(end.x)} ${round1(end.y)}`,
-      dots: [dotAt(0.3), dotAt(0.65)],
+      dots: [dotAt(0.5)],
     })
   }
 
-  return { width: TOPOLOGY_WIDTH, height: TOPOLOGY_HEIGHT, nodes, edges, machineGroups }
+  return { width: TOPOLOGY_WIDTH, height, nodes, edges, machineGroups }
 }
 
 /**
@@ -718,7 +793,7 @@ function cubePaths(x: number, y: number): { top: string; left: string; right: st
 function badgeGlyph(node: TopologyNode): ReactElement {
   if (node.kind === 'self') {
     return (
-      <g className="topo-badge-icon">
+      <g className="topo-badge-icon" transform={`scale(${BADGE_GLYPH_SCALE})`}>
         <circle className="topo-glyph" cx="0" cy="-2.1" r="2.1" />
         <path className="topo-glyph" d="M -4.2 3.6 C -4.2 1.3 -2.3 0 0 0 C 2.3 0 4.2 1.3 4.2 3.6 Z" />
       </g>
@@ -726,16 +801,18 @@ function badgeGlyph(node: TopologyNode): ReactElement {
   }
   if (node.kind === 'mobile') {
     return (
-      <g className="topo-badge-icon">
+      <g className="topo-badge-icon" transform={`scale(${BADGE_GLYPH_SCALE})`}>
         <rect className="topo-glyph-line" x="-3" y="-4.6" width="6" height="9.2" rx="1.5" />
         <circle className="topo-glyph" cx="0" cy="2.6" r="0.8" />
       </g>
     )
   }
   return (
-    <text className="topo-glyph-p" x="0" y="0" dy="0.35em" textAnchor="middle">
-      P
-    </text>
+    <g className="topo-badge-icon" transform={`scale(${BADGE_GLYPH_SCALE})`}>
+      <text className="topo-glyph-p" x="0" y="0" dy="0.35em" textAnchor="middle">
+        P
+      </text>
+    </g>
   )
 }
 

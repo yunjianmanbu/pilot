@@ -32,7 +32,7 @@ interface RemotePilotsPanelProps {
   onDisconnect: (hostId: string) => void
   onRemove: (host: RemoteHostView) => void
   onSetReverse: (hostId: string, enabled: boolean) => void
-  /** 在本机打开系统终端，ssh 到这台远程电脑。 */
+  /** 在本机内嵌终端面板里 ssh 到这台远程电脑（同局域网直连优先，否则走中继）。 */
   onOpenSshTerminal: (hostId: string) => void
   /** 停掉这台机器上正在跑的一条会话（对端 `chat.stop`）。 */
   onStopSession?: (hostId: string, sessionId: string) => void
@@ -402,7 +402,7 @@ export function RemotePilotsPanel({
                       type="button"
                       className="button ghost"
                       disabled={busy || !online}
-                      title={online ? t('在系统终端里 ssh 到这台机器') : t('先连上这台机器再打开 SSH 终端')}
+                      title={online ? t('在本机内嵌终端里 ssh 到这台机器') : t('先连上这台机器再打开 SSH 终端')}
                       onClick={() => onOpenSshTerminal(host.id)}
                     >
                       {t('打开 SSH 终端')}

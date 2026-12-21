@@ -147,6 +147,14 @@ describe('companion remote.* 手机端远程 Pilot 管理', () => {
     ])
   })
 
+  it('openSshTerminal 在手机端直接拒绝：内嵌终端只开在电脑端窗口里', async () => {
+    const { server, calls } = await setup(true)
+    await expect(request(server, 'remote.openSshTerminal', { id: 'host-1' })).rejects.toThrow(
+      '远程终端在电脑端的 Pilot 窗口里打开',
+    )
+    expect(calls).toEqual([])
+  })
+
   it('setReverse 只认严格的 true', async () => {
     const { server, calls } = await setup(true)
     await request(server, 'remote.setReverse', { id: 'host-1', enabled: 'true' })

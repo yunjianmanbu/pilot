@@ -672,8 +672,7 @@
   align-items: center;
   gap: 5px;
   flex: none;
-  /* 筛选行换成两行后，执行中按钮靠右对齐，与上一行的下拉右缘齐平。 */
-  margin-left: auto;
+  /* 紧跟在工作区下拉右侧，与下拉同一行。 */
   height: 32px;
   padding: 0 9px;
   border-radius: 8px;

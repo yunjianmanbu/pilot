@@ -100,6 +100,32 @@ class BatchController {
     await this.store.updateBatch(sessionId, batchId, { runId, status: 'running' }).catch(() => undefined)
   }
 
+  /**
+   * 暂停后用户点「继续」：续跑发的是被中断那一批的指令，但新一轮带着新 runId。
+   * armed 里没有东西、bind 绑不上；这一轮结束 settleBatch 也找不到 running 的
+   * 批次，于是它只是单独跑了一轮，下一批永远不会自动起——整份计划就卡在暂停处。
+   *
+   * 这里把被中断退回 pending（仍带着旧 runId）的那一批认回来，挂到新 runId 上、
+   * 状态回到 running：settle 随后认得出它，正常完成就照常推进下一批。
+   * 只认「计划开着自动推进、没有失败批、当前没有批次在 running」的那一批。
+   */
+  async claimResume(sessionId: string, runId: string): Promise<BatchItem | null> {
+    if (!runId) return null
+    const plan = this.store.batches(sessionId)
+    if (!plan || plan.autoAdvance === false) return null
+    if (plan.items.some((item) => item.status === 'failed')) return null
+    if (plan.items.some((item) => item.status === 'running')) return null
+    const interrupted = plan.items.find((item) => item.status === 'pending' && Boolean(item.runId))
+    if (!interrupted) return null
+    const next = await this.store.updateBatch(sessionId, interrupted.id, {
+      runId,
+      status: 'running',
+      note: '',
+    })
+    this.emit(sessionId)
+    return next?.items.find((item) => item.id === interrupted.id) ?? null
+  }
+
   /** 这次运行是不是计划里某一批（结算、推进、续跑都由本控制器负责）。 */
   owns(sessionId: string, runId: string): boolean {
     if (!runId) return false

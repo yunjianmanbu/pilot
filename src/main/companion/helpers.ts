@@ -7,8 +7,13 @@
  */
 import type { IncomingMessage } from 'node:http'
 import { networkInterfaces } from 'node:os'
-import { safeStorage } from 'electron'
 import type { CompanionPhone } from '../../shared/types'
+import {
+  decryptSecret,
+  encryptSecret,
+  resealLegacyPrefixedSecret,
+  secretStorageAvailable,
+} from '../local-secret'
 import type { LearningEntry } from '../agent/learning'
 import {
   PAIR_EXPIRY_MS,
@@ -17,7 +22,7 @@ import {
   PHONE_LEARNING_TITLE_LIMIT,
   PHONE_LEARNING_URL_LIMIT,
 } from './constants'
-import type { StoredPhone } from './types'
+import type { CompanionState, StoredPhone } from './types'
 
 export function nowIso(): string {
   return new Date().toISOString()
@@ -114,8 +119,8 @@ export function asRecord(value: unknown): Record<string, unknown> {
 
 export function seal(value: string): string {
   try {
-    if (safeStorage.isEncryptionAvailable()) {
-      return `s1:${safeStorage.encryptString(value).toString('base64')}`
+    if (secretStorageAvailable()) {
+      return `s1:${encryptSecret(value).toString('base64')}`
     }
   } catch {
     // Fall back to an unsealed base64 value.
@@ -125,12 +130,39 @@ export function seal(value: string): string {
 
 export function unseal(value: string): string {
   if (value.startsWith('s1:')) {
-    return safeStorage.decryptString(Buffer.from(value.slice(3), 'base64'))
+    return decryptSecret(Buffer.from(value.slice(3), 'base64'))
   }
   if (value.startsWith('p1:')) {
     return Buffer.from(value.slice(3), 'base64').toString('utf8')
   }
   throw new Error('Unknown sealed value')
+}
+
+/**
+ * 把 `companion.json` 里旧版（系统钥匙串）封的配对凭据改用本机文件密钥重封。
+ * 返回是否有改动，调用方负责保存。
+ */
+export function resealLegacyCompanionSecrets(
+  state: Pick<CompanionState, 'phones' | 'codeKeys'>,
+): boolean {
+  let changed = false
+  const reassign = (value: string | undefined): string | undefined => {
+    if (!value) return value
+    const next = resealLegacyPrefixedSecret(value)
+    if (!next) return value
+    changed = true
+    return next
+  }
+  for (const phone of Object.values(state.phones ?? {})) {
+    if (phone.tokenSealed) phone.tokenSealed = reassign(phone.tokenSealed)
+    phone.pcToPhone = reassign(phone.pcToPhone) ?? phone.pcToPhone
+    phone.phoneToPc = reassign(phone.phoneToPc) ?? phone.phoneToPc
+  }
+  if (state.codeKeys?.privateSealed) {
+    state.codeKeys.privateSealed =
+      reassign(state.codeKeys.privateSealed) ?? state.codeKeys.privateSealed
+  }
+  return changed
 }
 
 export function publicPhone(phone: StoredPhone, online: boolean): CompanionPhone {

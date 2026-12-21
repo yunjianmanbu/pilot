@@ -206,6 +206,23 @@ describe('what a browser visitor may not touch', () => {
     expect(isHostOnlyMethod('models.update')).toBe(false)
   })
 
+  it('keeps app restart and Super Pilot for whoever can manage this computer', () => {
+    for (const method of [
+      'app.state',
+      'app.restartWhenIdle',
+      'app.cancelRestartWhenIdle',
+      'super.status',
+      'super.messages',
+      'super.send',
+      'super.cancel',
+      'super.reset',
+      'super.rescue',
+    ]) {
+      expect(isLocalOnlyMethod(method), method).toBe(false)
+      expect(isHostOnlyMethod(method), method).toBe(true)
+    }
+  })
+
   it('leaves the work itself open: sessions, chat, files, approvals, review', () => {
     for (const method of [
       'sessions.list',

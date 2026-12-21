@@ -37,6 +37,11 @@ export interface RemotePairingTarget {
   secret: string
   /** B 端的 P-256 公钥（base64url，原始 64 字节）。 */
   hostPublicKey: string
+  /**
+   * 局域网直连回退地址（载荷里的 `l`，形如 `ws://192.168.0.105:PORT/ws`）。
+   * 同网段时先连它，连不上（跨网段或地址过期）再走中继房间。
+   */
+  lanHint?: string
 }
 
 function decodePayload(raw: string): Record<string, unknown> {
@@ -125,6 +130,7 @@ export function parseRemotePairingText(text: unknown): RemotePairingTarget {
     lookup,
     secret,
     hostPublicKey: hostPublicKeyRaw,
+    ...(lanHint ? { lanHint } : {}),
   }
 }
 
