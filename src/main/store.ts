@@ -2059,6 +2059,105 @@ export class Store {
     return gone
   }
 
+  /** 只改工作区的显示名：不动路径，也不碰磁盘。 */
+  async renameWorkspace(pathInput: string, nameInput: string): Promise<WorkspaceSummary> {
+    const name = String(nameInput ?? '').trim().slice(0, 120)
+    if (!name) throw new Error('工作区名称不能为空')
+    const key = workspacePathKey(pathInput)
+    const record = this.state.workspaces.find(
+      (workspace) => workspace.path === pathInput || workspacePathKey(workspace.path) === key,
+    )
+    if (!record) throw new Error(`没有这个工作区：${pathInput}`)
+    record.name = name
+    await this.save()
+    return this.workspaces().find((workspace) => workspace.path === record.path)!
+  }
+
+  /**
+   * 改工作区的注册路径。
+   *
+   * 只改 Pilot 里的登记指向，不搬磁盘文件：新目录必须已经存在。会话、任务目录、
+   * 当前工作区与默认工作区的指针，连同外置的运行记录（runs/<哈希>.jsonl）一起换，
+   * 否则重启后会出现「会话指向一个不存在的工作区」或「运行记录丢了」。
+   */
+  async updateWorkspacePath(pathInput: string, targetInput: string): Promise<WorkspaceSummary> {
+    const key = workspacePathKey(pathInput)
+    const record = this.state.workspaces.find(
+      (workspace) => workspace.path === pathInput || workspacePathKey(workspace.path) === key,
+    )
+    if (!record) throw new Error(`没有这个工作区：${pathInput}`)
+    const source = record.path
+    if (record.parentPath) {
+      throw new Error('任务目录不能单独改路径：请改它所属的主工作区，任务目录会跟着一起换。')
+    }
+    if (this.anyRunning()) throw new Error('有任务正在运行，等它结束后再改工作区路径')
+    if (!targetInput.trim()) throw new Error('新路径不能为空')
+    const info = await stat(resolve(targetInput)).catch(() => null)
+    if (!info || !info.isDirectory()) {
+      throw new Error('新路径必须是一个已经存在的文件夹（这里只改登记指向，不搬磁盘文件）')
+    }
+    const target = await realpath(resolve(targetInput))
+    if (target === source) throw new Error('新旧路径相同，无需修改')
+    if (this.state.workspaces.some((workspace) => workspace.path === target)) {
+      throw new Error(`新路径已经是另一个工作区：${target}`)
+    }
+    // 主工作区连同「每个任务一个文件夹」产生的任务目录一起换。
+    const moved = this.state.workspaces.filter(
+      (workspace) => workspace.path === source || workspace.parentPath === source,
+    )
+    const remap = new Map<string, string>()
+    const trimmedTarget = target.replace(/[\\/]+$/, '')
+    for (const workspace of moved) {
+      remap.set(workspace.path, trimmedTarget + workspace.path.slice(source.length))
+    }
+    for (const [from, to] of remap) {
+      const loaded = this.runsLoaded.has(from)
+      this.runsLoaded.delete(from)
+      if (loaded || this.runsStorage().existsSync(from)) {
+        await this.runsStorage().move(from, to)
+        this.runsLoaded.add(to)
+      }
+    }
+    this.state.workspaces = this.state.workspaces.map((workspace) => {
+      const next = remap.get(workspace.path)
+      if (!next) return workspace
+      return {
+        ...workspace,
+        path: next,
+        ...(workspace.parentPath
+          ? { parentPath: remap.get(workspace.parentPath) ?? workspace.parentPath }
+          : {}),
+      }
+    })
+    for (const session of this.state.sessions) {
+      const next = remap.get(session.workspacePath)
+      if (next) session.workspacePath = next
+    }
+    const active = this.state.activeWorkspace
+    if (active && remap.has(active)) this.state.activeWorkspace = remap.get(active)!
+    const defaultKey = workspacePathKey(this.state.settings.defaultWorkspacePath)
+    if (defaultKey) {
+      for (const [from, to] of remap) {
+        if (workspacePathKey(from) === defaultKey) {
+          this.state.settings.defaultWorkspacePath = to
+          break
+        }
+      }
+    }
+    // 专员面板里勾选的主仓库/成员仓库/范围清单也指向这个工作区，一起换。
+    for (const specialist of this.state.specialists) {
+      if (remap.has(specialist.primaryRoot)) specialist.primaryRoot = remap.get(specialist.primaryRoot)!
+      if (specialist.memberRoots?.length) {
+        specialist.memberRoots = specialist.memberRoots.map((entry) => remap.get(entry) ?? entry)
+      }
+      if (specialist.workspacePaths?.length) {
+        specialist.workspacePaths = specialist.workspacePaths.map((entry) => remap.get(entry) ?? entry)
+      }
+    }
+    await this.save()
+    return this.workspaces().find((workspace) => workspace.path === target)!
+  }
+
   async removeWorkspace(path: string): Promise<void> {
     // 默认工作区不能移除。它是「新建任务」与每次启动的落点：删掉之后用户下次
     // 开工只会落回 Pilot 自己的目录，而他并没有要求换地方。要换位置就去设置 →

@@ -66,7 +66,7 @@ export function AppearanceSettings({
     onThemeChange(value)
   }
   return (
-    <>
+    <div className="unified-section-body">
       <div className="appearance-block">
         <span className="field-label">{t("界面模式")}</span>
         <div className="appearance-modes" role="group" aria-label={t("界面模式")}>
@@ -150,6 +150,6 @@ export function AppearanceSettings({
           />
         </Field>
       </div>
-    </>
+    </div>
   )
 }

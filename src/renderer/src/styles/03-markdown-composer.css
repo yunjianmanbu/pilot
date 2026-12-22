@@ -1914,11 +1914,16 @@ div.reasoning-block:hover {
   color: var(--muted);
 }
 
-/* 选中项用 accent 淡底，而不是比面板更亮的一层：面板本身已经是浮层色，
-   再叠亮一层几乎看不出来；带色相才能一眼分辨「回车会选哪个」。 */
+/* 选中项用实心强调色：面板本身是浮层色，之前 16% accent 淡底几乎看不出区别；
+   与底栏、设置导航同色才一眼分辨「回车会选哪个」。 */
 .composer-mention-item.is-active {
-  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
-  color: var(--text);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.composer-mention-item.is-active > svg,
+.composer-mention-item.is-active .composer-mention-desc {
+  color: color-mix(in srgb, var(--accent-ink) 86%, transparent);
 }
 
 .composer-mention-item:hover:not(.is-active) {
@@ -2099,43 +2104,56 @@ div.reasoning-block:hover {
   padding: 5px 8px 7px 11px;
 }
 
-/* ── 输入框上方的三块面板（待办 / 定时任务 / 分批）────────────────────────
+/* ── 输入框上方的面板（待办 / 定时任务 / 分批 / 计划）────────────────────
  *
- * 默认纵向堆叠（有内容时它们各是一张卡）。三块都空、也没有计划时，composer
- * 给容器挂上 data-compact="1"，改成横向并排：纵向三张空卡 = 3 × (29px 收起高
- * + 7px 间距) ≈ 108px，并排后只有一条 30px。
+ * 默认纵向堆叠（有内容时它们各是一张卡）。静止时——会话没在跑、分批没有进行中
+ * 的批次、计划已经结束——composer 给容器挂上 data-compact="1"，改成横向并排：
+ * 纵向四张卡约 130px，并排后只有一条约 27px；一有任务跑起来就回到纵向，进度
+ * 一眼可见。
  *
- * 空态不显示右侧那句长说明（`.todo-summary-text`）——三列各只占 1/3 宽，长句
- * 会被省略号切成半句，反而更乱；徽标、图标和展开箭头仍在，点开就是完整卡片。
- * 展开时整行还原成纵向（下面的 :has 规则），否则展开体会被挤在 1/3 宽里。
+ * 并排时不显示右侧那句长说明（`.todo-summary-text` / `.plan-goal`）——一条里塞
+ * 四段长句会把每个标签挤成半句；只留徽标、计数（`.todo-count`、`.batches-ratio`、
+ * `.plan-progress`）、图标和展开箭头，点开就是完整卡片。
+ * 展开时整行还原成纵向（下面的 :has 规则），否则展开体会被挤在一条里。
  * 用 :has 是好事：展开状态本来就在 details 自己的 DOM 上，不需要再报一遍。 */
 .composer-panel-stack[data-compact='1']:not(:has(> details[open])) {
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  /* 并排后各卡片自己的 margin 归零，与下方输入区的 7px 间距改由容器补上，
+  /* 并排后各卡片自己的 margin 归零，与下方输入区的 4px 间距改由容器补上，
      和纵向堆叠时的观感保持一致；窄窗口时宁可换行也不要溢出。 */
   flex-wrap: wrap;
-  margin: 0 0 7px;
+  margin: 0 0 4px;
 }
 
-/* 纵向堆叠时靠卡片自带的 margin 拉开间距（`.todo-panel` 下 7px、`.schedule-panel`
-   再上 6px）；并排时这两条 margin 会把定时那一块压低 6px，所以归零，间距交给 gap。 */
-.composer-panel-stack[data-compact='1']:not(:has(> details[open])) > .todo-panel {
+/* 纵向堆叠时靠卡片自带的 margin 拉开间距（`.todo-panel` 下 4px、`.schedule-panel`
+   再上 4px）；并排时这两条 margin 会把定时那一块压低 4px，所以归零，间距交给 gap。 */
+.composer-panel-stack[data-compact='1']:not(:has(> details[open])) > .todo-panel,
+.composer-panel-stack[data-compact='1']:not(:has(> details[open])) > .plan-panel {
   flex: 0 0 auto;
   margin: 0;
 }
 
-.composer-panel-stack[data-compact='1']:not(:has(> details[open])) > .todo-panel > summary {
-  padding: 5px 8px;
-}
-
-.composer-panel-stack[data-compact='1']:not(:has(> details[open])) > .todo-panel .todo-summary-text {
+.composer-panel-stack[data-compact='1']:not(:has(> details[open])) .todo-summary-text,
+.composer-panel-stack[data-compact='1']:not(:has(> details[open])) .plan-goal {
   display: none;
 }
 
+/* 并排时上面的长句被隐藏，计数单独放一个小标签（纵向时已有完整说明，默认不显示）。 */
+.todo-count {
+  display: none;
+  flex: none;
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  font-variant-numeric: tabular-nums;
+}
+
+.composer-panel-stack[data-compact='1']:not(:has(> details[open])) .todo-count {
+  display: inline-flex;
+}
+
 /* 并排时不再额外加「＋」：定时任务那块自带「＋ 新建」按钮，两个加号相邻会被读成
- * 同一个入口；这三格点开都是展开卡片（不是新建），可展开性已经由右侧的箭头表示。 */
+ * 同一个入口；这几格点开都是展开卡片（不是新建），可展开性已经由右侧的箭头表示。 */
 
 /* ── 面板开关下拉 ────────────────────────────────────────────────────────
  * 三颗「圆点＋文字」按钮常驻要吃掉约 190px，而这一排本来就有图片 / 文件 /
@@ -2304,8 +2322,8 @@ div.reasoning-block:hover {
 }
 
 .delivery-toggle button.is-active {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
   font-weight: 600;
 }
 

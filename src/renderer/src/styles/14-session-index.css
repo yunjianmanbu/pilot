@@ -37,7 +37,8 @@
   padding: 8px 6px 8px 10px;
   border-color: var(--line);
   background: color-mix(in srgb, var(--panel-2) 92%, transparent);
-  box-shadow: var(--shadow-soft);
+  /* 展开时是盖在正文上的浮层，投影跟菜单同一档。 */
+  box-shadow: var(--float-shadow);
 }
 
 .session-index-rail {

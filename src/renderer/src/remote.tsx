@@ -24,7 +24,7 @@ function reportRendererError(summary: string, stack?: string): void {
   void window.pilot
     ?.reportRendererError({
       summary: `remote: ${summary.slice(0, 220)}`,
-      stack: stack?.split('\n').slice(0, 4).join('\n').slice(0, 400),
+      stack: stack?.split('\n').slice(0, 9).join('\n').slice(0, 1200),
     })
     .catch(() => undefined)
 }

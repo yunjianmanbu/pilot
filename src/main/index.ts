@@ -22,7 +22,7 @@ import { closeAllAppWindows } from "./app-window";
 import { stopAppPreview } from "./app-preview";
 import { applyLoginItemEnabled } from "./login-item";
 import { ensureMacGuardian, removeMacGuardian } from "./mac-guardian";
-import { stopSharedPluginHosts } from "./plugins/shared";
+import { stopSharedPluginHosts, reloadSharedPluginHosts } from "./plugins/shared";
 import { createStartupFallback } from "./startup-fallback";
 import { registerDevExitGuard } from "./dev-instance-guard";
 import {
@@ -83,6 +83,7 @@ import {
   setPluginEnabled,
   setSignaturePolicy,
   signInstalledPlugin,
+  syncBuiltinPlugins,
   trustPublicKey,
   untrustPublicKey,
 } from "./plugins/studio";
@@ -534,6 +535,23 @@ app
           area: "startup",
           event: "workspace-plugins-adopted",
           detail: { plugins: adoptedPlugins.plugins.length, grants: adoptedPlugins.grants.length },
+        });
+      }
+      // 已安装的内置插件 / 应用跟着应用版本走：升级后 `~/.pilot/plugins/<id>` 里
+      // 还是旧代码（新版本内置插件新增的能力不会生效），这里逐条比内容，旧了就
+      // 覆盖并重签，授权记录保留。
+      const syncedPlugins = await syncBuiltinPlugins("", {})
+        .catch(() => null);
+      if (syncedPlugins && (syncedPlugins.updated.length > 0 || syncedPlugins.failed.length > 0)) {
+        if (syncedPlugins.updated.length > 0) await reloadSharedPluginHosts().catch(() => undefined);
+        log({
+          area: "startup",
+          event: "builtin-plugins-synced",
+          detail: {
+            updated: syncedPlugins.updated.join(","),
+            failed: syncedPlugins.failed.join(","),
+            checked: syncedPlugins.checked,
+          },
         });
       }
     }
@@ -1343,8 +1361,12 @@ app.on("before-quit", (event) => {
     const stopped = Promise.all(
       runners.map((runner) => runner.shutdown().catch(() => undefined)),
     );
+    // 崩溃聚合窗口里的统计也要在退出前落盘，否则最后 60 秒的汇总会丢。
+    const flushed = appState.appLog?.flush() ?? Promise.resolve();
     const timeout = new Promise<void>((resolve) => setTimeout(resolve, 3_000));
-    void Promise.race([stopped, timeout]).finally(() => app.quit());
+    void Promise.race([Promise.all([stopped, flushed]), timeout]).finally(() =>
+      app.quit(),
+    );
     return;
   }
   // 超级 Pilot 自己的引擎与窗口也要收尾：它不在主引擎的夹具里。

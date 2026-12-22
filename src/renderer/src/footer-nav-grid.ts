@@ -51,3 +51,25 @@ export function nextFooterNavIndex(
       return null
   }
 }
+
+/** 底栏入口里与「选中唯一」有关的最小形状。 */
+export interface FooterActiveEntry {
+  key: string
+  active?: boolean
+}
+
+/**
+ * 让底栏同时只有一格处于选中状态。
+ *
+ * 「反馈」是浮在页面上的弹框，没有自己的 view：弹框打开时 view 还停在上一个页面，
+ * 页面那一格与「反馈」会同时标 active，底栏亮两格（用户报的「点击反馈后显示两个
+ * 都选中」）。传入独占格的 key（弹框打开时是 'feedback'）就只保留那一格，其余
+ * 一律让位；传 null（弹框关着）原样返回，不改任何东西。
+ */
+export function soleFooterActive<T extends FooterActiveEntry>(
+  items: T[],
+  exclusiveKey: string | null,
+): T[] {
+  if (!exclusiveKey) return items
+  return items.map((item) => ({ ...item, active: item.key === exclusiveKey }))
+}

@@ -45,6 +45,12 @@ describe('应用级日志', () => {
     expect(redactDetailValue(undefined)).toBeNull()
   })
 
+  it('stack 字段放宽到 1200 字符，其它字段仍截到 240', () => {
+    const value = redactDetailValue({ stack: 'x'.repeat(1500), summary: 'y'.repeat(500) }) as Record<string, string>
+    expect(value['stack']).toHaveLength(1200)
+    expect(value['summary']).toHaveLength(240)
+  })
+
   it('序列化成单行 JSON，带时间与级别', () => {
     const line = serializeEntry({ area: 'module-check', event: 'scan.completed', level: 'warn' }, new Date('2026-11-16T00:00:00.000Z'))
     expect(line.endsWith('\n')).toBe(true)
@@ -82,5 +88,54 @@ describe('应用级日志', () => {
     const log = createAppLog({ dir: join(root, 'missing', '\u0000bad') })
     expect(() => log.write({ area: 'run', event: 'run.settled' })).not.toThrow()
     await expect(log.recent(5)).resolves.toEqual([])
+  })
+
+  it('同一崩溃摘要在窗口内只写首条与一条汇总，不同摘要分开', async () => {
+    const moment = new Date(2026, 0, 5, 10, 0, 0)
+    const log = createAppLog({
+      dir: join(root, 'aggregate'),
+      now: () => moment,
+      aggregateWindowMs: 20,
+    })
+    const crash = {
+      area: 'crash',
+      event: 'renderer-error',
+      level: 'warn' as const,
+      detail: {
+        source: 'renderer',
+        summary: 'ResizeObserver loop completed with undelivered notifications.',
+        noise: true,
+      },
+    }
+    log.write(crash)
+    log.write(crash)
+    log.write(crash)
+    log.write({ ...crash, detail: { ...crash.detail, summary: 'TypeError: boom' } })
+    await log.flush()
+
+    const records = await log.recent(10)
+    expect(records).toHaveLength(3)
+    const repeated = records.filter((item) => item.detail?.['occurrences'] === 3)
+    expect(repeated).toHaveLength(1)
+    expect(repeated[0]?.event).toBe('renderer-error')
+    expect(repeated[0]?.level).toBe('warn')
+    expect(repeated[0]?.detail).toMatchObject({
+      noise: true,
+      firstAt: moment.toISOString(),
+      lastAt: moment.toISOString(),
+    })
+    expect(records.filter((item) => item.detail?.['summary'] === 'TypeError: boom')).toHaveLength(1)
+  })
+
+  it('writeSync 直接同步落盘，不经过异步队列', async () => {
+    const log = createAppLog({ dir: join(root, 'sync') })
+    log.writeSync({
+      area: 'crash',
+      event: 'uncaught-exception',
+      level: 'error',
+      detail: { source: 'main', summary: 'boom' },
+    })
+    const records = await log.recent(10)
+    expect(records.some((item) => item.event === 'uncaught-exception')).toBe(true)
   })
 })

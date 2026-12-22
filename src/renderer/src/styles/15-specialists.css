@@ -122,8 +122,20 @@
 }
 
 .specialists-card.is-active {
-  background: var(--panel-2);
-  color: var(--text);
+  /* 实心强调色选中卡：内部标签、可写根、工作台行全部换成 --accent-ink 系。 */
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.specialists-card.is-active .specialists-card-root,
+.specialists-card.is-active .specialists-card-meta {
+  color: color-mix(in srgb, var(--accent-ink) 86%, transparent);
+}
+
+.specialists-card.is-active .specialists-tag,
+.specialists-card.is-active .specialists-tag.is-partner {
+  background: color-mix(in srgb, var(--accent-ink) 16%, transparent);
+  color: var(--accent-ink);
 }
 
 .specialists-card:focus-visible {
@@ -549,7 +561,7 @@
   border: 0;
   /* 下边线永远占位：选中/未选中切换时文字不会上下跳一行。 */
   border-bottom: 2px solid transparent;
-  border-radius: 0;
+  border-radius: 8px;
   background: transparent;
   color: var(--faint);
   text-align: left;
@@ -561,9 +573,11 @@
   color: var(--text);
 }
 
+/* 与底栏、设置导航同一套选中语言：实心强调色 + --accent-ink 前景。 */
 .specialists-tab.active {
-  border-bottom-color: var(--accent);
-  color: var(--text);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
 }
 
 /* 条数角标：11px 小胶囊，跟着页签名走，不再是概览位上的大数字。 */
@@ -581,8 +595,8 @@
 }
 
 .specialists-tab.active .specialists-tab-value {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--accent-ink) 18%, transparent);
+  color: var(--accent-ink);
 }
 
 .specialists-tab-label {
@@ -723,8 +737,13 @@
 }
 
 .specialists-target.active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.specialists-target.active .specialists-target-meta {
+  color: color-mix(in srgb, var(--accent-ink) 86%, transparent);
 }
 
 .specialists-target > span:first-child {
@@ -1026,7 +1045,8 @@
   border: 1px solid var(--line);
   border-radius: 10px;
   background: color-mix(in srgb, var(--panel-2) 94%, transparent);
-  box-shadow: var(--shadow-soft);
+  /* 浮在正文之上的任务板，用浮层级投影。 */
+  box-shadow: var(--float-shadow);
   overflow: hidden;
 }
 
@@ -1284,7 +1304,8 @@
     bottom: 0;
     z-index: 12;
     width: min(var(--chat-side-width), 92%);
-    box-shadow: var(--shadow-soft);
+    /* 窄窗下右栏改成盖在正文上的抽屉，用浮层级投影。 */
+    box-shadow: var(--float-shadow);
   }
 }
 

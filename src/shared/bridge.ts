@@ -632,8 +632,8 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
         invoke('pilot:plugin-install', workspace, input),
       installMarket: (workspace: string, id: string) =>
         invoke('pilot:plugin-install-market', workspace, id),
-      installBuiltin: (workspace: string, id: string, kind?: 'plugin' | 'app') =>
-        invoke('pilot:plugin-install-builtin', workspace, id, kind),
+      installBuiltin: (workspace: string, id: string, kind?: 'plugin' | 'app', update?: boolean) =>
+        invoke('pilot:plugin-install-builtin', workspace, id, kind, update),
       draft: (workspace: string, input) => invoke('pilot:plugin-draft', workspace, input),
       draftInstall: (workspace: string, input) =>
         invoke('pilot:plugin-draft-install', workspace, input),

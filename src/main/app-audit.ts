@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import type { AppLogEntry } from './app-log'
+import type { AppLogEntry, AppLogLevel } from './app-log'
 import type { ApprovalDecidedBy, RunEvent, RunRecord } from '../shared/types'
 
 /**
@@ -16,6 +16,12 @@ import type { ApprovalDecidedBy, RunEvent, RunRecord } from '../shared/types'
  */
 
 const MAX_FIELD = 240
+const MAX_STACK_FRAMES = 8
+const MAX_STACK_CHARS = 1200
+/** 无害但会刷屏的已知噪声：降级为 warn 并打标记，不再当成 error 淹没真崩溃。 */
+const KNOWN_NOISE = /ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/i
+/** 未处理的 Promise 拒绝更接近「被忽略的错误」而不是进程级崩溃。 */
+const WARN_CRASH_EVENTS = new Set(['unhandled-rejection'])
 
 export type { ApprovalDecidedBy }
 
@@ -43,6 +49,30 @@ export function describeError(error: unknown): string {
   } catch {
     return collapse(String(error))
   }
+}
+
+/** 识别已知无害噪声（例如 ResizeObserver 回调里的布局提示）。 */
+export function isKnownNoise(summary: string): boolean {
+  return KNOWN_NOISE.test(summary)
+}
+
+/**
+ * 栈帧归一化：折叠用户主目录与带用户名的系统路径，只保留前八层、限长 1200 字符。
+ * 写盘前仍会过 `app-log.ts` 的 `redactSecrets`，这里只去掉本机身份信息。
+ */
+export function sanitizeStack(stack: string): string {
+  if (!stack) return ''
+  const home = homedir()
+  let text = home ? stack.split(home).join('~') : stack
+  text = text.replace(/[A-Za-z]:\\Users\\[^\\\s/]+/g, 'C:\\Users\\~')
+  text = text.replace(/\/(?:Users|home)\/[^/\s]+/g, '/~')
+  const lines = text.split('\n')
+  const frames = lines
+    .slice(1)
+    .filter((line) => line.trimStart().startsWith('at '))
+    .slice(0, MAX_STACK_FRAMES)
+  const kept = frames.length > 0 ? [lines[0] ?? '', ...frames] : lines.slice(0, MAX_STACK_FRAMES)
+  return kept.join('\n').slice(0, MAX_STACK_CHARS)
 }
 
 type ApprovalEvent = Extract<RunEvent, { type: 'tool.approval_resolved' }>
@@ -193,12 +223,27 @@ export function autonomyAuditEntry(input: {
   }
 }
 
-export function crashEntry(input: {  event: string
+export function crashEntry(input: {
+  event: string
   source: 'main' | 'renderer' | 'child'
   error?: unknown
   detail?: Record<string, unknown>
+  /** 显式级别优先；不给时按事件分 error / warn，已知噪声强制降为 warn。 */
+  level?: AppLogLevel
 }): AppLogEntry {
   const detail: Record<string, unknown> = { source: input.source, ...input.detail }
-  if (input.error !== undefined) detail['summary'] = describeError(input.error)
-  return { area: 'crash', event: input.event, level: 'error', detail }
+  if (input.error !== undefined) {
+    detail['summary'] = describeError(input.error)
+    if (input.error instanceof Error && input.error.stack && detail['stack'] === undefined) {
+      detail['stack'] = sanitizeStack(input.error.stack)
+    }
+  }
+  if (typeof detail['stack'] === 'string') detail['stack'] = sanitizeStack(detail['stack'])
+  const summary = typeof detail['summary'] === 'string' ? detail['summary'] : ''
+  const noise = isKnownNoise(summary)
+  if (noise) detail['noise'] = true
+  const level: AppLogLevel = noise
+    ? 'warn'
+    : input.level ?? (WARN_CRASH_EVENTS.has(input.event) ? 'warn' : 'error')
+  return { area: 'crash', event: input.event, level, detail }
 }

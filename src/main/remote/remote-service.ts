@@ -16,6 +16,7 @@ import type {
   RemoteDesktopFrame,
   RemoteDesktopInputEvent,
   RemoteDesktopStatus,
+  RemoteDesktopTiles,
   RemoteHostLoad,
   RemoteHostView,
   RemoteRunningSession,
@@ -24,6 +25,7 @@ import type {
   RemoteSshTerminalResult,
   RemoteTerminalEvent,
 } from '../../shared/types'
+import { parseRemoteDesktopTiles } from './remote-desktop-tiles'
 import type { Store } from '../store'
 import {
   pairRemoteDesktop,
@@ -725,6 +727,9 @@ export class RemoteService {
     }
     // 对端内容没变：只回一个空壳，调用方保留上一张图。
     if (record['unchanged'] === true) return { ...base, dataUrl: '', unchanged: true }
+    // 分块增量：对端只回了变化块，没有整帧。
+    const tiles = parseRemoteDesktopTiles(record['tiles'])
+    if (tiles) return { ...base, dataUrl: '', unchanged: false, tiles }
     if (!dataUrl.startsWith('data:image/')) throw new Error('对端没有返回画面')
     return { ...base, dataUrl, unchanged: false }
   }

@@ -258,6 +258,17 @@ export function summarizeTool(tool: ToolView): string {
     }
     case 'propose_self_update':
       return text(args['title'])
+    case 'pilot_app': {
+      const action = text(args['action'])
+      const target = text(args['workspacePath']) || text(args['targetPath'])
+      if (action === 'delete-workspace') {
+        return t("移除工作区 {v1}{v2}", {
+          v1: target || '—',
+          v2: args['deleteFiles'] === true ? t("（并删除磁盘目录）") : t("（只移除登记，不删磁盘文件）"),
+        })
+      }
+      return target ? `${action} ${target}` : action
+    }
     case 'get_file_info':
       return text(args['path'])
     default:
@@ -325,11 +336,40 @@ function lastStepIndexes(messages: StoredMessage[]): Map<string, number> {
  * How many further tool calls a report may still have ahead of it in its run
  * before it counts as a mid-run checkpoint instead of the conclusion.
  *
- * One call is ordinary cleanup (delete the temporary script, stop a process) and
- * the report above it is still the answer. Two or more mean the run kept working
- * after writing that report, so the report was a progress note.
+ * A few calls are ordinary close-out work - verify a number with one more
+ * read, update the plan, delete a temporary script - and the report above them
+ * is still the answer. The bar used to be two calls, and a real run that wrote
+ * its `## 结果` report and then spent three closing calls checking it lost the
+ * answer slot: the report became a folded note and a later `## 逐项收尾` recap
+ * was shown as the conclusion. A checkpoint that really was written mid-run is
+ * followed by a long stretch of work (the case behind this rule had 100+ calls
+ * after it), so eight further calls - the stall threshold the loop already uses
+ * in `step-budget.ts` - separate the two without demoting a closing check.
+ *
+ * A run can also write several report-shaped blocks inside that stretch - four
+ * `## 结果` rewrites in a row, the last one shorter than the first. The newest
+ * outcome report is the final answer; only a closing/recap heading (see
+ * `isConclusionReport`) stays in the process.
  */
-const REPORT_CHECKPOINT_CALLS = 2
+const REPORT_CHECKPOINT_CALLS = 8
+
+/**
+ * Whether a report-shaped block announces itself as the run's outcome.
+ *
+ * A run often writes several report-shaped blocks: an intermediate `## 复盘`,
+ * the `## 逐项收尾` that only adds validation detail to the answer above it,
+ * and a final `## 结果` that rewrites the whole conclusion. The heading decides
+ * which one may take the answer slot: a closing, recap or status heading stays
+ * in the process; any other heading (结果、结论、验证结果、逐项结论 …) points at an
+ * outcome. A block without a markdown heading does not qualify on its own.
+ */
+const SUPPLEMENT_REPORT_HEADING =
+  /收尾|收口|补充|复盘|复查|复核|核对|校验|状态|清单|待办|未验证|进度|修正|更新|记录|后续|下一步/
+export function isConclusionReport(text: string): boolean {
+  const heading = /^#{1,6}\s+(.+)$/m.exec(text)
+  if (!heading) return false
+  return !SUPPLEMENT_REPORT_HEADING.test(heading[1]!.trim())
+}
 
 /** Tool calls of the same run that still come after each message. */
 function callsAfterEach(messages: StoredMessage[]): number[] {
@@ -366,15 +406,36 @@ function callsAfterEach(messages: StoredMessage[]): number[] {
  * `## 复盘` written before 100 more tool calls locked the answer slot, and the
  * run's real conclusion (2305 characters, table included) was demoted to a note
  * inside the collapsed box - the reader saw the whole result as one line of
- * process. So a report with two or more further calls of the same run ahead of it
- * does not claim the slot, and a later report can. One trailing cleanup call is
- * still allowed to sit under the report, which is the common case.
+ * process. So a report with a long stretch of work after it (`REPORT_CHECKPOINT_CALLS`)
+ * does not claim the slot, and a later report can. A few closing calls - verify
+ * one number, update the plan, delete a temporary script - are still allowed to
+ * sit under the report, which is the common case.
  */
 export function answerMessageIds(messages: StoredMessage[]): Set<string> {
   const lastStep = lastStepIndexes(messages)
   const workAfter = callsAfterEach(messages)
   const out = new Set<string>()
-  const deliveredRuns = new Set<string>()
+  // The report that owns the answer slot of each run, decided up front so that
+  // a rewritten conclusion replaces the earlier one and a closing recap never
+  // does. First pass: every run's last outcome report, or its first report when
+  // none of them announces an outcome.
+  const reportAt = new Map<string, number>()
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index]!
+    if (message.role !== 'assistant') continue
+    const body = message.content ?? ''
+    if (!body.trim() || !isDeliverableText(body)) continue
+    const runId = message.runId
+    if (!runId) {
+      out.add(message.id)
+      continue
+    }
+    if ((workAfter[index] ?? 0) >= REPORT_CHECKPOINT_CALLS) continue
+    const current = reportAt.get(runId)
+    if (current === undefined || isConclusionReport(body)) reportAt.set(runId, index)
+  }
+  // Second pass: everything else - a short closing line, or a report that is
+  // not this run's answer - stays part of the process.
   for (let index = 0; index < messages.length; index += 1) {
     const message = messages[index]!
     if (message.role !== 'assistant') continue
@@ -382,15 +443,12 @@ export function answerMessageIds(messages: StoredMessage[]): Set<string> {
     if (!body.trim()) continue
     const calls = message.toolCalls?.length ?? 0
     const runId = message.runId
-    const midRun = Boolean(runId) && (lastStep.get(runId!) ?? -1) > index
     if (isDeliverableText(body)) {
-      if (!runId || (workAfter[index] ?? 0) < REPORT_CHECKPOINT_CALLS) {
-        if (!runId || !deliveredRuns.has(runId)) out.add(message.id)
-        if (runId) deliveredRuns.add(runId)
-      }
+      if (runId && reportAt.get(runId) === index) out.add(message.id)
       continue
     }
-    if (!calls && !midRun && !(runId && deliveredRuns.has(runId))) out.add(message.id)
+    const midRun = Boolean(runId) && (lastStep.get(runId!) ?? -1) > index
+    if (!calls && !midRun && !(runId && reportAt.has(runId))) out.add(message.id)
   }
   return out
 }
@@ -923,11 +981,16 @@ export function appendLiveProcessText(live: LiveRun, text: string): LiveRun {
  * Close the text that is currently streaming into a live run.
  *
  * Called when a message ends: the first report-shaped text becomes the run's
- * answer, and a second report-shaped text is carried into the process instead -
- * a run that wrote its conclusion and then appended a verification recap used
- * to show two equally formatted conclusions on screen, and the reader could not
- * tell which one was the answer. A short closing line stays in the answer area
- * because the stored transcript keeps it there too.
+ * answer, and a closing recap stays in the process - a run that wrote its
+ * conclusion and then appended a verification recap used to show two equally
+ * formatted conclusions on screen, and the reader could not tell which one was
+ * the answer. A short closing line stays in the answer area because the stored
+ * transcript keeps it there too.
+ *
+ * A later outcome report replaces the frozen answer (`isConclusionReport`): a
+ * run that rewrites its `## 结果` after a few closing calls has written a new
+ * final answer, and `answerMessageIds` gives the slot to that last report too.
+ * The earlier answer keeps its place in the process box (`answerAt`).
  *
  * A message boundary caused by a truncated answer (`freeze: false`) must not
  * freeze a half-written report: the loop re-sends the partial answer, and the
@@ -946,11 +1009,32 @@ export function settleLiveAnswer(
     return freeze && report ? { ...live, answer: text, content: '' } : live
   }
   if (!report) return live
+  if (!freeze || !isConclusionReport(text)) {
+    return {
+      ...live,
+      content: '',
+      processText: [...live.processText, text],
+      parts: [...(live.parts ?? []), { kind: 'note', key, text }],
+    }
+  }
+  // The run rewrote its conclusion: the earlier answer goes back into the
+  // process at the point where it appeared, the newest report takes the slot.
+  const previous = live.answer
+  const parts = live.parts ?? []
+  const at = Math.min(Math.max(live.answerAt ?? parts.length, 0), parts.length)
+  const moved: ProcessPart[] = [
+    ...parts.slice(0, at),
+    { kind: 'note', key: `${key}-previous`, text: previous },
+    ...parts.slice(at),
+  ]
   return {
     ...live,
+    answer: text,
+    answerCalls: 0,
+    answerAt: moved.length,
     content: '',
-    processText: [...live.processText, text],
-    parts: [...(live.parts ?? []), { kind: 'note', key, text }],
+    processText: [...live.processText, previous],
+    parts: moved,
   }
 }
 
@@ -979,8 +1063,8 @@ export function releaseLiveAnswer(live: LiveRun, key: string): LiveRun {
 /**
  * Update the live answer once a tool call closes the message that preceded it.
  *
- * The stored transcript treats a report with two or more further calls of its run
- * as a mid-run checkpoint (see `answerMessageIds`), so the live view has to give
+ * The stored transcript treats a report with a long stretch of further calls of
+ * its run as a mid-run checkpoint (see `answerMessageIds`), so the live view has to give
  * that slot up too - otherwise the answer area shows the checkpoint while the run
  * streams and the real conclusion only appears after the reload. The call that
  * froze the answer does not count: it is the boundary that ended that message.
@@ -991,8 +1075,12 @@ export function trackAnswerCall(
   key: string,
 ): LiveRun {
   if (!settled.answer) return settled
-  if (!before.answer) {
-    return { ...settled, answerCalls: 0, answerAt: (settled.parts ?? []).length }
+  if (!before.answer || before.answer !== settled.answer) {
+    return {
+      ...settled,
+      answerCalls: 0,
+      answerAt: settled.answerAt ?? (settled.parts ?? []).length,
+    }
   }
   const calls = (before.answerCalls ?? 0) + 1
   const released = { ...settled, answerCalls: calls, answerAt: before.answerAt }

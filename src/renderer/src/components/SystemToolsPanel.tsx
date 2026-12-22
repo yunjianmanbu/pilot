@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ToolCatalogEntry, ToolRisk, WorkspaceSummary } from '../../../shared/types'
-import { RefreshIcon, WrenchIcon } from '../icons'
+import { RefreshIcon, SearchIcon, WrenchIcon, XIcon } from '../icons'
 import { getLocale, t } from '../i18n'
 
 type SourceFilter = 'all' | 'builtin' | 'control' | 'mcp' | 'plugin' | 'dynamic'
@@ -87,6 +87,7 @@ export function SystemToolsPanel({
 }) {
   const [tools, setTools] = useState<ToolCatalogEntry[] | null>(null)
   const [filter, setFilter] = useState<SourceFilter>('all')
+  const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(false)
 
   const load = useCallback(() => {
@@ -134,14 +135,21 @@ export function SystemToolsPanel({
     }
   }, [tools])
 
+  const needle = query.trim().toLowerCase()
   const visible = useMemo(() => {
-    if (filter === 'all') return sorted
-    return sorted.filter((tool) => tool.source === filter)
-  }, [sorted, filter])
+    const bySource = filter === 'all' ? sorted : sorted.filter((tool) => tool.source === filter)
+    if (!needle) return bySource
+    // 搜索只过滤展示，不改清单与累计调用次数。
+    return bySource.filter((tool) =>
+      `${tool.name} ${tool.description ?? ''} ${tool.descriptionZh ?? ''} ${sourceLabel(tool)}`
+        .toLowerCase()
+        .includes(needle),
+    )
+  }, [sorted, filter, needle])
 
   if (!workspace) {
     return (
-      <div className="page panel-page tools-page">
+      <div className="page panel-page tools-page unified-page">
         <div className="page-head">
           <div>
             <div className="page-eyebrow">
@@ -152,7 +160,7 @@ export function SystemToolsPanel({
             <p>{t('工具按工作区装载，因此先选一个工作区才能看到这套工具。')}</p>
           </div>
         </div>
-        <div className="empty-panel">
+        <div className="unified-empty empty-panel">
           <WrenchIcon width={30} height={30} />
           <strong>{t('还没有选择工作区')}</strong>
           <span>{t('选择一个工作区后，这里会列出内置、控制、MCP、插件与自写工具。')}</span>
@@ -162,7 +170,7 @@ export function SystemToolsPanel({
   }
 
   return (
-    <div className="page panel-page tools-page">
+    <div className="page panel-page tools-page unified-page">
       <div className="page-head">
         <div>
           <div className="page-eyebrow">
@@ -192,41 +200,73 @@ export function SystemToolsPanel({
         </div>
       </div>
 
-      <div className="page-tabs" role="tablist" aria-label={t('工具来源')}>
-        {FILTERS.map((entry) => (
+      <div className="unified-toolbar">
+        <div className="unified-search">
+          <SearchIcon width={14} height={14} />
+          <input
+            type="search"
+            value={query}
+            placeholder={t('按名称或说明搜索工具')}
+            aria-label={t('搜索工具')}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          {query ? (
+            <button
+              type="button"
+              className="knowledge-clear"
+              aria-label={t('清空搜索')}
+              onClick={() => setQuery('')}
+            >
+              <XIcon width={12} height={12} />
+            </button>
+          ) : null}
+        </div>
+        <div className="page-tabs" role="tablist" aria-label={t('工具来源')}>
+          {FILTERS.map((entry) => (
+            <button
+              key={entry.key}
+              type="button"
+              role="tab"
+              aria-selected={filter === entry.key}
+              className={`page-tab${filter === entry.key ? ' is-active' : ''}`}
+              onClick={() => setFilter(entry.key)}
+            >
+              {entry.label}
+            </button>
+          ))}
           <button
-            key={entry.key}
             type="button"
-            role="tab"
-            aria-selected={filter === entry.key}
-            className={`page-tab${filter === entry.key ? ' is-active' : ''}`}
-            onClick={() => setFilter(entry.key)}
+            className="page-tabs-refresh"
+            title={t('重新读取工具清单')}
+            aria-label={t('刷新')}
+            onClick={load}
+            disabled={loading}
           >
-            {entry.label}
+            {loading ? <i className="spinner tiny" /> : <RefreshIcon width={14} height={14} />}
           </button>
-        ))}
-        <button
-          type="button"
-          className="page-tabs-refresh"
-          title={t('重新读取工具清单')}
-          aria-label={t('刷新')}
-          onClick={load}
-          disabled={loading}
-        >
-          {loading ? <i className="spinner tiny" /> : <RefreshIcon width={14} height={14} />}
-        </button>
+        </div>
       </div>
 
       {tools === null ? (
-        <div className="all-todos-empty">
+        <div className="unified-empty all-todos-empty">
           <i className="spinner" />
           {t('正在读取工具清单…')}
         </div>
       ) : visible.length === 0 ? (
-        <div className="all-todos-empty">
+        <div className="unified-empty all-todos-empty">
           <WrenchIcon width={26} height={26} />
           <strong>{t('这一栏没有工具')}</strong>
           <span>{t('换个来源看看，或者让 Pilot 写一个自写工具。')}</span>
+          {query ? (
+            <button type="button" className="button" onClick={() => setQuery('')}>
+              {t('清空搜索')}
+            </button>
+          ) : null}
+          {filter !== 'all' ? (
+            <button type="button" className="button" onClick={() => setFilter('all')}>
+              {t('查看全部工具')}
+            </button>
+          ) : null}
         </div>
       ) : (
         <div className="tools-list tools-grid">

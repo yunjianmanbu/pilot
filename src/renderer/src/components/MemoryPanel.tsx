@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { MemoryCategory, MemoryEntry, WorkspaceDetail, WorkspaceSummary } from '../../../shared/types'
 import {
   MEMORY_CATEGORIES,
@@ -7,7 +7,7 @@ import {
   MEMORY_STORE_LIMIT,
   memoryCategoryOf,
 } from '../../../shared/memory'
-import { BookmarkIcon, PlusIcon, SparkIcon, TrashIcon } from '../icons'
+import { BookmarkIcon, PlusIcon, SearchIcon, SparkIcon, TrashIcon, XIcon } from '../icons'
 import { formatRelative } from '../ui'
 import { t } from '../i18n'
 
@@ -44,6 +44,10 @@ export function MemoryPanel({
   const [filter, setFilter] = useState<MemoryCategory | 'all'>('all')
   /** 这一条写进哪一层：默认项目层，因为大多数事实只对当前仓库成立。 */
   const [writeScope, setWriteScope] = useState<'project' | 'global'>('project')
+  /** 只过滤显示，不改写入与删除逻辑。 */
+  const [query, setQuery] = useState('')
+  /** 空态里的「写一条记忆」把焦点送回输入框。 */
+  const inputRef = useRef<HTMLTextAreaElement | null>(null)
 
   // 两层合成一个列表展示：项目层在前（注入时也是这个优先级），
   // 每条带 scope，卡片上标出来。
@@ -60,7 +64,10 @@ export function MemoryPanel({
     acc[category] = (acc[category] ?? 0) + 1
     return acc
   }, {})
-  const visible = filter === 'all' ? memory : memory.filter((entry) => memoryCategoryOf(entry) === filter)
+  const needle = query.trim().toLowerCase()
+  const visible = memory
+    .filter((entry) => filter === 'all' || memoryCategoryOf(entry) === filter)
+    .filter((entry) => !needle || entry.content.toLowerCase().includes(needle))
   const injected = memory.filter((entry) => (entry.injected ?? 0) > 0).length
 
   const add = async () => {
@@ -94,7 +101,7 @@ export function MemoryPanel({
   }
 
   return (
-    <div className="page panel-page">
+    <div className="page panel-page memory-page unified-page">
       <div className="page-head">
         <div>
           <div className="page-eyebrow">
@@ -127,6 +134,7 @@ export function MemoryPanel({
         <div className="memory-main">
           <div className="memory-add">
             <textarea
+              ref={inputRef}
               className="memory-input"
               value={content}
               rows={3}
@@ -172,15 +180,43 @@ export function MemoryPanel({
           </div>
 
           {memory.length === 0 ? (
-            <div className="empty-panel">
+            <div className="empty-panel unified-empty">
               <BookmarkIcon width={30} height={30} />
               <strong>{t("还没有记忆")}</strong>
               <span>
                 {t("Pilot 会在失败运行、工具报错、负反馈或长时间探查后自动复盘，也可以在上面的输入框里直接写入长期偏好——项目层只在本工作区生效，全局层跟着你走。")}</span>
+              <button
+                type="button"
+                className="button small"
+                onClick={() => inputRef.current?.focus()}
+              >
+                <PlusIcon width={13} height={13} />
+                {t("写一条记忆")}
+              </button>
             </div>
           ) : (
             <>
               <div className="memory-filters">
+                <div className="unified-search memory-search">
+                  <SearchIcon width={14} height={14} />
+                  <input
+                    type="search"
+                    value={query}
+                    placeholder={t("搜索记忆内容")}
+                    aria-label={t("搜索记忆")}
+                    onChange={(event) => setQuery(event.target.value)}
+                  />
+                  {query ? (
+                    <button
+                      type="button"
+                      className="knowledge-clear"
+                      aria-label={t("清空搜索")}
+                      onClick={() => setQuery('')}
+                    >
+                      <XIcon width={12} height={12} />
+                    </button>
+                  ) : null}
+                </div>
                 <button
                   type="button"
                   className={`chip-button${filter === 'all' ? ' active' : ''}`}
@@ -197,6 +233,18 @@ export function MemoryPanel({
                     {MEMORY_CATEGORY_LABELS[category]} {counts[category]}
                   </button>
                 ))}
+                {filter !== 'all' || query ? (
+                  <button
+                    type="button"
+                    className="button ghost small"
+                    onClick={() => {
+                      setFilter('all')
+                      setQuery('')
+                    }}
+                  >
+                    {t("清除筛选")}
+                  </button>
+                ) : null}
               </div>
               <p className="memory-budget-hint">
                 {t("每次运行按类别配额注入最多 {v1} 条（{v2} 条真的被用过），单条超过 {v3} 字符会被截断，磁盘上限 {v4} 条。项目层与全局层会一起参与挑选，同内容项目层优先。", {
@@ -206,6 +254,23 @@ export function MemoryPanel({
                   v4: MEMORY_STORE_LIMIT,
                 })}
               </p>
+              {visible.length === 0 ? (
+                <div className="unified-empty compact">
+                  <SearchIcon width={20} height={20} />
+                  <strong>{t("没有匹配的记忆")}</strong>
+                  <span>{t("换一个关键词，或清除筛选查看全部记忆。")}</span>
+                  <button
+                    type="button"
+                    className="button small"
+                    onClick={() => {
+                      setFilter('all')
+                      setQuery('')
+                    }}
+                  >
+                    {t("清除筛选")}
+                  </button>
+                </div>
+              ) : (
               <div className="memory-list">
                 {visible.map((entry) => (
                   <article className="memory-card" key={`${entry.scope ?? 'project'}:${entry.id}`}>
@@ -246,6 +311,7 @@ export function MemoryPanel({
                   </article>
                 ))}
               </div>
+              )}
             </>
           )}
         </div>

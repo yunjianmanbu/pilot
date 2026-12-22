@@ -3488,6 +3488,25 @@ export interface RemoteDesktopStatus {
 }
 
 /** 远程桌面一帧画面：JPEG data URL 与换算点击坐标用的尺寸。 */
+/** 远程桌面的一枚分块：整屏被切成网格，只重传发生变化的块。 */
+export interface RemoteDesktopTile {
+  index: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  dataUrl: string;
+}
+
+/** 一次分块增量：`items` 只含变化了的块，其余块沿用控制端手上的上一帧。 */
+export interface RemoteDesktopTiles {
+  cols: number;
+  rows: number;
+  width: number;
+  height: number;
+  items: RemoteDesktopTile[];
+}
+
 export interface RemoteDesktopFrame {
   dataUrl: string;
   width: number;
@@ -3499,6 +3518,8 @@ export interface RemoteDesktopFrame {
   frameId?: string;
   /** true：与上一帧相同，`dataUrl` 为空，调用方保留上一张图。 */
   unchanged?: boolean;
+  /** 分块增量：有它时 `dataUrl` 为空，控制端把变化块叠在上一帧上。 */
+  tiles?: RemoteDesktopTiles;
 }
 
 /** 一次鼠标/键盘事件；坐标是被控端逻辑屏幕坐标。 */
@@ -4231,6 +4252,8 @@ export interface PluginBuiltinItem {
   /** Triggers in structured form; the card renders them in the UI language. */
   triggers: PluginTriggerView[];
   installed: boolean;
+  /** 已安装的副本与内置源目录内容不一致（内置插件已随应用升级）：卡片提供「更新」。 */
+  outdated?: boolean;
   /** Absolute source directory inside the app bundle. */
   sourceDir: string;
   /** Set when the bundled manifest is unreadable; the card then offers no install. */
@@ -4366,6 +4389,8 @@ export interface PluginInstallResult {
   id: string;
   /** Where the plugin was copied to. */
   dir: string;
+  /** 这次是覆盖已安装的旧副本（内置插件更新），而不是第一次安装。 */
+  updated?: boolean;
   signature: PluginSignatureView;
   trustedKey: PluginTrustedKeyView | null;
   /** 装完立刻探测的本机依赖；插件没声明就是空数组。 */
@@ -5335,6 +5360,8 @@ export interface PilotBridge {
       id: string,
       /** `app` 从应用包（`builtin-apps`）装，其余当插件。 */
       kind?: 'plugin' | 'app',
+      /** true 时覆盖已安装的旧副本（内置插件更新）。 */
+      update?: boolean,
     ): Promise<PluginInstallResult>;
     /** Ask the configured model for a plugin draft; nothing is written. */
     draft(workspace: string, input: PluginDraftInput): Promise<PluginDraftView>;

@@ -33,8 +33,10 @@
 
 .page-tab.is-active,
 .plugins-tab.is-active {
-  background: var(--panel-2);
-  color: var(--text);
+  /* 与底栏、设置导航同一套选中语言：实心强调色 + --accent-ink 前景。
+     工具 / 技能 / 插件 / 应用 / 模型等页的顶部页签都走这两个类。 */
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .page-tab-badge,
@@ -47,6 +49,13 @@
   font-size: calc(11px * var(--font-scale));
   line-height: calc(16px * var(--font-scale));
   text-align: center;
+}
+
+/* 实心选中页签上的计数徽标：原本的实心强调色底会融进背景，改用 ink 的半透明底。 */
+.page-tab.is-active .page-tab-badge,
+.plugins-tab.is-active .plugins-tab-badge {
+  background: color-mix(in srgb, var(--accent-ink) 18%, transparent);
+  color: var(--accent-ink);
 }
 
 .page-tabs-refresh,
@@ -984,9 +993,8 @@
 }
 
 /* A hovered tonal control steps up one surface tier instead of lighting an edge. */
-.appearance-mode:hover,
-.feedback-kind:hover,
-.feedback-kind.is-active,
+.appearance-mode:hover:not(.is-on),
+.feedback-kind:hover:not(.is-active),
 .review-scope-option:hover,
 .queue-action:hover,
 .todo-add-btn:hover:not(:disabled),
@@ -1000,8 +1008,8 @@
   background: var(--panel-3);
 }
 
-.knowledge-level:hover,
-.knowledge-level.is-active,
+/* 选中档是实心强调色，hover 不能把它盖回淡色底。 */
+.knowledge-level:hover:not(.is-active),
 .knowledge-scope:hover,
 .knowledge-open:hover {
   background: var(--knowledge-soft);
@@ -1553,8 +1561,17 @@ button.notice-pending:focus-visible {
 }
 
 .module-check-card.is-active {
-  border-color: var(--accent);
-  background: var(--panel-2);
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.module-check-card.is-active .module-check-card-body strong {
+  color: var(--accent-ink);
+}
+
+.module-check-card.is-active .module-check-card-body span {
+  color: color-mix(in srgb, var(--accent-ink) 86%, transparent);
 }
 
 .module-check-card input {

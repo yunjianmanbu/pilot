@@ -253,7 +253,7 @@ export function GlobalLibraryPanel({
       : t('所有会话产出的办公文档与 Markdown 报告，不含代码与脚本。')
 
   return (
-    <div className="page panel-page knowledge-page library-page">
+    <div className="page panel-page knowledge-page library-page unified-page">
       <div className="page-head">
         <div>
           <span className="page-eyebrow">{t('全局资源')}</span>
@@ -271,12 +271,11 @@ export function GlobalLibraryPanel({
         </button>
       </div>
 
-      <div className="knowledge-search">
+      <div className="unified-search knowledge-search">
         <SearchIcon width={15} height={15} />
         <input
           type="search"
           value={query}
-          autoFocus
           placeholder={
             mode === 'links' ? t('搜索网址、域名或上下文') : t('搜索文件名、路径或类型')
           }
@@ -326,12 +325,24 @@ export function GlobalLibraryPanel({
             : t('共 {v1} 条', { v1: scopedTotal })}
         </span>
         {error ? <span className="knowledge-error">{error}</span> : null}
+        {workspaceFilter || sessionFilter ? (
+          <button
+            type="button"
+            className="knowledge-scope"
+            onClick={() => {
+              setWorkspaceFilter('')
+              setSessionFilter('')
+            }}
+          >
+            {t('清除筛选')}
+          </button>
+        ) : null}
       </div>
 
       {loading ? (
-        <div className="library-empty">{t('正在汇总…')}</div>
+        <div className="unified-loading">{t('正在汇总…')}</div>
       ) : visible.length === 0 ? (
-        <div className="library-empty">
+        <div className="unified-empty">
           {mode === 'links' ? <LinkIcon width={22} height={22} /> : <FilesIcon width={22} height={22} />}
           <strong>{needle ? t('没有匹配的条目') : title}</strong>
           <span>
@@ -341,6 +352,11 @@ export function GlobalLibraryPanel({
                 ? t('会话里出现过的网址会汇总到这里。')
                 : t('会话写出过的 Word、Excel、PowerPoint、PDF 与 Markdown 会汇总到这里。')}
           </span>
+          {needle ? (
+            <button type="button" className="button small" onClick={() => setQuery('')}>
+              {t('清空搜索')}
+            </button>
+          ) : null}
         </div>
       ) : (
         <div className="library-groups">

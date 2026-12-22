@@ -100,14 +100,20 @@ export function frameFingerprint(pixels: Uint8Array, params: string): string {
   return hash.digest('hex').slice(0, 24)
 }
 
-// 拉帧节拍（nextPollDelay）放在 shared/remote-desktop-poll.ts：渲染进程也要用，
-// 不能从 main 侧导入（那里带着 node:crypto）。这里原样转出，单测与 main 侧用法不变。
+// 拉帧节拍（nextPollDelay）与自适应质量（nextPollQuality）放在
+// shared/remote-desktop-poll.ts：渲染进程也要用，不能从 main 侧导入（那里带着
+// node:crypto）。这里原样转出，单测与 main 侧用法不变。
 export {
+  FAST_ROUNDTRIP_MS,
   HEAVY_FRAME_CHARS,
-  HEAVY_POLL_FACTOR,
-  HEAVY_POLL_STEP,
   IDLE_POLL_MAX_MS,
   IDLE_POLL_STEP,
+  MAX_SLOW_SCORE,
+  QUALITY_BY_SLOW_SCORE,
+  SLOW_ROUNDTRIP_MS,
   nextPollDelay,
+  nextPollQuality,
   type PollDelayInput,
+  type PollQuality,
+  type PollQualityInput,
 } from '../../shared/remote-desktop-poll'

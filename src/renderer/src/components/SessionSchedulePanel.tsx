@@ -159,7 +159,6 @@ export function SessionSchedulePanel({
   onConvertTodoToSchedule,
   onConvertToTodo,
   onNotice,
-  onEmptyChange,
 }: {
   sessionId: string
   seed: ScheduleSeed | null
@@ -170,11 +169,6 @@ export function SessionSchedulePanel({
   ) => Promise<ScheduledTask | null>
   onConvertToTodo: (taskId: string) => Promise<unknown>
   onNotice: (message: string, level?: 'info' | 'warn' | 'error') => void
-  /**
-   * 告诉输入框这一块是不是空的（还没读到数据时不报）：三块都空时它们并排成
-   * 一行，省掉竖着堆三张空卡的高度。判断在 composer 里做，这里只报事实。
-   */
-  onEmptyChange?: (empty: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
   const [formOpen, setFormOpen] = useState(false)
@@ -208,11 +202,6 @@ export function SessionSchedulePanel({
   }, [sessionId])
 
   useEffect(() => load(), [load])
-
-  useEffect(() => {
-    if (tasks === null) return
-    onEmptyChange?.(tasks.length === 0)
-  }, [tasks, onEmptyChange])
 
   // 别的入口（对话里的 schedule_task 工具、右侧联动）改了定时任务时同步一次。
   useEffect(
@@ -380,6 +369,10 @@ export function SessionSchedulePanel({
             ? t('{v1} 项 · {v2} 项在等', { v1: list.length, v2: active })
             : t('到点自动加入队列，电脑端执行')}
         </span>
+        {/* 并排条里上面那句被隐藏，计数单独留给那一条（CSS 里 .todo-count 只在并排时显示）。 */}
+        {list.length > 0 ? (
+          <span className="todo-count">{t('{v1} 项', { v1: list.length })}</span>
+        ) : null}
         <span
           className="todo-send-all"
           role="button"

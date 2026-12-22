@@ -1,7 +1,7 @@
 /* ── Todos, pause/resume, session artifacts ───────────────────────────── */
 
 .todo-panel {
-  margin: 0 0 7px;
+  margin: 0 0 4px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel-2);
@@ -12,7 +12,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 7px 9px;
+  padding: 4px 9px;
   cursor: pointer;
   list-style: none;
   user-select: none;
@@ -51,7 +51,7 @@
 
 /* ── 会话输入框上方的定时面板：外形跟「待办」一致，控件另起一行 ───────── */
 .schedule-panel {
-  margin-top: 6px;
+  margin-top: 4px;
 }
 
 .schedule-form {
@@ -688,8 +688,13 @@
 }
 
 .filter-running.is-active {
-  background: var(--sidebar-accent-soft);
-  color: var(--sidebar-accent);
+  /* 侧栏顶部「运行中」筛选的选中态：与会话条目、底栏同一套实心强调色。 */
+  background: var(--sidebar-accent);
+  color: var(--accent-ink);
+}
+
+.filter-running.is-active .filter-running-dot {
+  background: var(--accent-ink);
 }
 
 .filter-running-dot {
@@ -737,29 +742,18 @@
   transition: color var(--t-feedback) var(--ease-out), background var(--t-feedback) var(--ease-out);
 }
 
-/* 只给未选中的那两档加 hover 底色：选中档本身就是指示条 + 高亮字，
+/* 只给未选中的那两档加 hover 底色：选中档是实心强调色，
    再压一层底色反而看不出「已选中」。 */
 .filter-kind:hover:not(.is-active) {
   background: var(--sidebar-field);
   color: var(--sidebar-text);
 }
 
+/* 实心强调色 + --accent-ink，与侧栏「运行中」筛选、底栏同一套选中态。 */
 .filter-kind.is-active {
-  color: var(--sidebar-accent);
-  font-weight: 600;
-}
-
-/* 指示条贴在标签框底部（bottom: 0），与容器底边重合：标签自己带 overflow: hidden
-   做文字省略，写 -1px 会被裁掉，所以压在框内。 */
-.filter-kind.is-active::after {
-  content: '';
-  position: absolute;
-  left: 6px;
-  right: 6px;
-  bottom: 0;
-  height: 2px;
-  border-radius: 2px;
   background: var(--sidebar-accent);
+  color: var(--accent-ink);
+  font-weight: 600;
 }
 
 .session-badge {
@@ -1805,7 +1799,7 @@
   cursor: pointer;
 }
 
-.batches-btn:hover:not(:disabled) {
+.batches-btn:hover:not(:disabled):not(.is-active) {
   color: var(--text);
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
@@ -1816,8 +1810,10 @@
 }
 
 .batches-btn.is-active {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  /* 自动推进已开启：实心强调色，与其它开关式选中态一致。 */
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-ink);
 }
 
 /* 每行里的重试/跳过：比上面一排矮一点，不抢标题的宽度。 */

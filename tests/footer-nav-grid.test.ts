@@ -1,7 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { FOOTER_NAV_COLUMNS, nextFooterNavIndex } from '../src/renderer/src/footer-nav-grid'
+import {
+  FOOTER_NAV_COLUMNS,
+  nextFooterNavIndex,
+  soleFooterActive,
+} from '../src/renderer/src/footer-nav-grid'
 
 describe('footer nav: 方向键落点', () => {
   // 真实的 15 个入口排成 4 列：4 / 4 / 4 / 3，末行比上面三行少一格。
@@ -62,6 +66,29 @@ describe('footer nav: 方向键落点', () => {
     expect(nextFooterNavIndex(1, 6, 'ArrowDown', 3)).toBe(4)
     expect(nextFooterNavIndex(1, 6, 'ArrowUp', 3)).toBeNull()
     expect(FOOTER_NAV_COLUMNS).toBe(4)
+  })
+})
+
+describe('footer nav: 同一时刻只亮一格选中', () => {
+  // 反馈是弹框：打开时 view 还停在上一个页面，页面那格与「反馈」都会标 active。
+  const entries = [
+    { key: 'models', active: true },
+    { key: 'apps', active: false },
+    { key: 'feedback', active: true },
+  ]
+
+  it('指定独占格后只剩那一格 active', () => {
+    const out = soleFooterActive(entries, 'feedback')
+    expect(out.filter((entry) => entry.active).map((entry) => entry.key)).toEqual(['feedback'])
+  })
+
+  it('不指定独占格时原样返回，不动页面自己的高亮', () => {
+    expect(soleFooterActive(entries, null)).toBe(entries)
+  })
+
+  it('其余字段不被摸掉', () => {
+    const out = soleFooterActive(entries, 'feedback')
+    expect(out.map((entry) => entry.key)).toEqual(['models', 'apps', 'feedback'])
   })
 })
 

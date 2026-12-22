@@ -140,6 +140,41 @@ describe('审计条目的构造', () => {
     expect(entry.detail).toMatchObject({ source: 'main' })
     expect(String(entry.detail?.['summary'])).toContain('Error: boom')
   })
+
+  it('已知噪声降级为 warn 并打标，不再算 error', () => {
+    const entry = crashEntry({
+      event: 'renderer-error',
+      source: 'renderer',
+      detail: { summary: 'ResizeObserver loop completed with undelivered notifications.' },
+    })
+    expect(entry.level).toBe('warn')
+    expect(entry.detail).toMatchObject({ noise: true })
+  })
+
+  it('未处理的 Promise 拒绝默认是 warn，未捕获异常仍是 error', () => {
+    const rejection = crashEntry({ event: 'unhandled-rejection', source: 'main', error: new Error('late') })
+    const exception = crashEntry({ event: 'uncaught-exception', source: 'main', error: new Error('boom') })
+    expect(rejection.level).toBe('warn')
+    expect(exception.level).toBe('error')
+  })
+
+  it('主进程错误保留八层栈帧并折叠用户路径', () => {
+    const home = homedir()
+    if (!home) return
+    const error = new Error('boom')
+    error.stack = [
+      'Error: boom',
+      ...Array.from({ length: 10 }, (_, index) => `    at fn${index} (${home}\\app\\file${index}.ts:${index + 1}:2)`),
+    ].join('\n')
+    const entry = crashEntry({ event: 'uncaught-exception', source: 'main', error })
+    const stack = String(entry.detail?.['stack'] ?? '')
+    const frames = stack.split('\n').filter((line) => line.trimStart().startsWith('at '))
+    expect(frames).toHaveLength(8)
+    expect(stack).not.toContain(home)
+    expect(stack).toContain('~')
+    expect(stack).toContain('fn7')
+    expect(stack).not.toContain('fn8')
+  })
 })
 
 describe('异常摘要', () => {

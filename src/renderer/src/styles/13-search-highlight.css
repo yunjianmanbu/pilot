@@ -14,11 +14,17 @@ mark.search-mark {
   letter-spacing: inherit;
 }
 
-/* 侧栏和资源抽屉的行是按压/选中色，命中块要压在这之上仍看得清。 */
-.session-item.is-active mark.search-mark,
-.resource-row.is-active mark.search-mark,
-.palette-item.is-active mark.search-mark {
-  background: color-mix(in srgb, var(--accent) 34%, transparent);
+/* 侧栏会话条目选中时是实心强调色底（见 01 的 .session-item.is-active），
+   强调色系的命中块会整块消失，改用同一份 ink 的半透明底。 */
+.session-item.is-active mark.search-mark {
+  background: color-mix(in srgb, var(--accent-ink) 22%, transparent);
+  color: var(--accent-ink);
+}
+
+/* 资源抽屉与命令面板的行是实心强调色底，命中块同样换成 ink 半透明底。 */
+.resource-row.is-active mark.search-mark {
+  background: color-mix(in srgb, var(--accent-ink) 22%, transparent);
+  color: var(--accent-ink);
 }
 
 /* 运行日志的详情是一段 JSON，命中处只提亮底色即可，别再加粗挤乱等宽字体。 */

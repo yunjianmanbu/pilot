@@ -33,6 +33,8 @@ export const DRIVE_RUN = 'drive_run'
 export const RUN_E2E = 'run_e2e'
 export const BROWSER_ACCOUNT = 'browser_account'
 export const PILOT_APP = 'pilot_app'
+/** `pilot_app` 里唯一强制审批的动作：权限层与审批卡都按它识别。 */
+export const PILOT_APP_DELETE_WORKSPACE = 'delete-workspace'
 export const LIST_TOOLS = 'list_tools'
 export const REGISTER_TOOL = 'register_tool'
 export const RUN_TOOL = 'run_tool'
@@ -440,6 +442,24 @@ export interface PilotAppHost {
   createSession(workspacePath?: string, title?: string): Promise<{ id: string; title: string; workspacePath: string }>
   listWorkspaces(): Array<{ path: string; name: string; sessionCount: number }>
   openWorkspace(path: string): Promise<{ path: string; name: string; sessions: number }>
+  /**
+   * 工作区管理（专员可跨工作区使用）：新建或登记目录、改显示名、改登记路径、移除登记。
+   * 删除动作在权限层被强制要求审批（`permissions.ts` 的 delete-workspace 分支），
+   * 工具层与宿主都不复判档位；`deleteFiles` 为真时才会连磁盘目录一起删。
+   */
+  createWorkspace(
+    path: string,
+    options?: { name?: string },
+  ): Promise<{ path: string; name: string; created: boolean }>
+  renameWorkspace(path: string, name: string): Promise<{ path: string; name: string }>
+  updateWorkspacePath(
+    path: string,
+    targetPath: string,
+  ): Promise<{ path: string; name: string; previousPath: string }>
+  deleteWorkspace(
+    path: string,
+    options?: { deleteFiles?: boolean },
+  ): Promise<{ path: string; name: string; deleteFiles: boolean }>
   setTheme(theme: 'dark' | 'light'): Promise<'dark' | 'light'>
   /** 主进程侧留存的通知（铃铛里那些）最近若干条，新的在前。 */
   notices(limit?: number): Array<{ at: number; level: string; message: string; topic?: string }>

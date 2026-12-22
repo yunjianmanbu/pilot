@@ -1558,11 +1558,14 @@ export function App() {
               const tool = createToolView(event.call, event.risk);
               const reasoning = live.reasoning.trim() ? live.reasoning : "";
               // The message that wrote this text is over. Settle it before the
-              // step box grows: a report stays the answer, and a recap written
-              // after it is carried into the process instead of replacing it.
+              // step box grows: a report stays the answer, a closing recap written
+              // after it is carried into the process instead of replacing it, and a
+              // rewritten outcome report (same `## 结果` heading) takes the slot so
+              // the live view matches answerMessageIds.
               const settled = settleLiveAnswer(live, `n-${tool.id}`);
-              // 报告之后还有第二次调用，说明那段只是中途小结：与存储侧的
-              // answerMessageIds 同一规则，把已冻结的答案退回过程框。
+              // 报告之后若还有一长串调用，说明那段只是中途小结：与存储侧的
+              // answerMessageIds 同一规则（阈值见 ui.ts 的 REPORT_CHECKPOINT_CALLS），
+              // 把已冻结的答案退回过程框。
               const tracked = trackAnswerCall(live, settled, `n-${tool.id}`);
               // 思考在增量到达时就已经是步骤里的一步（appendLiveReasoning），
               // 这里只在异常路径没留下记录时补一条，否则同一步会渲染两行思考。
@@ -6010,6 +6013,7 @@ export function App() {
               onOpenSshTerminal={(hostId) =>
                 void openRemoteSshTerminal(hostId)
               }
+              onOpenDesktop={(host) => void openRemoteDesktopWindow(host)}
               onRunSshFix={(hostId, fix) => void runRemoteSshFix(hostId, fix)}
               onRename={renameRemoteHostEntry}
               onStopSession={(hostId, sessionId) => {

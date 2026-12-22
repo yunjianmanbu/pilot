@@ -21,8 +21,25 @@
 }
 
 .workspace-row.is-active {
-  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
-  background: var(--accent-faint);
+  /* 实心强调色，与侧栏会话条目一致；内部文字/图标统一换成 --accent-ink。 */
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.workspace-row.is-active .workspace-row-main,
+.workspace-row.is-active .workspace-row-name {
+  color: var(--accent-ink);
+}
+
+.workspace-row.is-active .workspace-row-path,
+.workspace-row.is-active .workspace-row-meta {
+  color: color-mix(in srgb, var(--accent-ink) 86%, transparent);
+}
+
+.workspace-row.is-active .active-chip {
+  background: color-mix(in srgb, var(--accent-ink) 16%, transparent);
+  color: var(--accent-ink);
 }
 
 .workspace-row-icon {
@@ -37,8 +54,8 @@
 }
 
 .workspace-row.is-active .workspace-row-icon {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--accent-ink) 16%, transparent);
+  color: var(--accent-ink);
 }
 
 .workspace-row-main {
@@ -345,9 +362,9 @@
 }
 
 .memory-filters .chip-button.active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 /* 写入作用域选择：项目 / 全局两个互斥的胶囊按钮。
@@ -374,9 +391,9 @@
 }
 
 .memory-scope-picker .chip-button.active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 /* 卡片上的「项目 / 全局」来源标签：全局用主色描边，让它在一屏项目记忆里

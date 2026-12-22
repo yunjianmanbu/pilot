@@ -376,10 +376,11 @@ export function registerCompanionIpc(ctx: IpcContext): void {
     return result
   })
 
-  ctx.handle('pilot:plugin-install-builtin', async (path: string, id: string, kind?: string) => {
+  ctx.handle('pilot:plugin-install-builtin', async (path: string, id: string, kind?: string, update?: boolean) => {
     const workspace = await scopeFor(path)
     const result = await installBuiltinPlugin(workspace, String(id ?? ''), {
       ...(kind === 'app' ? { kind: 'app' as const } : {}),
+      ...(update === true ? { update: true } : {}),
     })
     await afterPluginChange(workspace)
     return result

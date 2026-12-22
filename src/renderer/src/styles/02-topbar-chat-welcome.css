@@ -381,9 +381,11 @@ button.header-title:hover {
 }
 
 .topbar-icon.is-active {
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 26%, transparent);
-  color: var(--accent);
+  /* 面板开着：实心强调色，与底栏、设置导航同一套选中语言；
+     待办提示（.alert）仍用淡底，两者不会混淆。 */
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-ink);
 }
 
 /* 有待办时的常驻高亮：与 is-active 的「面板开着」分开，收起状态下也能看见。 */
@@ -678,7 +680,8 @@ button.header-title:hover {
   background: var(--panel-2);
   color: var(--muted);
   font-size: calc(11px * var(--font-scale));
-  box-shadow: var(--shadow-soft);
+  /* 浮在消息流上方的按钮，用浮层级投影和菜单/弹框同一档。 */
+  box-shadow: var(--float-shadow);
   z-index: 8;
 }
 
@@ -977,7 +980,8 @@ button.header-title:hover {
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
   background: var(--panel-2);
-  box-shadow: var(--shadow-soft);
+  /* 右下浮标是固定定位的浮层，不是页面卡片。 */
+  box-shadow: var(--float-shadow);
   font-size: calc(12px * var(--font-scale));
   color: var(--text-soft);
   animation: fade-in 0.25s ease;
@@ -1176,70 +1180,34 @@ button.header-title:hover {
 }
 
 /*
- * 中间内容整体左移 40px。
- * 竖排题款占住右侧后，标题、副标题、示例卡仍停在内容区正中，页面重心就
- * 偏右了。宽屏上把这一柱内容连同输入框一起左移，右侧留出的空白正好容纳
- * 两列竖排。
- * 门槛定在 1200px 而不是 1400px：1360 宽的笔记本窗口才是常态，在它上面
- * 不左移、字也退回 24px，用户看到的就是“没改”。
+ * 中间内容保持居中，不再为题款左移。
+ * 竖排题款绝对定位浮在右侧空档（示例卡右边缘到容器右边缘）里，不占内容流，
+ * 内容柱用不着让位。早期版本把标题、副标题、示例卡连同输入框整体左移 40px，
+ * 空档是够了，但输入框跟着偏离聊天区正中 45px，看起来就是「输入框没居中」，
+ * 那块位移与 .welcome 的 padding-right 已一并移除。
+ * 门槛定在 1200px：1200 以下题款直接隐藏（见下方规则）。
+ * 高度门槛 741px 来自下面那条隐藏规则（≤740 题款 display:none）。
  * 必须写在 @media (max-height: 900px) 之后：那个块用 padding 简写重置了
  * .welcome 的四边内边距，写在前面会被它盖掉。
- * 高度门槛 741px 来自下面那条隐藏规则（≤740 题款 display:none）：题款不
- * 显示时就不该再左移，否则标题与输入框白白偏离正中。
  */
 @media (min-width: 1200px) and (min-height: 741px) {
   .welcome-slogan:not(.is-horizontal) {
     font-size: calc(30px * var(--font-scale));
-    /* 在这档宽度上，右侧空档不是“贴边 32px”那么简单：它从示例卡右边缘
-       一直延伸到容器内边距盒的右边缘。两列竖排应当骑在这条空档的中线上，
-       而不是赖在右边。
-       空档宽 = (内容区宽 - 720px) / 2 + 右内边距 90px，而 100% 就是内边距盒
-       宽，内容区宽 = 100% - 左右内边距 100px。所以空档中心距容器右边缘
-       = ((100% - 820px) / 2 + 90px) / 2 = (100% - 820px) / 4 + 45px。
-       定位先把这个距离当作“右列右边缘到容器右边缘”的距离，再用
-        translateX(50%) 把整个盒子右推自身一半宽，中线就落在空档中心上。
+    /* 骑在右侧空档的中线上：空档左边界是示例卡右边缘，右边界是容器右边缘。
+       空档宽 = 右内边距 + (容器宽 - 左右内边距 - 720px) / 2 = (100% - 720px) / 2
+       （对称内边距在推导里相互抵消）。它的中心距容器右边缘
+       = (100% - 720px) / 4。
+       定位先把这个距离当作「右列右边缘到容器右边缘」的距离，再用
+       translateX(50%) 把整个盒子右推自身一半宽，中线就落在空档中心上。
        用 transform 而不是 margin：位移不参与布局，不撑高容器。 */
-    right: calc((100% - 820px) / 4 + 45px);
+    right: calc((100% - 720px) / 4);
     transform: translateX(50%);
-  }
-
-  /* 只有真渲染了竖排题款（中文空态）才左移：给题款让出右侧空档。
-     已开聊的会话欢迎页没有题款（panels.tsx 的 !hasSession 判定），英文界面
-     题款是横排（is-horizontal），这时再左移 40px 就只是把标题、示例卡和
-     输入框整体推离内容区正中（实测 1440×900 中心偏左 45px）。 */
-  .welcome:has(.welcome-slogan:not(.is-horizontal)) {
-    /* 基础右内边距 10px + 80px：flex 居中区间左移一半，正好 40px。 */
-    padding-right: 90px;
-  }
-
-  /* 输入框在 .welcome 之外，靠位移跟着走。用 transform 而不是右边距：
-     .composer-wrap 有 max-width，加右边距会把它压窄，输入框跟着变短。
-     位移条件与 .welcome 的 padding-right 相同：只有真存在竖排题款时，
-     标题与输入框才一起左移 40px，否则输入框保持在内容区正中。 */
-  .chat-view:has(.welcome-slogan:not(.is-horizontal)) .composer-wrap {
-    transform: translateX(-40px);
   }
 }
 
 @media (min-width: 1400px) and (min-height: 741px) {
   .welcome-slogan:not(.is-horizontal) {
     font-size: calc(34px * var(--font-scale));
-  }
-
-  /* 宽屏档把「中间内容左移 40px」再写一遍，与 min-width:1200 那块同值。
-     为什么要重复：1200 块的注释说明了门槛为什么不能抬到 1400（1360 宽的
-     笔记本是常态），但那块的两条声明看着像窄屏补丁，容易被后来的人当特例
-     删掉；1400+ 是本项目实测/截图用的主档位，这里显式写出来，任何档位都不
-     依赖「另一块还留着」。两处同值，重复不会改变渲染结果。
-     左移同样以竖排题款存在为前提（同 1200 块）。 */
-  .welcome:has(.welcome-slogan:not(.is-horizontal)) {
-    /* 基础右内边距 10px + 80px：flex 居中区间左移一半，正好 40px。 */
-    padding-right: 90px;
-  }
-
-  /* 同 min-width:1200 那块：位移跟着竖排题款走，输入框与内容保持居中。 */
-  .chat-view:has(.welcome-slogan:not(.is-horizontal)) .composer-wrap {
-    transform: translateX(-40px);
   }
 }
 
@@ -1617,13 +1585,15 @@ button.header-title:hover {
 }
 
 .user-bubble {
+  /* 单色实心：原先铺的是 --panel-3 → --panel-2 斜向渐变再加一层 --shadow-soft，
+     气泡底色在渐变两端不稳定，还要靠投影和描边把它从页面上「抬」起来。
+     角色对比靠「用户=实心色块、助手=无底文字」就能立住，不需要渐变与阴影。 */
   max-width: 100%;
   padding: 10px 14px 7px;
   border: 1px solid var(--border);
   border-radius: 12px 12px 4px 12px;
-  background: linear-gradient(150deg, var(--panel-3), var(--panel-2));
+  background: var(--panel-3);
   color: var(--text);
-  box-shadow: var(--shadow-soft);
 }
 
 .user-text {

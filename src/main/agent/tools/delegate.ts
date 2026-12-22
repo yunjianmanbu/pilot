@@ -22,7 +22,10 @@ export const delegateTools: AgentToolDefinition[] = [
             'One concrete question to answer, e.g. "Trace how session checkpoints are restored and list every call site."',
         },
         path: { type: 'string', description: 'Optional relative directory to focus on.' },
-        maxSteps: { type: 'number', description: 'Optional step cap, 3-12. Default 8.' },
+        maxSteps: {
+          type: 'number',
+          description: 'Optional step cap 3-12, default 8; extends +4.',
+        },
       },
       required: ['task'],
       additionalProperties: false,
@@ -49,7 +52,11 @@ export const delegateTools: AgentToolDefinition[] = [
             'One concrete task, e.g. "Add the missing aria-label to every button in src/components and report changed files."',
         },
         path: { type: 'string', description: 'Optional relative directory to focus on.' },
-        maxSteps: { type: 'number', description: 'Optional step cap: 3-12 explore, 4-24 general.' },
+        maxSteps: {
+          type: 'number',
+          description:
+            'Optional step cap: 3-12 explore, 4-24 general; extends +4/+8.',
+        },
       },
       required: ['task'],
       additionalProperties: false,

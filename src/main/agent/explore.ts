@@ -1,4 +1,5 @@
 import type { AppLocale } from '../../shared/i18n'
+import { subagentStepBudget } from '../../shared/step-budget'
 import type { AgentToolDefinition } from '../../shared/types'
 import { TOOL_OUTPUT_CHARS, toolOutputCharsFor, truncateMiddle } from './context'
 import { runAgentLoop, type ModelClient } from './loop'
@@ -131,12 +132,16 @@ export async function runExploreSubagent(options: ExploreOptions): Promise<Explo
     ],
     tools,
     maxSteps,
+    // 撞顶时如果还在找到新证据，最多再给 4 步（每次 +2）；搜不动了就停，
+    // 不把「没找到」拖成结论。参数与上限见 subagentStepBudget。
+    stepBudget: subagentStepBudget(maxSteps, 'explore'),
     // The budget is cumulative across steps, not the context window. 60k was
     // enough for a couple of searches and then ran out before the explorer
     // could write its findings, so the parent received an error and fell back
     // to reading everything itself.
     maxTokens: 240_000,
     // Reserve the last two steps for synthesis instead of dying mid-search.
+    // With a dynamic budget the loop moves this point with the current limit.
     wrapUpAt: Math.max(2, maxSteps - 2),
     ...(options.maxContextTokens ? { maxContextTokens: options.maxContextTokens } : {}),
     maxToolOutputChars,

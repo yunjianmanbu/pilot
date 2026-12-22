@@ -1,4 +1,4 @@
-import { createPublicKey } from 'node:crypto'
+import { createHash, createPublicKey } from 'node:crypto'
 import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
@@ -54,7 +54,13 @@ import {
 import { pilotAppsRoot, pilotAppsStateRoot, pilotGlobalRoot, pilotPluginsRoot } from '../pilot-home'
 import { findTemplate, PLUGIN_TEMPLATES, WEB_APP_PAGE, type PluginTemplate } from './templates'
 import { pluginToolName } from './runtime'
-import { BUILTIN_APPS_DIR, BUILTIN_PLUGINS_DIR, findBuiltinPlugin, listBuiltinPlugins } from './builtin'
+import {
+  BUILTIN_APPS_DIR,
+  BUILTIN_PLUGINS_DIR,
+  findBuiltinPlugin,
+  listBuiltinPluginSources,
+  listBuiltinPlugins,
+} from './builtin'
 
 /**
  * Plugin market + plugin assistant.
@@ -473,6 +479,22 @@ export async function pluginOverview(
         .map((plugin) => plugin.id),
     }))
 
+  const builtin = await listBuiltinPlugins({
+    installedIds: plugins.map((plugin) => plugin.id),
+    ...(options.builtinRoots ? { roots: options.builtinRoots } : {}),
+  }).catch(() => [])
+  const builtinApps = await listBuiltinPlugins({
+    installedIds: apps.map((plugin) => plugin.id),
+    bundle: BUILTIN_APPS_DIR,
+    ...(options.builtinAppRoots ? { roots: options.builtinAppRoots } : {}),
+  }).catch(() => [])
+  // 已安装的副本是不是旧代码：卡片据此显示「更新」，用户不必卸载重装。
+  for (const item of builtin) {
+    if (item.installed) item.outdated = !(await builtinInstallUpToDate(item.sourceDir, pluginDirFor(root, item.id)))
+  }
+  for (const item of builtinApps) {
+    if (item.installed) item.outdated = !(await builtinInstallUpToDate(item.sourceDir, appDirFor(root, item.id)))
+  }
   return {
     workspace: root,
     pluginsDir: pluginsRoot(root),
@@ -485,15 +507,8 @@ export async function pluginOverview(
       installed: plugins.some((plugin) => plugin.id === item.id),
     })),
     // Read lazily and defensively: a broken bundle must not blank the page.
-    builtin: await listBuiltinPlugins({
-      installedIds: plugins.map((plugin) => plugin.id),
-      ...(options.builtinRoots ? { roots: options.builtinRoots } : {}),
-    }).catch(() => []),
-    builtinApps: await listBuiltinPlugins({
-      installedIds: apps.map((plugin) => plugin.id),
-      bundle: BUILTIN_APPS_DIR,
-      ...(options.builtinAppRoots ? { roots: options.builtinAppRoots } : {}),
-    }).catch(() => []),
+    builtin,
+    builtinApps,
     trustedKeys,
     policy,
     templates: templateViews(),
@@ -974,7 +989,7 @@ export async function installMarketPlugin(
 export async function installBuiltinPlugin(
   workspace: string,
   id: string,
-  options: { roots?: string[]; kind?: WorkspacePluginKind } = {},
+  options: { roots?: string[]; kind?: WorkspacePluginKind; update?: boolean } = {},
 ): Promise<PluginInstallResult> {
   const root = pluginScopeRoot(workspace)
   const kind = options.kind ?? 'plugin'
@@ -983,11 +998,14 @@ export async function installBuiltinPlugin(
   const manifest = source.manifest
 
   const existing = await loadWorkspaceEntries(root, { appsRoot: appsRoot(root) })
-  if (existing.some((entry) => entry.id === manifest.id)) {
+  const already = existing.some((entry) => entry.id === manifest.id)
+  // 已安装的内置副本（例如旧版本装的）必须能被新版本包覆盖，否则升级应用后
+  // 插件进程仍在跑旧代码：授予、签名与信任库都保留，只重拷贝并重签。
+  if (already && !options.update) {
     throw new Error(`已经安装过 ${manifest.id}`)
   }
   const limit = kind === 'app' ? MAX_APPS : MAX_PLUGINS
-  if (existing.filter((entry) => entry.kind === kind).length >= limit) {
+  if (!already && existing.filter((entry) => entry.kind === kind).length >= limit) {
     throw new Error(
       kind === 'app'
         ? `最多 ${limit} 个应用，请先卸不用的应用`
@@ -1014,6 +1032,7 @@ export async function installBuiltinPlugin(
   return {
     id: manifest.id,
     dir: dest,
+    updated: already,
     signature: toSignatureView(signed.signature),
     requires: await checkRequirements(manifest.requirements),
     trustedKey: {
@@ -1024,6 +1043,94 @@ export async function installBuiltinPlugin(
       pluginIds: [manifest.id],
     },
   }
+}
+
+/** 目录里所有文件（跳过 SKIP_COPY 与签名文件）的相对路径 → 内容 sha256。 */
+async function dirContentsDigest(dir: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  const walk = async (current: string, prefix: string): Promise<void> => {
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      if (SKIP_COPY.has(entry.name) || entry.name === 'plugin.sig') continue
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+      const full = join(current, entry.name)
+      if (entry.isDirectory()) await walk(full, rel)
+      else if (entry.isFile()) {
+        out.set(rel, createHash('sha256').update(await readFile(full)).digest('hex'))
+      }
+    }
+  }
+  await walk(dir, '')
+  return out
+}
+
+/**
+ * 已安装的那份是否与内置源目录一致。只比源目录里的文件：已安装目录里多出来的
+ * 运行时生成物（如日志）不算差异，也不会因为它把每次启动都变成重装。
+ */
+export async function builtinInstallUpToDate(sourceDir: string, destDir: string): Promise<boolean> {
+  if (!existsSync(destDir)) return false
+  const source = await dirContentsDigest(sourceDir)
+  let dest: Map<string, string>
+  try {
+    dest = await dirContentsDigest(destDir)
+  } catch {
+    return false
+  }
+  for (const [rel, hash] of source) {
+    if (dest.get(rel) !== hash) return false
+  }
+  return true
+}
+
+export interface BuiltinPluginSyncResult {
+  /** 这次被覆盖成新版本的内置插件 / 应用 id。 */
+  updated: string[]
+  /** 已安装且实际比对过的内置条目数。 */
+  checked: number
+  /** 目录正被插件进程占用（Windows EBUSY）而没刷成的 id；下次启动再试。 */
+  failed: string[]
+}
+
+/**
+ * 让已安装的内置插件 / 应用跟着应用版本走。
+ *
+ * 内置包只在点击安装时拷一份到 `~/.pilot/plugins`（或 `~/.pilot/apps`），应用
+ * 升级后那份副本还是旧的：新版本内置插件里新增的能力（例如远程桌面新增 wheel
+ * 输入）不会生效，而用户也无从得知要重装。启动时逐个比对内容，不一致就重新
+ * 复制并用本机密钥重签；授权（grants）与信任库不动。
+ */
+export async function syncBuiltinPlugins(
+  workspace: string,
+  options: { roots?: string[]; appRoots?: string[] } = {},
+): Promise<BuiltinPluginSyncResult> {
+  const root = pluginScopeRoot(workspace)
+  const existing = await loadWorkspaceEntries(root, { appsRoot: appsRoot(root) })
+  const installed = new Set(existing.map((entry) => entry.id))
+  const updated: string[] = []
+  const failed: string[] = []
+  let checked = 0
+  const bundles: { kind: WorkspacePluginKind; bundle: string; roots: string[] | undefined }[] = [
+    { kind: 'plugin', bundle: BUILTIN_PLUGINS_DIR, roots: options.roots },
+    { kind: 'app', bundle: BUILTIN_APPS_DIR, roots: options.appRoots },
+  ]
+  for (const { kind, bundle, roots } of bundles) {
+    const { entries } = await listBuiltinPluginSources(roots, bundle)
+    for (const entry of entries) {
+      const manifest = entry.manifest
+      if (!manifest || entry.error || !installed.has(manifest.id)) continue
+      checked += 1
+      const dest = kind === 'app' ? appDirFor(root, manifest.id) : pluginDirFor(root, manifest.id)
+      if (await builtinInstallUpToDate(entry.dir, dest)) continue
+      try {
+        await installBuiltinPlugin(workspace, manifest.id, { roots, kind, update: true })
+        updated.push(manifest.id)
+      } catch {
+        // 一个条目被占住（运行中的插件进程锁着目录）不该让其余条目一起放弃。
+        failed.push(manifest.id)
+      }
+    }
+  }
+  return { updated, checked, failed }
 }
 
 /** Sign an installed plugin with this workspace's own key and trust that key. */

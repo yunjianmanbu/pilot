@@ -1,6 +1,8 @@
 import type { SessionLink, StoredMessage } from './types'
 
 const MAX_LINKS = 200
+/** 「相关链接」单会话最多列出多少条：超过后只保留最近出现的那批，面板要提示截断。 */
+export const SESSION_LINK_LIMIT = MAX_LINKS
 const MAX_CONTEXT = 120
 
 /** Trailing punctuation that belongs to the sentence, not to the URL. */

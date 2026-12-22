@@ -247,7 +247,7 @@ describe('user message action buttons', () => {
   /**
    * 「编辑」「复制」曾经是 opacity: 0 + `.user-message:hover` 才显示，等于不悬停
    * 就找不到这两个按钮。这里守住两件事：默认不靠 hover 就可见，且基准色
-   * 在气泡底色（--panel-3 → --panel-2 渐变）上仍达到 4.5:1。
+   * 在气泡底色（单色 --panel-3，见 .user-bubble）上仍达到 4.5:1。
    */
   it('stay visible without hovering the message', () => {
     const body = ruleBody('.user-copy')

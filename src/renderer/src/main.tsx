@@ -10,14 +10,14 @@ import './styles.css'
  * 渲染进程的崩溃现场：白屏时最有用的一条信息。转发给主进程写进应用日志，
  * 因为渲染进程一旦崩溃就没有任何界面能把错误显示出来。
  *
- * 只发摘要与前三层栈帧，并且经过 IPC 后才落盘 —— 主进程会再走一遍
- * `redactSecrets` 与截断，避免渲染期文本（可能含用户输入）整段进日志。
+ * 只发摘要与前八层栈帧，并且经过 IPC 后才落盘 —— 主进程会再走一遍
+ * `sanitizeStack`、`redactSecrets` 与截断，避免渲染期文本（可能含用户输入）整段进日志。
  */
 function reportRendererError(summary: string, stack?: string, source?: string): void {
   void window.pilot
     ?.reportRendererError({
       summary: summary.slice(0, 240),
-      stack: stack?.split('\n').slice(0, 4).join('\n').slice(0, 400),
+      stack: stack?.split('\n').slice(0, 9).join('\n').slice(0, 1200),
       source,
     })
     .catch(() => undefined)

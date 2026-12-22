@@ -26,16 +26,34 @@ function ApprovalCountdown({ expiresAt }: { expiresAt?: string }) {
   )
 }
 
+/**
+ * 审批卡上的工作区称呼：已登记的带上显示名，找不到就退回路径本身。
+ * 路径比较归一成 `/` 且忽略大小写与尾斜杠，只用于展示，不参与任何权限判断。
+ */
+function workspaceLabel(
+  path: string,
+  workspaces?: { path: string; name: string }[],
+): string {
+  if (!path) return ''
+  const norm = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/u, '').toLowerCase()
+  const hit = workspaces?.find((entry) => norm(entry.path) === norm(path))
+  const name = hit?.name?.trim()
+  return name && name !== hit?.path ? `${name}（${path}）` : path
+}
+
 export function ApprovalDock({
   approvals,
   approvalMode,
   onDecide,
   onSwitchToAuto,
+  workspaces,
 }: {
   approvals: ApprovalRequest[]
   approvalMode: string
   onDecide: (callId: string, approved: boolean, remember: boolean) => void
   onSwitchToAuto?: () => void
+  /** 已登记工作区，仅用于在删除工作区的确认卡上把路径写成「名称（路径）」。 */
+  workspaces?: { path: string; name: string }[]
 }) {
   const [busy, setBusy] = useState<Record<string, boolean>>({})
   const [remember, setRemember] = useState<Record<string, boolean>>({})
@@ -108,6 +126,13 @@ export function ApprovalDock({
                 {t("这是 Agent 读取 Pilot 自身运行记录与执行策略的系统级授权：只读、绑定本次运行、到期自动失效。批准后它只能通过 read_execution_records / read_system_strategy 读取所选范围，不能修改设置或提升权限；优化建议会先成为草稿，仍需你审核后启用。")}
               </div>
             ) : null}
+            {request.tool === 'pilot_app' && request.arguments['action'] === 'delete-workspace' ? (
+              <div className="approval-shell-warning">
+                {request.arguments['deleteFiles'] === true
+                  ? t("这个操作会把工作区「{v1}」从 Pilot 移除，并且删除磁盘上的该目录，无法撤销；该工作区的会话、运行记录与专员范围会一并移除。", { v1: workspaceLabel(String(request.arguments['workspacePath'] ?? ''), workspaces) })
+                  : t("这个操作只会把工作区「{v1}」从 Pilot 移除（会话与运行记录一并移除），不会删除磁盘上的目录。", { v1: workspaceLabel(String(request.arguments['workspacePath'] ?? ''), workspaces) })}
+              </div>
+            ) : null}
             {request.tool === 'run_shell' && approvalMode !== 'auto' ? (
               <div className="approval-shell-warning">
                 {approvalMode === 'plan'
@@ -138,7 +163,13 @@ export function ApprovalDock({
                 onClick={() => decide(request.callId, false)}
               >
                 {t("拒绝")}</button>
-              {approvalMode !== 'auto' && approvalMode !== 'plan' && onSwitchToAuto ? (
+              {approvalMode !== 'auto' &&
+              approvalMode !== 'plan' &&
+              onSwitchToAuto &&
+              !(
+                request.tool === 'pilot_app' &&
+                request.arguments['action'] === 'delete-workspace'
+              ) ? (
                 <button
                   type="button"
                   className="button ghost"

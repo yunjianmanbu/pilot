@@ -10,7 +10,7 @@ import type {
   SkillMarketView,
   WorkspaceSummary,
 } from '../../../shared/types'
-import { LayersIcon, RefreshIcon, XIcon } from '../icons'
+import { LayersIcon, RefreshIcon, SearchIcon, XIcon } from '../icons'
 import { t } from '../i18n'
 import { useEscapeClose } from './useEscapeClose'
 
@@ -194,7 +194,7 @@ export function SkillBodyDialog({
             </p>
           ) : null}
           {loading ? (
-            <div className="all-todos-empty">
+            <div className="unified-empty all-todos-empty">
               <i className="spinner" />
               {t('正在读取全文…')}
             </div>
@@ -514,6 +514,8 @@ export function SkillsPanel({
   const [exporting, setExporting] = useState(false)
   /** 勾选导出：空表示不挑，导出全部。 */
   const [selected, setSelected] = useState<string[]>([])
+  /** 列表搜索：只过滤展示，不影响勾选、导出与调用。 */
+  const [query, setQuery] = useState('')
   /** 非 null 时列表上方出现新建 / 编辑表单。 */
   const [form, setForm] = useState<SkillFormValues | null>(null)
   const [saving, setSaving] = useState(false)
@@ -806,6 +808,17 @@ export function SkillsPanel({
     [workspace, load, onNotice, onError],
   )
 
+  const needle = query.trim().toLowerCase()
+  const visibleSkills = useMemo(
+    () =>
+      (skills ?? []).filter(
+        (skill) =>
+          !needle ||
+          `${skill.name} ${skill.description} ${skill.whenToUse ?? ''}`.toLowerCase().includes(needle),
+      ),
+    [skills, needle],
+  )
+
   const counts = useMemo(() => {
     const list = skills ?? []
     return {
@@ -820,7 +833,7 @@ export function SkillsPanel({
 
   if (!workspace) {
     return (
-      <div className="page panel-page tools-page">
+      <div className="page panel-page tools-page unified-page">
         <div className="page-head">
           <div>
             <div className="page-eyebrow">
@@ -831,7 +844,7 @@ export function SkillsPanel({
             <p>{t('技能放在工作区的 .pilot/skills 里，因此先选一个工作区才能看到它们。')}</p>
           </div>
         </div>
-        <div className="empty-panel">
+        <div className="unified-empty empty-panel">
           <LayersIcon width={30} height={30} />
           <strong>{t('还没有选择工作区')}</strong>
           <span>{t('选择一个工作区后，这里会列出它的全部技能。')}</span>
@@ -841,7 +854,7 @@ export function SkillsPanel({
   }
 
   return (
-    <div className="page panel-page tools-page">
+    <div className="page panel-page tools-page unified-page">
       <div className="page-head">
         <div>
           <div className="page-eyebrow">
@@ -871,7 +884,30 @@ export function SkillsPanel({
         </div>
       </div>
 
-      <div className="page-tabs" role="tablist" aria-label={t('技能操作')}>
+      <div className="unified-toolbar">
+        {tab === 'installed' ? (
+          <div className="unified-search">
+            <SearchIcon width={14} height={14} />
+            <input
+              type="search"
+              value={query}
+              placeholder={t('按名称、说明或使用场景搜索技能')}
+              aria-label={t('搜索技能')}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            {query ? (
+              <button
+                type="button"
+                className="knowledge-clear"
+                aria-label={t('清空搜索')}
+                onClick={() => setQuery('')}
+              >
+                <XIcon width={12} height={12} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="page-tabs" role="tablist" aria-label={t('技能操作')}>
         <button
           type="button"
           className={tab === 'installed' ? 'page-tab is-active' : 'page-tab'}
@@ -972,6 +1008,7 @@ export function SkillsPanel({
             <RefreshIcon width={14} height={14} />
           )}
         </button>
+        </div>
       </div>
 
       {form ? (
@@ -987,12 +1024,12 @@ export function SkillsPanel({
 
       {tab === 'installed' ? (
         skills === null ? (
-          <div className="all-todos-empty">
+          <div className="unified-empty all-todos-empty">
             <i className="spinner" />
             {t('正在读取技能清单…')}
           </div>
         ) : skills.length === 0 ? (
-          <div className="all-todos-empty">
+          <div className="unified-empty all-todos-empty">
             <LayersIcon width={26} height={26} />
             <strong>{t('这个工作区还没有技能')}</strong>
             <span>
@@ -1005,9 +1042,18 @@ export function SkillsPanel({
               {t('到技能库里装一条')}
             </button>
           </div>
+        ) : visibleSkills.length === 0 ? (
+          <div className="unified-empty all-todos-empty">
+            <SearchIcon width={26} height={26} />
+            <strong>{t('没有匹配的技能')}</strong>
+            <span>{t('换个关键词，或清空搜索查看全部技能。')}</span>
+            <button type="button" className="button" onClick={() => setQuery('')}>
+              {t('清空搜索')}
+            </button>
+          </div>
         ) : (
           <div className="tools-list tools-grid">
-            {skills.map((skill) => (
+            {visibleSkills.map((skill) => (
               <SkillCard
                 key={skill.name}
                 skill={skill}
@@ -1023,12 +1069,12 @@ export function SkillsPanel({
           </div>
         )
       ) : marketLoading && !market ? (
-        <div className="all-todos-empty">
+        <div className="unified-empty all-todos-empty">
           <i className="spinner" />
           {t('正在读取技能库…')}
         </div>
       ) : marketError ? (
-        <div className="all-todos-empty">
+        <div className="unified-empty all-todos-empty">
           <LayersIcon width={26} height={26} />
           <strong>{t('技能库读取失败')}</strong>
           <span>{marketError}</span>
@@ -1040,7 +1086,7 @@ export function SkillsPanel({
         <>
           <SkillMarketSources sources={market.sources} />
           {market.skills.length === 0 ? (
-            <div className="all-todos-empty">
+            <div className="unified-empty all-todos-empty">
               <LayersIcon width={26} height={26} />
               <strong>{t('技能库里暂时没有可安装的技能')}</strong>
               <span>

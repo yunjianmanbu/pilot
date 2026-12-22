@@ -18,7 +18,7 @@ import {
 import { userSkillsRoot } from "../pilot-home";
 import { promptHash, recordPromptRevisions } from "../prompt-history";
 import type { PromptView } from "../../shared/prompts";
-import { crashEntry } from "../app-audit";
+import { crashEntry, sanitizeStack } from "../app-audit";
 import { collectDiagnostics } from "../diagnostics";
 import {
   ensureGlobalInstructions,
@@ -670,7 +670,7 @@ export function registerSettingsIpc(ctx: IpcContext): void {
           source: "renderer",
           detail: {
             summary: String(input?.summary ?? "").slice(0, 240),
-            stack: String(input?.stack ?? "").slice(0, 400),
+            stack: sanitizeStack(String(input?.stack ?? "")),
             origin: String(input?.source ?? "").slice(0, 200),
           },
         }),

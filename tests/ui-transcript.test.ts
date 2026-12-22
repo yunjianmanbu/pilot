@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Plan, StoredMessage } from '../src/shared/types'
 import {
+  answerMessageIds,
   buildTranscript,
   isDeliverableText,
   processParts,
@@ -315,11 +316,11 @@ describe('report written before the closing cleanup', () => {
     expect([...runsWithAnswer(messages)]).toEqual(['run-1'])
   })
 
-  it('shows only the first report of a run as its answer', () => {
+  it('keeps a closing recap out of the answer slot', () => {
     // 真例（xiaofang-workspace 第一轮）：报告后面跟了一段「校验通过，结论未变」，
-    // 两段都有标题和表格，看上去像两份并列的结论。第二段是补充，不是答案。
+    // 两段都有标题和表格，看上去像两份并列的结论。收尾标题的段落是补充，不是答案。
     const recap = [
-      '## 结果',
+      '## 逐项收尾',
       '',
       '证据链已跑通，报告结论未被推翻。本轮实际执行的是端到端可复现检查，所有取数均来自盘点表原始记录。',
       '',
@@ -356,12 +357,47 @@ describe('report written before the closing cleanup', () => {
     expect(allProcess).toContain('证据链已跑通')
   })
 
+  it('hands the answer slot to the newest rewritten conclusion report', () => {
+    // 真例（「系统优化-1」最后一轮）：同一 run 里连写四份 `## 结果`，第一份之后
+    // 还有 7 次调用，最后一份才是最终回复。旧规则把第一份锁成答案，最终回复
+    // 被收进执行过程的说明里。
+    const call = (id: string) => ({ id, name: 'run_shell', arguments: { command: 'true' } })
+    const rewrite = (n: number) => `${report()}\n\n第 ${n} 次重写。`
+    const messages: StoredMessage[] = [
+      assistant({ id: 'first', content: rewrite(1) }),
+      ...Array.from({ length: 7 }, (_, index) =>
+        assistant({
+          id: `work-${index}`,
+          content: '',
+          toolCalls: [call(`call-${index}`)],
+        }),
+      ),
+      assistant({ id: 'third', content: rewrite(3) }),
+      assistant({ id: 'fourth', content: rewrite(4) }),
+    ]
+    expect([...answerMessageIds(messages)]).toEqual(['fourth'])
+    const blocks = buildTranscript(messages)
+    const answers = blocks.filter((block) => block.kind === 'assistant')
+    expect(answers).toHaveLength(1)
+    expect(answers[0]?.id).toBe('fourth')
+  })
+
   it('hands the answer slot to the conclusion when the first report was a checkpoint', () => {
     // 真例（tooth 工作区「项目运维」）：第 70 条写了一份带 `## 复盘` 标题的中间
     // 小结，之后又跑了 100+ 次工具调用。旧规则把这份小结锁成答案，2305 字符的
     // 最终结论被降级成执行框里的一行说明，读者看到的只有「过程中最后一条说明」。
+    // 夹具用 9 次后续调用代表那段长工作（阈值见 ui.ts 的 REPORT_CHECKPOINT_CALLS）。
     const checkpoint = report()
     const conclusion = [report(), '', '本轮结论：图片上传功能本身没有问题，是缓存键少了租户前缀。'].join('\n')
+    const work: StoredMessage[] = Array.from({ length: 9 }, (_, index) =>
+      assistant({
+        id: `step-${index + 3}`,
+        content: '',
+        toolCalls: [
+          { id: `call-${index + 3}`, name: 'run_shell', arguments: { command: 'grep -n cache' } },
+        ],
+      }),
+    )
     const messages: StoredMessage[] = [
       assistant({
         id: 'step-1',
@@ -381,16 +417,7 @@ describe('report written before the closing cleanup', () => {
         content: checkpoint,
         toolCalls: [{ id: 'call-2', name: 'run_shell', arguments: { command: 'ls' } }],
       }),
-      assistant({
-        id: 'step-3',
-        content: '',
-        toolCalls: [{ id: 'call-3', name: 'run_shell', arguments: { command: 'grep -n cache' } }],
-      }),
-      assistant({
-        id: 'step-4',
-        content: '',
-        toolCalls: [{ id: 'call-4', name: 'run_shell', arguments: { command: 'curl -s localhost' } }],
-      }),
+      ...work,
       assistant({ id: 'conclusion', content: conclusion }),
     ]
     const blocks = buildTranscript(messages)

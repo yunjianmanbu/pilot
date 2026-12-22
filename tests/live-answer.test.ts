@@ -39,9 +39,10 @@ const report = [
   '计数合计与 173 不符，因此旧版只能用于阅读文本，不能用于统计。',
 ].join('\n')
 
-/** The verification recap written after the report: also report-shaped. */
+/** The closing recap written after the report: also report-shaped, but a closing
+ * heading (逐项收尾) marks it as a supplement, never the conclusion. */
 const recap = [
-  '## 结果',
+  '## 逐项收尾',
   '',
   '证据链已跑通，报告结论未被推翻。本轮实际执行的是端到端可复现检查：',
   '',
@@ -153,36 +154,62 @@ describe('live answer rendering', () => {
 })
 
 describe('a checkpoint report hands the answer slot to the conclusion', () => {
-  it('releases the frozen answer after the second further call', () => {
-    // 与 answerMessageIds 同一规则：报告之后还有两次调用，那段就只是中途小结。
-    // 冻结它的那一次调用是消息边界，不算「之后」，所以阈值是第 2 次后续调用。
+  /** Settle a frozen report and run `count` further calls, the way a live run does. */
+  function closingCalls(start: LiveRun, count: number, from = 2): LiveRun {
+    let run = start
+    for (let n = from; n < from + count; n += 1) {
+      run = trackAnswerCall(run, settleLiveAnswer(run, `n-call-${n}`), `n-call-${n}`)
+    }
+    return run
+  }
+
+  it('keeps a report with a few closing calls as the answer', () => {
+    // 真实 run：写完 `## 结果` 又花了三次调用核对数字、更新计划，随后写了一段
+    // `## 逐项收尾`。报告是结论，不能被降级成说明去给收尾段落让位。
     const before = live({ content: report })
     const frozen = trackAnswerCall(before, settleLiveAnswer(before, 'n-call-1'), 'n-call-1')
     expect(frozen.answer).toBe(report)
     expect(frozen.answerCalls).toBe(0)
 
-    // 一次收尾调用：报告仍是答案（真实常见的「写完报告再删临时脚本」）。
-    const afterOne = trackAnswerCall(frozen, settleLiveAnswer(frozen, 'n-call-2'), 'n-call-2')
-    expect(afterOne.answer).toBe(report)
-    expect(afterOne.answerCalls).toBe(1)
+    const afterThree = closingCalls(frozen, 3)
+    expect(afterThree.answer).toBe(report)
+    expect(afterThree.answerCalls).toBe(3)
+    expect(liveAnswerText(afterThree)).toBe(report)
 
-    const afterTwo = trackAnswerCall(afterOne, settleLiveAnswer(afterOne, 'n-call-3'), 'n-call-3')
-    expect(afterTwo.answer).toBeUndefined()
-    expect(afterTwo.processText).toEqual([report])
-    expect(liveAnswerText(afterTwo)).toBe('')
+    const recapAfter = settleLiveAnswer({ ...afterThree, content: recap }, 'n-call-5')
+    expect(recapAfter.answer).toBe(report)
+    expect(recapAfter.content).toBe('')
+    expect(recapAfter.processText).toEqual([recap])
+  })
+
+  it('releases the frozen answer only after a long stretch of work', () => {
+    // 与 answerMessageIds 同一规则：报告之后还有八次以上调用，那段就只是中途小结。
+    // 冻结它的那一次调用是消息边界，不算「之后」，所以阈值是第 8 次后续调用。
+    const before = live({ content: report })
+    const frozen = trackAnswerCall(before, settleLiveAnswer(before, 'n-call-1'), 'n-call-1')
+
+    const afterSeven = closingCalls(frozen, 7)
+    expect(afterSeven.answer).toBe(report)
+    expect(afterSeven.answerCalls).toBe(7)
+
+    const released = closingCalls(afterSeven, 1, 9)
+    expect(released.answer).toBeUndefined()
+    expect(released.processText).toEqual([report])
+    expect(liveAnswerText(released)).toBe('')
 
     // 解冻之后，run 末尾那段报告就是答案：流式与重载后一致。
-    const settled = settleLiveAnswer({ ...afterTwo, content: recap }, 'n-call-4')
-    expect(settled.answer).toBe(recap)
+    const settled = settleLiveAnswer({ ...released, content: report }, 'n-call-10')
+    expect(settled.answer).toBe(report)
     expect(settled.content).toBe('')
   })
 
   it('puts the released report back in front of what came after it', () => {
     const before = live({ content: report })
     let run = trackAnswerCall(before, settleLiveAnswer(before, 'n-call-1'), 'n-call-1')
-    run = trackAnswerCall(run, settleLiveAnswer(run, 'n-call-2'), 'n-call-2')
     run = appendLiveProcessText(run, '已重新跑一遍。')
-    const released = trackAnswerCall(run, settleLiveAnswer(run, 'n-call-3'), 'n-call-3')
+    run = closingCalls(run, 7)
+    expect(run.answer).toBe(report)
+    const released = closingCalls(run, 1, 9)
     expect(released.answer).toBeUndefined()
     expect(released.parts?.map((part) => part.kind)).toEqual(['note', 'note'])
     const notes = (released.parts ?? []).flatMap((part) => (part.kind === 'note' ? [part.text] : []))
@@ -201,6 +228,59 @@ describe('streaming agrees with the stored transcript', () => {
       ...overrides,
     }
   }
+
+  it('hands the answer to the newest rewritten conclusion report', () => {
+    // 真例（「系统优化-1」）：一轮里连写四份 `## 结果`，第一份之后还有 7 次调用。
+    // 旧规则锁定第一份，最后那份最终回复被降级成说明。同标题的结论重写以最新为准。
+    const rewritten = report.replace('证据链已跑通', '九项里七项完成')
+    const call = (id: string) => ({ id, name: 'run_shell', arguments: {} })
+    const stored = [
+      message({ id: 'first', content: report }),
+      ...Array.from({ length: 7 }, (_, n) => message({ id: `w-${n}`, toolCalls: [call(`c-${n}`)] })),
+      message({ id: 'final', content: rewritten }),
+    ]
+    expect([...answerMessageIds(stored)]).toEqual(['final'])
+    const blocks = buildTranscript(stored)
+    const answers = blocks.filter((block) => block.kind === 'assistant')
+    expect(answers).toHaveLength(1)
+    expect(answers[0]?.id).toBe('final')
+    const process = blocks.find((block) => block.kind === 'process')
+    expect(process?.kind === 'process' ? process.text : []).toContain(report)
+  })
+
+  it('keeps the formal report as the answer after a few closing calls and a recap', () => {
+    // 真实 run：`## 结果` 报告之后还有 run_shell、run_shell、update_plan 三次收尾
+    // 调用，末尾再写一段 `## 逐项收尾`。报告是结论，不能被降级成说明。
+    const call = (id: string, name: string) => ({ id, name, arguments: {} })
+    const stored = [
+      message({ id: 'report', content: report }),
+      message({ id: 'call-1', toolCalls: [call('c1', 'run_shell')] }),
+      message({ id: 'call-2', toolCalls: [call('c2', 'run_shell')] }),
+      message({ id: 'call-3', toolCalls: [call('c3', 'update_plan')] }),
+      message({ id: 'recap', content: recap }),
+    ]
+    expect([...answerMessageIds(stored)]).toEqual(['report'])
+    const blocks = buildTranscript(stored)
+    const answered = blocks.filter((block) => block.kind === 'assistant')
+    expect(answered).toHaveLength(1)
+    expect(answered[0]?.id).toBe('report')
+    const process = blocks.find((block) => block.kind === 'process')
+    expect(process?.kind === 'process' ? process.text : []).toEqual([recap])
+  })
+
+  it('still demotes a mid-run checkpoint followed by a long stretch of work', () => {
+    // 回归护栏：写在长段工作之前的报告仍是中途小结，真正的结论（最后的报告）拿回答位。
+    const call = (id: string) => ({ id, name: 'run_shell', arguments: {} })
+    const work = Array.from({ length: 10 }, (_, n) =>
+      message({ id: `work-${n}`, toolCalls: [call(`w${n}`)] }),
+    )
+    const stored = [
+      message({ id: 'checkpoint', content: recap }),
+      ...work,
+      message({ id: 'conclusion', content: report }),
+    ]
+    expect([...answerMessageIds(stored)]).toEqual(['conclusion'])
+  })
 
   it('shows exactly one answer when a run wrote two reports', () => {
     const stored = [

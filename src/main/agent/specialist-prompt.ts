@@ -96,7 +96,7 @@ export function seatPromptLines(specialist: Specialist | null | undefined): stri
     (specialist.remoteHostIds ?? []).some((entry) => entry.trim() !== '')
   if (workspaceReachable && specialist.capabilities.includes('workspace')) {
     doors.push(
-      'another workspace → pilot_app action=list-workspaces to see them, action=open-workspace to open one, then do the work in a session there (writes happen in the workspace that session is opened in)',
+      'another workspace → pilot_app action=list-workspaces to see them, action=open-workspace to open one, then do the work in a session there (writes happen in the workspace that session is opened in). Manage registrations with create-workspace (register or create a folder), rename-workspace (display name only), update-workspace-path (repoint to an existing folder; files are not moved). delete-workspace removes a registration and ALWAYS waits for the user to confirm an approval card — never assume it ran until the tool returns ok',
     )
   }
   if (remoteReachable && specialist.capabilities.includes('remote')) {

@@ -283,7 +283,7 @@ export function AllScheduledPanel({
   }
 
   return (
-    <div className="page panel-page all-todos-page">
+    <div className="page panel-page all-todos-page unified-page">
       <div className="page-head">
         <div>
           <div className="page-eyebrow">
@@ -317,7 +317,8 @@ export function AllScheduledPanel({
         </div>
       </div>
 
-      <div className="page-tabs" role="tablist" aria-label={t('定时任务筛选')}>
+      <div className="unified-toolbar">
+        <div className="page-tabs" role="tablist" aria-label={t('定时任务筛选')}>
         <button
           type="button"
           role="tab"
@@ -348,25 +349,29 @@ export function AllScheduledPanel({
         >
           <RefreshIcon width={14} height={14} />
         </button>
+        </div>
       </div>
 
       <div className="all-todos-body">
         {groups === null ? (
-          <div className="all-todos-empty">
+          <div className="unified-empty all-todos-empty">
             <i className="spinner" />
             {t('正在汇总所有会话的定时任务…')}
           </div>
         ) : totals.tasks === 0 ? (
-          <div className="all-todos-empty">
+          <div className="unified-empty all-todos-empty">
             <ClockIcon width={26} height={26} />
             <strong>{t('没有定时任务')}</strong>
             <span>{t('在会话输入框上方的「定时任务」面板新建一条，或直接在对话里说「每天 9 点…」，就能给这个会话挂上。')}</span>
           </div>
         ) : visibleGroups.length === 0 ? (
-          <div className="all-todos-empty">
+          <div className="unified-empty all-todos-empty">
             <ClockIcon width={26} height={26} />
             <strong>{t('没有启用中的定时任务')}</strong>
             <span>{t('切到「全部」可以看到已暂停的任务，再点「启用」恢复它。')}</span>
+            <button type="button" className="button" onClick={() => setTab('all')}>
+              {t('查看全部定时任务')}
+            </button>
           </div>
         ) : (
           visibleGroups.map((group) => (

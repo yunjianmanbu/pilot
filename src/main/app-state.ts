@@ -125,3 +125,15 @@ export function writeAppLog(entry: AppLogEntry): void {
   }
   appState.appLog.write(entry)
 }
+
+/**
+ * 紧急同步写：主进程未捕获异常时进程随时可能退出，异步队列里的最后一条会丢。
+ * 日志尚未就绪（启动早期）时仍退回排队，由启动完成后的补写链处理。
+ */
+export function writeAppLogSync(entry: AppLogEntry): void {
+  if (!appState.appLog) {
+    if (appState.earlyLogs.length < EARLY_LOG_LIMIT) appState.earlyLogs.push(entry)
+    return
+  }
+  appState.appLog.writeSync(entry)
+}

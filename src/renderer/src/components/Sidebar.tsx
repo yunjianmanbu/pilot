@@ -39,7 +39,7 @@ import { UpdatePanel } from './UpdatePanel'
 import { t } from '../i18n'
 import { Highlighted } from '../search-highlight'
 import { workspaceKey } from '../session-merge'
-import { nextFooterNavIndex } from '../footer-nav-grid'
+import { nextFooterNavIndex, soleFooterActive } from '../footer-nav-grid'
 import {
   buildSessionGroups,
   groupPathOf,
@@ -62,6 +62,8 @@ const COLLAPSED_KEY = 'pilot.collapsed-projects.v1'
 export const FOOTER_NAV_OPEN_KEY = 'pilot.footer-nav-open.v1'
 /** 「本地」基线的收起态：本地工作区与会话整块只留一行，好让远程执行机露出来。 */
 export const LOCAL_SECTION_COLLAPSED_KEY = 'pilot.local-section-collapsed.v1'
+/** 侧栏「消息命中」一次只多取这么多条：顶满时数字显示成「24+」而不是看着像全部。 */
+const SEARCH_HIT_LIMIT = 24
 
 interface SessionGroupView {
   key: string
@@ -328,12 +330,17 @@ export function FooterNavFold({ open, onToggle }: { open: boolean; onToggle: () 
  * 第二种展开态：一个入口只藏一层，用户不用先点「更多」再找页面。
  *
  * 键盘：整组只用一颗 Tab 站（roving tabindex），进出底栏不会一格一格地穿过去；
- * 进来之后用上下左右在 4 列网格里移动选中，Home / End 直达首尾，回车/空格才是
- * 真正打开。方向键只移动选中、不自动跳页面——最后那个入口是「反馈」，一按方向键
- * 路过就弹面板会盖住整个界面。落点算在 footer-nav-grid.ts 里，可以单测。
+ * 进来之后用上下左右在 4 列网格里移动并直接选中，Home / End 直达首尾。
+ * 方向键落到哪一格，那一格就和被鼠标点中一样立刻打开（切页面；落在「反馈」
+ * 则打开反馈弹框）。以前方向键只挪焦点框、要回车才打开，结果焦点框和实心选中
+ * 会同时亮在两格上——用户报的「只框选、两个都选中」就是这么来的。
+ * 落点算在 footer-nav-grid.ts 里，可以单测。
  */
 export function FooterNav({ items }: { items: FooterNavItem[] }) {
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([])
+  // 这次 cursor 变化是否来自底栏内的方向键：只有这种移动才在提交后把焦点拉回
+  // 底栏，界面上点击/外部 setView 都不是这里设的，不该被抢焦点。
+  const keyboardMoveRef = useRef(false)
   const activeIndex = items.findIndex((item) => item.active)
   const [cursor, setCursor] = useState(() => (activeIndex >= 0 ? activeIndex : 0))
 
@@ -346,6 +353,18 @@ export function FooterNav({ items }: { items: FooterNavItem[] }) {
   // 入口数量会在运行中变化（按权限隐藏、插件装好），越界的旧下标要钳回来，
   // 否则没有任何一格是 tabIndex=0，整组从 Tab 序列里消失。
   const gridCursor = items.length === 0 ? -1 : Math.min(cursor, items.length - 1)
+
+  // 落点那一页可能带 autoFocus 搜索框（文档 / 链接 / 会话三页都有）：新页面挂载时
+  // 会把焦点从底栏抢走，此后方向键挂在搜索框上、底栏再也接不到键（「方向键又无
+  // 效了」就是这么来的）。被动 effect 在整轮提交（含 autoFocus）之后再执行，所以
+  // 在这里把焦点还给落点那一格——不能用 requestAnimationFrame：窗口被遮挡时帧
+  // 回调会被浏览器停掉，焦点就永远夺不回来。
+  useEffect(() => {
+    if (!keyboardMoveRef.current) return
+    keyboardMoveRef.current = false
+    const el = buttonRefs.current[gridCursor]
+    if (el?.isConnected && document.activeElement !== el) el.focus()
+  }, [gridCursor])
 
   const moveTo = (event: ReactKeyboardEvent<HTMLButtonElement>, from: number) => {
     const next = nextFooterNavIndex(from, items.length, event.key)
@@ -363,6 +382,13 @@ export function FooterNav({ items }: { items: FooterNavItem[] }) {
             '.footer-nav-item',
           )[next] ?? null)
     target?.focus()
+    // 移动即选中：落点那一格直接触发的和点击同一个回调，底栏实心高亮跟着走，
+    // 不会出现「焦点框停在旧格、实心亮在新格」的两头局面。已在边上（落点等于
+    // 当前格）时不动，免得原地重开一次页面。
+    if (next !== from) {
+      keyboardMoveRef.current = true
+      items[next]?.onClick?.()
+    }
   }
 
   return (
@@ -507,7 +533,7 @@ export function Sidebar({
     setSearching(true)
     const timer = window.setTimeout(() => {
       void window.pilot
-        .searchMessages(needle, 24)
+        .searchMessages(needle, SEARCH_HIT_LIMIT)
         .then((result) => {
           if (searchSeq.current !== seq) return
           setHits(result)
@@ -974,7 +1000,13 @@ export function Sidebar({
           <div className="search-hits">
             <div className="search-hits-head">
               <span>{t("消息命中")}</span>
-              {searching ? <i className="spinner tiny" /> : <span>{hits.length}</span>}
+              {searching ? (
+                <i className="spinner tiny" />
+              ) : (
+                <span title={hits.length >= SEARCH_HIT_LIMIT ? t("只列出最近 {v1} 条，更多请在会话检索里查看", { v1: SEARCH_HIT_LIMIT }) : undefined}>
+                  {hits.length >= SEARCH_HIT_LIMIT ? `${SEARCH_HIT_LIMIT}+` : hits.length}
+                </span>
+              )}
             </div>
             {hits.map((hit) => (
               <button
@@ -1148,7 +1180,9 @@ export function Sidebar({
       <div className="sidebar-footer">
         {footerNavOpen ? (
           <nav id="sidebar-footer-nav" className="footer-nav" aria-label={t("Pilot 资源")}>
-            <FooterNav items={footerNav} />
+            {/* 反馈弹框打开时把选中独占给「反馈」：view 还停在上一个页面上，
+                不互斥的话底栏会同时亮两格（点击反馈后两个都选中）。 */}
+            <FooterNav items={soleFooterActive(footerNav, feedbackOpen ? 'feedback' : null)} />
           </nav>
         ) : null}
 

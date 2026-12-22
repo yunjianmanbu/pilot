@@ -22,7 +22,9 @@ export async function handleWorkspaceRequest(
   switch (method) {
     case 'workspaces.list':
       return {
-        workspaces: host.options.store.workspaces(),
+        // 任务目录（TASK-*）是主工作区下的子工作区，不是用户自己加的工作区：
+        // 共享类型的约定是不单独出现在工作区列表里，手机端分组全靠主工作区。
+        workspaces: host.options.store.workspaces().filter((workspace) => !workspace.parentPath),
         // 手机端点「新建任务」不必先选目录：这个字段就是落点，和电脑端
         // 侧栏新建任务同一口径（默认工作区失效时才退回当前工作区）。
         // 没有可用工作区时是空串，手机端据此回退到项目选择器。

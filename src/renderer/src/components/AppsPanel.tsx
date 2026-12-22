@@ -219,11 +219,15 @@ export function AppsPanel({
     }
   }
 
-  const install = async (id: string): Promise<void> => {
+  const install = async (id: string, update = false): Promise<void> => {
     await act(`builtin:${id}`, async () => {
       // kind=app 让 studio 从 builtin-apps 取源、落到 ~/.pilot/apps/<id>。
-      await window.pilot.plugins.installBuiltin(scope, id, 'app')
-      setNotice(t("已安装应用 {v1}，启用后可在手机端打开。", { v1: id }))
+      await window.pilot.plugins.installBuiltin(scope, id, 'app', update)
+      setNotice(
+        update
+          ? t("已更新 {v1} 到当前版本，授权保持不变。", { v1: id })
+          : t("已安装应用 {v1}，启用后可在手机端打开。", { v1: id }),
+      )
       await refresh()
     })
   }
@@ -505,7 +509,7 @@ export function AppsPanel({
   }
 
   return (
-    <div className="page panel-page plugins-page">
+    <div className="page panel-page plugins-page unified-page">
       <div className="page-head">
         <div>
           <div className="page-eyebrow">
@@ -534,7 +538,7 @@ export function AppsPanel({
       {/* 工具栏分两组：左边是「找到 / 拿来」（目录与导入），右边是「打包 / 重读」。
           五个按钮原先平铺在一起，主次不分，也和插件页那种「左字段 + 右按钮组」的
           构图对不上；分组后两边都是 8px 间隔、中间自动留白。 */}
-      <div className="plugins-toolbar">
+      <div className="unified-toolbar plugins-toolbar">
         <div className="plugins-toolbar-group">
         <button
           type="button"
@@ -717,9 +721,9 @@ export function AppsPanel({
         </div>
       </details>
 
-      {error ? <div className="tools-error plugins-alert">{error}</div> : null}
+      {error ? <div className="unified-error plugins-alert">{error}</div> : null}
       {notice ? (
-        <div className="tools-note plugins-notice">
+        <div className="unified-notice is-ok">
           <CheckIcon width={13} height={13} /> {notice}
         </div>
       ) : null}
@@ -759,7 +763,7 @@ export function AppsPanel({
                   </div>
                   <p className="plugins-summary">{item.summary}</p>
                   {item.error ? (
-                    <div className="tools-error plugins-alert">{item.error}</div>
+                    <div className="unified-error plugins-alert">{item.error}</div>
                   ) : null}
                   <div className="plugins-facts">
                     <div>
@@ -773,14 +777,18 @@ export function AppsPanel({
                     <button
                       type="button"
                       className="button primary"
-                      disabled={item.installed || working || Boolean(item.error)}
-                      onClick={() => void install(item.id)}
+                      disabled={working || Boolean(item.error) || (item.installed && !item.outdated)}
+                      onClick={() => void install(item.id, item.installed)}
                     >
-                      {item.installed
-                        ? t("已安装")
-                        : working
-                          ? t("安装中…")
-                          : t("一键安装")}
+                      {item.outdated
+                        ? working
+                          ? t("更新中…")
+                          : t("更新")
+                        : item.installed
+                          ? t("已安装")
+                          : working
+                            ? t("安装中…")
+                            : t("一键安装")}
                     </button>
                   </div>
                 </article>
@@ -794,12 +802,12 @@ export function AppsPanel({
       ) : null}
 
       {loading && data.apps.length === 0 ? (
-        <div className="session-loading-view">
+        <div className="unified-loading session-loading-view">
           <i className="spinner" />
           <span>{t("读取应用…")}</span>
         </div>
       ) : data.apps.length === 0 ? (
-        <div className="empty-panel">
+        <div className="unified-empty empty-panel">
           <LayersIcon width={30} height={30} />
           <strong>{t("还没有安装应用")}</strong>
           <span>{t("安装上面的内置应用，或把别人给你的一整个应用目录放进 ~/.pilot/apps/。")}</span>
@@ -1039,7 +1047,7 @@ export function AppsPanel({
               <div className="tools-note" style={{ marginTop: 8 }}>
                 {t("只有 http 与 https 能绑：app.json 可能从别处导入，不能让它指向本机文件。")}
               </div>
-              {urlError ? <div className="tools-error plugins-alert">{urlError}</div> : null}
+              {urlError ? <div className="unified-error plugins-alert">{urlError}</div> : null}
             </div>
             <div className="modal-footer">
               <div className="modal-actions">
@@ -1139,7 +1147,7 @@ export function AppsPanel({
                   </button>
                 ))}
               </div>
-              {iconError ? <div className="tools-error plugins-alert">{iconError}</div> : null}
+              {iconError ? <div className="unified-error plugins-alert">{iconError}</div> : null}
             </div>
             <div className="modal-footer">
               <div className="modal-actions">

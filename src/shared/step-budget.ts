@@ -352,6 +352,32 @@ export function capStepBudget(budget: StepBudget, cap: number): StepBudget {
 }
 
 /**
+ * 子智能体的步数预算：从调用方给的初始上限起步，有进展才小幅延展。
+ *
+ * 子代理原来用一条硬上限（explore 3–12、general 4–24），撞顶时哪怕还在产出
+ * 新证据也直接以 max_steps 结束，父级拿到的就是一份被截断的结论。这里复用
+ * 主任务的延展与停滞判断，只把步幅收窄：只读探索最多多 4 步（每次 +2），
+ * 能改文件的通用子代理最多多 8 步（每次 +4）；天花板封在 16 / 32，单个子代理
+ * 不会抢走父任务一整轮的预算。`soft` 取初始上限：到点只提醒收尾，不切断。
+ */
+export function subagentStepBudget(initial: number, kind: 'explore' | 'subagent'): StepBudget {
+  const explore = kind === 'explore'
+  const maxCeiling = explore ? 16 : 32
+  const rawBase = Math.max(1, Math.round(Number.isFinite(initial) ? initial : 8))
+  // 起步额度本身也不能超过子代理的上限（调用方传大了也不让它变成无上限）。
+  const base = Math.min(rawBase, maxCeiling)
+  const ceiling = Math.min(base + (explore ? 4 : 8), maxCeiling)
+  return {
+    initial: base,
+    ceiling,
+    extension: Math.min(explore ? 2 : 4, ceiling - base),
+    stallAfter: explore ? 2 : 3,
+    taskCount: 1,
+    soft: base,
+  }
+}
+
+/**
  * 续跑该继承多少已用步数。
  *
  * 只有「控制消息续跑 + 上一轮因步数上限收尾」两者同时成立才继承：

@@ -30,8 +30,31 @@ import {
   type SessionResourceSnapshot,
 } from './session-resources-cache'
 
-/** 会话记录一次取多少条。计数用返回的 `total`，不用 `pairs.length`。 */
+/**
+ * 会话记录一次取多少条。计数用返回的 `total`，不用 `pairs.length`。
+ * 默认只取最近这么多轮，更早的轮次由列表顶部的「再加载 N 轮」继续取。
+ */
 export const RESOURCE_PAIR_LIMIT = 60
+
+/** 主进程 knowledgePairsFor 的硬上限（search.ts 里 `Math.min(500, …)`），单次最多取这么多轮。 */
+export const RESOURCE_PAIR_MAX = 500
+
+/**
+ * 「记录」列表的翻页判断：还有多少轮没加载、下一次该请求多少条。
+ *
+ * `nextLimit` 为 null 表示不用再请求：要么已经全部加载（hidden = 0），
+ * 要么已经到主进程上限（loaded >= RESOURCE_PAIR_MAX），再请求也拿不到更早的轮次。
+ */
+export function nextKnowledgeLimit(
+  loaded: number,
+  total: number,
+): { hidden: number; nextLimit: number | null } {
+  const loadedCount = Math.max(0, Math.round(loaded))
+  const hidden = Math.max(0, Math.round(total) - loadedCount)
+  if (hidden === 0) return { hidden: 0, nextLimit: null }
+  const nextLimit = Math.min(RESOURCE_PAIR_MAX, loadedCount + RESOURCE_PAIR_LIMIT)
+  return { hidden, nextLimit: nextLimit > loadedCount ? nextLimit : null }
+}
 
 export interface SessionResourceContext {
   sessionId: string

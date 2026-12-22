@@ -505,7 +505,7 @@ disabled: !resource.enabled,
   }))
 
   return (
-    <div className="page panel-page model-page" ref={pageRef}>
+    <div className="page panel-page model-page unified-page" ref={pageRef}>
       <div className="page-head">
         <div>
           <div className="page-eyebrow">
@@ -518,7 +518,7 @@ disabled: !resource.enabled,
           </p>
         </div>
       </div>
-      {error ? <div className="settings-error">{error}</div> : null}
+      {error ? <div className="unified-error">{error}</div> : null}
 
       <section
         className="settings-section"
@@ -742,7 +742,7 @@ disabled: !resource.enabled,
                 </label>
                 <button
                   type="button"
-                  className="button ghost small"
+                  className="button ghost small danger"
                   onClick={() => void removeResource(resource.id)}
                   disabled={resources.length <= 1}
                 >

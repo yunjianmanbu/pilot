@@ -1535,6 +1535,9 @@ export const en: Record<string, string> = {
   "{v1} 条消息": "{v1} messages",
   "{v1} 项待发送": "{v1} pending",
   "{v1} 项已发送": "{v1} sent",
+  "{v1} 项待发": "{v1} pending",
+  "{v1} 项已发": "{v1} sent",
+  "{v1} 项": "{v1} items",
   "{v1} 小时前": "{v1} hours ago",
   "{v1}:{v2} 后过期": "expires in {v1}:{v2}",
   "{v1}（留空保持不变）": "{v1} (leave empty to keep)",
@@ -1562,7 +1565,6 @@ export const en: Record<string, string> = {
   "进度停在：{v1}{v2}": "Stopped at: {v1}{v2}",
   "每 {v1} 分钟": "Every {v1} minutes",
   "每天 {v1}": "Daily at {v1}",
-  "命中 {v1} 条 · 来自 {v2} 个会话": "{v1} hits · from {v2} sessions",
   "评审通过（{v1} 分），版本 v{v2} 已自动启用。":
     "Review passed ({v1} points); version v{v2} auto-enabled.",
   "评审通过（非独立评审）": "Review passed (not independent)",
@@ -2487,6 +2489,8 @@ export const en: Record<string, string> = {
   "后台任务": "Background task",
   "审批": "Approval",
   "更新": "Update",
+  "更新中…": "Updating…",
+  "已更新 {v1} 到当前版本，授权保持不变。": "Updated {v1} to the current version; its permissions are unchanged.",
   "产出质量": "Output quality",
   "现行版本 {v1} 分 · 指标集 v{v2}": "Current version {v1} · metric set v{v2}",
   "尚未建立基线：下一次评估将成为基线": "No baseline yet: the next evaluation becomes it",
@@ -4685,6 +4689,9 @@ export const en: Record<string, string> = {
   "打开 SSH 终端": "Open SSH terminal",
   "在本机内嵌终端里 ssh 到这台机器": "Open the built-in terminal and ssh into this machine",
   "先连上这台机器再打开 SSH 终端": "Connect to this machine before opening an SSH terminal",
+  "先连上这台机器再打开远程桌面": "Connect to this machine before opening remote desktop",
+  "经已建立的连接看对端屏幕并操作它":
+    "View and control the peer's screen over the established connection",
   "已在本机内嵌终端里直连 SSH：{v1}": "Connected SSH directly in the built-in terminal: {v1}",
   "直连 SSH 不通，已改经中继打开内嵌终端（逐行执行）：{v1}":
     "Direct SSH unreachable; opened the built-in terminal via relay (line-by-line): {v1}",
@@ -4791,5 +4798,57 @@ export const en: Record<string, string> = {
   "正在取第一帧画面…": "Fetching the first frame…",
   "拉取画面失败：{reason}": "Failed to fetch a frame: {reason}",
   "要发送的文字（回车发送）": "Text to send (Enter to send)",
-  "发送文字": "Send text"
+  "发送文字": "Send text",
+  "这个操作会把工作区「{v1}」从 Pilot 移除，并且删除磁盘上的该目录，无法撤销；该工作区的会话、运行记录与专员范围会一并移除。":
+    "This removes the workspace “{v1}” from Pilot and deletes that folder on disk. It cannot be undone; the workspace's sessions, run history and specialist scope are removed too.",
+  "这个操作只会把工作区「{v1}」从 Pilot 移除（会话与运行记录一并移除），不会删除磁盘上的目录。":
+    "This only removes the workspace “{v1}” from Pilot (its sessions and run history are removed too). The folder on disk is kept.",
+  "已到单次上限 {v1} 轮，更早的轮次请到原始会话里查看。":
+    "Reached the limit of {v1} rounds per load; view earlier rounds in the original session.",
+  "还有更早的 {v1} 轮未加载": "{v1} earlier rounds are not loaded yet",
+  "再加载 {v1} 轮": "Load {v1} more rounds",
+  "命中 {v1} 条 · 来自 {v2} 个会话{v3}": "{v1} hits · from {v2} sessions{v3}",
+  " · 仅显示前 {v1} 条，可缩小范围或打开会话查看":
+    " · showing only the first {v1} hits; narrow the search or open a session to see more",
+  "链接较多，只列出最近 {v1} 条，更早的请到对话记录里查看。":
+    "Many links: only the latest {v1} are listed; see the chat transcript for earlier ones.",
+  "正在搜索轮次…": "Searching rounds…",
+  "在全量 {v1} 轮中命中 {v2} 轮": "{v2} of {v1} rounds matched",
+  "（显示最近 {v1} 轮）": " (showing the latest {v1} rounds)",
+  "已显示最近 {v1} 轮，还有更早的 {v2} 轮未加载":
+    "Showing the latest {v1} rounds; {v2} earlier rounds are not loaded yet",
+  "已到单次上限 {v1} 轮，更早的轮次请在对话记录里查看。":
+    "Reached the limit of {v1} rounds per load; view earlier rounds in the chat transcript.",
+  "正在加载更早的轮次…": "Loading earlier rounds…",
+  "只列出最近 {v1} 条，更多请在会话检索里查看":
+    "Only the latest {v1} are listed; see session search for more",
+  "移除工作区 {v1}{v2}": "Remove workspace {v1}{v2}",
+  "（并删除磁盘目录）": " (and delete the folder on disk)",
+  "（只移除登记，不删磁盘文件）": " (unregister only, keep files on disk)",
+  "搜索待办内容": "Search todo text",
+  "搜索待办": "Search todos",
+  "没有匹配的待办": "No matching todos",
+  "换一个关键词，或清空搜索查看全部待办。": "Try another keyword, or clear the search to see all todos.",
+  "清除筛选": "Clear filters",
+  "匹配 {v1} / 共 {v2} 个文件": "{v1} of {v2} files match",
+  "搜索收藏的文件名或路径": "Search favorite file names or paths",
+  "搜索收藏": "Search favorites",
+  "还没有收藏": "No favorites yet",
+  "没有匹配的收藏": "No matching favorites",
+  "搜索记忆内容": "Search memory text",
+  "搜索记忆": "Search memory",
+  "写一条记忆": "Write a memory",
+  "换一个关键词，或清除筛选查看全部记忆。": "Try another keyword, or clear the filters to see all memory.",
+  "按名称、说明或使用场景搜索技能": "Search skills by name, description or usage",
+  "换个关键词，或清空搜索查看全部技能。": "Try another keyword, or clear the search to see all skills.",
+  "搜索技能": "Search skills",
+  "按名称或说明搜索工具": "Search tools by name or description",
+  "搜索工具": "Search tools",
+  "查看全部工具": "View all tools",
+  "按名称或职责搜索专员": "Search specialists by name or responsibility",
+  "搜索专员": "Search specialists",
+  "还没有专员": "No specialists yet",
+  "没有匹配的专员": "No matching specialists",
+  "换个关键词，或清空搜索查看全部专员。": "Try another keyword, or clear the search to see all specialists.",
+  "查看全部定时任务": "View all scheduled tasks"
 }

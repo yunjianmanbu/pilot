@@ -143,7 +143,7 @@ export function UserProfilePanel({ revision }: { revision: number }) {
   }
 
   return (
-    <div className="user-profile">
+    <div className="user-profile unified-section-body">
       {/* 这一节只在设置弹窗里出现：标题用 `settings-section-head` 那套（与工作区、运行参数同高），
           不再用左下角整页的 `page-head`——嵌进弹窗后 27px 的 h1 会比索引里的分组还大，
           而且 `.page` 自带 30px 内边距会让正文比相邻子页多缩进一层。 */}
@@ -247,7 +247,7 @@ export function UserProfilePanel({ revision }: { revision: number }) {
             </div>
           </div>
 
-          {error ? <div className="settings-error">{error}</div> : null}
+          {error ? <div className="unified-error" role="alert">{error}</div> : null}
 
           {facts.length === 0 ? (
             <div className="empty-panel">
@@ -333,7 +333,7 @@ export function UserProfilePanel({ revision }: { revision: number }) {
 
         <aside className="memory-aside">
           <div className="aside-card">
-            <h3>{t("本机使用习惯")}</h3>
+            <h3 className="unified-subhead">{t("本机使用习惯")}</h3>
             {usageLine ? (
               <p className="aside-muted">{usageLine}</p>
             ) : (
@@ -345,7 +345,7 @@ export function UserProfilePanel({ revision }: { revision: number }) {
           </div>
 
           <div className="aside-card subtle">
-            <h3>{t("画像如何生效")}</h3>
+            <h3 className="unified-subhead">{t("画像如何生效")}</h3>
             <ol className="aside-steps">
               <li>
                 <span>01</span>

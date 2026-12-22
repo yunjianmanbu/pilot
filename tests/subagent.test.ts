@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -286,5 +286,52 @@ describe('runSubagent', () => {
     expect(result.summary).toContain('src/a.ts:12')
     expect(result.summary).not.toContain('父级下一步')
     expect(result.summary).not.toContain('还没有被任何测试')
+  })
+})
+
+describe('subagent step budget', () => {
+  it('extends past the starting cap while an explorer keeps finding new files', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pilot-subagent-'))
+    cleanups.push(root)
+    const names = ['a', 'b', 'c', 'd', 'e']
+    for (const name of names) await writeFile(join(root, `${name}.txt`), `content of ${name}\n`)
+    const scriptedClient = scripted([
+      ...names.map((name) => ({
+        content: '',
+        toolCalls: [
+          { id: `r-${name}`, name: 'read_file', arguments: { path: `${name}.txt` } },
+        ],
+      })),
+      { content: 'all five files read', toolCalls: [] },
+    ])
+    // 每次调用模型的当下数 [收尾] 提示的条数：scripted 存的是同一个 messages
+    // 引用，事后再读旧请求会被后来的提示回填。
+    const wrapUps: number[] = []
+    const model: ModelClient = {
+      async complete(request) {
+        wrapUps.push(
+          request.messages.filter((message) => message.content.includes('[收尾]')).length,
+        )
+        return scriptedClient.complete(request)
+      },
+    }
+
+    const result = await runSubagent({
+      client: model,
+      workspacePath: root,
+      mode: 'explore',
+      task: 'read five files',
+      maxSteps: 3,
+    })
+
+    // 起步 3 步，每读到一个新文件就延展：5 次读取 + 1 次收尾回答。
+    expect(result.steps).toBe(6)
+    // 初始上限 3 步的前 2 步（第 2 步）先提醒一次，第 3 个请求带着它；
+    // 延展到 5 步后、新的上限前 2 步再补一次，第 6 个请求带两条。
+    expect(wrapUps[0]).toBe(0)
+    expect(wrapUps[1]).toBe(0)
+    expect(wrapUps[2]).toBe(1)
+    expect(wrapUps[5]).toBe(2)
+    expect(result.summary).toBe('all five files read')
   })
 })

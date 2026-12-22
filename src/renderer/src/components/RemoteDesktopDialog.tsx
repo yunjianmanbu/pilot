@@ -12,7 +12,8 @@
  * `RemoteDesktopView`。
  *
  * 拉帧策略：上一帧回来后才排下一帧，并带上上一帧的 frameId——画面没变时对端只回
- * 「没变」（`unchanged`），不重传图像，静置画面几乎不占带宽。抓取宽度按舞台实际
+ * 「没变」（`unchanged`），不重传图像，静置画面几乎不占带宽。有变化时按目标周期
+ * 补齐、往返已超周期就回来即发；连着慢帧自动降质量换帧率，静止后逐轮恢复原画质。抓取宽度按舞台实际
  * CSS 宽度 × 设备像素比取，再受三档画质（清晰/均衡/流畅）上限约束；中继单帧上限
  * 1MB，被控端会在预算内自动降质量/缩尺寸。窗口被最小化或标签页切到后台时暂停拉帧，
  * 否则用户离开这段画面也在白白占用连接与对端 CPU。
@@ -33,7 +34,8 @@ import type {
   RemoteDesktopStatus,
   RemoteHostView,
 } from '../../../shared/types'
-import { nextPollDelay } from '../../../shared/remote-desktop-poll'
+import { nextPollDelay, nextPollQuality } from '../../../shared/remote-desktop-poll'
+import { RemoteDesktopCompositor, type CanvasLike } from '../remote-desktop-compositor'
 import { XIcon } from '../icons'
 import { t } from '../i18n'
 import { stripIpcWrapper } from '../ui'
@@ -63,10 +65,11 @@ interface RemoteDesktopQualityPreset {
   intervalMs: number
 }
 
+// 增量分块后单帧只剩变化的块，原来为了控帧体积而压低的质量可以抬上去。
 export const REMOTE_DESKTOP_QUALITY_PRESETS: Record<RemoteDesktopQuality, RemoteDesktopQualityPreset> = {
-  sharp: { maxWidth: 2560, quality: 82, intervalMs: 110 },
-  balanced: { maxWidth: 1600, quality: 65, intervalMs: 60 },
-  fast: { maxWidth: 1024, quality: 45, intervalMs: 30 },
+  sharp: { maxWidth: 2560, quality: 88, intervalMs: 90 },
+  balanced: { maxWidth: 1600, quality: 78, intervalMs: 50 },
+  fast: { maxWidth: 1024, quality: 60, intervalMs: 25 },
 }
 
 /** 舞台宽度换算成抓取宽度时的下限/上限与防抖。 */
@@ -285,7 +288,26 @@ export function RemoteDesktopView({
 
   const frameRef = useRef<RemoteDesktopFrame | null>(null)
   const frameIdRef = useRef('')
-  const imgRef = useRef<HTMLImageElement | null>(null)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  // 合成器：被控端只发变化的块时，在离屏画布上把块叠到上一帧，得到完整画面。
+  const compositorRef = useRef<RemoteDesktopCompositor | null>(null)
+  if (!compositorRef.current) {
+    compositorRef.current = new RemoteDesktopCompositor({
+      createCanvas: (width, height) => {
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = height
+        return canvas as unknown as CanvasLike
+      },
+      decode: (dataUrl) =>
+        new Promise<HTMLImageElement>((resolve, reject) => {
+          const image = new Image()
+          image.onload = () => resolve(image)
+          image.onerror = () => reject(new Error('image decode failed'))
+          image.src = dataUrl
+        }),
+    })
+  }
   const stageRef = useRef<HTMLDivElement | null>(null)
   const moveAtRef = useRef(0)
   const wheelRef = useRef({ dx: 0, dy: 0, x: 0, y: 0, timer: 0 })
@@ -363,7 +385,11 @@ export function RemoteDesktopView({
     let frameTimes: number[] = []
     let lastChangeAt = 0
     let delay = preset.intervalMs
+    // 自适应质量：连续慢帧逐级降、静止/快帧逐级恢复（nextPollQuality）。
+    let slowScore = 0
+    let requestQuality = preset.quality
     let active: Promise<unknown> | null = null
+    let applying: Promise<void> = Promise.resolve()
     const publishFps = (value: number): void => setFps((prev) => (prev === value ? prev : value))
     const retryDelay = (): number =>
       Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.min(Math.max(failures, 1) - 1, 5))
@@ -372,9 +398,48 @@ export function RemoteDesktopView({
       frameTimes = []
       publishFps(0)
       delay = preset.intervalMs
+      // 失败后回到档位原画质，成功恢复的那一轮重新开始自适应。
+      slowScore = 0
+      requestQuality = preset.quality
       if (failures >= 3) {
         setFrameError(stripIpcWrapper(error instanceof Error ? error.message : String(error)))
       }
+    }
+    const copyToView = (width: number, height: number): void => {
+      const view = canvasRef.current
+      const output = compositorRef.current?.output
+      if (!view || !output) return
+      if (view.width !== width || view.height !== height) {
+        view.width = width
+        view.height = height
+      }
+      const context = view.getContext('2d')
+      if (context) context.drawImage(output as unknown as CanvasImageSource, 0, 0, width, height)
+    }
+    const applyFrame = async (next: RemoteDesktopFrame): Promise<void> => {
+      const compositor = compositorRef.current
+      if (!compositor) return
+      const ok = next.tiles
+        ? await compositor.applyTiles(next.tiles)
+        : await compositor.applyFull(next.width, next.height, next.dataUrl)
+      if (!ok) {
+        // 没有可用的基础帧（或增量数据不完整）：下一次请求不带 sinceId，让对端回整帧。
+        frameIdRef.current = ''
+        return
+      }
+      if (stopped) return
+      frameRef.current = next
+      const at = Date.now()
+      lastChangeAt = at
+      frameTimes = [...frameTimes.filter((time) => at - time < 1000), at]
+      publishFps(frameTimes.length)
+      setFrame(next)
+      copyToView(next.width, next.height)
+    }
+    const frameCharsOf = (next: RemoteDesktopFrame): number => {
+      if (next.unchanged) return 0
+      if (next.tiles) return next.tiles.items.reduce((sum, item) => sum + item.dataUrl.length, 0)
+      return next.dataUrl.length
     }
     const step = async (): Promise<void> => {
       if (stopped) return
@@ -386,7 +451,7 @@ export function RemoteDesktopView({
       const startedAt = Date.now()
       const request = window.pilot.remoteDesktopScreen(host.id, {
         maxWidth,
-        quality: preset.quality,
+        quality: requestQuality,
         ...(frameIdRef.current ? { sinceId: frameIdRef.current } : {}),
       })
       active = request
@@ -429,21 +494,32 @@ export function RemoteDesktopView({
           publishFps(0)
         }
       } else {
-        frameRef.current = next
-        lastChangeAt = now
-        frameTimes = [...frameTimes.filter((at) => now - at < 1000), now]
-        publishFps(frameTimes.length)
-        setFrame(next)
+        // 解码与合成排进队列、不阻塞下一次拉帧：网络往返与解码重叠进行。
+        // 队列保证分块增量按到达顺序叠到同一张合成画布上，不会乱序错位。
+        const incoming = next
+        applying = applying.then(() => applyFrame(incoming)).catch(() => undefined)
       }
       setFrameError('')
-      // 节拍自适应：静止放大间隔、重帧放慢；画面一变立刻回到基础间隔。
+      const elapsedMs = now - startedAt
+      const frameChars = frameCharsOf(next)
+      // 节拍自适应：静止放大间隔；有变化时按目标周期补齐，往返已超周期就回来即发。
       delay = nextPollDelay({
         baseMs: preset.intervalMs,
         unchanged: Boolean(next.unchanged),
-        elapsedMs: now - startedAt,
-        frameChars: next.unchanged ? 0 : next.dataUrl.length,
+        elapsedMs,
+        frameChars,
         currentMs: delay,
       })
+      // 质量自适应：慢帧降质量换帧率，静止/快帧恢复档位原画质。
+      const nextQuality = nextPollQuality({
+        preset: preset.quality,
+        unchanged: Boolean(next.unchanged),
+        elapsedMs,
+        frameChars,
+        slowScore,
+      })
+      slowScore = nextQuality.slowScore
+      requestQuality = nextQuality.quality
       if (!stopped) timer = window.setTimeout(() => void step(), delay)
     }
     if (kick > 0) delay = preset.intervalMs
@@ -462,9 +538,9 @@ export function RemoteDesktopView({
   )
 
   /** 画面上的鼠标位置 → 被控端逻辑屏幕坐标（抓屏返回的那组尺寸）。 */
-  const pointOf = (event: MouseEvent<HTMLImageElement>): { x: number; y: number } | null => {
+  const pointOf = (event: MouseEvent<Element>): { x: number; y: number } | null => {
     const current = frameRef.current
-    const img = imgRef.current
+    const img = canvasRef.current
     if (!current || !img) return null
     const rect = img.getBoundingClientRect()
     if (rect.width <= 0 || rect.height <= 0) return null
@@ -477,7 +553,7 @@ export function RemoteDesktopView({
     }
   }
 
-  const handleMouseDown = (event: MouseEvent<HTMLImageElement>): void => {
+  const handleMouseDown = (event: MouseEvent<HTMLCanvasElement>): void => {
     stageRef.current?.focus()
     const point = pointOf(event)
     if (!point) return
@@ -491,7 +567,7 @@ export function RemoteDesktopView({
     window.setTimeout(() => setKick((value) => value + 1), 40)
   }
 
-  const handleMouseMove = (event: MouseEvent<HTMLImageElement>): void => {
+  const handleMouseMove = (event: MouseEvent<HTMLCanvasElement>): void => {
     const now = Date.now()
     if (now - moveAtRef.current < MOVE_THROTTLE_MS) return
     const point = pointOf(event)
@@ -528,7 +604,7 @@ export function RemoteDesktopView({
     }
     const onWheel = (event: WheelEvent): void => {
       const current = frameRef.current
-      const img = imgRef.current
+      const img = canvasRef.current
       if (!current || !img) return
       event.preventDefault()
       const rect = img.getBoundingClientRect()
@@ -670,17 +746,27 @@ export function RemoteDesktopView({
             style={standalone ? WINDOW_STAGE_STYLE : DIALOG_STAGE_STYLE}
           >
             {frame ? (
-              <img
-                ref={imgRef}
-                src={frame.dataUrl}
-                alt={t('远程屏幕')}
-                decoding="async"
-                draggable={false}
-                onMouseDown={handleMouseDown}
-                onMouseMove={handleMouseMove}
-                onContextMenu={(event) => event.preventDefault()}
-                style={standalone ? WINDOW_IMAGE_STYLE : DIALOG_IMAGE_STYLE}
-              />
+              <div
+                className="remote-desktop-frame"
+                style={{
+                  position: 'relative',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: '100%',
+                  height: '100%',
+                }}
+              >
+                <canvas
+                  ref={canvasRef}
+                  role="img"
+                  aria-label={t('远程屏幕')}
+                  onMouseDown={handleMouseDown}
+                  onMouseMove={handleMouseMove}
+                  onContextMenu={(event) => event.preventDefault()}
+                  style={{ ...(standalone ? WINDOW_IMAGE_STYLE : DIALOG_IMAGE_STYLE), position: 'relative' }}
+                />
+              </div>
             ) : frameError ? null : (
               <div style={{ padding: 24, fontSize: 13 }}>{t('正在取第一帧画面…')}</div>
             )}

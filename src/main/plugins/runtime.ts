@@ -14,6 +14,7 @@ import {
   type PluginTrigger,
   type WorkspacePluginKind,
 } from './manifest'
+import type { RemoteDesktopTiles } from '../../shared/types'
 import {
   addTrustedKey,
   assessPluginSignature,
@@ -173,6 +174,8 @@ export interface PluginScreenResult {
   frameId?: string
   /** true：内容与上一帧相同，`dataUrl` 为空。 */
   unchanged?: boolean
+  /** 分块增量：只含变化了的块，此时 `dataUrl` 为空。 */
+  tiles?: RemoteDesktopTiles
 }
 
 export type PluginScreenHandler = (request: PluginScreenRequest) => Promise<PluginScreenResult>

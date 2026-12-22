@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
-  HEAVY_FRAME_CHARS,
-  HEAVY_POLL_FACTOR,
   IDLE_POLL_MAX_MS,
   MAX_CAPTURE_WIDTH,
   MAX_QUALITY,
+  MAX_SLOW_SCORE,
   MIN_BUDGET_QUALITY,
   MIN_CAPTURE_WIDTH,
   MIN_QUALITY,
+  QUALITY_BY_SLOW_SCORE,
   frameFingerprint,
   nextEncodeStep,
   nextPollDelay,
+  nextPollQuality,
   planCapture,
 } from '../src/main/plugins/host-desktop-frame'
 
@@ -115,23 +116,56 @@ describe('nextPollDelay: 自适应拉帧节拍', () => {
     expect(seen[seen.length - 1]).toBe(IDLE_POLL_MAX_MS)
   })
 
-  it('画面一变立刻回到档位的基础间隔，不拖着固定 60ms 以上的延迟', () => {
-    expect(nextPollDelay({ baseMs: 60, unchanged: false, elapsedMs: 30, frameChars: 80_000, currentMs: 350 })).toBe(60)
+  it('有变化的帧按目标周期补齐：往返不到周期就补差值', () => {
+    expect(nextPollDelay({ baseMs: 60, unchanged: false, elapsedMs: 30, frameChars: 80_000, currentMs: 350 })).toBe(30)
+    expect(nextPollDelay({ baseMs: 30, unchanged: false, elapsedMs: 10, frameChars: 1000, currentMs: 5 })).toBe(20)
   })
 
-  it('大帧或慢往返时放慢，但不超过基础间隔的 1.35 倍', () => {
-    const heavy = { baseMs: 60, unchanged: false, elapsedMs: 40, frameChars: HEAVY_FRAME_CHARS + 1 }
-    const first = nextPollDelay({ ...heavy, currentMs: 60 })
-    const second = nextPollDelay({ ...heavy, currentMs: first })
-    const third = nextPollDelay({ ...heavy, currentMs: second })
-    expect(first).toBe(75)
-    expect(second).toBe(Math.round(60 * HEAVY_POLL_FACTOR))
-    expect(third).toBe(second)
-    expect(nextPollDelay({ baseMs: 60, unchanged: false, elapsedMs: 200, frameChars: 80_000, currentMs: 60 })).toBe(75)
+  it('往返已超过目标周期时回来立刻发下一帧，不再在往返之上再叠等待', () => {
+    // 真机实测：1600 宽整帧往返 370–480ms，旧逻辑还要再等 base*1.25~1.35（约 65–70ms）。
+    expect(nextPollDelay({ baseMs: 50, unchanged: false, elapsedMs: 420, frameChars: 220_000, currentMs: 50 })).toBe(0)
+    expect(nextPollDelay({ baseMs: 60, unchanged: false, elapsedMs: 200, frameChars: 80_000, currentMs: 60 })).toBe(0)
   })
 
-  it('currentMs 低于基础间隔或非法时按基础间隔算', () => {
-    expect(nextPollDelay({ baseMs: 30, unchanged: false, elapsedMs: 10, frameChars: 1000, currentMs: 5 })).toBe(30)
+  it('currentMs 低于基础间隔或 elapsedMs 非法时按基础间隔算', () => {
+    expect(nextPollDelay({ baseMs: 30, unchanged: false, elapsedMs: Number.NaN, frameChars: 1000, currentMs: 5 })).toBe(30)
     expect(nextPollDelay({ baseMs: 30, unchanged: true, elapsedMs: 10, frameChars: 0, currentMs: Number.NaN })).toBe(48)
+  })
+})
+
+describe('nextPollQuality: 慢帧降质量、静止恢复', () => {
+  it('连续慢帧逐级降质量并封顶在档位上限的最低系数', () => {
+    let state = { quality: 78, slowScore: 0 }
+    for (let i = 0; i < 6; i += 1) {
+      state = nextPollQuality({ preset: 78, unchanged: false, elapsedMs: 400, frameChars: 150_000, slowScore: state.slowScore })
+    }
+    expect(state.slowScore).toBe(MAX_SLOW_SCORE)
+    expect(state.quality).toBe(Math.round(78 * QUALITY_BY_SLOW_SCORE[MAX_SLOW_SCORE]))
+    expect(state.quality).toBeLessThan(78)
+  })
+
+  it('快帧与静止逐轮恢复档位原画质', () => {
+    let score = MAX_SLOW_SCORE
+    for (let i = 0; i < MAX_SLOW_SCORE; i += 1) {
+      score = nextPollQuality({ preset: 78, unchanged: false, elapsedMs: 100, frameChars: 4000, slowScore: score }).slowScore
+    }
+    expect(score).toBe(0)
+    // 静止逐轮降一级慢度：降到 0 的那一轮才回到档位原画质。
+    let idle = nextPollQuality({ preset: 78, unchanged: true, elapsedMs: 120, frameChars: 0, slowScore: MAX_SLOW_SCORE })
+    expect(idle.slowScore).toBe(MAX_SLOW_SCORE - 1)
+    expect(idle.quality).toBeLessThan(78)
+    for (let i = 0; i < MAX_SLOW_SCORE; i += 1) {
+      idle = nextPollQuality({ preset: 78, unchanged: true, elapsedMs: 120, frameChars: 0, slowScore: idle.slowScore })
+    }
+    expect(idle.slowScore).toBe(0)
+    expect(idle.quality).toBe(78)
+  })
+
+  it('质量不低于 20、不高于档位上限，非法分数按 0 算', () => {
+    const low = nextPollQuality({ preset: 20, unchanged: false, elapsedMs: 500, frameChars: 500_000, slowScore: MAX_SLOW_SCORE })
+    expect(low.quality).toBe(20)
+    const sharp = nextPollQuality({ preset: 88, unchanged: true, elapsedMs: 80, frameChars: 0, slowScore: Number.NaN })
+    expect(sharp.quality).toBe(88)
+    expect(sharp.slowScore).toBe(0)
   })
 })

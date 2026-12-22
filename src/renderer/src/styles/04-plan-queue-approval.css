@@ -1,7 +1,7 @@
 /* ── Plan panel ────────────────────────────────────────────────────────── */
 
 .plan-panel {
-  margin: 0 0 7px;
+  margin: 0 0 4px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel-2);
@@ -12,7 +12,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 7px 9px;
+  padding: 4px 9px;
   cursor: pointer;
   list-style: none;
   user-select: none;
@@ -693,9 +693,10 @@ button.queue-content {
 }
 
 .pack-mode-tab.is-active {
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: var(--shadow-hairline);
+  /* 与底栏、设置导航同一套选中语言：实心强调色 + --accent-ink 前景。 */
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
 }
 
 .pack-mode-tab:disabled {
@@ -1327,9 +1328,21 @@ button.queue-content {
   cursor: pointer;
 }
 
-/* 键盘光标与鼠标悬停都用 aria-selected 表达：两种操作看到的是同一个高亮。 */
+/* 键盘光标与鼠标悬停都用 aria-selected 表达：两种操作看到的是同一个高亮。
+   与其他选中项同一套实心强调色，子元素换成 --accent-ink 系。 */
 .palette-item[aria-selected='true'] {
-  background: var(--hover-strong);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.palette-item[aria-selected='true']:not(.is-disabled) .palette-icon,
+.palette-item[aria-selected='true']:not(.is-disabled) .palette-group,
+.palette-item[aria-selected='true']:not(.is-disabled) .palette-kbd {
+  color: color-mix(in srgb, var(--accent-ink) 86%, transparent);
+}
+
+.palette-item[aria-selected='true']:not(.is-disabled) .palette-kbd {
+  border-color: color-mix(in srgb, var(--accent-ink) 32%, transparent);
 }
 
 .palette-item.is-disabled {
@@ -1641,8 +1654,10 @@ button.queue-content {
 }
 
 .settings-nav-item.is-active {
-  background: var(--accent-soft, var(--hover));
-  color: var(--accent);
+  /* 与底栏、会话条目同一套选中语言：实心强调色 + --accent-ink 前景。
+     原来的 --accent-soft 只比 hover 底深一点，切到别的页签后扫不出「现在在哪」。 */
+  background: var(--accent);
+  color: var(--accent-ink);
   font-weight: 650;
 }
 
@@ -1659,7 +1674,7 @@ button.queue-content {
   padding: 18px 22px 20px 4px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--mk-gap, 14px);
 }
 
 /* 一次只展示一组：左侧选中哪组，右侧就只渲染这一组，避免一条几万像素长的卡片列。 */
@@ -1688,6 +1703,9 @@ button.queue-content {
 .model-page > .settings-section + .settings-section {
   margin-top: 18px;
 }
+
+/* 注：.settings-main 的分节间距在批次 3 统一成 var(--mk-gap, 14px)；模型页不在
+   弹窗里，仍用 18px，两者不共用变量，互不牵连。 */
 
 /* A card in the evolution panel points here; mark the section it opened. */
 .settings-section-focus {
@@ -1721,10 +1739,11 @@ button.queue-content {
 }
 
 /* 嵌入的分节共用同一个页头节奏；进化的页头要额外跟 `settings-section-head`
-   对齐（字号、间距），那份规则在 11-supervisor-theme-hooks.css 里，这里不重复。 */
+   对齐（字号、间距），那份规则在 11-supervisor-theme-hooks.css 里，这里不重复。
+   批次 3 起页头到正文也用 --mk-gap，与分节内子块同一档。 */
 .settings-section-embedded .page-head {
-  padding-bottom: 16px;
-  margin-bottom: 16px;
+  padding-bottom: var(--mk-gap, 14px);
+  margin-bottom: var(--mk-gap, 14px);
 }
 
 /*

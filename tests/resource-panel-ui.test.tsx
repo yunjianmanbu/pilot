@@ -8,6 +8,8 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { AppLogo } from '../src/renderer/src/components/AppsPanel'
+import { PairLoadMore } from '../src/renderer/src/components/KnowledgePanel'
+import { KnowledgeListNote } from '../src/renderer/src/components/SessionResourcesPanel'
 import { SkillCard, SkillEditor } from '../src/renderer/src/components/SkillsPanel'
 import { setLocale } from '../src/renderer/src/i18n'
 import type { PluginRecordView, SkillListItem } from '../src/shared/types'
@@ -92,6 +94,40 @@ describe('技能编辑表单', () => {
     expect(html).toMatch(/<input[^>]*readOnly=""[^>]*value="weekly-report"/)
     // 必填都填了，保存按钮可点。
     expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>保存修改<\/button>/)
+  })
+})
+
+describe('记录列表的截断提示', () => {
+  it('「记录」抽屉：早期轮次未加载时写明还有多少轮，并给出再加载按钮', () => {
+    const html = renderToStaticMarkup(
+      <KnowledgeListNote loaded={60} total={216} loadingMore={false} onLoadEarlier={() => undefined} />,
+    )
+    expect(html).toContain('已显示最近 60 轮，还有更早的 156 轮未加载')
+    expect(html).toContain('再加载 60 轮')
+    expect(html).not.toContain('disabled=""')
+  })
+
+  it('全部加载完就不再画提示行', () => {
+    const html = renderToStaticMarkup(
+      <KnowledgeListNote loaded={216} total={216} loadingMore={false} onLoadEarlier={() => undefined} />,
+    )
+    expect(html).toBe('')
+  })
+
+  it('到主进程上限时说明原因而不是无限再加载', () => {
+    const html = renderToStaticMarkup(
+      <KnowledgeListNote loaded={500} total={800} loadingMore={false} onLoadEarlier={() => undefined} />,
+    )
+    expect(html).toContain('已到单次上限 500 轮')
+    expect(html).not.toContain('再加载')
+  })
+
+  it('会话知识库面板的「再加载」与抽屉用同一套文案与限制', () => {
+    const html = renderToStaticMarkup(
+      <PairLoadMore loaded={80} total={216} loading={false} onLoad={() => undefined} />,
+    )
+    expect(html).toContain('还有更早的 136 轮未加载')
+    expect(html).toContain('再加载 60 轮')
   })
 })
 

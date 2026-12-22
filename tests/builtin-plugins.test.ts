@@ -1,12 +1,14 @@
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  builtinInstallUpToDate,
   installBuiltinPlugin,
   pluginOverview,
   pluginScopeRoot,
+  syncBuiltinPlugins,
 } from '../src/main/plugins/studio'
 import { listBuiltinPlugins } from '../src/main/plugins/builtin'
 import { loadPluginManifests } from '../src/main/plugins/manifest'
@@ -169,6 +171,47 @@ describe('installing a bundled plugin', () => {
     await expect(installBuiltinPlugin(workspace, 'nope', { roots })).rejects.toThrow(
       /没有内置插件/,
     )
+  })
+
+  it('replaces a stale installed copy on update and keeps its grant', async () => {
+    const workspace = await tempWorkspace()
+    const first = await installBuiltinPlugin(workspace, 'worklog', { roots })
+    expect(first.updated).toBe(false)
+    const source = join(bundleRoot, 'worklog')
+    expect(await builtinInstallUpToDate(source, first.dir)).toBe(true)
+
+    // 模拟旧版本装下的副本：内容落后于内置包，且用户在 grants.json 里授权过。
+    const host = makeHost({ root: workspace })
+    await host.setGrant('worklog', {
+      enabled: false,
+      permissions: ['entries:read', 'entries:write'],
+    })
+    await writeFile(join(first.dir, 'index.mjs'), '// old copy\n', 'utf8')
+    expect(await builtinInstallUpToDate(source, first.dir)).toBe(false)
+
+    const second = await installBuiltinPlugin(workspace, 'worklog', { roots, update: true })
+    expect(second.updated).toBe(true)
+    expect(second.signature?.state).toBe('trusted')
+    expect(await builtinInstallUpToDate(source, first.dir)).toBe(true)
+    expect(await readFile(join(first.dir, 'index.mjs'), 'utf8')).toContain('Pilot 工作日志插件')
+    const grants = JSON.parse(
+      await readFile(join(pilotPluginsRoot(), 'grants.json'), 'utf8'),
+    ) as Record<string, { permissions: string[] }>
+    expect(grants.worklog?.permissions).toEqual(['entries:read', 'entries:write'])
+  })
+
+  it('syncs stale installed copies when the app starts', async () => {
+    const workspace = await tempWorkspace()
+    const installed = await installBuiltinPlugin(workspace, 'worklog', { roots })
+    await writeFile(join(installed.dir, 'index.mjs'), '// old copy\n', 'utf8')
+
+    const synced = await syncBuiltinPlugins(workspace, { roots })
+    expect(synced.updated).toEqual(['worklog'])
+    expect(synced.checked).toBeGreaterThanOrEqual(1)
+    expect(await builtinInstallUpToDate(join(bundleRoot, 'worklog'), installed.dir)).toBe(true)
+
+    // 已经一致时不再重复拷贝，否则每次启动都会重签一遍。
+    expect((await syncBuiltinPlugins(workspace, { roots })).updated).toEqual([])
   })
 })
 

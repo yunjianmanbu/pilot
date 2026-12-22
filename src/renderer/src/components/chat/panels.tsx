@@ -294,6 +294,14 @@ export function TodoPanel({
               ? t("{v1} 项已发送", { v1: sent })
               : t("记录下一步，稍后一键发送")}
         </span>
+        {/* 并排条里长句被隐藏，计数单独留给那一条（CSS 里 .todo-count 只在并排时显示）。 */}
+        {pending.length > 0 || sent > 0 ? (
+          <span className="todo-count">
+            {pending.length > 0
+              ? t("{v1} 项待发", { v1: pending.length })
+              : t("{v1} 项已发", { v1: sent })}
+          </span>
+        ) : null}
         <ChevronIcon width={12} height={12} className="todo-chevron" />
       </summary>
       <div className="todo-body">

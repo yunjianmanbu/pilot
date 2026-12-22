@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { FavoriteFile, FilePreview, WorkspaceSummary } from '../../../shared/types'
 import { t } from '../i18n'
-import { CopyIcon, PopoutIcon, StarIcon, XIcon } from '../icons'
+import { CopyIcon, PopoutIcon, RefreshIcon, SearchIcon, StarIcon, XIcon } from '../icons'
 import { FilePreviewBody } from './FilePreviewBody'
 
 /**
@@ -29,6 +29,8 @@ export function FavoritesPanel({
   const [preview, setPreview] = useState<FilePreview | null>(null)
   const [previewError, setPreviewError] = useState('')
   const [loading, setLoading] = useState(false)
+  /** 只过滤收藏列表，不改收藏数据本身。 */
+  const [query, setQuery] = useState('')
 
   const load = useCallback(async () => {
     try {
@@ -95,8 +97,18 @@ export function FavoritesPanel({
   const workspaceName = (path: string): string =>
     workspaces.find((entry) => entry.path === path)?.name || path
 
+  const needle = query.trim().toLowerCase()
+  const filtered = (items ?? []).filter((entry) => {
+    if (!needle) return true
+    return (
+      entry.name.toLowerCase().includes(needle) ||
+      entry.path.toLowerCase().includes(needle) ||
+      workspaceName(entry.workspace).toLowerCase().includes(needle)
+    )
+  })
+
   return (
-    <div className="page favorites-page">
+    <div className="page favorites-page unified-page">
       <div className="page-head favorites-head">
         <div>
           <div className="page-eyebrow">
@@ -109,9 +121,54 @@ export function FavoritesPanel({
               ? t('加载中…')
               : items.length === 0
                 ? t('还没有收藏的文件。')
-                : t('{v1} 个文件 · 在文件预览右上角点星标即加入', { v1: items.length })}
+                : needle
+                  ? t('匹配 {v1} / 共 {v2} 个文件', { v1: filtered.length, v2: items.length })
+                  : t('{v1} 个文件 · 在文件预览右上角点星标即加入', { v1: items.length })}
           </p>
         </div>
+        <div className="unified-head-actions">
+          <button
+            type="button"
+            className="icon-text-button"
+            title={t('刷新')}
+            aria-label={t('刷新')}
+            disabled={items === null}
+            onClick={() => void load()}
+          >
+            <RefreshIcon width={13} height={13} />
+            {t('刷新')}
+          </button>
+        </div>
+      </div>
+
+      <div className="unified-toolbar favorites-toolbar">
+        <div className="unified-search">
+          <SearchIcon width={14} height={14} />
+          <input
+            type="search"
+            value={query}
+            placeholder={t('搜索收藏的文件名或路径')}
+            aria-label={t('搜索收藏')}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          {query ? (
+            <button
+              type="button"
+              className="knowledge-clear"
+              aria-label={t('清空搜索')}
+              onClick={() => setQuery('')}
+            >
+              <XIcon width={12} height={12} />
+            </button>
+          ) : null}
+        </div>
+        {query ? (
+          <div className="unified-toolbar-end">
+            <button type="button" className="button ghost small" onClick={() => setQuery('')}>
+              {t('清除筛选')}
+            </button>
+          </div>
+        ) : null}
       </div>
 
       <div className="favorites-body">
@@ -119,12 +176,22 @@ export function FavoritesPanel({
           {items === null ? (
             <p className="favorites-list-hint">{t('加载中…')}</p>
           ) : items.length === 0 ? (
-            <div className="all-todos-empty">
+            <div className="unified-empty compact all-todos-empty">
               <StarIcon width={18} height={18} />
+              <strong>{t('还没有收藏')}</strong>
               <span>{t('在文件预览右上角点星标，就能把它收进这里，之后随时打开。')}</span>
             </div>
+          ) : filtered.length === 0 ? (
+            <div className="unified-empty compact all-todos-empty">
+              <SearchIcon width={18} height={18} />
+              <strong>{t('没有匹配的收藏')}</strong>
+              <span>{t('换一个关键词，或清空搜索查看全部收藏。')}</span>
+              <button type="button" className="button small" onClick={() => setQuery('')}>
+                {t('清空搜索')}
+              </button>
+            </div>
           ) : (
-            items.map((entry) => {
+            filtered.map((entry) => {
               const isActive = entry.id === activeId
               return (
                 <div

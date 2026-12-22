@@ -1046,6 +1046,7 @@ export function ChatView({
       <div className="composer-dock">
         <ApprovalDock
           approvals={approvals}
+          workspaces={workspaces}
           approvalMode={session?.approvalMode ?? 'auto'}
           onDecide={onDecideApproval}
           {...(session && session.kind !== 'review' && onChangeApprovalMode

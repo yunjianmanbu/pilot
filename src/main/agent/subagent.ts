@@ -1,4 +1,5 @@
 import type { AppLocale } from '../../shared/i18n'
+import { subagentStepBudget } from '../../shared/step-budget'
 import type { AgentToolDefinition } from '../../shared/types'
 import { TOOL_OUTPUT_CHARS, toolOutputCharsFor, truncateMiddle } from './context'
 import { runAgentLoop, type ModelClient } from './loop'
@@ -307,11 +308,15 @@ export async function runSubagent(options: SubagentOptions): Promise<SubagentRes
     ],
     tools,
     maxSteps,
+    // 撞顶时如果还在产出新证据，小幅延展而不是直接截断：explore 最多 +4 步，
+    // general/toolsmith 最多 +8 步。上限与停滞门槛见 subagentStepBudget。
+    stepBudget: subagentStepBudget(maxSteps, mode === 'explore' ? 'explore' : 'subagent'),
     // Cumulative step budget, not the context window. A nested agent can spend
     // 10k+ tokens per search step; the old 60k/120k caps ran out before it
     // could answer, and the parent treated the empty result as a failure.
     maxTokens: mode === 'general' || mode === 'toolsmith' ? 400_000 : 240_000,
-    // Keep the last two steps for writing the summary.
+    // Keep the last two steps for writing the summary. With a dynamic budget
+    // the loop moves this point with the current limit (see loop.ts).
     wrapUpAt: Math.max(2, maxSteps - 2),
     ...(options.maxContextTokens ? { maxContextTokens: options.maxContextTokens } : {}),
     maxToolOutputChars,

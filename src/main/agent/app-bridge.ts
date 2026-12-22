@@ -9,7 +9,9 @@
 //      经 `diagnostics.broadcast` 同时到达桌面、网页与手机）；
 //   3. 缓存主进程广播出去的通知，供会话里读「铃铛里那些内容」。
 import { existsSync, readdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { mkdir, rm } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import type { RunEvent, Specialist, SpecialistCapacity, SpecialistInput } from '../../shared/types'
 import type { Store } from '../store'
 import { observeEvents } from '../diagnostics'
@@ -110,6 +112,22 @@ function freeDirName(base: string, name: string): string {
     if (index > 50) break
   }
   return candidate
+}
+
+/**
+ * 连磁盘一起删工作区前的护栏：只允许删除具体项目目录。
+ * 盘根、用户主目录及其祖先一律拒绝——这几处一旦 rm -rf 无法回滚。
+ */
+function assertDeletableDirectory(path: string): void {
+  const target = resolve(path)
+  const home = resolve(homedir())
+  if (dirname(target) === target) throw new Error('拒绝删除磁盘根目录')
+  const norm = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '')
+  const t = norm(target)
+  const h = norm(home)
+  if (t === h || h.startsWith(`${t}/`)) {
+    throw new Error(`拒绝删除磁盘目录：${target} 是用户主目录或其上级`)
+  }
 }
 
 export function createPilotAppHost(options: PilotAppBridgeOptions): PilotAppHost {
@@ -378,6 +396,78 @@ export function createPilotAppHost(options: PilotAppBridgeOptions): PilotAppHost
         })
       }
       return { path: workspace.path, name: workspace.name, sessions: sessions.length }
+    },
+
+    async createWorkspace(path, options) {
+      const raw = String(path ?? '').trim()
+      if (!raw || !isAbsolute(raw)) {
+        throw new Error('创建工作区需要一个绝对路径')
+      }
+      const target = resolve(raw)
+      const known = store.workspaces().find((entry) => sameDispatchPath(entry.path, target))
+      // 目录不存在就先建出来（「新建工作区」）；已存在则只是登记。
+      if (!existsSync(target)) await mkdir(target, { recursive: true })
+      const added = await store.addWorkspace(target, {
+        activate: false,
+        ...(options?.name ? { name: options.name } : {}),
+      })
+      await store.save()
+      broadcast({ type: 'workspace.changed', workspacePath: added.path })
+      return { path: added.path, name: added.name, created: !known }
+    },
+
+    async renameWorkspace(path, name) {
+      const renamed = await store.renameWorkspace(path, name)
+      broadcast({ type: 'workspace.changed', workspacePath: renamed.path })
+      return { path: renamed.path, name: renamed.name }
+    },
+
+    async updateWorkspacePath(path, targetPath) {
+      const before = store.workspaces().find((entry) => sameDispatchPath(entry.path, path))?.path ?? path
+      const moved = await store.updateWorkspacePath(path, targetPath)
+      broadcast({ type: 'workspace.changed', workspacePath: moved.path })
+      broadcast({ type: 'sessions.changed', workspacePath: moved.path })
+      // 界面若正停在旧路径上，用 session.activated 把它带回新路径下的当前会话。
+      const active = store.activeWorkspace()
+      const activeSession = active === moved.path ? store.activeSession() : null
+      if (activeSession) {
+        broadcast({ type: 'session.activated', sessionId: activeSession, workspacePath: moved.path })
+      }
+      return { path: moved.path, name: moved.name, previousPath: before }
+    },
+
+    async deleteWorkspace(path, options) {
+      const known = store.workspaces().find((entry) => sameDispatchPath(entry.path, path))
+      if (!known) throw new Error(`工作区不存在或未登记：${path}`)
+      if (store.workspaces().filter((entry) => !entry.parentPath).length <= 1) {
+        throw new Error('至少要保留一个工作区')
+      }
+      // 移出登记会把它的会话一并丢掉；还有任务在跑时先不删，免得留下孤儿运行。
+      const running = store.sessions(known.path).filter((session) => store.isRunning(session.id))
+      if (running.length > 0) {
+        throw new Error(`工作区「${known.name}」还有 ${running.length} 个会话正在执行，先停止它们再移除。`)
+      }
+      const deleteFiles = options?.deleteFiles === true
+      // 连磁盘一起删是全动作里唯一不可回滚的一步：默认工作区、主目录、盘根一律拒绝。
+      if (deleteFiles) assertDeletableDirectory(known.path)
+      const activeRemoved = sameDispatchPath(store.activeWorkspace() ?? '', known.path)
+      await store.removeWorkspace(known.path)
+      let deletedFiles = false
+      if (deleteFiles) {
+        await rm(known.path, { recursive: true, force: true })
+        deletedFiles = true
+      }
+      broadcast({ type: 'workspace.changed', workspacePath: known.path })
+      broadcast({ type: 'sessions.changed', workspacePath: known.path })
+      // 界面正停在被移除的工作区上时，把它带到剩下工作区的当前会话。
+      if (activeRemoved) {
+        const nextWorkspace = store.activeWorkspace()
+        const nextSession = store.activeSession()
+        if (nextWorkspace && nextSession) {
+          broadcast({ type: 'session.activated', sessionId: nextSession, workspacePath: nextWorkspace })
+        }
+      }
+      return { path: known.path, name: known.name, deleteFiles: deletedFiles }
     },
 
     async setTheme(theme) {

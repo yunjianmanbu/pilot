@@ -574,9 +574,12 @@
   gap: 8px;
 }
 
-.runtime-log-actions .is-active {
-  color: var(--accent);
-  border-color: var(--accent);
+.runtime-log-actions .is-active,
+.runtime-log-actions .is-active:hover {
+  /* 自动刷新开启：实心强调色开关按钮，hover 不褪回 ghost 底。 */
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .diag-cards {
@@ -723,8 +726,9 @@
 }
 
 .diag-filter.is-active {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .runtime-log-area {
@@ -1554,9 +1558,15 @@
 }
 
 .prompt-library-item.is-active {
-  border-color: var(--accent);
-  background: var(--panel-2);
-  color: var(--text);
+  /* 实心强调色选中行，子文本统一换成 --accent-ink 系。 */
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.prompt-library-item.is-active > em,
+.prompt-library-item.is-active .prompt-library-hit {
+  color: color-mix(in srgb, var(--accent-ink) 86%, transparent);
 }
 
 /* 搜索命中落在标题以外的字段时，行内补一行「哪个字段里的哪一段」；
@@ -1697,9 +1707,20 @@
   cursor: pointer;
 }
 
-.prompt-library-revision:hover,
-.prompt-library-revision.is-active {
+.prompt-library-revision:hover {
   border-color: var(--accent);
+}
+
+.prompt-library-revision.is-active {
+  /* 实心强调色选中行：内部版本号 / 哈希统一换成 --accent-ink 系。 */
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.prompt-library-revision.is-active > em,
+.prompt-library-revision.is-active code {
+  color: color-mix(in srgb, var(--accent-ink) 86%, transparent);
 }
 
 .prompt-library-revision > em {

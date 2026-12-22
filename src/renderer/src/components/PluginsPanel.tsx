@@ -307,15 +307,18 @@ export function PluginsPanel({
   }
 
   // Bundled plugins ship as complete directories: install copies, signs and
-  // trusts in one step, so there is nothing to fill in before it runs.
-  const installBuiltin = async (id: string): Promise<void> => {
+  // trusts in one step, so there is nothing to fill in before it runs. `update`
+  // 覆盖已安装的旧副本（应用升级后内置插件变了，卡片上显示「更新」）。
+  const installBuiltin = async (id: string, update = false): Promise<void> => {
     if (!workspace) return
     await act(`builtin:${id}`, async () => {
-      const result = await window.pilot.plugins.installBuiltin(workspace.path, id)
+      const result = await window.pilot.plugins.installBuiltin(workspace.path, id, undefined, update)
       setNotice(
         installNotice(
           result,
-          t("已安装内置插件 {v1}，到「已安装」里勾选启用就能用。", { v1: id }),
+          update
+            ? t("已更新 {v1} 到当前版本，授权保持不变。", { v1: id })
+            : t("已安装内置插件 {v1}，到「已安装」里勾选启用就能用。", { v1: id }),
         ),
       )
       setTab('installed')
@@ -536,7 +539,7 @@ export function PluginsPanel({
 
   if (!workspace) {
     return (
-      <div className="page panel-page plugins-page">
+      <div className="page panel-page plugins-page unified-page">
         <div className="page-head">
           <div>
             <div className="page-eyebrow">
@@ -547,7 +550,7 @@ export function PluginsPanel({
             <p>{t("插件装在用户主目录的 {v1} 下，所有工作区共用一份；打开这个页面仍需要一个工作区。", { v1: '~/.pilot/plugins' })}</p>
           </div>
         </div>
-        <div className="empty-panel">
+        <div className="unified-empty empty-panel">
           <PlugIcon width={30} height={30} />
           <strong>{t("还没有选择工作区")}</strong>
           <span>{t("选择一个工作区后，这里会显示可安装的插件市场、已安装插件和插件助手。")}</span>
@@ -557,7 +560,7 @@ export function PluginsPanel({
   }
 
   return (
-    <div className="page panel-page plugins-page">
+    <div className="page panel-page plugins-page unified-page">
       <div className="page-head">
         <div>
           <div className="page-eyebrow">
@@ -631,9 +634,9 @@ export function PluginsPanel({
         </button>
       </div>
 
-      {error ? <div className="tools-error plugins-alert">{error}</div> : null}
+      {error ? <div className="unified-error plugins-alert">{error}</div> : null}
       {notice ? (
-        <div className="tools-note plugins-notice" title={notice}>
+        <div className="unified-notice is-ok" title={notice}>
           <CheckIcon width={13} height={13} /> {notice}
         </div>
       ) : null}
@@ -681,7 +684,7 @@ export function PluginsPanel({
                       </div>
                       <p className="plugins-summary">{item.summary}</p>
                       {item.error ? (
-                        <div className="tools-error plugins-alert">{item.error}</div>
+                        <div className="unified-error plugins-alert">{item.error}</div>
                       ) : null}
                       <div className="plugins-facts">
                         {item.tools.length ? (
@@ -707,14 +710,18 @@ export function PluginsPanel({
                         <button
                           type="button"
                           className="button primary"
-                          disabled={item.installed || working || Boolean(item.error)}
-                          onClick={() => void installBuiltin(item.id)}
+                          disabled={working || Boolean(item.error) || (item.installed && !item.outdated)}
+                          onClick={() => void installBuiltin(item.id, item.installed)}
                         >
-                          {item.installed
-                            ? t("已安装")
-                            : working
-                              ? t("安装中…")
-                              : t("一键安装")}
+                          {item.outdated
+                            ? working
+                              ? t("更新中…")
+                              : t("更新")
+                            : item.installed
+                              ? t("已安装")
+                              : working
+                                ? t("安装中…")
+                                : t("一键安装")}
                         </button>
                       </div>
                     </article>
@@ -793,7 +800,7 @@ export function PluginsPanel({
 
       {tab === 'installed' ? (
         <section className="plugins-section">
-          <div className="plugins-toolbar">
+          <div className="unified-toolbar plugins-toolbar">
             <div className="plugins-toolbar-field">
               <span className="field-label">{t("签名策略")}</span>
               <SelectMenu
@@ -853,12 +860,12 @@ export function PluginsPanel({
           ) : null}
 
           {loading && data.plugins.length === 0 ? (
-            <div className="session-loading-view">
+            <div className="unified-loading session-loading-view">
               <i className="spinner" />
               <span>{t("读取插件…")}</span>
             </div>
           ) : data.plugins.length === 0 ? (
-            <div className="empty-panel">
+            <div className="unified-empty empty-panel">
               <PlugIcon width={30} height={30} />
               <strong>{t("还没有安装插件")}</strong>
               <span>{t("从「市场」装一个，或用「插件助手」把自己的插件生成到某个目录后导入。")}</span>

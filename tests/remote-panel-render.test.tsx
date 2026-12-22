@@ -69,6 +69,7 @@ function renderPanel(
       onRemove={() => {}}
       onSetReverse={() => {}}
       onOpenSshTerminal={() => {}}
+      onOpenDesktop={() => {}}
       onRename={async () => true}
       sshNotice={sshNotice}
       onSelectSession={() => {}}
@@ -145,6 +146,15 @@ describe('RemotePilotsPanel：远程 Pilot 管理面板', () => {
     const offline = renderPanel([host({ state: 'idle' })], {}, null)
     expect(offline).toContain('先连上这台机器再打开 SSH 终端')
     expect(offline).toMatch(/disabled=""[^>]*title="先连上这台机器再打开 SSH 终端"/)
+  })
+
+  it('每台机器都有「远程桌面」按钮，离线时禁用并提示先连接', () => {
+    const online = renderPanel([host({ state: 'online' })], {}, null)
+    expect(online).toContain('远程桌面')
+    expect(online).toContain('经已建立的连接看对端屏幕并操作它')
+    const offline = renderPanel([host({ state: 'idle' })], {}, null)
+    expect(offline).toContain('先连上这台机器再打开远程桌面')
+    expect(offline).toMatch(/disabled=""[^>]*title="先连上这台机器再打开远程桌面"/)
   })
 
   it('每台机器都能改名：标题旁有铅笔按钮，离线时也可用', () => {

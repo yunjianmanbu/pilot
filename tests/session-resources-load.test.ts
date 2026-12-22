@@ -11,8 +11,11 @@ import {
   invalidateResourceLoads,
   loadAccountsSnapshot,
   loadSessionResource,
+  nextKnowledgeLimit,
   prefetchSessionResources,
   resourceLoadsInFlight,
+  RESOURCE_PAIR_LIMIT,
+  RESOURCE_PAIR_MAX,
 } from '../src/renderer/src/session-resources-load'
 
 // 「打开抽屉就有数字、但不要每次重算」靠两件事：命中缓存不发 IPC；未命中时
@@ -130,6 +133,25 @@ describe('session resource loading', () => {
     await Promise.resolve()
     expect(calls).toEqual([])
     expect(readSessionResources('s1', 'v1')?.knowledge?.total).toBe(7)
+  })
+})
+
+// 「记录」标签页默认只取最近 60 轮（计数用 total）：以前 216 轮的会话只显示
+// 157–216，既没提示也没入口，看起来就像记录显示不全。这里钉住翻页判断。
+describe('knowledge pair paging', () => {
+  it('asks for 60 more rounds while earlier ones are still hidden', () => {
+    expect(nextKnowledgeLimit(RESOURCE_PAIR_LIMIT, 216)).toEqual({ hidden: 156, nextLimit: 120 })
+    expect(nextKnowledgeLimit(180, 216)).toEqual({ hidden: 36, nextLimit: 240 })
+  })
+
+  it('stops once every round is loaded', () => {
+    expect(nextKnowledgeLimit(216, 216)).toEqual({ hidden: 0, nextLimit: null })
+    expect(nextKnowledgeLimit(0, 0)).toEqual({ hidden: 0, nextLimit: null })
+  })
+
+  it('never asks past the main-process cap of 500 rounds', () => {
+    expect(nextKnowledgeLimit(480, 900)).toEqual({ hidden: 420, nextLimit: RESOURCE_PAIR_MAX })
+    expect(nextKnowledgeLimit(RESOURCE_PAIR_MAX, 900)).toEqual({ hidden: 400, nextLimit: null })
   })
 })
 

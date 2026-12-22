@@ -333,8 +333,10 @@
 }
 
 .remote-pair-tab.active {
-  border-bottom-color: var(--accent);
-  color: var(--text);
+  /* 与其他页签同一套选中语言：实心强调色 + --accent-ink 前景，不再用下划线。 */
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
 }
 
 .remote-pair-note-line {

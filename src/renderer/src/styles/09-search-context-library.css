@@ -180,8 +180,29 @@
 }
 
 .change-row.is-active {
-  border-color: var(--line-strong);
-  background: var(--panel-2);
+  /* 实心强调色选中行：状态徽标、文件名、diff 计数全部换成 --accent-ink 系。 */
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.change-row.is-active .change-name {
+  color: var(--accent-ink);
+}
+
+.change-row.is-active .change-path {
+  color: color-mix(in srgb, var(--accent-ink) 86%, transparent);
+}
+
+.change-row.is-active .change-status {
+  background: color-mix(in srgb, var(--accent-ink) 16%, transparent);
+  color: var(--accent-ink);
+}
+
+.change-row.is-active .change-counts .add,
+.change-row.is-active .change-counts .del,
+.change-row.is-active .change-counts .comments {
+  color: color-mix(in srgb, var(--accent-ink) 86%, transparent);
 }
 
 .change-status {
@@ -424,8 +445,19 @@
 }
 
 .review-scope-option.is-active {
-  border-color: var(--violet);
-  background: var(--violet-soft);
+  /* 实心强调色选中卡：内部标题 / 说明统一换成 --accent-ink 系。 */
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.review-scope-option.is-active small {
+  color: color-mix(in srgb, var(--accent-ink) 86%, transparent);
+}
+
+.review-scope-option.is-active input {
+  /* 选中卡已是实心强调色底，单选圆点改用 ink，否则紫色圆点压在深青底上几乎看不见。 */
+  accent-color: var(--accent-ink);
 }
 
 .review-scope-option input {
@@ -979,6 +1011,19 @@
   font-weight: 500;
 }
 
+/* 会话级「还有更早的 N 轮未加载」：默认只取最近 80 轮，不提示的话开头那几轮像丢了。 */
+.knowledge-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.knowledge-more-note {
+  color: var(--faint);
+  font-weight: 400;
+}
+
 /* ── Global library: links / office documents ──────────────────────────── */
 
 .library-rows {
@@ -1326,12 +1371,12 @@
 
 .knowledge-level.is-active {
   border-color: transparent;
-  background: var(--panel-2);
-  color: var(--text);
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .knowledge-level.is-active small {
-  color: var(--muted);
+  color: color-mix(in srgb, var(--accent-ink) 86%, transparent);
 }
 
 .knowledge-scope-note {

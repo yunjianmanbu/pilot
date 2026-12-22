@@ -553,7 +553,9 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   let smallBatchGateUsed = false
   let lastPlanStep = 1
   let lastPlanReminderStep = 0
-  let wrapUpSent = false
+  // 上一次发出 [收尾] 时的上限（0 = 还没提醒过）。上限延展后这个数字比当前
+  // 上限小，提醒点就跟着走到新上限前 2 步，而不是守着初始的数字。
+  let wrapUpSentFor = 0
   let closeOutSent = false
   let softWrapSent = false
   let dirty = false
@@ -2363,8 +2365,18 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       // A read-only analysis that keeps searching past this point is usually
       // avoiding the answer. Ask once for a conclusion and the remaining gaps.
       const wrapUpAt = Math.max(0, Math.round(options.wrapUpAt ?? 0))
-      if (wrapUpAt > 0 && !wrapUpSent && step >= wrapUpAt && step < maxSteps) {
-        wrapUpSent = true
+      // 收尾提醒点：初始上限前 2 步提醒一次；上限被延展之后，在新的上限前 2 步
+      // 再提醒一次。不能守着初始数字不放（延展后它在半途就催收尾，抵消刚拿到的
+      // 额度），也不能延展之后再也不提醒（`!canExtend` 只在到达上限时才为真，
+      // 等于把强制收尾推到了最后一刻）。
+      const wrapUpDue =
+        wrapUpAt > 0 &&
+        step < maxSteps &&
+        (wrapUpSentFor === 0
+          ? step >= wrapUpAt
+          : stepBudget !== undefined && maxSteps > wrapUpSentFor && step >= maxSteps - 2)
+      if (wrapUpDue) {
+        wrapUpSentFor = maxSteps
         messages.push({
           role: 'user',
           internal: true,
@@ -2580,6 +2592,69 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       }
       // Dynamic budget: extension itself happens at the start of a step (see
       // above), so every `continue` branch is accounted for.
+    }
+
+    // 步数用尽时强制一次「无工具收尾」。历史数据里 22 次子智能体触顶，21 次
+    // 没有任何结论，父级只拿到一句「达到步数上限」。这里不再给第二次调查的
+    // 机会：把工具全部拿掉再问一次模型，让它用已有观察写出结论。
+    // 预算已经烧完（不能再调模型）时跳过；服务端报错或超时也不能把本次运行
+    // 变成 failed，仍以 max_steps 结束并保留此前已有的结论。
+    if (
+      options.closeOutOnStepLimit !== false &&
+      !signal?.aborted &&
+      !(maxTokens > 0 && usage.totalTokens >= maxTokens)
+    ) {
+      messages.push({
+        role: 'user',
+        internal: true,
+        content:
+          `[步数上限] 已用满 ${maxSteps} 步，不能再调用任何工具。停止调查，只用已有观察写结论：` +
+          '先给结论本身，再给证据（文件路径与行号），并列出仍未确认的项与建议的下一步。',
+      })
+      await emit({
+        type: 'notice',
+        level: 'warn',
+        message: `步数已用满（${maxSteps} 步），已要求模型在不调用工具的情况下写出结论。`,
+      })
+      await emit({ type: 'message.started' })
+      const startedAt = Date.now()
+      try {
+        const response = await options.model.complete({
+          messages: withLanguageReminder(messages, options.languageReminder),
+          tools: [],
+          signal,
+          temperature: options.temperature,
+          onTextDelta: async (delta) => {
+            if (signal?.aborted) return
+            await emit({ type: 'message.delta', text: delta })
+          },
+        })
+        const stepUsage = normalizeUsage(response.usage)
+        usage = addUsage(usage, stepUsage)
+        modelCalls += 1
+        callAttempts += response.metrics?.attempts ?? 1
+        if (!response.metrics) callsWithoutMetrics += 1
+        modelMs += Date.now() - startedAt
+        const text = (response.content ?? '').trim()
+        if (text) {
+          lastContent = text
+          // 和普通回答一样进入会话历史：结论要落盘，续跑时也看得到。
+          const closeOutMessage: AgentMessage = { role: 'assistant', content: text }
+          messages.push(closeOutMessage)
+          produced.push(closeOutMessage)
+          await emit({
+            type: 'message.completed',
+            content: text,
+            toolCalls: [],
+            reasoning: response.reasoning ?? '',
+            usage: stepUsage,
+          })
+        }
+        await emit({ type: 'usage', usage })
+      } catch (error) {
+        // 中止让外层 catch 走 cancelled；其它错误只当收尾没拿到结论，仍按 max_steps 结束。
+        if (isAbort(error, signal)) throw error
+      }
     }
 
     await emit({

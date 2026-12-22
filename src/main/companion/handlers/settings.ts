@@ -40,6 +40,8 @@ export function hostProbePayload(host: CompanionServer): HostProbeResult {
   const modelName = target?.model ?? store.settingsView()?.model ?? ''
   const workspaces = store.workspaces()
   const workspaceNames = workspaces
+    // 任务目录（TASK-*）是主工作区的子工作区：对端只认用户自己加的工作区名字。
+    .filter((item) => !item.parentPath)
     .map((item) => (typeof item.name === 'string' ? item.name.trim() : ''))
     .filter(Boolean)
     .slice(0, 16)

@@ -7,7 +7,7 @@
  * 的会话入口；面板里也写清楚会话里怎么调用远程能力（`remote_pilot` /
  * `remote_ssh`，后者每次调用前都会弹框请用户授权）。
  */
-import { useState, type ReactElement } from 'react'
+import { useEffect, useRef, useState, type ReactElement } from 'react'
 import type {
   CompanionPhone,
   RemoteHostView,
@@ -15,7 +15,7 @@ import type {
   RemoteSessionSummary,
   RemoteSshFix,
 } from '../../../shared/types'
-import { PencilIcon, PlugIcon, PlusIcon, RefreshIcon, TrashIcon } from '../icons'
+import { MonitorIcon, PencilIcon, PlugIcon, PlusIcon, RefreshIcon, TrashIcon } from '../icons'
 import { t } from '../i18n'
 import { PilotTopology } from './PilotTopology'
 import { formatRelative } from '../ui'
@@ -34,6 +34,8 @@ interface RemotePilotsPanelProps {
   onSetReverse: (hostId: string, enabled: boolean) => void
   /** 在本机内嵌终端面板里 ssh 到这台远程电脑（同局域网直连优先，否则走中继）。 */
   onOpenSshTerminal: (hostId: string) => void
+  /** 打开远程桌面：经这条已建立的连接看对端屏幕并操作它（与侧栏右键菜单同一路）。 */
+  onOpenDesktop?: (host: RemoteHostView) => void
   /** 停掉这台机器上正在跑的一条会话（对端 `chat.stop`）。 */
   onStopSession?: (hostId: string, sessionId: string) => void
   /** 对方没开 SSH 时可执行的修复动作：让对方那台电脑打开系统授权设置页。 */
@@ -79,6 +81,7 @@ export function RemotePilotsPanel({
   onRemove,
   onSetReverse,
   onOpenSshTerminal,
+  onOpenDesktop,
   onStopSession,
   onRunSshFix,
   onRename,
@@ -92,6 +95,13 @@ export function RemotePilotsPanel({
   /** 正在改名的机器与输入框里的草稿。 */
   const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null)
   const [savingName, setSavingName] = useState('')
+  const renameInputRef = useRef<HTMLInputElement | null>(null)
+
+  /** 改名输入框是点了「修改名称」按钮才出现的；出现后由这里把焦点送进去，
+   *  不用 autoFocus（autoFocus 会在挂载时抢底栏方向键的落点）。 */
+  useEffect(() => {
+    if (renaming) renameInputRef.current?.focus()
+  }, [renaming?.id])
 
   /**
    * 保存改名。空输入 = 清掉别名，恢复显示对方自报的设备名（与后端的口径一致）；
@@ -109,7 +119,7 @@ export function RemotePilotsPanel({
   }
 
   return (
-    <div className="page panel-page plugins-page">
+    <div className="page panel-page plugins-page unified-page">
       <div className="page-head">
         <div>
           <div className="page-eyebrow">
@@ -194,7 +204,7 @@ export function RemotePilotsPanel({
       ) : null}
 
       {hosts.length === 0 ? (
-        <div className="empty-panel">
+        <div className="unified-empty empty-panel">
           <PlugIcon width={22} height={22} />
           <strong>{t('还没有接入远程 Pilot')}</strong>
           <p>
@@ -208,7 +218,7 @@ export function RemotePilotsPanel({
         </div>
       ) : (
         <>
-          <div className="plugins-actions">
+          <div className="unified-toolbar">
             <button type="button" className="button primary" onClick={onPair}>
               <PlusIcon width={14} height={14} /> {t('接入远程电脑')}
             </button>
@@ -238,7 +248,7 @@ export function RemotePilotsPanel({
                             value={renaming.value}
                             maxLength={60}
                             placeholder={t('留空则显示对方自报的名字')}
-                            autoFocus
+                            ref={renameInputRef}
                             onChange={(event) =>
                               setRenaming({ id: host.id, value: event.target.value })
                             }
@@ -407,6 +417,21 @@ export function RemotePilotsPanel({
                     >
                       {t('打开 SSH 终端')}
                     </button>
+                    {onOpenDesktop ? (
+                      <button
+                        type="button"
+                        className="button ghost"
+                        disabled={busy || !online}
+                        title={
+                          online
+                            ? t('经已建立的连接看对端屏幕并操作它')
+                            : t('先连上这台机器再打开远程桌面')
+                        }
+                        onClick={() => onOpenDesktop(host)}
+                      >
+                        <MonitorIcon width={13} height={13} /> {t('远程桌面')}
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       className="button ghost small danger"

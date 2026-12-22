@@ -577,7 +577,7 @@ export function BrowserAccountsPanel({
 
   if (!snap) {
     return (
-      <div className="page panel-page">
+      <div className="page panel-page unified-page">
         <div className="page-head">
           <div>
             <div className="page-eyebrow">
@@ -587,7 +587,7 @@ export function BrowserAccountsPanel({
             <h1>{t('浏览器账号')}</h1>
           </div>
         </div>
-        <div className="all-todos-empty">
+        <div className="unified-empty all-todos-empty">
           <i className="spinner" />
           {t('正在读取账号库…')}
         </div>
@@ -596,7 +596,7 @@ export function BrowserAccountsPanel({
   }
 
   return (
-    <div className="page panel-page browser-accounts-page">
+    <div className="page panel-page browser-accounts-page unified-page">
       <div className="page-head">
         <div>
           <div className="page-eyebrow">
@@ -628,37 +628,39 @@ export function BrowserAccountsPanel({
         </div>
       </div>
 
-      <div className="page-tabs" role="tablist" aria-label={t('账号操作')}>
-        <button
-          type="button"
-          className={`page-tab${formOpen ? ' is-active' : ''}`}
-          onClick={() => setFormOpen((open) => !open)}
-        >
-          {t('登记账号')}
-        </button>
-        <button
-          type="button"
-          className="page-tab"
-          onClick={checkAll}
-          disabled={busy === 'check:all' || counts.running === 0}
-          title={
-            counts.running === 0
-              ? t('现在没有开着的账号窗口：先点「打开」，再回来检查登录态。')
-              : t('读一遍每个开着的窗口，回答「登的还是不是这个号」；结论会存下来，重启后仍在。')
-          }
-        >
-          {busy === 'check:all' ? <i className="spinner tiny" /> : null}
-          {t('检查已打开的号')}
-        </button>
-        <button
-          type="button"
-          className="page-tabs-refresh"
-          title={t('重新读取账号状态')}
-          aria-label={t('刷新')}
-          onClick={load}
-        >
-          <RefreshIcon width={14} height={14} />
-        </button>
+      <div className="unified-toolbar">
+        <div className="page-tabs" role="tablist" aria-label={t('账号操作')}>
+          <button
+            type="button"
+            className={`page-tab${formOpen ? ' is-active' : ''}`}
+            onClick={() => setFormOpen((open) => !open)}
+          >
+            {t('登记账号')}
+          </button>
+          <button
+            type="button"
+            className="page-tab"
+            onClick={checkAll}
+            disabled={busy === 'check:all' || counts.running === 0}
+            title={
+              counts.running === 0
+                ? t('现在没有开着的账号窗口：先点「打开」，再回来检查登录态。')
+                : t('读一遍每个开着的窗口，回答「登的还是不是这个号」；结论会存下来，重启后仍在。')
+            }
+          >
+            {busy === 'check:all' ? <i className="spinner tiny" /> : null}
+            {t('检查已打开的号')}
+          </button>
+          <button
+            type="button"
+            className="page-tabs-refresh"
+            title={t('重新读取账号状态')}
+            aria-label={t('刷新')}
+            onClick={load}
+          >
+            <RefreshIcon width={14} height={14} />
+          </button>
+        </div>
       </div>
 
       {formOpen ? (
@@ -784,7 +786,7 @@ export function BrowserAccountsPanel({
       ) : null}
 
       {accounts.length === 0 ? (
-        <div className="all-todos-empty">
+        <div className="unified-empty all-todos-empty">
           <GlobeIcon width={26} height={26} />
           <strong>{t('还没有登记账号')}</strong>
           <span>{t('先「登记账号」，再点「打开」拉起它自己的浏览器窗口，在里面登录一次。')}</span>

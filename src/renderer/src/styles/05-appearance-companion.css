@@ -24,15 +24,16 @@
   transition: border-color var(--t-feedback) var(--ease-out), background var(--t-feedback) var(--ease-out), color var(--t-feedback) var(--ease-out);
 }
 
-.appearance-mode:hover {
+.appearance-mode:hover:not(.is-on) {
   background: var(--panel-3);
   color: var(--text-soft);
 }
 
+/* 选中态：实心强调色 + --accent-ink 前景，与设置导航、底栏同一套。 */
 .appearance-mode.is-on {
-  border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
-  background: var(--accent-faint);
-  color: var(--text);
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .path-row {
@@ -367,9 +368,9 @@
 }
 
 .reflect-topic.is-on {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 16%, var(--panel-2));
-  color: var(--text);
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
   font-weight: 500;
 }
 
@@ -572,9 +573,9 @@
 }
 
 .reflect-status-button.is-on {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-  background: color-mix(in srgb, var(--accent) 16%, var(--panel-2));
-  color: var(--text);
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .reflect-finding-text {
@@ -1321,19 +1322,19 @@
   line-height: 1.4;
 }
 
-.feedback-kind:hover {
+.feedback-kind:hover:not(.is-active) {
   border-color: var(--line-strong);
   color: var(--text);
 }
 
 .feedback-kind.is-active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--text);
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .feedback-kind.is-active span {
-  color: var(--text-soft);
+  color: color-mix(in srgb, var(--accent-ink) 86%, transparent);
 }
 
 .feedback-field {
@@ -1807,7 +1808,7 @@
     background var(--t-feedback) var(--ease-out), color var(--t-feedback) var(--ease-out);
 }
 
-.relay-pick:hover:not(:disabled) {
+.relay-pick:hover:not(:disabled):not(.is-active) {
   border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
 }
 
@@ -1817,8 +1818,25 @@
 }
 
 .relay-pick.is-active {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, var(--panel-2));
+  /* 实心强调色选中卡：内部标题 / 说明 / 徽标统一换成 --accent-ink 系。 */
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.relay-pick.is-active .relay-pick-title {
+  color: var(--accent-ink);
+}
+
+.relay-pick.is-active .relay-pick-note {
+  color: color-mix(in srgb, var(--accent-ink) 86%, transparent);
+}
+
+.relay-pick.is-active .relay-pick-tag,
+.relay-pick.is-active .relay-capacity {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--accent-ink) 18%, transparent);
+  color: var(--accent-ink);
 }
 
 .relay-pick:disabled {
@@ -1836,9 +1854,9 @@
 }
 
 .relay-pick.is-active .relay-pick-mark {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 3px var(--accent);
-  background: var(--panel);
+  border-color: var(--accent-ink);
+  box-shadow: inset 0 0 0 3px var(--accent-ink);
+  background: transparent;
 }
 
 .relay-pick-body {

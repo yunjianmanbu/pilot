@@ -228,6 +228,12 @@ export interface LoopOptions {
    */
   budgetWrapUp?: boolean
   /**
+   * 步数耗尽时再调用一次禁用了工具的模型，让它把已有观察写成结论，而不是
+   * 让一次完整的调查以空结果收场（历史数据里 22 次子智能体触顶，21 次没有
+   * 任何结论）。默认开启；预算已经用完时不会调用。设为 false 关闭。
+   */
+  closeOutOnStepLimit?: boolean
+  /**
    * Dynamic step budget (see `shared/step-budget.ts`). When present the loop
    * starts at `initial`, extends by `extension` after every step that produced
    * new evidence, and only stops early when the run stalls for `stallAfter`

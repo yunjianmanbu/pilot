@@ -35,7 +35,6 @@
  *   node scripts/package-dev.mjs --dir        只出免安装目录（最快，够用来自测；不投放）
  *   node scripts/package-dev.mjs --win        指定平台（mac / linux 同理）
  *   node scripts/package-dev.mjs --skip-build 复用现有 out/，只重新打包
- *   node scripts/package-dev.mjs --no-publish 出包但不投放（不想影响已装的开发版）
  *   node scripts/package-dev.mjs --notes="本次改了什么"  写进 latest.json 给面板显示
  *                                              （只认等号形式，空格分隔会被判用法错误并 exit 2）
  *   PILOT_NO_MIRROR=1 node scripts/package-dev.mjs  下载项回官方 GitHub 源（镜像故障时）
@@ -183,7 +182,6 @@ const known = new Set([
   '--mac',
   '--linux',
   '--skip-build',
-  '--no-publish',
   '--help',
   '-h',
 ])
@@ -218,12 +216,11 @@ if (flags.has('--help') || flags.has('-h')) {
 }
 
 function printUsage() {
-  console.log(`用法: node scripts/package-dev.mjs [--dir] [--win|--mac|--linux] [--skip-build] [--no-publish] [--notes=文本] [--version=1.2.3-dev.1]
+  console.log(`用法: node scripts/package-dev.mjs [--dir] [--win|--mac|--linux] [--skip-build] [--notes=文本] [--version=1.2.3-dev.1]
 
   --dir         只出未打包的目录（pilot/release-dev/win-unpacked 等），自测最快；不会投放本机更新
   --win/mac/linux  指定平台；都不给时按当前平台
   --skip-build  跳过 typecheck 与 electron-vite 构建，直接复用 out/
-  --no-publish  出包但不投放本机更新目录（不想让已装的开发版立刻看到新构建时用）
   --notes=…     写进 latest.json 的更新说明，开发版面板与手机端都会显示
   --version=…   覆盖版本号（默认取 dev-version.json 的 lastDev 末位 +1，再缀 -dev.年月日时分）`)
 }
@@ -604,9 +601,8 @@ reportStaleDevDirs()
 
 if (flags.has('--dir')) {
   console.log('\n⏭ --dir 只产目录形态，没有安装器可应用，跳过本机投放。')
-} else if (flags.has('--no-publish')) {
-  console.log('\n⏭ --no-publish：安装包已就位，但未投放本机更新目录。')
 } else {
+  // 出包即投放：本地开发版默认落到本机更新目录，已安装的 Pilot Dev 检查更新就能拿到。
   publishLocalRelease(outputDir)
 }
 

@@ -1,5 +1,5 @@
 // 日志、审计与内视：崩溃记录、审批审计、基准对比与自检采样。
-import { appState, writeAppLog } from './app-state'
+import { appState, writeAppLog, writeAppLogSync } from './app-state'
 import type {
   AppLogView,
   DiagnosticsGroupView,
@@ -30,9 +30,42 @@ const callRisks = new Map<string, 'read' | 'write' | 'exec' | 'control'>()
 
 const CALL_RISK_LIMIT = 200
 
+/**
+ * 最近一次带 runId 的运行事件：崩溃记录带上它，事后能回答「当时在跑哪一轮」。
+ * `active` 区分崩溃发生在运行中还是运行刚结束之后，避免把收尾问题误算到下一轮。
+ */
+let runContext: { sessionId: string; runId: string; active: boolean } | null = null
+
+function updateRunContext(event: RunEvent): void {
+  const candidate = event as { sessionId?: unknown; runId?: unknown }
+  if (typeof candidate.runId !== 'string' || !candidate.runId) return
+  if (typeof candidate.sessionId !== 'string' || !candidate.sessionId) return
+  runContext = {
+    sessionId: candidate.sessionId,
+    runId: candidate.runId,
+    active: event.type !== 'run.completed' && event.type !== 'run.failed',
+  }
+}
+
+/** 给崩溃条目补上最近一轮运行的关联信息；调用方已写明 runId 时不覆盖。 */
+function withRunContext(entry: AppLogEntry): AppLogEntry {
+  if (entry.area !== 'crash' || !runContext) return entry
+  const detail = entry.detail ?? {}
+  if (detail['runId']) return entry
+  return {
+    ...entry,
+    detail: {
+      ...detail,
+      runId: runContext.runId,
+      sessionId: runContext.sessionId,
+      runActive: runContext.active,
+    },
+  }
+}
+
 /** 写一条应用日志：日志就绪前排队，永不抛错。 */
 export function log(entry: AppLogEntry): void {
-  writeAppLog(entry)
+  writeAppLog(withRunContext(entry))
 }
 
 /**
@@ -44,10 +77,11 @@ export function log(entry: AppLogEntry): void {
  */
 export function installCrashLogging(): void {
   process.on('uncaughtException', (error) => {
-    log(crashEntry({ event: 'uncaught-exception', source: 'main', error }))
+    // 进程随时可能退出：走同步追加，保证最后一条真正落盘。
+    writeAppLogSync(withRunContext(crashEntry({ event: 'uncaught-exception', source: 'main', error })))
   })
   process.on('unhandledRejection', (reason) => {
-    log(crashEntry({ event: 'unhandled-rejection', source: 'main', error: reason }))
+    writeAppLogSync(withRunContext(crashEntry({ event: 'unhandled-rejection', source: 'main', error: reason })))
   })
   app.on('render-process-gone', (_event, contents, details) => {
     if (details.reason === 'clean-exit') return
@@ -102,6 +136,7 @@ export function broadcast(event: RunEvent): void {
   if (event.type === 'notice' && !evolutionEnabled() && isEvolutionNoticeTopic(event.topic)) {
     return
   }
+  updateRunContext(event)
   sendToRenderers('pilot:event', event)
   auditEvent(event)
   for (const listener of eventObservers) {

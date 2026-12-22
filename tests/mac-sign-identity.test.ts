@@ -62,3 +62,32 @@ describe('mac-sign-identity', () => {
     ])
   })
 })
+
+describe('after-pack-adhoc-sign：固定身份签名失败不静默退回 ad-hoc', () => {
+  const afterPack = require('../scripts/after-pack-adhoc-sign.cjs') as {
+    (context: unknown): Promise<void>
+    ALLOW_ADHOC_FALLBACK_ENV: string
+    planSignFailure: (env: Record<string, string | undefined>) => { action: string }
+    signFailureMessage: (identity: string, detail: string) => string
+  }
+
+  it('默认中止打包，只有显式设 PILOT_MAC_ALLOW_ADHOC_FALLBACK=1 才允许退回', () => {
+    expect(afterPack.planSignFailure({})).toEqual({ action: 'fail' })
+    expect(afterPack.planSignFailure({ PILOT_MAC_ALLOW_ADHOC_FALLBACK: '0' })).toEqual({
+      action: 'fail',
+    })
+    expect(afterPack.planSignFailure({ PILOT_MAC_ALLOW_ADHOC_FALLBACK: '1' })).toEqual({
+      action: 'adhoc-fallback',
+    })
+    expect(afterPack.ALLOW_ADHOC_FALLBACK_ENV).toBe('PILOT_MAC_ALLOW_ADHOC_FALLBACK')
+  })
+
+  it('报错文案指出原因、修复方式与强退开关', () => {
+    const msg = afterPack.signFailureMessage('Pilot Local Sign', 'errSecInternalComponent')
+    expect(msg).toContain('Pilot Local Sign')
+    expect(msg).toContain('errSecInternalComponent')
+    expect(msg).toContain('钥匙串')
+    expect(msg).toContain('PILOT_MAC_ALLOW_ADHOC_FALLBACK=1')
+    expect(msg).toContain('重新申请')
+  })
+})

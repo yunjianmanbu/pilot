@@ -54,7 +54,7 @@ describe('renderer translation', () => {
     setLocale('en')
     expect(t('剩余 {v1}', { v1: 3 })).toBe('3 left')
     expect(t('{v1} 个会话', { v1: 2 })).toBe('2 sessions')
-    expect(t('命中 {v1} 条 · 来自 {v2} 个会话', { v1: 5, v2: 2 })).toBe(
+    expect(t('命中 {v1} 条 · 来自 {v2} 个会话{v3}', { v1: 5, v2: 2, v3: '' })).toBe(
       '5 hits · from 2 sessions',
     )
   })

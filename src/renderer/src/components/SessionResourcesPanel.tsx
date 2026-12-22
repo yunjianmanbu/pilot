@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { dirOfRelative } from '../inline-path'
+import { SESSION_LINK_LIMIT } from '../../../shared/session-links'
 import { FavoriteToggle } from './FavoriteToggle'
 import type { BrowserAccountView } from '../../../shared/browser-accounts'
 import type {
@@ -34,8 +35,14 @@ import {
   clearSessionResources,
   invalidateSessionResources,
   readSessionResources,
+  writeSessionResources,
 } from '../session-resources-cache'
-import { invalidateResourceLoads, loadSessionResource } from '../session-resources-load'
+import {
+  invalidateResourceLoads,
+  loadSessionResource,
+  nextKnowledgeLimit,
+  RESOURCE_PAIR_MAX,
+} from '../session-resources-load'
 import { Highlighted, excerptAround } from '../search-highlight'
 import {
   ArrowUpRightIcon,
@@ -64,7 +71,7 @@ import { memoryCategoryOf } from '../../../shared/memory'
 import { MEMORY_CATEGORY_LABELS } from './MemoryPanel'
 import { FilePreviewBody } from './FilePreviewBody'
 import { Markdown } from './Markdown'
-import { formatRelative } from '../ui'
+import { formatNumber, formatRelative } from '../ui'
 import { t, getLocale } from '../i18n'
 import { useEscapeClose } from './useEscapeClose'
 import {
@@ -323,6 +330,15 @@ export function SessionResourcesPanel({
   const [pairTotal, setPairTotal] = useState(0)
   const [activePairKey, setActivePairKey] = useState<string | null>(null)
   const [query, setQuery] = useState('')
+  // 「记录」默认只取最近 RESOURCE_PAIR_LIMIT 轮；更早的轮次点「再加载 N 轮」继续取。
+  const [pairLoadingMore, setPairLoadingMore] = useState(false)
+  // 搜索要在全量轮次上匹配（早期轮次不在默认加载的最近 60 轮里），
+  // 因此交给主进程搜；null = 正在搜。
+  const [searchPairs, setSearchPairs] = useState<KnowledgePair[] | null>(null)
+  const [searchTotal, setSearchTotal] = useState(0)
+  const searchSeq = useRef(0)
+  // 切会话 / 刷新时递增，把在飞的「再加载」结果作废。
+  const pairEpoch = useRef(0)
 
   const [artifacts, setArtifacts] = useState<SessionArtifact[] | null>(null)
   const [artifactPreview, setArtifactPreview] = useState<FilePreview | null>(null)
@@ -371,6 +387,8 @@ export function SessionResourcesPanel({
     setDynamicTools(null)
     setPairs(null)
     setArtifacts(null)
+    // 刷新前发出的「再加载」请求回来时不能把旧轮次写回来。
+    pairEpoch.current += 1
     // 缓存也要一起作废，否则重拉前会被旧快照顶回去；在飞的请求同样作废，
     // 否则它回来时写回的还是刷新前那份。
     clearSessionResources(sessionId)
@@ -385,6 +403,7 @@ export function SessionResourcesPanel({
   useLayoutEffect(() => {
     if (lastSessionId.current === sessionId) return
     lastSessionId.current = sessionId
+    pairEpoch.current += 1
     const cached = readSessionResources(sessionId, resourceVersion)
     setLinks(cached?.links ?? null)
     setTools(cached?.tools ?? null)
@@ -514,6 +533,35 @@ export function SessionResourcesPanel({
       cancelled = true
     }
   }, [sessionId, resourceVersion, workspacePath, refreshKey, onError])
+
+  // 「记录」的搜索在主进程里对全量轮次匹配：列表默认只加载最近 60 轮，
+  // 在渲染层本地过滤会永远搜不到更早的轮次。输入防抖 200ms，旧响应按序号丢弃。
+  useEffect(() => {
+    const term = query.trim()
+    if (!sessionId || !term || tab !== 'knowledge') {
+      setSearchPairs(null)
+      setSearchTotal(0)
+      return
+    }
+    const seq = ++searchSeq.current
+    setSearchPairs(null)
+    const timer = window.setTimeout(() => {
+      window.pilot
+        .knowledgePairs(sessionId, term, RESOURCE_PAIR_MAX)
+        .then((result) => {
+          if (seq !== searchSeq.current) return
+          setSearchPairs(result.pairs)
+          setSearchTotal(result.total)
+        })
+        .catch((reason: unknown) => {
+          if (seq !== searchSeq.current) return
+          setSearchPairs([])
+          setSearchTotal(0)
+          onError(reason instanceof Error ? reason.message : String(reason))
+        })
+    }, 200)
+    return () => window.clearTimeout(timer)
+  }, [query, sessionId, tab, resourceVersion, refreshKey, onError])
 
   useEffect(() => {
     if (!sessionId) return
@@ -669,16 +717,43 @@ export function SessionResourcesPanel({
   const visiblePairs = useMemo(() => {
     if (!pairs) return null
     if (!needle) return pairs
-    return pairs.filter(
-      (pair) =>
-        pair.instruction.toLowerCase().includes(needle) || pair.reply.toLowerCase().includes(needle),
-    )
-  }, [needle, pairs])
+    // 搜索不在本地过滤：`pairs` 只是最近 60 轮，早期轮次由主进程对全量匹配后返回。
+    return searchPairs
+  }, [needle, pairs, searchPairs])
 
   const activePair = useMemo(() => {
     if (!visiblePairs || visiblePairs.length === 0) return null
     return visiblePairs.find((pair) => pair.key === activePairKey) ?? visiblePairs[0] ?? null
   }, [activePairKey, visiblePairs])
+
+  /**
+   * 「再加载 N 轮」：向主进程要更早的轮次（limit 逐次加 60，封顶 500）。
+   * 结果写回缓存，关掉抽屉再打开时保留已经展开的轮次。
+   */
+  const loadEarlierPairs = async (): Promise<void> => {
+    if (!sessionId || pairLoadingMore || !pairs) return
+    const step = nextKnowledgeLimit(pairs.length, pairTotal)
+    if (step.nextLimit === null) return
+    const epoch = pairEpoch.current
+    const targetId = sessionId
+    const targetVersion = resourceVersion
+    setPairLoadingMore(true)
+    try {
+      const result = await window.pilot.knowledgePairs(targetId, '', step.nextLimit)
+      // 请求回来前切了会话或刷新过：这一份不属于当前列表。
+      if (epoch !== pairEpoch.current) return
+      setPairs(result.pairs)
+      setPairTotal(result.total)
+      writeSessionResources(targetId, targetVersion, {
+        knowledge: { pairs: result.pairs, total: result.total },
+      })
+    } catch (reason) {
+      if (epoch !== pairEpoch.current) return
+      onError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      if (epoch === pairEpoch.current) setPairLoadingMore(false)
+    }
+  }
 
   /**
    * 收藏哪些会话由主进程的会话记录决定（`favorite: true`），本面板只负责
@@ -864,7 +939,17 @@ export function SessionResourcesPanel({
       )
     }
     return (
-      <div className="file-list">
+      <>
+        {links.length >= SESSION_LINK_LIMIT ? (
+          <div className="resources-list-note">
+            <span>
+              {t('链接较多，只列出最近 {v1} 条，更早的请到对话记录里查看。', {
+                v1: formatNumber(SESSION_LINK_LIMIT),
+              })}
+            </span>
+          </div>
+        ) : null}
+        <div className="file-list">
         {links.map((link) => (
           <button
             type="button"
@@ -883,7 +968,8 @@ export function SessionResourcesPanel({
             {link.count > 1 ? <span className="resource-row-badge">×{link.count}</span> : null}
           </button>
         ))}
-      </div>
+        </div>
+      </>
     )
   }
 
@@ -944,7 +1030,9 @@ export function SessionResourcesPanel({
         t('选择会话后，这里会按轮次整理提问与回复。'),
       )
     }
-    if (!visiblePairs) return loadingRow(t('正在整理轮次…'))
+    if (!visiblePairs) {
+      return loadingRow(needle ? t('正在搜索轮次…') : t('正在整理轮次…'))
+    }
     if (visiblePairs.length === 0) {
       return emptyState(
         <SearchIcon width={26} height={26} />,
@@ -955,7 +1043,28 @@ export function SessionResourcesPanel({
       )
     }
     return (
-      <div className="file-list">
+      <>
+        {needle ? (
+          <div className="resources-list-note">
+            <span>
+              {t('在全量 {v1} 轮中命中 {v2} 轮', {
+                v1: formatNumber(pairTotal),
+                v2: formatNumber(searchTotal),
+              })}
+              {searchTotal > visiblePairs.length
+                ? t('（显示最近 {v1} 轮）', { v1: formatNumber(visiblePairs.length) })
+                : ''}
+            </span>
+          </div>
+        ) : (
+          <KnowledgeListNote
+            loaded={visiblePairs.length}
+            total={pairTotal}
+            loadingMore={pairLoadingMore}
+            onLoadEarlier={() => void loadEarlierPairs()}
+          />
+        )}
+        <div className="file-list">
         {visiblePairs.map((pair) => {
           const preview = pairRowPreview(pair, needle)
           return (
@@ -979,7 +1088,8 @@ export function SessionResourcesPanel({
           </button>
           )
         })}
-      </div>
+        </div>
+      </>
     )
   }
 
@@ -1783,6 +1893,54 @@ export function SessionResourcesPanel({
           <span>{footNote}</span>
         </div>
       </aside>
+    </div>
+  )
+}
+
+/**
+ * 「记录」列表顶部的提示行：默认只加载最近 60 轮，更早的轮次需要用户主动展开。
+ *
+ * 以前这里什么都不说，216 轮的会话就看得到 157–216，用户会以为记录丢了。
+ */
+export function KnowledgeListNote({
+  loaded,
+  total,
+  loadingMore,
+  onLoadEarlier,
+}: {
+  loaded: number
+  total: number
+  loadingMore: boolean
+  onLoadEarlier: () => void
+}) {
+  const step = nextKnowledgeLimit(loaded, total)
+  if (step.hidden === 0) return null
+  return (
+    <div className="resources-list-note">
+      <span>
+        {t('已显示最近 {v1} 轮，还有更早的 {v2} 轮未加载', {
+          v1: formatNumber(loaded),
+          v2: formatNumber(step.hidden),
+        })}
+      </span>
+      {step.nextLimit === null ? (
+        <span className="resources-list-note-hint">
+          {t('已到单次上限 {v1} 轮，更早的轮次请在对话记录里查看。', {
+            v1: formatNumber(RESOURCE_PAIR_MAX),
+          })}
+        </span>
+      ) : (
+        <button
+          type="button"
+          className="resources-list-more"
+          disabled={loadingMore}
+          onClick={onLoadEarlier}
+        >
+          {loadingMore
+            ? t('正在加载更早的轮次…')
+            : t('再加载 {v1} 轮', { v1: formatNumber(Math.min(step.nextLimit - loaded, step.hidden)) })}
+        </button>
+      )}
     </div>
   )
 }

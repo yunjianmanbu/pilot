@@ -16,6 +16,7 @@ import {
 } from '../knowledge'
 import { formatNumber, formatRelative } from '../ui'
 import { t } from '../i18n'
+import { nextKnowledgeLimit, RESOURCE_PAIR_MAX } from '../session-resources-load'
 import { Highlighted } from '../search-highlight'
 
 type RoleFilter = 'all' | 'user' | 'assistant'
@@ -46,6 +47,41 @@ function scopeDescription(scope: KnowledgeScope): string {
   if (scope === 'global') return t("检索所有工作区里的历史会话，找到结论、决策和原始消息并直接跳回。")
   if (scope === 'project') return t("只看当前工作区的历史会话，适合查阅这个项目自己的方案与约定。")
   return t("把当前会话整理成「我的指令 → Pilot 回复」的轮次，支持检索并跳回原始消息。")
+}
+
+/** 会话级「再加载更早轮次」：与任务资源抽屉的「记录」共用同一套翻页判据。 */
+export function PairLoadMore({
+  loaded,
+  total,
+  loading,
+  onLoad,
+}: {
+  loaded: number
+  total: number
+  loading: boolean
+  onLoad: () => void
+}) {
+  const step = nextKnowledgeLimit(loaded, total)
+  if (step.hidden === 0) return null
+  if (step.nextLimit === null) {
+    return (
+      <span className="knowledge-more-note">
+        {t("已到单次上限 {v1} 轮，更早的轮次请到原始会话里查看。", {
+          v1: formatNumber(RESOURCE_PAIR_MAX),
+        })}
+      </span>
+    )
+  }
+  return (
+    <span className="knowledge-more">
+      <span className="knowledge-more-note">
+        {t("还有更早的 {v1} 轮未加载", { v1: formatNumber(step.hidden) })}
+      </span>
+      <button type="button" className="knowledge-open" disabled={loading} onClick={onLoad}>
+        {t("再加载 {v1} 轮", { v1: formatNumber(Math.min(step.nextLimit - loaded, step.hidden)) })}
+      </button>
+    </span>
+  )
 }
 
 function searchPlaceholder(scope: KnowledgeScope): string {
@@ -97,6 +133,8 @@ export function KnowledgePanel({
   const [hits, setHits] = useState<MessageSearchHit[]>([])
   const [pairs, setPairs] = useState<KnowledgePair[]>([])
   const [pairTotal, setPairTotal] = useState(0)
+  // 会话级同样只先取最近 PAIR_LIMIT 轮；更早的轮次按需再加载。
+  const [pairLimit, setPairLimit] = useState(PAIR_LIMIT)
   const [searching, setSearching] = useState(false)
   const [pairsLoading, setPairsLoading] = useState(false)
   const [error, setError] = useState('')
@@ -192,6 +230,11 @@ export function KnowledgePanel({
     return () => window.clearTimeout(timer)
   }, [activeWorkspace, needle, rangeFilter, ready, roleFilter, scope, sessionId, workspaceFilter, onError])
 
+  // 换会话或换关键词时从第一页重新开始。
+  useEffect(() => {
+    setPairLimit(PAIR_LIMIT)
+  }, [needle, scope, sessionId])
+
   // Session level works on instruction→reply pairs instead of raw messages.
   useEffect(() => {
     if (scope !== 'session' || !sessionId) {
@@ -204,7 +247,7 @@ export function KnowledgePanel({
     setPairsLoading(true)
     const timer = window.setTimeout(() => {
       void window.pilot
-        .knowledgePairs(sessionId, ready ? needle : '', PAIR_LIMIT)
+        .knowledgePairs(sessionId, ready ? needle : '', pairLimit)
         .then((result) => {
           if (cancelled) return
           setPairs(result.pairs)
@@ -225,7 +268,7 @@ export function KnowledgePanel({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [needle, onError, ready, scope, sessionId])
+  }, [needle, onError, pairLimit, ready, scope, sessionId])
 
   const groups = useMemo<HitGroup[]>(() => {
     const map = new Map<string, HitGroup>()
@@ -266,7 +309,7 @@ export function KnowledgePanel({
   }
 
   return (
-    <div className="page panel-page knowledge-page">
+    <div className="page panel-page knowledge-page unified-page">
       <div className="page-head">
         <div>
           <div className="page-eyebrow">
@@ -303,7 +346,7 @@ export function KnowledgePanel({
         ))}
       </div>
 
-      <div className="knowledge-search">
+      <div className="unified-search knowledge-search">
         <SearchIcon width={16} height={16} />
         <input
           type="search"
@@ -311,7 +354,6 @@ export function KnowledgePanel({
           onChange={(event) => setQuery(event.target.value)}
           placeholder={searchPlaceholder(scope)}
           aria-label={t("搜索{v1}", { v1: knowledgeScopeLabel(scope) })}
-          autoFocus
           disabled={!selectable}
         />
         {query ? (
@@ -410,12 +452,25 @@ export function KnowledgePanel({
               >
                 {t("只看当前工作区")}</button>
             ) : null}
+            {workspaceFilter || roleFilter !== 'all' || rangeFilter !== 'all' ? (
+              <button
+                type="button"
+                className="knowledge-scope"
+                onClick={() => {
+                  setWorkspaceFilter('')
+                  setRoleFilter('all')
+                  setRangeFilter('all')
+                }}
+              >
+                {t("清除筛选")}
+              </button>
+            ) : null}
           </>
         ) : null}
       </div>
 
       {!selectable ? (
-        <div className="empty-panel">
+        <div className="empty-panel unified-empty">
           <HistoryIcon width={22} height={22} />
           <strong>
             {scope === 'project' ? t("还没有选择工作区") : t("还没有选择会话")}
@@ -440,8 +495,23 @@ export function KnowledgePanel({
             <span>
               {pairsLoading
                 ? t("正在载入…")
-                : t("{v1} {v2} 轮{v3}", { v1: ready ? t("命中") : t("共"), v2: formatNumber(pairTotal), v3: pairs.length >= PAIR_LIMIT ? t(" · 显示最近 {v1} 轮", { v1: PAIR_LIMIT }) : '' })}
+                : t("{v1} {v2} 轮{v3}", {
+                    v1: ready ? t("命中") : t("共"),
+                    v2: formatNumber(pairTotal),
+                    v3: pairs.length >= pairLimit
+                      ? t(" · 显示最近 {v1} 轮", { v1: formatNumber(pairLimit) })
+                      : '',
+                  })}
             </span>
+            {!pairsLoading ? <PairLoadMore
+              loaded={pairs.length}
+              total={pairTotal}
+              loading={pairsLoading}
+              onLoad={() => {
+                const step = nextKnowledgeLimit(pairs.length, pairTotal)
+                if (step.nextLimit !== null) setPairLimit(step.nextLimit)
+              }}
+            /> : null}
             {error ? <span className="knowledge-error">{error}</span> : null}
           </div>
           {selectedSession ? (
@@ -490,7 +560,7 @@ export function KnowledgePanel({
             </article>
           ))}
           {!pairsLoading && pairs.length === 0 ? (
-            <div className="empty-panel compact">
+            <div className="empty-panel compact unified-empty compact">
               <SearchIcon width={20} height={20} />
               <strong>{ready ? t("没有找到相关对话") : t("这个会话还没有可检索的对话")}</strong>
               <span>
@@ -505,7 +575,16 @@ export function KnowledgePanel({
             <span>
               {searching
                 ? t("正在检索…")
-                : t("命中 {v1} 条 · 来自 {v2} 个会话", { v1: hits.length, v2: groups.length })}
+                : t("命中 {v1} 条 · 来自 {v2} 个会话{v3}", {
+                    v1: hits.length,
+                    v2: groups.length,
+                    // 后端最多回 HIT_LIMIT 条：顶满时提示截断，别让人以为这就是全部。
+                    v3: hits.length >= HIT_LIMIT
+                      ? t(" · 仅显示前 {v1} 条，可缩小范围或打开会话查看", {
+                          v1: formatNumber(HIT_LIMIT),
+                        })
+                      : '',
+                  })}
             </span>
             {error ? <span className="knowledge-error">{error}</span> : null}
           </div>
@@ -553,10 +632,15 @@ export function KnowledgePanel({
           })}
 
           {!searching && !error && hits.length === 0 ? (
-            <div className="empty-panel compact">
+            <div className="empty-panel compact unified-empty compact">
               <SearchIcon width={20} height={20} />
               <strong>{t("没有找到相关内容")}</strong>
               <span>{t("换一个关键词，或者放宽工作区、角色和时间筛选。")}</span>
+              {ready ? (
+                <button type="button" className="button small" onClick={() => setQuery('')}>
+                  {t("清空搜索")}
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -567,7 +651,7 @@ export function KnowledgePanel({
             <span>{formatNumber(scopedSessions.length)}</span>
           </div>
           {scopedSessions.length === 0 ? (
-            <div className="empty-panel">
+            <div className="empty-panel unified-empty">
               <HistoryIcon width={22} height={22} />
               <strong>
                 {scope === 'project' ? t("这个工作区还没有会话") : t("还没有可检索的会话")}

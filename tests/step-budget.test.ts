@@ -16,6 +16,7 @@ import {
   noteStepObservations,
   planStepBudget,
   shouldStallCloseOut,
+  subagentStepBudget,
   SOFT_STEPS_BASE,
   SOFT_STEPS_PER_EXTRA_GROUP,
   SOFT_STEPS_PER_PLAN_ITEM,
@@ -517,5 +518,38 @@ describe('capStepBudget', () => {
     const budget = planStepBudget({ prompt: '修一下登录接口的错误处理', configured: 40 })
     expect(capStepBudget(budget, 500)).toBe(budget)
     expect(capStepBudget(budget, 0)).toBe(budget)
+  })
+})
+
+/**
+ * 子代理的步数预算：起步额度就是调用方给的 maxSteps，有进展才小幅延展，
+ * 天花板封住单个子代理能多拿的步数。
+ */
+describe('subagentStepBudget', () => {
+  it('gives a read-only explorer at most 4 extra steps, two at a time', () => {
+    const budget = subagentStepBudget(8, 'explore')
+    expect(budget).toMatchObject({ initial: 8, ceiling: 12, extension: 2, stallAfter: 2, soft: 8 })
+  })
+
+  it('keeps a maximum explore allowance below the 16-step explorer ceiling', () => {
+    const budget = subagentStepBudget(12, 'explore')
+    expect(budget.ceiling).toBe(16)
+    expect(budget.initial).toBe(12)
+  })
+
+  it('gives a general subagent up to 8 extra steps and hard-caps it at 32', () => {
+    expect(subagentStepBudget(16, 'subagent')).toMatchObject({
+      initial: 16,
+      ceiling: 24,
+      extension: 4,
+      stallAfter: 3,
+    })
+    expect(subagentStepBudget(24, 'subagent').ceiling).toBe(32)
+  })
+
+  it('never extends an allowance already at its ceiling', () => {
+    const budget = subagentStepBudget(40, 'subagent')
+    expect(budget).toMatchObject({ initial: 32, ceiling: 32, extension: 0 })
+    expect(canExtend(createProgressState(), budget, 32)).toBe(false)
   })
 })

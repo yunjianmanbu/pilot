@@ -1,0 +1,630 @@
+/* ── 统一页面骨架（设置弹窗分节与左下角入口页） ─────────────────────────
+   规范见 pilot/docs/ui-unification-spec.md。
+   这里只提供公共骨架类（unified-* 前缀），不改任何既有类名：各页面在自己的
+   批次里把旧的自造结构逐步换成这些类，旧的 .page-head / .empty-panel 等暂留。
+   块间隔一律 var(--mk-gap, 14px)，字号一律 calc(Npx * var(--font-scale))，
+   颜色与圆角只用 01-tokens-base-shell.css 里已有的 token。 */
+
+.unified-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mk-gap, 14px);
+  min-width: 0;
+}
+
+/* 设置分节内部或弹窗内部的纵向子块栈（与 .unified-page 同一个间隔）。 */
+.unified-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mk-gap, 14px);
+  min-width: 0;
+}
+
+/* 页头右侧的主/次操作区；页头本身仍用 .page-head / .settings-section-head。 */
+.unified-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: none;
+}
+
+/* 设置分节头（.settings-section-head 是 flex）里的右侧操作。 */
+.unified-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin-left: auto;
+}
+
+.unified-head-desc {
+  margin: 0;
+  max-width: 62ch;
+  color: var(--muted);
+  font-size: calc(13px * var(--font-scale));
+  line-height: 1.55;
+}
+
+/* ── 工具栏：搜索（左）· 筛选页签（中）· 刷新/视图切换（右） ─────────── */
+
+.unified-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--mk-gap, 14px);
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.unified-toolbar-grow {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.unified-toolbar-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* 页面级搜索框：页面里不要给它 autoFocus（会抢底栏方向键焦点）。 */
+.unified-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  color: var(--muted);
+  transition: border-color var(--t-feedback) var(--ease-out), box-shadow var(--t-feedback) var(--ease-out);
+}
+
+.unified-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-faint);
+}
+
+.unified-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: calc(13px * var(--font-scale));
+}
+
+.unified-search input::placeholder {
+  color: var(--faint);
+}
+
+/* ── 单行提示条 ────────────────────────────────────────────────────────── */
+
+.unified-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--radius-card);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.5;
+}
+
+.unified-notice.is-info {
+  background: var(--accent-faint);
+  color: var(--text-soft);
+}
+
+.unified-notice.is-ok {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.unified-notice.is-warn {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.unified-notice.is-error {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+/* ── 卡片与网格 ────────────────────────────────────────────────────────── */
+
+.unified-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: var(--mk-gap, 14px);
+}
+
+.unified-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mk-gap, 14px);
+  min-width: 0;
+  padding: 14px;
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.unified-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--mk-gap, 14px);
+  min-width: 0;
+}
+
+.unified-card-title {
+  margin: 0;
+  color: var(--text);
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.unified-card-desc {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.55;
+}
+
+/* ── 列表行（选中态＝实心强调色 + --accent-ink 前景） ─────────────────── */
+
+.unified-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.unified-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font-size: calc(13px * var(--font-scale));
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--t-feedback) var(--ease-out), color var(--t-feedback) var(--ease-out);
+}
+
+.unified-row:hover {
+  background: var(--hover);
+}
+
+.unified-row.is-active,
+.unified-row[aria-current='true'],
+.unified-row[aria-selected='true'] {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.unified-row.is-active .unified-row-desc,
+.unified-row.is-active .unified-badge {
+  color: var(--accent-ink);
+  opacity: 0.86;
+}
+
+.unified-row-desc {
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.5;
+}
+
+.unified-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--panel-3);
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  font-weight: 600;
+}
+
+.unified-row.is-active .unified-badge {
+  background: color-mix(in srgb, var(--accent-ink) 22%, transparent);
+}
+
+/* ── 空态 / 加载 / 错误 ────────────────────────────────────────────────── */
+
+.unified-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 34px 24px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.6;
+  text-align: center;
+}
+
+.unified-empty.compact {
+  padding: 22px 18px;
+}
+
+.unified-empty svg {
+  color: var(--faint);
+}
+
+.unified-empty strong {
+  color: var(--text-soft);
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 650;
+}
+
+.unified-empty span {
+  max-width: 460px;
+}
+
+.unified-empty .button {
+  margin-top: 6px;
+}
+
+.unified-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 28px 16px;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+}
+
+.unified-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--radius-card);
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.5;
+}
+
+.unified-error .button {
+  flex: none;
+  margin-left: auto;
+}
+
+/* ── 设置分节（批次 2：外观与语言 / 用户画像 / 工作区） ───────────────────
+   分节正文的子块间隔统一由 gap 给，子块自己的 margin-top / margin-bottom
+   归零，避免与 gap 叠加成 26px。分节之间的间距仍由 .settings-main 管。 */
+
+.settings-section.unified-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mk-gap, 14px);
+}
+
+.settings-section.unified-section > .settings-section-head {
+  margin-bottom: 0;
+}
+
+.unified-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mk-gap, 14px);
+  min-width: 0;
+}
+
+.unified-section-body > .appearance-block,
+.unified-section-body > .field-grid,
+.unified-section-body > .toggle-list,
+.unified-section-body > .settings-hint,
+.unified-section-body > .settings-note,
+.unified-section-body > .memory-layout,
+.unified-section-body > .settings-section-head,
+.settings-section.unified-section > .field-grid,
+.settings-section.unified-section > .toggle-list,
+.settings-section.unified-section > .settings-note,
+.settings-section.unified-section > .settings-hint,
+.settings-section.unified-section > .permission-rules,
+.settings-section.unified-section > .hook-rules-panel,
+.settings-section.unified-section > .env-panel,
+.settings-section.unified-section > .sandbox-state,
+.settings-section.unified-section > .settings-field,
+.settings-section.unified-section > .toggle-row,
+.settings-section.unified-section > .unified-section-body,
+.settings-section.unified-section > .settings-subhead,
+.settings-section.unified-section > .settings-error,
+.settings-section.unified-section > .web-grant-list,
+.settings-section.unified-section > .reflect-actions,
+.settings-section.unified-section > .reflect-notice {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+/* 卡片里的子块标题（用户画像侧栏）：与 .settings-subhead 同一档（12px / 650）。 */
+.unified-subhead,
+.aside-card h3.unified-subhead {
+  margin: 0 0 8px;
+  color: var(--text);
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+/* ── 设置分节（批次 3：「运行与权限」组） ───────────────────────────────
+   运行参数 / 测试与工具 / 权限与沙箱沿用批次 2 的「section.unified-section +
+   settings-section-head + 子块 gap」骨架。这一组里的直接子块原来各带
+   margin-top / margin-bottom（permission-rules 12、sandbox-state 14/10、
+   env-panel 10、hook-rules-panel 18），上面统一归零后只留 gap 一档 14px。
+   智能体下方的内嵌 Hook 面板保留自己的 border-top 分隔线，只清外边距。 */
+
+/* 权限与沙箱里的 .permission-rules 是三列网格：只清外边距，列间距不变。 */
+
+/* 进化分节是整页型：面板自带页签和每个页签自己的 page-head，所以外层不再
+   包 settings-section-head（见 SettingsDialog.tsx 里的注释）。页签行在弹窗内
+   原来带 margin: 0 auto，会把页签挤到标题上方多出 16px；这里把页签到正文、
+   页头到正文的间距都收回 --mk-gap，与其它分节同一个节奏。 */
+.settings-section-evolution.unified-section .evolution-hub-tabs {
+  margin: 0 0 var(--mk-gap, 14px);
+}
+
+.settings-section-evolution.unified-section .page-head {
+  margin-bottom: var(--mk-gap, 14px);
+  padding-bottom: 0;
+}
+
+/* ── 设置弹窗（批次 4：「服务与记录」组 + 弹窗整体验收） ─────────────────
+   网页服务 / 通知沿用同一骨架；运行日志 / 提示词 / 超级 Pilot 三个分节嵌入
+   自带页头的整页面板（.runtime-log / .prompt-library），面板自带类名与逻辑
+   不动，只把外层与面板内部子块的间距收成同一档 --mk-gap。 */
+
+/* [hidden] 必须压过上面那条 display:flex：两条规则特异性同为 (0,2,0)，
+   17 号样式晚于 04 号加载，缺了这条会把没选中的分节一起摊在滚动区里。 */
+.settings-section.unified-section[hidden] {
+  display: none;
+}
+
+/* 运行日志 / 提示词 / 超级 Pilot 的面板根节点：gap 原来是 4px / 12px，
+   子块还各带 margin-top（diag-cards 14、diag-table 8、runtime-log-filters 8、
+   diag-log 10），归零后间隔只由 gap 一档 14px 承担。 */
+.settings-section.unified-section > .runtime-log,
+.settings-section.unified-section > .prompt-library {
+  gap: var(--mk-gap, 14px);
+}
+
+.settings-section.unified-section > .runtime-log > *,
+.settings-section.unified-section > .prompt-library > * {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+/* 面板页头里标题与右侧操作（刷新 / 复制 / 搜索框）之间也用同一档。 */
+.settings-section.unified-section > .runtime-log > .settings-section-head,
+.settings-section.unified-section > .prompt-library > .settings-section-head {
+  gap: var(--mk-gap, 14px);
+}
+
+/* 浅色主题下分节卡原来是 --hover（白底上 5.5% 黑），与弹窗底 --surface 几乎
+   同色，12 张卡看不出边界；浅色改取 --panel-3 这档浅灰。深色主题不动。 */
+:root[data-theme='light'] .settings-section {
+  background: var(--panel-3);
+}
+
+/* 底部保存条：左侧提示占剩余宽度、保持 12px / --muted 一档（05 号样式里
+   后声明的 .settings-note 把它压成了 11px --faint，比正文小一号）。 */
+.settings-modal .modal-footer > .settings-note {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.5;
+}
+
+/* 设置左侧索引的方向键导航（批次 3）：上下跨组走焦点、左右跳组，
+   移动只搬焦点不切页，Enter / Space 落在条目上才切。焦点环由全局
+   :focus-visible 兜底，这里只补一条「滚到视野内」的边距。 */
+.settings-nav-item {
+  scroll-margin: 6px;
+}
+
+/* ── 左下角入口页 A（批次 5：待办 / 会话记录 / 链接与文档 / 收藏 / 记忆） ──
+   这些页面原本各自带 margin（.page-head 24+24、.page-tabs 16/18、
+   .knowledge-filters 12/20、.knowledge-levels 16/18、.all-todos-foot 18），
+   接上 .unified-page 的 gap: 14px 后会叠加成 30–60px 的间隔。这里统一
+   把这些外边距收回 0，让间隔只由 .unified-page 的 gap 一档承担。 */
+
+.page.unified-page > .page-head {
+  margin-bottom: 0;
+  padding-bottom: 0;
+}
+
+.page.unified-page > .page-tabs,
+.page.unified-page > .knowledge-levels {
+  margin: 0;
+  padding-bottom: 0;
+}
+
+.page.unified-page > .knowledge-filters {
+  margin: 0;
+}
+
+.all-todos-page.unified-page > .all-todos-foot {
+  margin-top: 0;
+}
+
+/* 工具栏里的 .page-tabs：外层 .unified-toolbar 已经给了横向 gap 与底色，
+   页签行自己不再带外边距；刷新按钮在工具栏右端，margin-left 交给 toolbar。 */
+.unified-toolbar > .page-tabs {
+  flex: 1 1 auto;
+  margin: 0;
+  padding-bottom: 0;
+}
+
+.unified-toolbar > .page-tabs-refresh {
+  margin-left: auto;
+}
+
+/* 会话记录 / 链接 / 文档的搜索框同时带 .unified-search：以 17 号样式的
+   搜索框为准（高度、边框、圆角、焦点环），09 号里那套大号 46px 样式让位。 */
+.page.unified-page .knowledge-search.unified-search {
+  height: auto;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  box-shadow: none;
+}
+
+.page.unified-page .knowledge-search.unified-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-faint);
+}
+
+.page.unified-page .knowledge-search.unified-search input {
+  font-size: calc(13px * var(--font-scale));
+}
+
+/* 收藏页：页头与工具栏跟同批页面同一个间隔，两栏主体仍然各自滚动。 */
+.favorites-page.unified-page > .favorites-head {
+  padding-bottom: 0;
+  margin-bottom: 0;
+}
+
+.favorites-page .favorites-toolbar {
+  flex: none;
+}
+
+/* 记忆页：写入框、筛选行、配额提示的块间隔统一为 --mk-gap；筛选行里多出搜索框后
+   对齐到同一基线，搜索框吃掉剩余宽度，胶囊与「清除筛选」不换行。 */
+.memory-page.unified-page > .memory-layout {
+  gap: var(--mk-gap, 14px);
+}
+
+.memory-page .memory-add {
+  margin-bottom: var(--mk-gap, 14px);
+}
+
+.memory-page .memory-filters {
+  align-items: center;
+  margin-bottom: var(--mk-gap, 14px);
+}
+
+.memory-page .memory-filters .memory-search {
+  flex: 1 1 240px;
+}
+
+.memory-page .memory-filters > .button {
+  flex: none;
+}
+
+.memory-page .memory-budget-hint {
+  margin-bottom: var(--mk-gap, 14px);
+}
+
+/* ── 左下角入口页 B（批次 6：工具 / 技能 / 账号 / 专员 / 远程 / 定时） ──
+   与批次 5 同一套骨架（页头 → 工具栏 → 内容区 → 空态/加载/错误）。这里补
+   这几页独有的收尾规则，其余公共规则上面已经覆盖。 */
+
+/* 远程页根节点同时带 .plugins-page：10 号样式给它的每个直接子块加了
+   margin-top: 18px，接上 .unified-page 的 gap 14px 后会叠成 32px。
+   选择器特异性和 10 号那条对齐（都排除页签与工具条），靠后加载胜出。 */
+.page.plugins-page.unified-page > * + *:not(.plugins-tabs):not(.plugins-toolbar) {
+  margin-top: 0;
+}
+
+/* 专员页是「左列卡片 + 右列详情」的两栏固定布局：页头与正文的间隔改由
+   .unified-page 的 gap 承担，左列最上方新增一个与其它页同一外观的搜索框。 */
+.specialists-page.unified-page > .specialists-head {
+  margin-bottom: 0;
+  padding-bottom: 0;
+}
+
+.specialists-page .specialists-list-search {
+  flex: none;
+  width: 100%;
+  margin-bottom: 6px;
+}
+
+.specialists-page .specialists-empty {
+  margin: 0;
+}
+
+.specialists-page .specialists-empty .button {
+  margin-top: 6px;
+}
+
+/* 统一空态兼用旧类（.empty-panel / .all-todos-empty）时，以 17 号为准：
+   旧类自带的 padding / gap 比 .unified-empty 小一号，这里把 gap 拉齐，
+   让「图标 → strong → 说明 → 下一步按钮」在各页同距。 */
+.unified-empty.empty-panel,
+.unified-empty.all-todos-empty {
+  gap: 8px;
+}
+
+/* ── 左下角入口页 C（批次 7：插件 / 应用 / 模型 / 反馈） ────────────────
+   插件页与应用页共用 .plugins-page 骨架（页头 → 页签 / 工具栏 → 内容区）。
+   根节点接 .unified-page 后，页签行与工具栏自带的 16/18 外边距会与 gap 14
+   叠加成 32px，这里收回 0，间隔只由 gap 一档承担。 */
+
+.page.unified-page > .plugins-tabs,
+.page.unified-page > .plugins-toolbar {
+  margin: 0;
+}
+
+.plugins-page.unified-page .plugins-section {
+  gap: var(--mk-gap, 14px);
+}
+
+/* 「已安装」页签里的工具栏在 .plugins-section 内部（自带 14px gap）。 */
+.plugins-page.unified-page .plugins-section > .plugins-toolbar {
+  margin: 0;
+}
+
+/* 插件页 / 应用页的工具栏是 .unified-toolbar 与 .plugins-toolbar 兼用：
+   底色、内边距与圆角以 .unified-toolbar 为准；对齐保留 flex-end，让左字段的
+   标签贴着输入框，右侧按钮组与字段底边齐平。 */
+.plugins-page.unified-page .unified-toolbar.plugins-toolbar {
+  align-items: flex-end;
+  gap: var(--mk-gap, 14px);
+}
+
+/* 模型页：两块 .settings-section 直接排在面板页里（04 号给了 +18px 的
+   margin-top）。根节点接 .unified-page 后，分节与分节、分节与页头之间都只
+   由 gap 一档承担；分节内部子块与设置弹窗里的分节同一规则——子块 margin
+   归零、只留 gap 14px。 */
+.model-page.unified-page > .settings-section {
+  margin-top: 0;
+}
+
+.model-page.unified-page .settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mk-gap, 14px);
+}
+
+.model-page.unified-page .settings-section > * {
+  margin-top: 0;
+  margin-bottom: 0;
+}

@@ -46,17 +46,31 @@ export function listSessions(
   } {
   const workspaces = host.options.store.workspaces()
   const names = new Map(workspaces.map((workspace) => [workspace.path, workspace.name]))
+  // 任务目录（TASK-*）是主工作区下的子工作区：`store.sessions(主工作区)` 已经把它们的
+  // 会话一起返回，再按子工作区遍历一遍会把同一个任务列两遍。手机端按主工作区归组，
+  // 所以任务会话带的是主工作区的名字，任务目录不再作为独立工作区出现。
+  const rootPaths = new Set(
+    workspaces.filter((workspace) => !workspace.parentPath).map((workspace) => workspace.path),
+  )
   const sessions: Array<SessionSummary & { workspaceName: string }> = []
   for (const workspace of workspaces) {
+    if (workspace.parentPath && rootPaths.has(workspace.parentPath)) continue
     for (const session of host.options.store.sessions(workspace.path)) {
+      const owner = session.parentWorkspacePath || session.workspacePath
       sessions.push({
         ...session,
-        workspaceName: names.get(session.workspacePath) ?? workspace.name,
+        workspaceName: names.get(owner) ?? workspace.name,
       })
     }
   }
   sessions.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-  return { sessions, workspaces, roots: host.options.store.phoneRoots() }
+  return {
+    sessions,
+    // 任务目录不作为独立工作区下发（手机端分组靠主工作区），
+    // 仍回传主工作区列表，手机端选择器、新建任务落点都靠它。
+    workspaces: workspaces.filter((workspace) => !workspace.parentPath),
+    roots: host.options.store.phoneRoots(),
+  }
 }
 
 export function getSession(
@@ -114,7 +128,7 @@ export function getSession(
   const messages = host.phoneSafeMessages(slice)
   const workspace = host.options.store
     .workspaces()
-    .find((entry) => entry.path === session.workspacePath)
+    .find((entry) => entry.path === (session.parentWorkspacePath || session.workspacePath))
   return {
     session: {
       ...session,

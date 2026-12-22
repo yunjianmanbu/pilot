@@ -38,16 +38,22 @@ function memoryStorage(seed: Record<string, string> = {}): ComposerPanelStorage 
 
 function composer(
   panels: { todos: boolean; schedule: boolean; batches: boolean },
-  extra: { uiMode?: 'daily' | 'pro'; contextUsage?: { tokens: number; messages: number } | null } = {},
+  extra: {
+    uiMode?: 'daily' | 'pro'
+    contextUsage?: { tokens: number; messages: number } | null
+    session?: Record<string, unknown>
+    running?: boolean
+    planSettled?: boolean
+  } = {},
 ): string {
-  const session = { id: 's1', todos: [] } as unknown as Session
+  const session = { id: 's1', todos: [], ...(extra.session ?? {}) } as unknown as Session
   const noop = vi.fn()
   return renderToStaticMarkup(
     <Composer
       session={session}
       workspaces={[]}
-      running={false}
-      planSettled
+      running={extra.running ?? false}
+      planSettled={extra.planSettled ?? true}
       hasKey
       hideKeyWarning
       uiMode={extra.uiMode ?? 'pro'}
@@ -194,5 +200,54 @@ describe('composer panel visibility', () => {
     expect(html).not.toContain('本地工作区')
     expect(html).not.toContain('项目指令')
     expect(html).not.toContain('composer-hint')
+  })
+})
+
+describe('composer panel stack compaction', () => {
+  const pendingTodo = { id: 't1', text: '下一步', status: 'pending' as const }
+
+  it('静止时四块并排成一条，待发送的待办仍以计数留在条里', () => {
+    const html = composer(
+      { todos: true, schedule: true, batches: true },
+      { session: { todos: [pendingTodo] } },
+    )
+    expect(html).toContain('data-compact="1"')
+    expect(html).toContain('class="todo-count"')
+    expect(html).toContain('1 项待发')
+  })
+
+  it('会话正在跑时不并排，回到纵向看进度', () => {
+    const html = composer(
+      { todos: true, schedule: true, batches: true },
+      { session: { todos: [pendingTodo] }, running: true },
+    )
+    expect(html).not.toContain('data-compact')
+  })
+
+  it('计划还有未完成项时不并排，结束后回到并排并留下进度', () => {
+    const plan = {
+      goal: '把四块面板收成一条',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      items: [{ id: 'p1', text: '改条件', status: 'in_progress' }],
+    }
+    const active = composer(
+      { todos: true, schedule: true, batches: true },
+      { session: { todos: [], plan }, planSettled: false },
+    )
+    expect(active).not.toContain('data-compact')
+
+    const done = composer(
+      { todos: true, schedule: true, batches: true },
+      {
+        session: {
+          todos: [],
+          plan: { ...plan, items: [{ id: 'p1', text: '改条件', status: 'done' }] },
+        },
+        planSettled: true,
+      },
+    )
+    expect(done).toContain('data-compact="1"')
+    expect(done).toContain('plan-progress')
+    expect(done).toContain('1/1')
   })
 })

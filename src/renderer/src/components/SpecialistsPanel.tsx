@@ -14,7 +14,7 @@ import type {
   WorkspaceSummary,
 } from '../../../shared/types'
 import { t } from '../i18n'
-import { LayersIcon, PlusIcon, PencilIcon, TrashIcon, UsersIcon } from '../icons'
+import { LayersIcon, PlusIcon, PencilIcon, SearchIcon, TrashIcon, UsersIcon, XIcon } from '../icons'
 import { SpecialistWorkbench } from './SpecialistWorkbench'
 import { capabilityLabel, kindLabel } from './specialist-labels'
 
@@ -216,6 +216,8 @@ export function SpecialistsPanel({
   const [form, setForm] = useState<FormState | null>(null)
   const [bindTarget, setBindTarget] = useState('')
   const [busy, setBusy] = useState(false)
+  /** 左栏专员列表的搜索关键词：只过滤展示，不改记录与选中逻辑。 */
+  const [query, setQuery] = useState('')
 
   const fail = useCallback(
     (error: unknown) => {
@@ -414,13 +416,24 @@ export function SpecialistsPanel({
 
   const editing = form !== null
 
+  const visibleSpecialists = useMemo(() => {
+    const list = snapshot?.specialists ?? []
+    const needle = query.trim().toLowerCase()
+    if (!needle) return list
+    return list.filter((entry) =>
+      `${entry.name} ${entry.primaryRoot ?? ''} ${kindLabel(entry.kind)} ${autonomyLabel(entry.autonomy)}`
+        .toLowerCase()
+        .includes(needle),
+    )
+  }, [snapshot, query])
+
   /** 工作台看的是记录里这一条：专员被删或改名时跟着变，不复制一份会过期的对象。 */
   const workbenchSpecialist = workbenchId
     ? (snapshot?.specialists.find((entry) => entry.id === workbenchId) ?? null)
     : null
 
   return (
-    <div className="page specialists-page">
+    <div className="page specialists-page unified-page">
       <div className="page-head specialists-head">
         <div>
           <div className="page-eyebrow">
@@ -438,7 +451,7 @@ export function SpecialistsPanel({
                   })}
           </p>
         </div>
-        <div className="specialists-head-actions">
+        <div className="specialists-head-actions unified-head-actions">
           <button
             type="button"
             className="button primary"
@@ -456,15 +469,45 @@ export function SpecialistsPanel({
 
       <div className="specialists-body">
         <aside className="specialists-list" aria-label={t('专员列表')}>
+          <div className="unified-search specialists-list-search">
+            <SearchIcon width={14} height={14} />
+            <input
+              type="search"
+              value={query}
+              placeholder={t('按名称或职责搜索专员')}
+              aria-label={t('搜索专员')}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            {query ? (
+              <button
+                type="button"
+                className="knowledge-clear"
+                aria-label={t('清空搜索')}
+                onClick={() => setQuery('')}
+              >
+                <XIcon width={12} height={12} />
+              </button>
+            ) : null}
+          </div>
           {snapshot === null ? (
             <p className="specialists-hint">{t('加载中…')}</p>
           ) : snapshot.specialists.length === 0 ? (
-            <div className="specialists-empty">
+            <div className="unified-empty compact specialists-empty">
               <UsersIcon width={18} height={18} />
+              <strong>{t('还没有专员')}</strong>
               <span>{t('点右上角「新建专员」，填个名称就行，它会自建一个专属工作区。')}</span>
             </div>
+          ) : visibleSpecialists.length === 0 ? (
+            <div className="unified-empty compact specialists-empty">
+              <UsersIcon width={18} height={18} />
+              <strong>{t('没有匹配的专员')}</strong>
+              <span>{t('换个关键词，或清空搜索查看全部专员。')}</span>
+              <button type="button" className="button" onClick={() => setQuery('')}>
+                {t('清空搜索')}
+              </button>
+            </div>
           ) : (
-            snapshot.specialists.map((specialist) => {
+            visibleSpecialists.map((specialist) => {
               const desk = deskFor(specialist.id)
               const isActive = specialist.id === selectedId && !editing
               return (
@@ -975,7 +1018,7 @@ export function SpecialistsPanel({
               </div>
             </div>
           ) : (
-            <div className="specialists-empty-detail">
+            <div className="unified-empty compact specialists-empty-detail">
               <UsersIcon width={20} height={20} />
               <span>{t('选一个专员看详情，或者新建一个。')}</span>
             </div>

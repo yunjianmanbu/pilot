@@ -9,10 +9,42 @@
 //
 // 已经有有效签名（本地配了 CSC_LINK / CSC_NAME，或 electron-builder 自己签过）
 // 时这里什么都不做，不会覆盖 Developer ID 签名。
+//
+// 升级不丢授权：本机有固定签名身份「Pilot Local Sign」时**必须**用它签。
+// 以前签名失败会静默退回 ad-hoc，而 ad-hoc 的 designated requirement 绑在
+// CDHash 上，每次重新打包都变，macOS 会把它当成另一个应用，TCC 里已授权的
+// 屏幕录制 / 文件目录授权全部作废、升级后要重新申请一遍（2.8.10-dev 就这样
+// 丢过屏幕录制授权）。所以现在固定身份签名失败直接中止打包，只有显式设
+// PILOT_MAC_ALLOW_ADHOC_FALLBACK=1 才允许退回 ad-hoc。
 const { execFileSync } = require('node:child_process')
 const { existsSync } = require('node:fs')
 const path = require('node:path')
 const { resolveMacSignIdentity, codesignSignArgs } = require('./mac-sign-identity.cjs')
+
+const ALLOW_ADHOC_FALLBACK_ENV = 'PILOT_MAC_ALLOW_ADHOC_FALLBACK'
+
+/**
+ * 固定身份签名失败后怎么办：'fail'（默认，中止打包）或 'adhoc-fallback'。
+ * 抽成纯函数便于单测，也保证提示语和代码在同一处。
+ */
+function planSignFailure(env = process.env) {
+  if (String(env[ALLOW_ADHOC_FALLBACK_ENV] ?? '') === '1') {
+    return { action: 'adhoc-fallback' }
+  }
+  return { action: 'fail' }
+}
+
+/** 固定身份签名失败时的报错文案：说清为什么不能退回、怎么修、怎么强退。 */
+function signFailureMessage(identity, detail) {
+  return [
+    `固定签名身份「${identity}」签名失败：${detail}`,
+    '退回 ad-hoc 会让指定要求（designated requirement）随 CDHash 变化，',
+    '升级后 macOS 视为新应用，屏幕录制等已授权项要重新申请，所以默认中止打包。',
+    '常见原因：打包跑在 SSH / 非交互会话，登录钥匙串对该会话不可用（errSecInternalComponent）。',
+    '修复：在已登录桌面的「终端」里打包（钥匙串会话可用），或先执行 security unlock-keychain。',
+    `确实要接受丢授权的 ad-hoc 包：设 ${ALLOW_ADHOC_FALLBACK_ENV}=1 重跑。`,
+  ].join('\n')
+}
 
 module.exports = async function afterPackAdhocSign(context) {
   if (context.electronPlatformName !== 'darwin') {
@@ -41,7 +73,7 @@ module.exports = async function afterPackAdhocSign(context) {
   }
 
   // 有固定的本机自签身份就优先用它（升级后 designated requirement 不变，钥匙串和
-  // 文件夹授权才能沿用）；没有或签名失败时退回 ad-hoc，保证包至少能启动。
+  // 文件夹授权才能沿用）。签名失败不再静默退回 ad-hoc：见文件头的说明。
   const { identity, kind } = resolveMacSignIdentity()
   if (kind !== 'adhoc') {
     try {
@@ -50,8 +82,12 @@ module.exports = async function afterPackAdhocSign(context) {
       console.log(`✓ 已用固定签名身份「${identity}」签署 ${appName}.app（升级后沿用已有授权）`)
       return
     } catch (error) {
+      const detail = error?.message ?? String(error)
+      if (planSignFailure().action === 'fail') {
+        throw new Error(signFailureMessage(identity, detail))
+      }
       console.warn(
-        `· 固定签名身份「${identity}」签名失败，退回 ad-hoc：${error?.message ?? String(error)}`,
+        `· 固定签名身份「${identity}」签名失败，已按 ${ALLOW_ADHOC_FALLBACK_ENV}=1 退回 ad-hoc：${detail}`,
       )
     }
   }
@@ -60,3 +96,7 @@ module.exports = async function afterPackAdhocSign(context) {
   run(['--verify', '--deep', appPath])
   console.log(`✓ 已对 ${appName}.app 做 ad-hoc 签名（无 Developer ID，未公证）`)
 }
+
+module.exports.ALLOW_ADHOC_FALLBACK_ENV = ALLOW_ADHOC_FALLBACK_ENV
+module.exports.planSignFailure = planSignFailure
+module.exports.signFailureMessage = signFailureMessage

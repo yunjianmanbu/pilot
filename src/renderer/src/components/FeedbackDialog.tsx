@@ -236,7 +236,7 @@ export function FeedbackDialog({
                   {t("不含主机名、用户名、网卡、IP 或设备序列号。")}
                 </p>
               </div>
-              {error ? <div className="settings-error">{error}</div> : null}
+              {error ? <div className="unified-error">{error}</div> : null}
             </>
           )}
         </div>

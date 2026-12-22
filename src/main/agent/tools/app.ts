@@ -1,9 +1,12 @@
 // `pilot_app`：把 Pilot 应用自己的操作面（改会话名、切会话、建会话、搜索、
-// 开工作区、切主题、读通知、导入工作区包）开放给会话。
+// 工作区管理、切主题、读通知、导入工作区包）开放给会话。
 //
 // 边界：
-//   - 只做「不改变功能语义」的动作：没有删会话/删工作区/改模型参数/改审批档位。
-//     破坏性操作仍然只能在界面上点（那里有确认与回滚点）。
+//   - 改模型参数、改审批档位不在这个工具里。删除工作区是唯一带硬限制的破坏性动作：
+//     权限层（`permissions.ts` 的 delete-workspace 分支）对它强制弹审批卡片，任何档位
+//     （含全部自动）与 allow 规则都绕不过；卡片上写明工作区名、路径与是否连磁盘一起删。
+//   - 删除默认只移除 Pilot 的登记记录，不碰磁盘文件；连磁盘目录一起删必须 deleteFiles=true。
+//   - 创建/改名/改路径不弹卡片（自动档直接执行），但仍受专员范围与工作区边界约束。
 //   - 全部动作都通过 `ToolHost.pilotApp` 落到主进程，并在之后广播事件让界面刷新，
 //     所以用户在对话框里说完，侧栏与标题栏会真的跟着变，而不是只改了一份内存。
 import type { AgentToolDefinition, ToolResult } from '../../../shared/types'
@@ -21,6 +24,10 @@ const ACTION_LIST = [
   'new-session',
   'list-workspaces',
   'open-workspace',
+  'create-workspace',
+  'rename-workspace',
+  'update-workspace-path',
+  'delete-workspace',
   'set-theme',
   'read-notices',
   'import-workspace-pack',
@@ -40,11 +47,18 @@ export const appTools: AgentToolDefinition[] = [
       '  new-session — create an empty session in a workspace and open it.',
       '  list-workspaces — every known workspace with its session count.',
       '  open-workspace — add/open a workspace directory and show its first session.',
+      '  create-workspace — register a directory as a workspace without switching the UI to it (workspacePath;',
+      '    optional name). A missing directory is created first.',
+      '  rename-workspace — change a workspace display name (workspacePath + name); no disk changes.',
+      '  update-workspace-path — repoint a workspace registration to an existing folder (workspacePath +',
+      '    targetPath). Only the registration moves: files are not copied, sessions/runs follow the new path.',
+      '  delete-workspace — remove a workspace registration (workspacePath); deleteFiles=true also deletes',
+      '    the folder on disk. This action ALWAYS needs the user to confirm an approval card, in every mode.',
       '  set-theme — switch dark/light (the user sees the window repaint at once).',
       '  read-notices — the notification history the bell shows (level/message/topic, newest first).',
       '  import-workspace-pack — import a `.pilotpack.zip` (another agent/user pack) without a file dialog;',
       '    files are written under targetPath, or next to the active workspace when omitted.',
-      'Destructive edits (deleting sessions or workspaces, changing model settings) are NOT available here:',
+      'Deleting sessions, changing model settings or approval modes are NOT available here:',
       'those options need the user in the UI. Do not claim you performed them.',
     ].join('\n'),
     inputSchema: {
@@ -65,7 +79,18 @@ export const appTools: AgentToolDefinition[] = [
         },
         workspacePath: {
           type: 'string',
-          description: 'Workspace directory for list-sessions / new-session / open-workspace.',
+          description:
+            'Workspace directory for list-sessions / new-session / open-workspace / create-workspace / rename-workspace / update-workspace-path / delete-workspace.',
+        },
+        name: {
+          type: 'string',
+          description:
+            'Display name for create-workspace (optional) or the new name for rename-workspace.',
+        },
+        deleteFiles: {
+          type: 'boolean',
+          description:
+            'delete-workspace only: true also deletes the folder on disk (needs user approval). Default false: only the registration is removed.',
         },
         query: {
           type: 'string',
@@ -87,7 +112,7 @@ export const appTools: AgentToolDefinition[] = [
         targetPath: {
           type: 'string',
           description:
-            'Directory the pack is imported into for import-workspace-pack. Omit to create a new folder next to the active workspace.',
+            'New existing folder for update-workspace-path, or the directory the pack is imported into for import-workspace-pack. Omit the latter to create a new folder next to the active workspace.',
         },
       },
       required: ['action'],
@@ -218,6 +243,65 @@ export async function runAppTool(
       requireOwnWorkspace(host, path, '要打开的工作区')
       const opened = await app.openWorkspace(path)
       return { ok: true, output: `已打开工作区 ${opened.name}（${opened.sessions} 个会话）。` }
+    }
+
+    case 'create-workspace': {
+      const path = str(args, 'workspacePath') || str(args, 'targetPath')
+      if (!path) throw new Error('create-workspace 需要 workspacePath（目录的绝对路径）')
+      requireSpecialistWorkspace(host, path)
+      // 普通会话只能建在自己范围内：别的工作区不能靠这一步顺手登记进来。
+      requireOwnWorkspace(host, path, '要创建的工作区')
+      const created = await app.createWorkspace(path, { name: str(args, 'name') || undefined })
+      return {
+        ok: true,
+        output: `${created.created ? '已创建并登记' : '已登记（目录之前就在列表里，名称已刷新）'}工作区「${created.name}」（${created.path}），没有切换界面当前工作区。侧栏工作区列表已刷新。`,
+      }
+    }
+
+    case 'rename-workspace': {
+      const path = str(args, 'workspacePath')
+      const name = str(args, 'name') || str(args, 'title')
+      if (!path) throw new Error('rename-workspace 需要 workspacePath（要改名的工作区）')
+      if (!name) throw new Error('rename-workspace 需要 name（新的显示名称）')
+      requireSpecialistWorkspace(host, path)
+      requireOwnWorkspace(host, path, '要改名的工作区')
+      const renamed = await app.renameWorkspace(path, name)
+      return {
+        ok: true,
+        output: `已把工作区（${renamed.path}）改名为「${renamed.name}」，只改显示名，没有动磁盘。侧栏列表已刷新。`,
+      }
+    }
+
+    case 'update-workspace-path': {
+      const path = str(args, 'workspacePath')
+      const target = str(args, 'targetPath')
+      if (!path) throw new Error('update-workspace-path 需要 workspacePath（当前登记的工作区路径）')
+      if (!target) throw new Error('update-workspace-path 需要 targetPath（已经存在的新目录）')
+      requireSpecialistWorkspace(host, path)
+      requireSpecialistWorkspace(host, target)
+      requireOwnWorkspace(host, path, '要改路径的工作区')
+      requireOwnWorkspace(host, target, '新路径')
+      const moved = await app.updateWorkspacePath(path, target)
+      return {
+        ok: true,
+        output: `工作区「${moved.name}」的登记路径已从 ${moved.previousPath} 改为 ${moved.path}。这只改登记指向，没有搬动磁盘文件（新目录必须事先存在）；该工作区的会话、运行记录与专员范围已一并跟着换。`,
+      }
+    }
+
+    case 'delete-workspace': {
+      const path = str(args, 'workspacePath')
+      if (!path) throw new Error('delete-workspace 需要 workspacePath（要移除的工作区）')
+      requireSpecialistWorkspace(host, path)
+      requireOwnWorkspace(host, path, '要移除的工作区')
+      // 审批卡由权限层在调用之前弹出（删除工作区强制 ask，任何档位都绕不过）。
+      const deleteFiles = args['deleteFiles'] === true
+      const removed = await app.deleteWorkspace(path, { deleteFiles })
+      return {
+        ok: true,
+        output: deleteFiles
+          ? `已移除工作区「${removed.name}」（${removed.path}），并按确认删除了磁盘上的该目录。`
+          : `已移除工作区「${removed.name}」（${removed.path}）的登记记录；磁盘上的目录保留未动。`,
+      }
     }
 
     case 'set-theme': {

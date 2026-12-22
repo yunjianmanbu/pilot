@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { setLocale } from '../src/renderer/src/i18n'
@@ -150,5 +152,48 @@ describe('sidebar footer nav: whole grid folds away', () => {
     const closed = renderToStaticMarkup(<FooterNavFold open={false} onToggle={() => undefined} />)
     expect(closed).toContain('aria-expanded="false"')
     expect(closed).toContain('title="展开底部菜单"')
+  })
+})
+
+describe('footer nav: 方向键直接选中，且选中只有一格', () => {
+  // 仓库没有 jsdom，交互路径用源码守卫 + 纯函数单测表达。
+  const SOURCE = readFileSync(
+    fileURLToPath(new URL('../src/renderer/src/components/Sidebar.tsx', import.meta.url)),
+    'utf8',
+  )
+
+  it('方向键移动后立即触发落点那一格的 onClick，而不是只挪焦点框', () => {
+    const moveTo = SOURCE.slice(SOURCE.indexOf('const moveTo ='))
+    const body = moveTo.slice(0, moveTo.indexOf('\n  }'))
+    expect(body).toContain('target?.focus()')
+    expect(body).toContain('items[next]?.onClick?.()')
+  })
+
+  it('切到带 autoFocus 搜索框的页面后，提交完成时把焦点拉回底栏落点', () => {
+    // 文档 / 链接 / 会话三页的搜索框 autoFocus 会在挂载时抢走焦点，方向键此后
+    // 挂在搜索框上、底栏不再接键。不能用 requestAnimationFrame（窗口被遮挡时帧
+    // 回调会停），改由被动 effect 在含 autoFocus 的整轮提交之后把焦点还给落点。
+    const moveTo = SOURCE.slice(SOURCE.indexOf('const moveTo ='))
+    const body = moveTo.slice(0, moveTo.indexOf('\n  }'))
+    expect(body).not.toContain('requestAnimationFrame')
+    expect(body).toContain('keyboardMoveRef.current = true')
+    expect(SOURCE).toContain('keyboardMoveRef')
+    expect(SOURCE).toMatch(/if \(!keyboardMoveRef\.current\) return[\s\S]{0,200}el\.focus\(\)/)
+  })
+
+  it('反馈弹框打开时把底栏选中独占给「反馈」', () => {
+    expect(SOURCE).toContain("soleFooterActive(footerNav, feedbackOpen ? 'feedback' : null)")
+  })
+
+  it('底栏选中态不叠焦点环（实心高亮即焦点指示）', () => {
+    const css = readFileSync(
+      fileURLToPath(
+        new URL('../src/renderer/src/styles/01-tokens-base-shell.css', import.meta.url),
+      ),
+      'utf8',
+    )
+    const rule = css.slice(css.indexOf('.footer-nav-item:focus-visible'))
+    expect(css).toContain('.footer-nav-item:focus,')
+    expect(rule.slice(0, rule.indexOf('}'))).toMatch(/outline:\s*none/)
   })
 })

@@ -167,6 +167,21 @@ export class RunsStorage {
     await unlink(this.runsPath(workspacePath)).catch(() => undefined)
   }
 
+  /**
+   * 工作区换了注册路径：把运行记录文件搬到新路径的哈希名下，再删旧文件。
+   * 旧文件不存在时返回 false；写入失败会抛错且保留旧文件，不会两头落空。
+   */
+  async move(from: string, to: string): Promise<boolean> {
+    if (from === to) return false
+    const previous = this.queue.get(from)
+    await previous?.catch(() => undefined)
+    const runs = this.readSync(from)
+    if (runs === null) return false
+    await this.writeAll(to, runs)
+    await this.remove(from)
+    return true
+  }
+
   private enqueue(workspacePath: string, task: () => Promise<void>): Promise<void> {
     const previous = this.queue.get(workspacePath) ?? Promise.resolve()
     const next = previous.catch(() => undefined).then(task)

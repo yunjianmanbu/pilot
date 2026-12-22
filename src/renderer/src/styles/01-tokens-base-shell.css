@@ -1668,8 +1668,57 @@ html[data-host='desktop'] {
 
 .session-item.is-active {
   /* 选中态靠填充色认，不再额外描一圈边：侧栏里的线越少，列表越像一列
-     可以点的条目，而不是一堆小卡片。 */
-  background: var(--sidebar-accent-soft);
+     可以点的条目，而不是一堆小卡片。填充用实心强调色——半透明的
+     --sidebar-accent-soft 在侧栏里只比 hover 重一点，扫列表时认不出
+     「当前打开的是哪一条」。文字走 --accent-ink（深色主题深墨、浅色主题白字），
+     与实心主按钮同一对配色，两种主题都过 4.5:1（theme-contrast.test.ts）。 */
+  background: var(--sidebar-accent);
+  color: var(--accent-ink);
+}
+
+/* 实心强调色底上的次级文字：同一份 ink 压到 86%，保住主次，但不再用
+   --sidebar-muted / --sidebar-accent 这些为中性底设计的 token。
+   86% 是算过的：浅色主题 ink=#fff 叠在 accent=#0b6b64 上约 5.2:1，
+   再淡一档（78%）只剩 4.54:1，贴着 4.5 的线，长文本容易不够。 */
+.session-item.is-active .session-meta,
+.session-item.is-active .session-instruction,
+.session-item.is-active .session-queue,
+.session-item.is-active .session-workspace,
+.session-item.is-active .session-plan-count,
+.session-item.is-active .session-plan-more {
+  color: color-mix(in srgb, var(--accent-ink) 86%, transparent);
+}
+
+/* 徽标与计划点原本各有语义色（绿=完成、红=失败、琥珀=进行中）；实心底上这些浅色
+   会糊成一片，统一换成半透明 ink 底 + ink 前景，仍靠形状与数字分辨。
+   带上 .unread.failed 是为了盖住 08 里 `--red-soft / --red` 那一条
+   （同为三个类名，写在后面的那份会赢）。 */
+.session-item.is-active .session-badge,
+.session-item.is-active .session-badge.unread.failed,
+.session-item.is-active .session-plan-dot {
+  background: color-mix(in srgb, var(--accent-ink) 16%, transparent);
+  color: var(--accent-ink);
+}
+
+/* 已达成 / 进行中的计划点压成实心 ink，与未达成的半透明点还能一眼分开。 */
+.session-item.is-active .session-plan-dot.is-done,
+.session-item.is-active .session-plan-dot.is-active {
+  background: var(--accent-ink);
+  color: var(--sidebar-accent);
+}
+
+/* 「当前步」的内描边原本用 --sidebar-bg，在 ink 实心点上等于看不见，换成强调色。 */
+.session-item.is-active .session-plan-dot.is-current {
+  box-shadow: inset 0 0 0 calc(1.5px * var(--font-scale)) var(--sidebar-accent);
+}
+
+.session-item.is-active .session-delete {
+  color: color-mix(in srgb, var(--accent-ink) 86%, transparent);
+}
+
+.session-item.is-active .session-delete:hover {
+  background: color-mix(in srgb, var(--accent-ink) 16%, transparent);
+  color: var(--accent-ink);
 }
 
 /* 跑完但没看过的会话：左侧一道竖条，扫一眼列表就知道哪几条有新结果。
@@ -1903,8 +1952,17 @@ html[data-host='desktop'] {
 }
 
 .footer-nav-item.is-active {
-  background: var(--sidebar-accent-soft);
-  color: var(--sidebar-accent);
+  /* 与侧栏会话条目同一套选中态：实心强调色 + --accent-ink 前景。 */
+  background: var(--sidebar-accent);
+  color: var(--accent-ink);
+}
+
+/* 底栏不画焦点环：键盘移动时焦点与选中在同一格（moveTo 落点即选中），
+   实心强调色本身就是焦点指示；再叠 2px outline + 2px offset 会在选中外围
+   多出一圈描边。全局 :focus-visible 兜底仍对其它控件生效。 */
+.footer-nav-item:focus,
+.footer-nav-item:focus-visible {
+  outline: none;
 }
 
 /* 工作区栏的右键菜单：坐标是 event.clientX/clientY（视口坐标），所以用 fixed；
@@ -1997,8 +2055,8 @@ html[data-host='desktop'] {
 }
 
 .footer-nav-item.is-active .footer-badge {
-  background: color-mix(in srgb, var(--sidebar-accent) 18%, transparent);
-  color: var(--sidebar-accent);
+  background: color-mix(in srgb, var(--accent-ink) 16%, transparent);
+  color: var(--accent-ink);
 }
 
 /* 底部菜单的折叠把手：放在版本行最左，网格收起后这一行还在，靠它再展开。

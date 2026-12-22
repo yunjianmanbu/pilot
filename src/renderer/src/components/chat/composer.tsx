@@ -212,11 +212,11 @@ export function Composer({
   const [picking, setPicking] = useState(false)
   const [filing, setFiling] = useState(false)
   /**
-   * 三块面板（待办 / 定时任务 / 分批）全都空着时并排成一行，纵向三张空卡太占高度。
-   * 待办能从 session 直接看出来，另外两块的数据在各自组件里，由它们上报。
-   * 默认按「空」处理：读数据的那一瞬间先给一行，比先铺三张卡再收起来稳定。
+   * 面板条「静止」时并排成一行（会话没在跑、分批没有进行中的批次、计划已结束），
+   * 纵向四张卡太占阅读区。待办与计划能从 session 直接看出来，分批那一块由它
+   * 自己上报。默认按「没在跑」处理：读数据的那一瞬间先给一行，比先铺四张卡再收稳定。
    */
-  const [panelEmpty, setPanelEmpty] = useState({ schedule: true, batches: true })
+  const [batchBusy, setBatchBusy] = useState(false)
   /** 「面板」下拉是否展开：圆点常驻太宽，收进一个按钮，点开才见三颗开关。 */
   const [panelMenuOpen, setPanelMenuOpen] = useState(false)
   /** 输入框聚焦且有草稿时不显示快捷键提示，那一行有 40 多个字符。 */
@@ -623,20 +623,18 @@ export function Composer({
     )
   }
 
-  const reportScheduleEmpty = useCallback((empty: boolean) => {
-    setPanelEmpty((prev) => (prev.schedule === empty ? prev : { ...prev, schedule: empty }))
-  }, [])
-  const reportBatchesEmpty = useCallback((empty: boolean) => {
-    setPanelEmpty((prev) => (prev.batches === empty ? prev : { ...prev, batches: empty }))
+  const reportBatchesBusy = useCallback((busy: boolean) => {
+    setBatchBusy((prev) => (prev === busy ? prev : busy))
   }, [])
 
-  // 计划卡自己会占一整行，所以它有内容时不并排。
-  const panelsCompact =
-    session !== null &&
-    (session.todos ?? []).length === 0 &&
-    panelEmpty.schedule &&
-    panelEmpty.batches &&
-    !session.plan
+  // 静止才并排：会话没在跑、分批没有进行中的批次、计划已结束（或没有未完成项）。
+  // 一有任务跑起来就回到纵向，进度一眼可见。待办有没有待发送项不影响并排——
+  // 「18 项待发」在并排条里以计数（.todo-count）显示，不会被藏掉。
+  const planActive =
+    session?.plan != null &&
+    !planSettled &&
+    session.plan.items.some((item) => item.status !== 'done')
+  const panelsCompact = session !== null && !running && !batchBusy && !planActive
 
   return (
     <div
@@ -723,7 +721,6 @@ export function Composer({
                   onConvertTodoToSchedule={onConvertTodoToSchedule}
                   onConvertToTodo={onConvertScheduleToTodo}
                   onNotice={onNotice}
-                  onEmptyChange={reportScheduleEmpty}
                 />
               ) : null}
               {panels.batches ? (
@@ -731,7 +728,7 @@ export function Composer({
                   sessionId={session.id}
                   autoStartHint={running}
                   onNotice={onNotice}
-                  onEmptyChange={reportBatchesEmpty}
+                  onBusyChange={reportBatchesBusy}
                 />
               ) : null}
               {session.plan ? (

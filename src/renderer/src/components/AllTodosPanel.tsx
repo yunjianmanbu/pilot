@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { TodoGroup, TodoItem } from '../../../shared/types'
 import { sortTodos } from '../../../shared/todos'
-import { CheckIcon, RefreshIcon, SendIcon, TodoIcon, TrashIcon } from '../icons'
+import { CheckIcon, RefreshIcon, SearchIcon, SendIcon, TodoIcon, TrashIcon, XIcon } from '../icons'
 import { formatRelative } from '../ui'
 import { TodoPrioritySelect } from './TodoPrioritySelect'
 import { t } from '../i18n'
@@ -32,6 +32,8 @@ export function AllTodosPanel({
   const [busyId, setBusyId] = useState('')
   /** 「待发送」只列还没发的；「含已发送」把已发的也带出来。 */
   const [tab, setTab] = useState<'pending' | 'all'>('pending')
+  /** 只过滤显示，不改动待办的发送与删除逻辑。 */
+  const [query, setQuery] = useState('')
   const showSent = tab === 'all'
 
   const load = useCallback(() => {
@@ -126,16 +128,20 @@ export function AllTodosPanel({
     )
   }
 
+  const needle = query.trim().toLowerCase()
+  const matches = (todo: TodoItem) => !needle || todo.text.toLowerCase().includes(needle)
   const visibleGroups = (groups ?? [])
     .map((group) => {
-      const pending = sortTodos(group.todos.filter((todo) => todo.status === 'pending'))
-      const sent = group.todos.filter((todo) => todo.status === 'sent')
+      const pending = sortTodos(
+        group.todos.filter((todo) => todo.status === 'pending' && matches(todo)),
+      )
+      const sent = group.todos.filter((todo) => todo.status === 'sent' && matches(todo))
       return { ...group, pending, sent }
     })
     .filter((group) => group.pending.length > 0 || (showSent && group.sent.length > 0))
 
   return (
-    <div className="page panel-page all-todos-page">
+    <div className="page panel-page all-todos-page unified-page">
       <div className="page-head">
         <div>
           <div className="page-eyebrow">
@@ -165,29 +171,51 @@ export function AllTodosPanel({
         </div>
       </div>
 
-      <div className="page-tabs" role="tablist" aria-label={t('待办筛选')}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'pending'}
-          className={`page-tab${tab === 'pending' ? ' is-active' : ''}`}
-          onClick={() => setTab('pending')}
-        >
-          <TodoIcon width={15} height={15} />
-          {t('待发送')}
-          {totals.pending > 0 ? <span className="page-tab-badge">{totals.pending}</span> : null}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'all'}
-          className={`page-tab${tab === 'all' ? ' is-active' : ''}`}
-          onClick={() => setTab('all')}
-        >
-          <SendIcon width={15} height={15} />
-          {t('含已发送')}
-          {totals.sent > 0 ? <span className="page-tab-badge">{totals.sent}</span> : null}
-        </button>
+      <div className="unified-toolbar">
+        <div className="unified-search">
+          <SearchIcon width={14} height={14} />
+          <input
+            type="search"
+            value={query}
+            placeholder={t('搜索待办内容')}
+            aria-label={t('搜索待办')}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          {query ? (
+            <button
+              type="button"
+              className="knowledge-clear"
+              aria-label={t('清空搜索')}
+              onClick={() => setQuery('')}
+            >
+              <XIcon width={12} height={12} />
+            </button>
+          ) : null}
+        </div>
+        <div className="page-tabs" role="tablist" aria-label={t('待办筛选')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'pending'}
+            className={`page-tab${tab === 'pending' ? ' is-active' : ''}`}
+            onClick={() => setTab('pending')}
+          >
+            <TodoIcon width={15} height={15} />
+            {t('待发送')}
+            {totals.pending > 0 ? <span className="page-tab-badge">{totals.pending}</span> : null}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'all'}
+            className={`page-tab${tab === 'all' ? ' is-active' : ''}`}
+            onClick={() => setTab('all')}
+          >
+            <SendIcon width={15} height={15} />
+            {t('含已发送')}
+            {totals.sent > 0 ? <span className="page-tab-badge">{totals.sent}</span> : null}
+          </button>
+        </div>
         <button
           type="button"
           className="page-tabs-refresh"
@@ -201,15 +229,30 @@ export function AllTodosPanel({
 
       <div className="all-todos-body">
         {groups === null ? (
-          <div className="all-todos-empty">
+          <div className="unified-loading">
             <i className="spinner" />
             {t('正在汇总所有会话的待办…')}
           </div>
         ) : visibleGroups.length === 0 ? (
-          <div className="all-todos-empty">
-            <TodoIcon width={26} height={26} />
-            <strong>{t('没有待办')}</strong>
-            <span>{t('在输入框顶部的待办面板里记一条，或选中正文后加入待办。')}</span>
+          <div className="unified-empty all-todos-empty">
+            {needle ? <SearchIcon width={26} height={26} /> : <TodoIcon width={26} height={26} />}
+            <strong>{needle ? t('没有匹配的待办') : t('没有待办')}</strong>
+            <span>
+              {needle
+                ? t('换一个关键词，或清空搜索查看全部待办。')
+                : t('在输入框顶部的待办面板里记一条，或选中正文后加入待办。')}
+            </span>
+            {needle ? (
+              <button type="button" className="button small" onClick={() => setQuery('')}>
+                <XIcon width={13} height={13} />
+                {t('清空搜索')}
+              </button>
+            ) : (
+              <button type="button" className="button small" onClick={load}>
+                <RefreshIcon width={13} height={13} />
+                {t('刷新')}
+              </button>
+            )}
           </div>
         ) : (
           visibleGroups.map((group) => (

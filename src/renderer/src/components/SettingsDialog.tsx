@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import type {
   ApprovalMode,
   CheckpointGranularity,
@@ -47,6 +48,7 @@ import type {
   SettingsSectionGroup,
   SettingsSectionId,
 } from "../settings-sections";
+import { settingsNavTarget } from "../settings-nav-keys";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { UserProfilePanel } from "./UserProfilePanel";
 import { CheckpointScopeSummary } from "./CheckpointScopeSummary";
@@ -552,6 +554,29 @@ export function SettingsDialog({
   }, [activeSection, workspacePath, checkpointIgnore]);
 
   const jumpTo = (id: SettingsSectionId) => setActiveSection(id);
+
+  /**
+   * 设置索引的方向键导航：上下跨组连续移动焦点，左右跳到相邻分组的第一条。
+   * 只搬焦点不切页面——Enter / Space 才进入（规范 §4）；落点规则在
+   * `settings-nav-keys.ts`，这里只量 DOM 并聚焦。
+   */
+  const onNavKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const nav = event.currentTarget;
+    const items = Array.from(
+      nav.querySelectorAll<HTMLButtonElement>(".settings-nav-item"),
+    );
+    if (items.length === 0) return;
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (index < 0) return;
+    const groupSizes = Array.from(
+      nav.querySelectorAll(".settings-nav-group"),
+    ).map((group) => group.querySelectorAll(".settings-nav-item").length);
+    const next = settingsNavTarget(groupSizes, index, event.key);
+    if (next === null) return;
+    event.preventDefault();
+    items[next]?.focus();
+  };
 
   /**
    * 网页服务分节要回答「谁拿到了这台电脑的访问权」：来源地址、授权时间、角色。
@@ -1160,7 +1185,11 @@ export function SettingsDialog({
         </div>
 
         <div className="modal-body settings-body">
-          <nav className="settings-nav" aria-label={t("设置分组")}>
+          <nav
+            className="settings-nav"
+            aria-label={t("设置分组")}
+            onKeyDown={onNavKeyDown}
+          >
             {sectionGroups(settingSections(evolutionEnabled, uiMode)).map((group) => (
               <div className="settings-nav-group" key={group.group}>
                 {/*
@@ -1196,7 +1225,7 @@ export function SettingsDialog({
           <div className="settings-main" ref={bodyRef}>
             {/* 外观与画像原先各自是左下角一整页；并进设置后旧入口全部移除。 */}
             <section
-              className="settings-section"
+              className="settings-section unified-section"
               hidden={activeSection !== "appearance"}
               ref={(element) => {
                 sectionRefs.current.appearance = element;
@@ -1226,7 +1255,7 @@ export function SettingsDialog({
             </section>
 
             <section
-              className="settings-section settings-section-embedded"
+              className="settings-section settings-section-embedded unified-section"
               hidden={activeSection !== "profile"}
               ref={(element) => {
                 sectionRefs.current.profile = element;
@@ -1239,7 +1268,7 @@ export function SettingsDialog({
             </section>
 
             <section
-              className="settings-section"
+              className="settings-section unified-section"
               hidden={activeSection !== "workspace"}
               ref={(element) => {
                 sectionRefs.current.workspace = element;
@@ -1339,7 +1368,7 @@ export function SettingsDialog({
             </section>
 
             <section
-              className="settings-section"
+              className="settings-section unified-section"
               hidden={activeSection !== "runtime"}
               ref={(element) => {
                 sectionRefs.current.runtime = element;
@@ -1624,7 +1653,7 @@ export function SettingsDialog({
             </section>
 
             <section
-              className="settings-section"
+              className="settings-section unified-section"
               hidden={activeSection !== "testing"}
               ref={(element) => {
                 sectionRefs.current.testing = element;
@@ -1725,7 +1754,7 @@ export function SettingsDialog({
             </section>
 
             <section
-              className="settings-section"
+              className="settings-section unified-section"
               hidden={activeSection !== "sandbox"}
               ref={(element) => {
                 sectionRefs.current.sandbox = element;
@@ -2105,7 +2134,7 @@ export function SettingsDialog({
             </section>
 
             <section
-              className="settings-section settings-section-evolution"
+              className="settings-section settings-section-evolution unified-section"
               hidden={activeSection !== "evolution"}
               ref={(element) => {
                 sectionRefs.current.evolution = element;
@@ -2146,7 +2175,7 @@ export function SettingsDialog({
             </section>
 
             <section
-              className="settings-section"
+              className="settings-section unified-section"
               hidden={activeSection !== "server"}
               ref={(element) => {
                 sectionRefs.current.server = element;
@@ -2273,7 +2302,7 @@ export function SettingsDialog({
             </section>
 
             <section
-              className={`settings-section${focusSection === "notify" ? " settings-section-focus" : ""}`}
+              className={`settings-section unified-section${focusSection === "notify" ? " settings-section-focus" : ""}`}
               hidden={activeSection !== "notify"}
               ref={(element) => {
                 sectionRefs.current.notify = element;
@@ -2318,7 +2347,7 @@ export function SettingsDialog({
             </section>
 
             <section
-              className="settings-section settings-section-embedded"
+              className="settings-section settings-section-embedded unified-section"
               hidden={activeSection !== "logs"}
               ref={(element) => {
                 sectionRefs.current.logs = element;
@@ -2333,7 +2362,7 @@ export function SettingsDialog({
             </section>
 
             <section
-              className="settings-section settings-section-embedded"
+              className="settings-section settings-section-embedded unified-section"
               hidden={activeSection !== "prompts"}
               ref={(element) => {
                 sectionRefs.current.prompts = element;
@@ -2344,7 +2373,7 @@ export function SettingsDialog({
             </section>
 
             <section
-              className="settings-section settings-section-embedded"
+              className="settings-section settings-section-embedded unified-section"
               hidden={activeSection !== "super"}
               ref={(element) => {
                 sectionRefs.current.super = element;

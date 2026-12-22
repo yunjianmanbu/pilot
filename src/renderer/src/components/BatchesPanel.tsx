@@ -40,17 +40,17 @@ export function BatchesPanel({
   sessionId,
   autoStartHint,
   onNotice,
-  onEmptyChange,
+  onBusyChange,
 }: {
   sessionId: string
   /** 会话正在跑时说明「这一批跑完会自动接下一批」，避免重复点开始。 */
   autoStartHint: boolean
   onNotice: (message: string, level: 'info' | 'warn' | 'error') => void
   /**
-   * 告诉输入框这一块是不是空的（还没读到数据时不报）：三块都空时它们并排成
-   * 一行，省掉竖着堆三张空卡的高度。判断在 composer 里做，这里只报事实。
+   * 告诉输入框这一块有没有正在跑的批次（还没读到数据时不报）：没有在跑时
+   * 四块面板并排成一行，跑起来就回到纵向。判断在 composer 里做，这里只报事实。
    */
-  onEmptyChange?: (empty: boolean) => void
+  onBusyChange?: (busy: boolean) => void
 }) {
   /** undefined = 还没读到，null = 读了但没有计划。两者显示不同。 */
   const [plan, setPlan] = useState<BatchPlan | null | undefined>(undefined)
@@ -100,11 +100,11 @@ export function BatchesPanel({
     })
   }, [sessionId])
 
-  // 只上报「这块是不是空的」（composer 用来决定三块空面板是否并排），不碰 open。
+  // 只上报「有没有在跑的批次」（composer 用来决定四块面板是否并排），不碰 open。
   useEffect(() => {
     if (plan === undefined) return
-    onEmptyChange?.((plan?.items.length ?? 0) === 0)
-  }, [plan, onEmptyChange])
+    onBusyChange?.(plan?.items.some((item) => item.status === 'running') ?? false)
+  }, [plan, onBusyChange])
 
   const run = async (label: string, action: () => Promise<unknown>) => {
     setBusy(label)

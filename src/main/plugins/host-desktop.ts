@@ -12,6 +12,8 @@ import type { PluginInputEvent, PluginScreenRequest, PluginScreenResult } from '
 import { describeScreenCaptureFailure, parseIoregScreenLocked } from './screen-diagnosis'
 import { MAC_FLAG_COMMAND, MAC_INPUT_SCRIPT, planMacInput } from './host-desktop-mac'
 import { frameFingerprint, nextEncodeStep, planCapture, type EncodeStep } from './host-desktop-frame'
+import { diffTileIndexes, planTileGrid, tileRect, type TileGrid } from '../../shared/remote-desktop-tiles'
+import type { RemoteDesktopTile, RemoteDesktopTiles } from '../../shared/types'
 
 /**
  * 一帧 JPEG data URL 的字符上限。
@@ -21,8 +23,22 @@ import { frameFingerprint, nextEncodeStep, planCapture, type EncodeStep } from '
  */
 export const MAX_DESKTOP_FRAME_CHARS = 700_000
 
-/** 上次成功返回的帧：下一次请求带同一个 frameId 时只回「没变」，不再重传图像。 */
-let lastFrame: { frameId: string; width: number; height: number } | null = null
+/**
+ * 上次成功返回的帧：下一次请求带同一个 frameId 时只回「没变」，不再重传图像；
+ * 内容变了但尺寸/质量没变时，用缓存的像素做分块差分，只回变化的块。
+ */
+let lastFrame: {
+  frameId: string
+  width: number
+  height: number
+  quality: number
+  /** 未降级抓取时的网格与原始像素；预算降级后置空（此时不能差分）。 */
+  grid: TileGrid | null
+  pixels: Buffer | null
+} | null = null
+
+/** 变化块占比超过这个比例就整帧重传：每块 JPEG 都有独立头部，碎块太多不如整帧。 */
+export const TILE_UPDATE_MAX_RATIO = 0.55
 
 /** 抓一次主屏画面。`width/height` 是图像像素（物理像素，受 maxWidth 限制），`screenWidth/screenHeight` 是逻辑屏幕尺寸。 */
 export async function captureHostScreen(request: PluginScreenRequest): Promise<PluginScreenResult> {
@@ -54,7 +70,8 @@ export async function captureHostScreen(request: PluginScreenRequest): Promise<P
     throw new Error(describeScreenCaptureFailure({ locked: await screenLockedNow(), platform: process.platform }))
   }
   const size = source.thumbnail.getSize()
-  const frameId = frameFingerprint(source.thumbnail.toBitmap(), `${size.width}x${size.height}@${plan.quality}`)
+  const pixels = source.thumbnail.toBitmap()
+  const frameId = frameFingerprint(pixels, `${size.width}x${size.height}@${plan.quality}`)
   const sinceId = typeof request.sinceId === 'string' ? request.sinceId.slice(0, 64) : ''
   if (sinceId && lastFrame && sinceId === frameId && lastFrame.frameId === frameId) {
     return {
@@ -68,8 +85,44 @@ export async function captureHostScreen(request: PluginScreenRequest): Promise<P
       unchanged: true,
     }
   }
+  const grid = planTileGrid(size.width, size.height)
+  // 控制端带回来的 sinceId 正是上次发出的那帧、尺寸与质量又没变：可以只发变化的块。
+  const tiles =
+    sinceId && lastFrame && sinceId === lastFrame.frameId && lastFrame.quality === plan.quality
+      ? encodeTileUpdate(source.thumbnail, pixels, grid, plan.quality, lastFrame)
+      : null
+  if (tiles) {
+    lastFrame = {
+      frameId,
+      width: size.width,
+      height: size.height,
+      quality: plan.quality,
+      grid,
+      pixels,
+    }
+    return {
+      dataUrl: '',
+      width: size.width,
+      height: size.height,
+      screenWidth,
+      screenHeight,
+      scaleFactor,
+      frameId,
+      unchanged: false,
+      tiles,
+    }
+  }
   const encoded = encodeWithinBudget(source.thumbnail, plan.quality)
-  lastFrame = { frameId, width: encoded.width, height: encoded.height }
+  const sameSize = encoded.width === size.width && encoded.height === size.height
+  lastFrame = {
+    frameId,
+    width: encoded.width,
+    height: encoded.height,
+    quality: plan.quality,
+    // 预算降级会缩尺寸/降质量，像素与输出尺寸不再一一对应，下一次不能拿它差分。
+    grid: sameSize ? grid : null,
+    pixels: sameSize ? pixels : null,
+  }
   return {
     dataUrl: encoded.dataUrl,
     width: encoded.width,
@@ -80,6 +133,40 @@ export async function captureHostScreen(request: PluginScreenRequest): Promise<P
     frameId,
     unchanged: false,
   }
+}
+
+/**
+ * 与上一帧逐块比较，把变化的块编码后返回；不能差分（尺寸/质量变了、缓存缺失）、
+ * 没有变化、变化块过多或总字符超出单帧预算时返回 null，由调用方回退整帧。
+ */
+function encodeTileUpdate(
+  thumbnail: Electron.NativeImage,
+  pixels: Buffer,
+  grid: TileGrid,
+  quality: number,
+  previous: { width: number; height: number; grid: TileGrid | null; pixels: Buffer | null },
+): RemoteDesktopTiles | null {
+  if (!previous.pixels || !previous.grid) return null
+  if (previous.width !== grid.width || previous.height !== grid.height) return null
+  if (previous.grid.cols !== grid.cols || previous.grid.rows !== grid.rows) return null
+  if (previous.pixels.length !== pixels.length) return null
+  const changed = diffTileIndexes(previous.pixels, pixels, grid)
+  if (!changed || changed.length === 0) return null
+  if (changed.length > Math.floor(grid.cols * grid.rows * TILE_UPDATE_MAX_RATIO)) return null
+  const items: RemoteDesktopTile[] = []
+  let chars = 260
+  for (const index of changed) {
+    const rect = tileRect(grid, index)
+    const tile = thumbnail.crop(rect)
+    const tileSize = tile.getSize()
+    if (tileSize.width !== rect.width || tileSize.height !== rect.height) return null
+    const dataUrl = `data:image/jpeg;base64,${tile.toJPEG(quality).toString('base64')}`
+    chars += dataUrl.length + 160
+    if (chars > MAX_DESKTOP_FRAME_CHARS) return null
+    items.push({ index, x: rect.x, y: rect.y, width: rect.width, height: rect.height, dataUrl })
+  }
+  if (items.length === 0) return null
+  return { cols: grid.cols, rows: grid.rows, width: grid.width, height: grid.height, items }
 }
 
 /**

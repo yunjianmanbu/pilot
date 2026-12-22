@@ -762,6 +762,7 @@ describe('run loop dynamic step budget', () => {
       response('', [call('c3', 'read_file', { path: 'c' })]),
       response('never reached'),
     ])
+    const executed: string[] = []
     const result = await runAgentLoop({
       model,
       messages: [{ role: 'user', content: 'keep going' }],
@@ -769,12 +770,18 @@ describe('run loop dynamic step budget', () => {
       maxSteps: 2,
       verificationGate: false,
       policy: () => 'auto',
-      executeTool: async () => ({ ok: true, output: 'ok' }),
+      executeTool: async (execution) => {
+        executed.push(execution.call.id)
+        return { ok: true, output: 'ok' }
+      },
     })
 
-    // Two model calls only: without a budget the static cap still truncates.
+    // 两次工具步 + 一次带空工具列表的强制收尾调用：静态上限依然生效，
+    // 收尾响应里模型给出的 toolCall 不会再被执行。
     expect(result.status).toBe('max_steps')
-    expect(model.requests.length).toBe(2)
+    expect(model.requests.length).toBe(3)
+    expect(model.requests[2]!.tools).toEqual([])
+    expect(executed).toEqual(['c1', 'c2'])
     expect(result.steps).toBeGreaterThanOrEqual(2)
   })
 
@@ -1012,5 +1019,126 @@ describe('run loop dynamic step budget', () => {
     expect(sawNudge).toBe(false)
     expect(written.length).toBe(9)
     expect(result.steps).toBeGreaterThan(3)
+  })
+
+  it('re-arms the wrap-up at the initial cap and again after every extension', async () => {
+    // 子智能体传的是「初始上限 - 2」这个数字。提醒点要跟着上限走：初始上限前 2
+    // 步提醒一次；上限被延展后，在新的上限前 2 步再补一次，而不是延展完就再也
+    // 不提醒，或者守着旧数字在半途反复催。
+    const paths = ['a', 'b', 'c', 'd', 'e', 'f']
+    const scriptedClient = scripted([
+      ...paths.map((path) => response('', [call(`c-${path}`, 'read_file', { path })])),
+      response('all read'),
+    ])
+    // `scripted` 存的是同一个 messages 数组的引用，后 push 的提示会回填到旧请求；
+    // 这里在每次调用模型的当下快照，数当时已经带了几条 [收尾]。
+    const wrapUps: number[] = []
+    const model: ModelClient = {
+      async complete(request) {
+        wrapUps.push(
+          request.messages.filter((message) => message.content.includes('[收尾]')).length,
+        )
+        return scriptedClient.complete(request)
+      },
+    }
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'inspect six files' }],
+      tools,
+      maxSteps: 4,
+      stepBudget: budget({ initial: 4, ceiling: 8, extension: 2, stallAfter: 0 }),
+      wrapUpAt: 2,
+      verificationGate: false,
+      policy: () => 'auto',
+      executeTool: async (execution) => ({
+        ok: true,
+        output: `content of ${String(execution.call.arguments['path'])}`,
+      }),
+    })
+
+    expect(result.status).toBe('completed')
+    // 起步 4 步 → 延展到 6 → 再延展到 8，第 7 步答完。
+    expect(result.steps).toBe(7)
+    // 第 2 步（初始上限前 2 步）提醒；延展到 6 后第 4 步再提醒；延展到 8 后第 6 步
+    // 再提醒一次。延展的当步（第 3、5 步）不重复提醒。
+    expect(wrapUps).toEqual([0, 0, 1, 1, 2, 2, 3])
+  })
+})
+
+describe('step-limit close-out', () => {
+  it('asks once for a conclusion without tools when the step cap is reached', async () => {
+    const model = scripted([
+      response('', [call('c1', 'read_file', { path: 'a' })]),
+      response('', [call('c2', 'read_file', { path: 'b' })]),
+      response('已确认 a 与 b 两处出口，其余未确认。'),
+    ])
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'inspect everything' }],
+      tools,
+      maxSteps: 2,
+      verificationGate: false,
+      policy: () => 'auto',
+      executeTool: async () => ({ ok: true, output: 'ok' }),
+    })
+
+    expect(result.status).toBe('max_steps')
+    // 两次工具步之后还有一次结论请求，工具列表为空，提示里带 [步数上限]。
+    expect(model.requests).toHaveLength(3)
+    const closeOut = model.requests[2]!
+    expect(closeOut.tools).toEqual([])
+    expect(
+      closeOut.messages.some((message) => message.content.includes('[步数上限]')),
+    ).toBe(true)
+    expect(result.content).toBe('已确认 a 与 b 两处出口，其余未确认。')
+    // 结论要以 assistant 消息进入 produced，runner 才会把它写进会话记录（续跑/回退可见）。
+    expect(result.produced.at(-1)).toEqual({
+      role: 'assistant',
+      content: '已确认 a 与 b 两处出口，其余未确认。',
+    })
+  })
+
+  it('keeps max_steps when the close-out call fails', async () => {
+    let calls = 0
+    const model: ModelClient = {
+      async complete() {
+        calls += 1
+        if (calls <= 2) return response('', [call(`c${calls}`, 'read_file', { path: 'a' })])
+        throw new Error('network down')
+      },
+    }
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'inspect everything' }],
+      tools,
+      maxSteps: 2,
+      verificationGate: false,
+      policy: () => 'auto',
+      executeTool: async () => ({ ok: true, output: 'ok' }),
+    })
+
+    expect(result.status).toBe('max_steps')
+    expect(result.content).toBe('')
+  })
+
+  it('skips the close-out call when disabled', async () => {
+    const model = scripted([
+      response('', [call('c1', 'read_file', { path: 'a' })]),
+      response('', [call('c2', 'read_file', { path: 'b' })]),
+      response('never asked'),
+    ])
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'inspect everything' }],
+      tools,
+      maxSteps: 2,
+      closeOutOnStepLimit: false,
+      verificationGate: false,
+      policy: () => 'auto',
+      executeTool: async () => ({ ok: true, output: 'ok' }),
+    })
+
+    expect(result.status).toBe('max_steps')
+    expect(model.requests).toHaveLength(2)
   })
 })
