@@ -29,7 +29,7 @@ jobs:
     # Windows runner 比 ubuntu 慢（vitest 全量约 6-10 分钟），留足余量
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # 版本取自 package.json 的 packageManager 字段，不在这里写死
       - uses: pnpm/action-setup@v4
@@ -69,7 +69,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: pnpm/action-setup@v4
 
