@@ -18,9 +18,16 @@ concurrency:
 
 jobs:
   check:
-    name: typecheck / test / build
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    name: check (${{ matrix.os }})
+    # Windows 是桌面端的主要目标平台，但以往只有 ubuntu 跑测试：路径分隔符、
+    # 文件锁与进程退出相关的回归会直到发版才被发现。两个系统跑同一组关卡。
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    # Windows runner 比 ubuntu 慢（vitest 全量约 6-10 分钟），留足余量
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
 
@@ -53,3 +60,24 @@ jobs:
       # 内置 CLI 的 Web 控制台单独构建，出错时这里会先炸，不必等到打包
       - name: Build server console
         run: pnpm build:server
+
+  # 依赖审计单独一个 job：跑在 ubuntu 上、不 install，只读 lockfile 与
+  # registry 的公告库。显式指向 npmjs 官方源，因为本地与国内镜像可能没有
+  # /-/npm/v1/security/advisories/bulk 端点（pnpm 会直接报 ENDPOINT_NOT_EXISTS）。
+  audit:
+    name: dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # 只查生产依赖；high / critical 直接红，moderate 及以下不拦。
+      # 2026-12-20 基线：ws 从 8.22.2 升到 8.23.4 后该命令干净。
+      - name: Audit production dependencies
+        run: pnpm audit --registry=https://registry.npmjs.org --prod --audit-level=high
