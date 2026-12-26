@@ -109,7 +109,7 @@ jobs:
       MACOS_SIGNED: "${{ secrets.MAC_CERTIFICATE_P12 != '' }}"
       MACOS_NOTARIZED: "${{ secrets.MAC_CERTIFICATE_P12 != '' && secrets.APPLE_ID != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # 版本取自 package.json 的 packageManager 字段，与 ci.yml 一致
       - uses: pnpm/action-setup@v4
