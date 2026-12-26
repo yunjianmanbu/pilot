@@ -65,7 +65,16 @@ export function applySettingsUpdate(
   settings: PersistedSettings,
   input: SettingsUpdate,
   hooks: SettingsSecretHooks,
+  effectiveTaskFolderMode?: boolean,
 ): void {
+  // 「每个任务一个文件夹」在本次更新前的有效值。调用方（Store）可以直接给
+  // `taskFolderModeEnabled()` 的值，与运行期判据同源；独立调用时按同一规则
+  // 近似：没亲手选过时，系统默认工作区（非空且不是用户自己指定的路径）下默认开。
+  const taskFolderBefore =
+    effectiveTaskFolderMode ??
+    (settings.taskFolderModePinned
+      ? settings.taskFolderMode
+      : !settings.defaultWorkspacePinned && settings.defaultWorkspacePath.trim() !== '')
     if (input.maxSteps !== undefined) {
       // 0 = 不限；上限与循环里的硬天花板同源。UI 已拦非法值，这里只是防止旧
       // 客户端或手改 settings.json 写进一个循环无法兑现的数字（也防止负数被
@@ -103,6 +112,15 @@ export function applySettingsUpdate(
       )
     }
     if (input.autoReflect !== undefined) settings.autoReflect = input.autoReflect
+    if (input.autoRefreshBalance !== undefined) {
+      settings.autoRefreshBalance = input.autoRefreshBalance === true
+    }
+    if (input.showReasoning !== undefined) {
+      settings.showReasoning = input.showReasoning === true
+    }
+    if (input.forceThinkingLocale !== undefined) {
+      settings.forceThinkingLocale = input.forceThinkingLocale === true
+    }
     if (input.autoEvolve !== undefined) settings.autoEvolve = input.autoEvolve
     if (input.autoContinue !== undefined) settings.autoContinue = input.autoContinue
     if (input.autoContinueLimit !== undefined) {
@@ -239,7 +257,12 @@ export function applySettingsUpdate(
       settings.autoWorkspaceDeclined = false
     }
     if (input.taskFolderMode !== undefined) {
-      settings.taskFolderMode = input.taskFolderMode === true
+      const next = input.taskFolderMode === true
+      // 保存其它设置时界面会把当前显示的开关状态一起带上来，所以只有「与更新前
+      // 的有效值不同」才算用户亲手改过；否则回到跟随默认，换默认工作区后
+      // 仍按工作区类型决定默认开还是关。
+      settings.taskFolderMode = next
+      settings.taskFolderModePinned = next !== taskFolderBefore
     }
     if (input.trustedCommands !== undefined) {
       settings.trustedCommands = sanitizeCommandList(input.trustedCommands)
@@ -383,9 +406,6 @@ export function applySettingsUpdate(
     }
     if (input.hooksEnabled !== undefined) {
       settings.hooksEnabled = input.hooksEnabled === true
-    }
-    if (input.mcpEnabled !== undefined) {
-      settings.mcpEnabled = input.mcpEnabled === true
     }
     if (input.relayUrl !== undefined) {
       const normalized = normalizeRelayUrl(input.relayUrl)

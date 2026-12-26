@@ -16,6 +16,9 @@ import { ephemeralDirSegment, looksEphemeralDirPath } from '../shared/checkpoint
 import { gitBashLoginEnvironment, resolveShellLaunch } from './shell'
 import { diskSpace, diskWarning } from './system-info'
 import { withPathLock } from './workspace/lock'
+import { extractPdfText, isPdfPath, PDF_MAX_BYTES } from './pdf-text'
+import { extractOfficeText, officeTextFormatOf, OFFICE_MAX_BYTES, type OfficeTextFormat } from './office-text'
+import { legacyOfficeFamilyOf, type LegacyOfficeFamily } from '../shared/media'
 
 import {
   DEFAULT_FILE_CHUNK_BYTES,
@@ -138,21 +141,151 @@ export async function listDirectoryTree(
 export async function readTextFile(
   root: string,
   path: string,
-): Promise<{ rel: string; text: string; size: number }> {
+): Promise<{
+  rel: string
+  text: string
+  size: number
+  /** PDF 走文字层提取时的信息；普通文本文件没有这个字段。 */
+  pdf?: { pages: number; truncated: boolean }
+  /** Word / Excel / PowerPoint 走文字提取时的信息；同样只有少数字节流才带。 */
+  office?: OfficeExtraction
+  /**
+   * Legacy Office (.doc / .xls / .ppt / .rtf / .odt …) laid out by LibreOffice and
+   * read through its PDF text layer; `pdf` carries the page count for them too.
+   */
+  legacy?: LegacyOfficeFamily
+}> {
   const target = await resolveExisting(root, path)
   const info = await stat(target)
   if (!info.isFile()) throw new Error('Target is not a file')
-  if (info.size > MAX_READ_BYTES) {
+  const pdf = isPdfPath(target)
+  const office = pdf ? null : officeTextFormatOf(target)
+  const legacy = pdf || office ? null : legacyOfficeFamilyOf(target)
+  if (info.size > MAX_READ_BYTES && !pdf && !office && !legacy) {
     throw new Error(`File is too large to read (${Math.round(info.size / 1024)} KB)`)
   }
+  if (pdf && info.size > PDF_MAX_BYTES) {
+    throw new Error(
+      `PDF is too large to extract (${Math.round(info.size / 1024 / 1024)} MB, max ${Math.round(
+        PDF_MAX_BYTES / 1024 / 1024,
+      )} MB)`,
+    )
+  }
+  if (office && info.size > OFFICE_MAX_BYTES) {
+    throw new Error(
+      `${OFFICE_LABELS[office]} file is too large to extract (${Math.round(
+        info.size / 1024 / 1024,
+      )} MB, max ${Math.round(OFFICE_MAX_BYTES / 1024 / 1024)} MB)`,
+    )
+  }
+  if (legacy && info.size > OFFICE_MAX_BYTES) {
+    throw new Error(
+      `Legacy ${LEGACY_LABELS[legacy]} file is too large to extract (${Math.round(
+        info.size / 1024 / 1024,
+      )} MB, max ${Math.round(OFFICE_MAX_BYTES / 1024 / 1024)} MB)`,
+    )
+  }
   const buffer = await readFile(target)
-  if (isBinary(buffer)) throw new Error('Binary files cannot be read as text')
   const base = await workspaceRoot(root)
+  if (pdf) {
+    const extracted = await extractPdfText(buffer)
+    if (extracted.text.trim() === '') {
+      throw new Error(
+        'This PDF has no text layer (scanned image or text drawn as outlines), so its text cannot be extracted. Ask the user for a text version or render the pages to images and view them.',
+      )
+    }
+    return {
+      rel: toPosix(relative(base, target)),
+      text: extracted.text,
+      size: info.size,
+      pdf: { pages: extracted.pages, truncated: extracted.truncated },
+    }
+  }
+  if (legacy) {
+    // Legacy files are binary containers no built-in parser can open: hand them to
+    // the bundled LibreOffice, then read the PDF it lays out. office-render caches
+    // the converted PDF on disk, so a second read of the same file is cheap.
+    const { renderDocumentPdf } = await import('./office-render')
+    const rendered = await renderDocumentPdf(target).catch(() => null)
+    const label = LEGACY_LABELS[legacy]
+    if (!rendered?.pdf || rendered.pdf.byteLength === 0) {
+      throw new Error(
+        `This is a legacy ${label} file, which the built-in parsers cannot read, and the office layout engine did not convert it (${rendered?.reason ?? 'unavailable'}). Convert it to the modern format first (${LEGACY_MODERN[legacy]}) and read that, or ask the user for a text version.`,
+      )
+    }
+    const extracted = await extractPdfText(Buffer.from(rendered.pdf))
+    if (extracted.text.trim() === '') {
+      throw new Error(
+        `This legacy ${label} file has no text layer after LibreOffice laid it out (its pages may hold only images), so its text cannot be extracted. Preview it in the app or ask the user for a text version.`,
+      )
+    }
+    return {
+      rel: toPosix(relative(base, target)),
+      text: extracted.text,
+      size: info.size,
+      pdf: { pages: extracted.pages, truncated: extracted.truncated },
+      legacy,
+    }
+  }
+  if (office) {
+    const extracted = await extractOfficeText(buffer, office)
+    if (extracted.text.trim() === '') {
+      throw new Error(
+        `This ${OFFICE_LABELS[office]} file has no readable text (it may hold only images or empty pages), so its text cannot be extracted. Preview it in the app or ask the user for a text version.`,
+      )
+    }
+    return {
+      rel: toPosix(relative(base, target)),
+      text: extracted.text,
+      size: info.size,
+      office: { format: office, units: extracted.units ?? 0, truncated: extracted.truncated },
+    }
+  }
+  if (isBinary(buffer)) throw new Error('Binary files cannot be read as text')
   return {
     rel: toPosix(relative(base, target)),
     text: buffer.toString('utf8'),
     size: info.size,
   }
+}
+
+/** 提取过的办公文档：什么格式、几页（工作表/幻灯片）、是否被上限截断。 */
+export interface OfficeExtraction {
+  format: OfficeTextFormat
+  units: number
+  truncated: boolean
+}
+
+const OFFICE_LABELS: Record<OfficeTextFormat, string> = {
+  docx: 'Word',
+  xlsx: 'Excel',
+  pptx: 'PowerPoint',
+}
+
+const LEGACY_LABELS: Record<LegacyOfficeFamily, string> = {
+  word: 'Word',
+  excel: 'Excel',
+  ppt: 'PowerPoint',
+}
+
+/** The modern format a legacy file should be saved as before it can be parsed directly. */
+const LEGACY_MODERN: Record<LegacyOfficeFamily, string> = {
+  word: 'as .docx',
+  excel: 'as .xlsx',
+  ppt: 'as .pptx',
+}
+
+/** 告诉模型「你看到的只是文字」：排版、图片、页眉页脚不在提取结果里。 */
+function officeExtractionNote(office: OfficeExtraction): string {
+  const units =
+    office.format === 'xlsx'
+      ? ` from ${office.units} worksheet${office.units === 1 ? '' : 's'}, one row per line with cells separated by tabs, formulas showing their cached results`
+      : office.format === 'pptx'
+        ? ` from ${office.units} slide${office.units === 1 ? '' : 's'} including speaker notes`
+        : ''
+  return `[${OFFICE_LABELS[office.format]} text extracted${units}${
+    office.truncated ? ', extraction was truncated at the limit' : ''
+  }; layout and images are not included]\n`
 }
 
 /** Read a line slice and add line numbers so the model can cite precisely. */
@@ -161,8 +294,28 @@ export async function readFileSlice(
   path: string,
   startLine: unknown,
   endLine: unknown,
+  depth?: unknown,
 ): Promise<{ output: string; metadata: Record<string, unknown> }> {
-  const { rel, text } = await readTextFile(root, path)
+  const resolved = await resolveExisting(root, path)
+  if ((await stat(resolved)).isDirectory()) {
+    // One entry point for files and directories: a model that passes a directory
+    // gets its listing (with the requested recursion depth) instead of an error,
+    // so listing needs no separate tool.
+    const levels = Math.min(4, Math.max(1, Number(depth) || 1))
+    const listing = await listDirectoryTree(root, path, levels)
+    const base = await workspaceRoot(root)
+    const rel = toPosix(relative(base, resolved)) || '.'
+    return {
+      output: listing,
+      metadata: {
+        path: rel,
+        directory: true,
+        depth: levels,
+        truncated: listing.split('\n').length - 1 >= MAX_LIST_ENTRIES,
+      },
+    }
+  }
+  const { rel, text, pdf, office, legacy } = await readTextFile(root, path)
   const lines = fileLines(text)
   const start = Math.max(1, Number(startLine ?? 1) || 1)
   const requestedEnd = Number(endLine ?? start + 1999) || start + 1999
@@ -180,8 +333,19 @@ export async function readFileSlice(
     .join('\n')
   const truncated = end < lines.length
   const nextStartLine = truncated ? end + 1 : null
+  const pdfPages = pdf?.pages ?? 0
+  const pdfNote = legacy
+    ? `[Legacy ${LEGACY_LABELS[legacy]} file laid out by LibreOffice; text extracted from ${pdfPages} page${
+        pdfPages === 1 ? '' : 's'
+      }${pdf?.truncated ? ', extraction was truncated at the page/character limit' : ''}; layout and images are not included]\n`
+    : pdf
+      ? `[PDF text extracted from ${pdf.pages} page${pdf.pages === 1 ? '' : 's'}${
+          pdf.truncated ? ', extraction was truncated at the page/character limit' : ''
+        }; layout and images are not included]\n`
+      : ''
+  const officeNote = office ? officeExtractionNote(office) : ''
   return {
-    output: `${rel} (lines ${start}-${end} of ${lines.length})\n${output}${
+    output: `${rel} (lines ${start}-${end} of ${lines.length})\n${pdfNote}${officeNote}${output}${
       truncated ? `\n…（more lines available; continue with startLine=${nextStartLine}）` : ''
     }`,
     metadata: {
@@ -190,6 +354,17 @@ export async function readFileSlice(
       endLine: end,
       totalLines: lines.length,
       truncated,
+      ...(pdf ? { pdf: { pages: pdf.pages, extractionTruncated: pdf.truncated } } : {}),
+      ...(legacy ? { legacy } : {}),
+      ...(office
+        ? {
+            office: {
+              format: office.format,
+              units: office.units,
+              extractionTruncated: office.truncated,
+            },
+          }
+        : {}),
       ...(nextStartLine ? { nextStartLine } : {}),
     },
   }

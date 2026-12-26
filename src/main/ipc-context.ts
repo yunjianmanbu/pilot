@@ -1,7 +1,7 @@
 // IPC 依赖面：registerIpc 与 ipc/ 子模块共享的 getter 集合。
 import { appState } from './app-state'
 import type { ReviewSessionScope, RunEvent } from '../shared/types'
-import { log, benchmarkRows, benchmarkRuler, broadcast, collectSelfCheck, toolRegistryFor } from './diagnostics'
+import { log, benchmarkRows, benchmarkRuler, broadcast, collectSelfCheck } from './diagnostics'
 import { isDocumentWindowContents } from './document-window'
 import { isRemoteDesktopWindowContents } from './remote-desktop-window'
 import { isSuperWindowContents } from './super-window'
@@ -315,9 +315,6 @@ export function createIpcContext() {
     },
     get store() {
       return appState.store
-    },
-    get toolRegistryFor() {
-      return toolRegistryFor
     },
     get transcriptText() {
       return transcriptText

@@ -690,6 +690,101 @@
   font-size: calc(11px * var(--font-scale));
 }
 
+/* Pushes the zoom group to the right edge of the pager toolbar. */
+.doc-toolbar-gap {
+  flex: 1;
+}
+
+/* The zoom readout doubles as "back to fit width", so it needs real width. */
+.doc-toolbar button.doc-toolbar-wide {
+  width: auto;
+  min-width: 46px;
+  padding: 0 6px;
+  font-family: var(--mono);
+  font-size: calc(11px * var(--font-scale));
+}
+
+/* In-document find bar under the pager toolbar: PDF, and every office format
+   that the high-fidelity path lays out as PDF, all share this one bar. */
+.doc-find {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.doc-find-input {
+  width: 180px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--code-bg);
+  color: var(--text);
+  font-size: calc(12px * var(--font-scale));
+  outline: none;
+}
+
+.doc-find-input:focus {
+  border-color: var(--accent);
+}
+
+.doc-find-count {
+  min-width: 64px;
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.doc-find-step {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(13px * var(--font-scale));
+  line-height: 1;
+  cursor: pointer;
+}
+
+.doc-find-step:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.doc-find-step:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.doc-page-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.doc-page-input {
+  width: 34px;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: calc(11px * var(--font-scale));
+  text-align: center;
+  outline: none;
+}
+
+.doc-page-input:focus {
+  border-color: var(--accent);
+}
+
 .doc-note {
   margin: 0;
   padding: 6px 12px;
@@ -698,6 +793,70 @@
   opacity: 0.75;
   font-size: calc(11px * var(--font-scale));
   line-height: 1.5;
+}
+
+/* 转换说明：Word 预览底部的一行计数，展开后逐项列出降级与未带入的原因。
+   summary 本身就是那一行小字，所以字号/颜色和 .doc-note 保持一致。 */
+.doc-report {
+  flex: none;
+  border-top: 1px solid var(--line);
+  color: var(--text-soft);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.5;
+}
+
+.doc-report-line {
+  padding: 6px 12px;
+  cursor: pointer;
+  user-select: none;
+  opacity: 0.85;
+}
+
+.doc-report-line:hover {
+  color: var(--text);
+}
+
+.doc-report-line:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.doc-report-body {
+  max-height: 32vh;
+  overflow: auto;
+  padding: 0 12px 8px;
+}
+
+.doc-report-group + .doc-report-group {
+  margin-top: var(--mk-gap, 14px);
+}
+
+.doc-report-group-title {
+  margin: 0 0 2px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.doc-report-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.doc-report-list li {
+  display: flex;
+  gap: 6px;
+  padding: 1px 0;
+}
+
+.doc-report-feature {
+  flex: none;
+  color: var(--text);
+}
+
+.doc-report-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* PDF: one page on a canvas, centred with a page-like shadow. */
@@ -719,17 +878,166 @@
   overflow: auto;
 }
 
-.doc-pdf-canvas {
-  display: block;
-  max-width: 100%;
+/* Every page stacked in one scrolling column; the column is as wide as the
+   widest page so zooming past the pane keeps both edges reachable. */
+.doc-pdf-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  outline: none;
+}
+
+/* Keyboard paging needs the pane focused; show it without stealing attention. */
+.doc-pdf-scroll:focus-visible {
+  outline: 1px solid var(--line-strong);
+  outline-offset: -1px;
+}
+
+.doc-pdf-pages {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: max-content;
+  min-width: 100%;
+}
+
+.doc-pdf-page {
+  flex: none;
+  margin-inline: auto;
+}
+
+/* The page surface carries the paper shadow; the canvas sits flush inside it. */
+.doc-pdf-page-body {
+  position: relative;
+  overflow: hidden;
   background: #ffffff;
   box-shadow: var(--shadow-hairline);
+}
+
+.doc-pdf-canvas {
+  display: block;
+  background: #ffffff;
+}
+
+/* Selectable text over the canvas: PDF.js's own text layer, scoped to the page
+   box we size from JS (see `paintTextLayer` in preview/pdf.ts). The spans are
+   transparent so the glyphs painted on the canvas are the only ones visible;
+   what this layer adds is the browser selection and clipboard text. */
+.doc-pdf-text {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: clip;
+  line-height: 1;
+}
+
+.doc-pdf-text .textLayer {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  text-align: initial;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  z-index: 0;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+
+.doc-pdf-text .textLayer :is(span, br) {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  user-select: text;
+}
+
+.doc-pdf-text .textLayer > :not(.markedContent),
+.doc-pdf-text .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.doc-pdf-text .textLayer .markedContent {
+  display: contents;
+}
+
+.doc-pdf-text .textLayer span[role='img'] {
+  user-select: none;
+  cursor: default;
+}
+
+.doc-pdf-text .textLayer ::selection {
+  background: rgba(0 0 255 / 0.25);
+  color: transparent;
+}
+
+/* 查找命中的底色画在文字层自己的 span 里：文字层本来就把字设成透明，让 canvas
+   上的字透出来，所以 mark 也必须透明，只留底色。 */
+.doc-pdf-text .textLayer mark.doc-pdf-hit {
+  color: transparent;
+  background: rgba(255 213 0 / 0.45);
+  border-radius: 1px;
+}
+
+.doc-pdf-text .textLayer mark.doc-pdf-hit.doc-pdf-hit-active {
+  background: rgba(255 140 0 / 0.8);
+}
+
+/* 页内查找的高亮（Markdown / 纯文本）：由 CSS Custom Highlight API 上色，
+   预览里的节点一个都不插，所以 React 重渲染不会把它抹掉。 */
+::highlight(doc-find) {
+  background-color: rgba(255 213 0 / 0.45);
+}
+
+::highlight(doc-find-active) {
+  background-color: rgba(255 140 0 / 0.8);
+}
+
+.doc-pdf-text .textLayer br::selection {
+  background: transparent;
+}
+
+/* Trailing hit area so a drag past the last line selects to the page end. */
+.doc-pdf-text .textLayer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+}
+
+.doc-pdf-text .textLayer.selecting .endOfContent {
+  top: 0;
 }
 
 /* Painter message, under the page rather than on top of it. */
 .doc-pdf-error {
   margin: 0;
   padding: 0 16px 12px;
+}
+
+.doc-pdf-retry {
+  margin-inline-start: 8px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(11px * var(--font-scale));
+  cursor: pointer;
 }
 
 /* Word: mammoth markup inside a script-less frame. */
@@ -753,88 +1061,145 @@
   background: #ffffff;
 }
 
-/* Excel: sticky header row and gutter, both readable on a dark theme. */
-.doc-sheets {
+/* Excel: a read-only FortuneSheet workbook. The engine's own stylesheet is
+   injected inside [data-excel-preview] through @scope, so its rules cannot
+   reach the rest of the app; the trims below hide the editing handles and let
+   the grid fill the pane. */
+.doc-workbook {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-}
-
-.doc-sheet-tabs {
-  flex: none;
-  display: flex;
-  gap: 2px;
-  padding: 6px 8px 0;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--line);
-  background: var(--panel);
-}
-
-.doc-sheet-tabs button {
-  flex: none;
-  padding: 4px 10px;
-  border: 1px solid transparent;
-  border-bottom: 0;
-  border-radius: 4px 4px 0 0;
-  background: transparent;
-  color: var(--text-soft);
-  font-size: calc(11px * var(--font-scale));
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.doc-sheet-tabs button.active {
-  border-color: transparent;
-  background: var(--accent);
-  color: var(--accent-ink);
-}
-
-.doc-sheet-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
+  overflow: hidden;
+  white-space: normal;
   background: var(--bg-elev);
 }
 
-.doc-sheet {
-  border-collapse: collapse;
-  font-size: calc(11px * var(--font-scale));
+.doc-workbook-notice {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--warn) 10%, var(--panel));
+  color: color-mix(in srgb, var(--warn) 70%, var(--text-soft));
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.doc-workbook-notice > svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.doc-workbook-status {
+  flex: 1;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 16px;
+  color: var(--text-soft);
+  font-size: calc(12px * var(--font-scale));
+  text-align: center;
+}
+
+.doc-workbook-sheet {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  /* FortuneSheet's white controls need light-scheme text even in a dark app. */
+  color-scheme: light;
+  color: CanvasText;
+}
+
+.doc-workbook-sheet .fortune-stat-area,
+.doc-workbook-sheet .luckysheet-sheets-item-function,
+.doc-workbook-sheet .fortune-cols-freeze-handle,
+.doc-workbook-sheet .fortune-rows-freeze-handle {
+  display: none;
+}
+
+.doc-workbook-sheet .luckysheet-sheet-area {
+  padding: 0;
+}
+
+.doc-workbook-sheet .luckysheet-sheet-area div.luckysheet-sheets-item {
+  padding-right: 5px;
+}
+
+.doc-workbook-sheet #luckysheet-sheet-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.doc-workbook-sheet .fortune-sheettab-container {
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.doc-workbook-sheet .fortune-sheettab-container .fortune-sheettab-container-c {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.doc-workbook-sheet .fortune-sheettab-scroll,
+.doc-workbook-sheet .fortune-sheet-area-right {
+  flex: none;
+}
+
+.doc-workbook-sheet .fortune-fx-input-container {
+  min-width: 0;
+}
+
+.doc-workbook-sheet .fortune-fx-input {
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
   white-space: nowrap;
+  scrollbar-width: none;
 }
 
-.doc-sheet th,
-.doc-sheet td {
-  max-width: 320px;
-  overflow: hidden;
-  padding: 4px 9px;
-  border: 1px solid var(--line);
-  text-align: left;
-  text-overflow: ellipsis;
+/* The formula warning sits in the formula bar's leading gutter, so the input
+   moves right instead of being covered by the button. */
+.doc-workbook-formula-warning {
+  position: absolute;
+  top: 4px;
+  left: 142px;
+  z-index: 3;
+  display: flex;
+  width: 20px;
+  height: 20px;
+  padding: 3px;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: color-mix(in srgb, var(--warn) 80%, #000);
+  cursor: help;
 }
 
-.doc-sheet thead th {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--panel);
-  color: var(--text-soft);
-  font-weight: 500;
+.doc-workbook-formula-warning:focus-visible {
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  outline: none;
 }
 
-.doc-sheet-gutter {
-  position: sticky;
-  left: 0;
-  z-index: 1;
-  background: var(--panel);
-  color: var(--text-soft);
-  opacity: 0.8;
-  font-weight: 400;
-  text-align: right;
+@media (hover: hover) {
+  .doc-workbook-formula-warning:hover {
+    background: color-mix(in srgb, var(--warn) 14%, transparent);
+    outline: none;
+  }
 }
 
-.doc-sheet thead .doc-sheet-gutter {
-  z-index: 2;
+.doc-workbook-with-warning .fortune-fx-input {
+  padding-left: 24px;
 }
 
 /* PowerPoint: an outline on a page-shaped surface, never the real layout. */
@@ -844,6 +1209,13 @@
   display: flex;
   flex-direction: column;
   background: var(--code-bg);
+  outline: none;
+}
+
+/* Arrow keys turn slides while the pane has focus; keep the ring subtle. */
+.doc-slides:focus-visible {
+  outline: 1px solid var(--line-strong);
+  outline-offset: -1px;
 }
 
 .doc-slide-scroll {
@@ -1882,13 +2254,14 @@
   }
 
   /*
-   * 这份清单是源码里全部 `animation: … infinite` 的宿主（共 14 处，
+   * 这份清单是源码里全部 `animation: … infinite` 的宿主（共 15 处，
    * `.spinner` 的 .small / .tiny 变体共用同一个类名已覆盖）。`tests/a11y-styles.test.ts`
    * 会逐条比对：新增一个循环动画而忘了登记，那条测试直接失败。
    */
   .spinner,
   .live-dot,
   .run-dot,
+  .filter-running-dot.live,
   .status-running .status-dot,
   .status-waiting .status-dot,
   .session-plan-dot.is-active,

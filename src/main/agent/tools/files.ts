@@ -2,8 +2,8 @@
 // 工具定义与执行放在一起：改一个工具只动这一个文件。
 import type { AgentToolDefinition, ToolResult } from '../../../shared/types'
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path'
-import { applyPatch, getFileInfo, listDirectoryTree, projectMap, readFileSlice, searchFiles, writeTextFile } from '../../workspace'
-import { LIST_DIRECTORY, PROJECT_MAP, READ_FILE, GET_FILE_INFO, SEARCH_FILES, WRITE_FILE, APPLY_PATCH } from './spec'
+import { applyPatch, getFileInfo, projectMap, readFileSlice, searchFiles, writeTextFile } from '../../workspace'
+import { PROJECT_MAP, READ_FILE, GET_FILE_INFO, SEARCH_FILES, WRITE_FILE, APPLY_PATCH } from './spec'
 import type { ToolHost } from './spec'
 import { rootFor } from './host'
 import { requireOwnWorkspace } from '../workspace-boundary'
@@ -43,10 +43,9 @@ async function readTarget(
   args: Record<string, unknown>,
 ): Promise<{ root: string; path: string | undefined }> {
   const raw = typeof args['path'] === 'string' ? args['path'] : ''
-  // 受托伙伴会话（privatesOpen）也要能按绝对路径读工作区外文件：私钥、凭据本来
-  // 就不在工作区里，只收窄到工作区等于这条授权用不上。写入面不受影响——
-  // 边界仍由下面的 writeTarget 把住。
-  const openPath = host.fullAutonomy === true || host.privatesOpen === true
+  // 完全自主档下能按绝对路径读工作区外文件（隐私路径仍由权限层拦）。写入面不受
+  // 影响——边界仍由下面的 writeTarget 把住。
+  const openPath = host.fullAutonomy === true
   if (openPath && raw !== '' && isAbsolute(raw)) {
     // 放开的只是「工作区之外的系统路径」，不是别的注册工作区：那里有自己的会话。
     requireOwnWorkspace(host, raw, '读取路径')
@@ -255,24 +254,9 @@ async function writeTarget(
 
 export const fileTools: AgentToolDefinition[] = [
 {
-    name: LIST_DIRECTORY,
-    description:
-      'List files and directories inside the workspace. Paths are relative to the workspace root. Use depth to control recursion (default 1, max 4). Start broad with this when you do not know the layout, then read specific files.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        path: { type: 'string', description: 'Relative directory path; "." for the root.' },
-        depth: { type: 'number', description: 'Recursion depth, 1-4.' },
-      },
-      additionalProperties: false,
-    },
-    risk: 'read',
-    source: 'builtin',
-  },
-{
     name: PROJECT_MAP,
     description:
-      'One-call project overview for read-only analysis: recursive file counts by top-level directory and extension, package manifests with name/version/scripts, entry points, key source file paths, config files and test layout. Use this ONCE before reading code instead of many list_directory or shell counting calls. Only manifests are read; source files are listed, not opened.',
+      'One-call project overview for read-only analysis: recursive file counts by top-level directory and extension, package manifests with name/version/scripts, entry points, key source file paths, config files and test layout. Use this ONCE before reading code instead of many directory listings or shell counting calls. Only manifests are read; source files are listed, not opened.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -288,11 +272,11 @@ export const fileTools: AgentToolDefinition[] = [
 {
     name: READ_FILE,
     description:
-      'Read UTF-8 text files from the workspace. Returns numbered lines so the model can cite precisely. When you already know which files matter, pass `paths` — one call reads several files instead of one call per file — otherwise pass `path`. Provide startLine/endLine (1-based, inclusive) to read a slice; in a batch it applies to every file. Read a file before editing it, and do not repeat a read you already performed unless the file changed.',
+      'Read UTF-8 text files or list a directory. Returns numbered lines so the model can cite precisely. PDF, Word, Excel and PowerPoint files are supported too (modern .docx/.xlsx/.pptx directly, legacy .doc/.xls/.ppt/.rtf/.odt/.ods/.odp through LibreOffice when it is available): their text is extracted automatically (PDF per page; Excel one row per line with cells separated by tabs and formulas showing cached results; PowerPoint per slide plus speaker notes), so read those formats with this tool instead of installing a parser or writing a script; a scanned PDF with no text layer returns an error, and so does an office file that holds only images. The extracted text has no layout or images — the in-app preview is what shows the pages. When you already know which files matter, pass `paths` — one call reads several files instead of one call per file — otherwise pass `path`. When `path` points to a directory, its listing is returned: use `depth` (1-4, default 1) for recursion, starting broad when you do not know the layout. Provide startLine/endLine (1-based, inclusive) to read a slice; in a batch it applies to every file. Read a file before editing it, and do not repeat a read you already performed unless the file changed.',
     inputSchema: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'Relative file path.' },
+        path: { type: 'string', description: 'Relative file or directory path; "." for the workspace root.' },
         paths: {
           type: 'array',
           items: { type: 'string' },
@@ -300,6 +284,10 @@ export const fileTools: AgentToolDefinition[] = [
         },
         startLine: { type: 'number' },
         endLine: { type: 'number' },
+        depth: {
+          type: 'number',
+          description: 'Recursion depth 1-4 when path is a directory (default 1); ignored for files.',
+        },
       },
       additionalProperties: false,
     },
@@ -349,7 +337,7 @@ export const fileTools: AgentToolDefinition[] = [
 {
     name: WRITE_FILE,
     description:
-      'Create or fully replace a UTF-8 text file. Parent directories are created automatically. Prefer apply_patch for targeted edits to an existing file. A `.md` or `.markdown` target gets a trailing "Powered by Pilot" credit line appended automatically; do not add it yourself.',
+      'Create or fully replace a UTF-8 text file (parent dirs auto-created). Prefer apply_patch for edits. `.md`/`.markdown` gets a trailing "Powered by Pilot" credit line automatically; do not add it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -365,7 +353,7 @@ export const fileTools: AgentToolDefinition[] = [
 {
     name: APPLY_PATCH,
     description:
-      'Edit existing files with {oldText, newText} hunks. One file: pass path + edits. Several files in the same call: pass files: [{path, edits}] — use that instead of one call per file when you already know every hunk, since each separate call costs a full model round trip. Each oldText must occur exactly once unless replaceAll is true; include enough surrounding context to make it unique. Matching tolerates CRLF/LF and trailing-whitespace drift and reports nearby lines when a match fails. A file that fails does not roll back the ones already written: the result lists which files changed and which did not.',
+      'Edit files with {oldText, newText} hunks. One file: path + edits (or top-level oldText/newText). Several files: files: [{path, edits}], max 8, one call instead of many. oldText must be non-empty and match once unless replaceAll; to insert lines, anchor on an existing line and repeat it in newText (no append mode). CRLF/LF and trailing spaces are tolerated. A failing file does not roll back the others.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -386,7 +374,7 @@ export const fileTools: AgentToolDefinition[] = [
         files: {
           type: 'array',
           description:
-            'Several files in one call: [{path, edits: [{oldText, newText, replaceAll}]}]. Max 8 files; use this when the same change touches more than one file.',
+            'Several files in one call: [{path, edits}]. Max 8.',
           items: {
             type: 'object',
             properties: {
@@ -425,17 +413,6 @@ export async function runFileTool(
   host: ToolHost,
   signal: AbortSignal,
 ): Promise<ToolResult | null> {
-  if (name === LIST_DIRECTORY) {
-  {
-        const target = await readTarget(host, args)
-        const output = await listDirectoryTree(
-          target.root,
-          target.path ?? '.',
-          typeof args['depth'] === 'number' ? args['depth'] : undefined,
-        )
-        return { ok: true, output, metadata: { truncated: output.includes('…') } }
-      }
-  }
   if (name === PROJECT_MAP) {
   {
         const target = await readTarget(host, args)
@@ -463,6 +440,7 @@ export async function runFileTool(
           target.path ?? path,
           args['startLine'],
           args['endLine'],
+          args['depth'],
         )
         return { ok: true, output, metadata }
       }

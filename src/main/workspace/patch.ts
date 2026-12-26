@@ -240,13 +240,41 @@ export function applyEdit(
   return { ok: true, text: after, line: lineNumberAt(text, targets[targets.length - 1]!.index) }
 }
 
+// 空 oldText 的调用几乎都是模型想「插入」某行之后：patchEdits() 会丢掉这种 edit，
+// 只留下一句 oldText cannot be empty 时模型只会原样重发。把「没有插入模式」和
+// 可照抄的锚点写法一起说出来，一次就能改对。
+export function emptyOldTextHint(args: Record<string, unknown>): string | null {
+  let sawEmpty = false
+  const entries = Array.isArray(args['edits']) ? (args['edits'] as unknown[]) : []
+  if (entries.length > 0) {
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object') continue
+      const record = entry as Record<string, unknown>
+      const oldText = typeof record['oldText'] === 'string' ? record['oldText'] : ''
+      if (!oldText && typeof record['newText'] === 'string') sawEmpty = true
+    }
+  } else {
+    const oldText = typeof args['oldText'] === 'string' ? args['oldText'] : ''
+    if (!oldText && typeof args['newText'] === 'string') sawEmpty = true
+  }
+  if (!sawEmpty) return null
+  return (
+    'oldText cannot be empty: apply_patch only replaces text that already exists, it has no insert or append mode. ' +
+    'To add lines after an existing one, use that line as the anchor and repeat it in newText, e.g. ' +
+    'edits: [{"oldText": "const b = 2", "newText": "const b = 2\\nconst c = 3"}] (re-read the file if you need the exact line). ' +
+    'To create a new file, use write_file instead.'
+  )
+}
+
 export async function applyPatch(
   root: string,
   args: Record<string, unknown>,
 ): Promise<{ output: string; diff: string; metadata: Record<string, unknown> }> {
   const edits = patchEdits(args)
   if (edits.length === 0) {
-    throw new Error('Provide edits: [{oldText, newText}], or oldText/newText. oldText cannot be empty.')
+    const hint = emptyOldTextHint(args)
+    if (hint) throw new Error(hint)
+    throw new Error('Provide edits: [{oldText, newText}], or top-level oldText/newText.')
   }
   const path = typeof args['path'] === 'string' ? args['path'] : ''
   if (!path) throw new Error('path must be a non-empty string')

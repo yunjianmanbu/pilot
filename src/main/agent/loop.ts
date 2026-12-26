@@ -1,5 +1,10 @@
-import { detectEntryPoints, isVerificationCommand, looksLikeTestOutput, narrowVerificationHint } from './checks'
-import { isDeliverableText } from '../../shared/deliverable'
+import {
+  detectEntryPoints,
+  isInlineAssertCommand,
+  isInlineProbeCommand,
+  isVerificationCommand,
+  looksLikeTestOutput,
+} from './checks'
 import {
   COMPACTED_MARKER,
   CURRENT_TASK_HEADER,
@@ -36,7 +41,7 @@ import type {
 } from './loop/types'
 import { MAX_USAGE_SAMPLES } from './loop/types'
 import { isReadOnlyShellCommand } from './permissions'
-import { unparsedArguments } from './tool-arguments'
+import { unparsedArguments, argumentsParseError, looksTruncatedJson } from './tool-arguments'
 import { toolRisk } from './tools/risk'
 import {
   APPLY_PATCH,
@@ -45,12 +50,10 @@ import {
   RUN_COMMAND,
   RUN_E2E,
   RUN_SHELL,
-  RUN_TOOL,
   START_PROCESS,
   WRITE_FILE,
 } from './tools/spec'
 import {
-  MAX_VERIFICATION_REMINDERS,
   canExtend,
   createProgressState,
   extendLimit,
@@ -86,6 +89,17 @@ export type {
 } from './loop/types'
 
 const ZERO_USAGE: AgentUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
+/**
+ * 整条命令行的文本：`run_shell` 只有一串 `command`，`run_command` 把程序与参数
+ * 分开传（`command: "node", args: ["--input-type=module", "-e", ...]`）。判「这条是不是
+ * 内联断言探针」时必须看整行，否则同一个探针换个工具写法就漏判：epic/event-replay
+ * 第 5 轮用 `run_command` 连发 4 条猜期望值的 assert，探针提示一次也没触发。
+ */
+function commandText(args: Record<string, unknown>): string {
+  const command = typeof args['command'] === 'string' ? args['command'] : ''
+  const extra = Array.isArray(args['args']) ? args['args'].map(String).join(' ') : ''
+  return extra ? `${command} ${extra}` : command
+}
 const MAX_OUTPUT_CONTINUATIONS = 3
 /**
  * 续写依然被截断时，换一种提示再救几次。
@@ -96,20 +110,45 @@ const MAX_OUTPUT_CONTINUATIONS = 3
  * 只过了 18 条——「没做完」被伪装成了正常收尾。
  */
 const MAX_TRUNCATION_RESCUES = 2
+/**
+ * 测量阀门：`PILOT_PLAN_COARSE=1` 时按「阶段级计划」量一次单因子——
+ * 跳过「计划条目少于指令任务数就请模型补齐分项」的提醒（[分项计划]），
+ * 并与 tools/plan.ts 里 3-6 条阶段级的 update_plan 描述配合使用。
+ * 默认关闭，产品行为不变。
+ */
+const PLAN_COARSE = process.env['PILOT_PLAN_COARSE'] === '1'
+/**
+ * 测量阀门：`PILOT_PLAN_COARSE_DRY=1` 时在阶段级计划之上再去掉两条让计划反复
+ * 重写的提醒——砍项交代（[计划条目去向]）与超上限截断告知（[计划条数上限]）。
+ * 配合 PLAN_COARSE 用，单独开只关提醒不改描述。默认关闭。
+ */
+const PLAN_COARSE_DRY = process.env['PILOT_PLAN_COARSE_DRY'] === '1'
+/** 测量阀门：`PILOT_NO_REFLECTION=1` 时不注入 [运行反思]。默认关闭。 */
+const NO_REFLECTION = process.env['PILOT_NO_REFLECTION'] === '1'
 /** 续写用尽后的换招指令：停止长推理，立刻动手。 */
 export const TRUNCATION_RESCUE_PROMPT =
   'Your last four messages were each cut off by the model output limit and none called a tool. Stop writing long reasoning. Make one concrete tool call now (write_file, apply_patch or run_command) for the smallest next piece of work, and keep prose under three lines.'
 /** 模型输出被长度上限切断后的续写指令；导出给「设置 → 提示词」。 */
 export const CONTINUE_OUTPUT_PROMPT =
   'Your previous message was cut off by the model output limit. Continue from the exact character where it stopped. Do not repeat anything you already wrote and do not add a preamble.'
+/**
+ * 被截断且「只有思考、没有可见文字」时改用这一句。
+ *
+ * 推理轮的思考不回传到上下文（`answerMessage = null`，`toOpenAIMessage` 也不带
+ * reasoning），所以上下文里根本没有可以「逐字续写」的半句话：发 CONTINUE 只会让
+ * 模型把整段分析从头重想一遍（epic/reserve-ledger-1 实测连撞 3 次 16,384，49,152
+ * 输出全是重来的思考）。这时直接要求它动手。
+ */
+export const REASONING_CUTOFF_PROMPT =
+  'Your previous turn hit the model output limit while it was still reasoning: no visible text and no tool call came out, so nothing from that turn is in the conversation. Do not redo that analysis. Make the next concrete tool call now (write_file, apply_patch or run_command) and keep the reasoning before it to a couple of sentences.'
 /** 空回答重试指令；导出给「设置 → 提示词」。 */
 export const EMPTY_RESPONSE_PROMPT =
   'Your last turn returned no visible text and no tool call. Reply now with your actual answer, or call the tool you need.'
 
 /** 改了工作区状态的工具：它们的「新结果」才说明任务往前走了。 */
 const WRITE_TOOLS = new Set<string>([WRITE_FILE, APPLY_PATCH])
-/** 真实执行过的验证：跑命令、跑 E2E、起服务、跑动态工具。 */
-const VERIFY_TOOLS = new Set<string>([RUN_COMMAND, RUN_SHELL, RUN_E2E, RUN_TOOL, START_PROCESS])
+/** 真实执行过的验证：跑命令、跑 E2E、起服务。 */
+const VERIFY_TOOLS = new Set<string>([RUN_COMMAND, RUN_SHELL, RUN_E2E, START_PROCESS])
 
 /**
  * 一次工具调用对「是不是在做事」的意义。
@@ -158,10 +197,11 @@ const SOFT_NUDGE_DRIFT = 3
 
 const REPLAYABLE_READS = new Set([
   'read_file',
-  'list_directory',
   'search_files',
   'get_file_info',
   'repo_map',
+  'git',
+  // 旧名留在集合里：历史会话记录里的调用重放时同样是只读。
   'git_log',
   'git_diff',
   'git_status',
@@ -227,6 +267,46 @@ function callKey(call: ToolCall): string {
 }
 
 /**
+ * 一次写调用会碰到的文件（规范化后的小写键）。
+ * write_file 看 `path`；apply_patch 看 `path` 与 `files[].path`。
+ * 返回 null 表示目标无法确定，此时该调用不进并行批。
+ */
+function writeTargetKeys(call: ToolCall): string[] | null {
+  const args = call.arguments ?? {}
+  const raw: unknown[] = []
+  if (call.name === WRITE_FILE) raw.push(args['path'])
+  else if (call.name === APPLY_PATCH) {
+    if (args['path'] !== undefined) raw.push(args['path'])
+    if (Array.isArray(args['files'])) {
+      for (const entry of args['files']) {
+        if (entry && typeof entry === 'object') raw.push((entry as Record<string, unknown>)['path'])
+      }
+    }
+  } else return null
+  if (raw.length === 0) return null
+  const keys: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string' || !item.trim()) return null
+    keys.push(writePathKey(item))
+  }
+  return keys
+}
+
+/** 写目标归一化：去掉 `.`、折叠 `..`、统一小写与 `/`，并带上 abs/rel 前缀。 */
+function writePathKey(input: string): string {
+  const value = input.trim().replace(/\\/g, '/').replace(/\/+/g, '/').toLowerCase()
+  const drive = value.match(/^[a-z]:\//)
+  const rooted = drive ? drive[0] : value.startsWith('/') ? '/' : ''
+  const parts: string[] = []
+  for (const segment of value.slice(rooted.length).split('/')) {
+    if (!segment || segment === '.') continue
+    if (segment === '..') parts.pop()
+    else parts.push(segment)
+  }
+  return `${rooted ? 'abs' : 'rel'}:${rooted}${parts.join('/')}`
+}
+
+/**
  * 参数被输出上限截断时回给模型的错误。
  *
  * 关键在于把归因说对：工具报「缺 items」时，模型会去改字段名与结构，而真正的
@@ -234,6 +314,19 @@ function callKey(call: ToolCall): string {
  * 办法，并明确禁止原样重试；第二次起升级为强制换写法。
  */
 function truncatedArgumentsError(name: string, raw: string, seen: number): string {
+  if (!looksTruncatedJson(raw)) {
+    // 不是截断，是一个多余的括号/字符：说对归因，否则模型会缩短探针重发并再次写残。
+    const reason = argumentsParseError(raw).replace(/\s*\(line \d+ column \d+\)$/, '')
+    return (
+      `${name} was NOT executed: its arguments are not valid JSON (${reason}) after ${raw.length} characters. ` +
+      'Nothing was cut off — the call ended with a stray bracket or character. ' +
+      'Re-send the same call with valid JSON: the args array closes with ] and the object with } — no extra } or ) between the last string and the ]. ' +
+      'Keep the script free of inner double quotes so the escaping cannot slip. ' +
+      (seen >= 2
+        ? `This is invalid-JSON call #${seen} for ${name}: do not repeat the same shape - change the approach (write the script to a file and run that file).`
+        : 'Do not shrink the call for this reason.')
+    )
+  }
   const head =
     `${name} was NOT executed: its arguments are not valid JSON. ` +
     `Only ${raw.length} characters were received, because the model's output was cut off at its limit.`
@@ -341,18 +434,38 @@ export function withLanguageReminder(
   reminder: string | undefined,
 ): AgentMessage[] {
   if (!reminder) return messages
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index]
-    if (!message) continue
-    // A context summary is a user-role message that stands in for older turns;
-    // landing the rule there would bury it in the folded history.
-    if (message.role !== 'user' || message.contextSummary) continue
-    if (message.content.includes(reminder)) return messages
-    const next = messages.slice()
-    next[index] = { ...message, content: `${message.content}\n\n${reminder}` }
-    return next
+  // Only a real user turn keeps the rule. The loop pushes its own reminders
+  // (运行反思, 分项收口, 续写, 计划…) as role 'user'; landing the rule on one of
+  // those moves it off the task message, so between steps the task message
+  // changes and the prompt-cache prefix diverges exactly there. Measured on
+  // epic (n=16): every cache re-read of 11–17K miss tokens landed on the step
+  // right after [运行反思], because the reminder had jumped to that message.
+  const anchor = (message: AgentMessage | undefined): boolean =>
+    message?.role === 'user' && !message.contextSummary && !message.internal && !message.earlierWork
+  let index = -1
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (anchor(messages[i])) {
+      index = i
+      break
+    }
   }
-  return messages
+  // A transcript with no real user turn (resumed from a summary only) keeps the
+  // old behaviour: the last user-role message that is not a summary.
+  if (index < 0) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const message = messages[i]
+      if (message && message.role === 'user' && !message.contextSummary) {
+        index = i
+        break
+      }
+    }
+  }
+  if (index < 0) return messages
+  const message = messages[index]!
+  if (message.content.includes(reminder)) return messages
+  const next = messages.slice()
+  next[index] = { ...message, content: `${message.content}\n\n${reminder}` }
+  return next
 }
 
 /**
@@ -360,9 +473,12 @@ export function withLanguageReminder(
  * the model answers without tools, a limit is reached, or the user cancels.
  * The loop is transport- and UI-agnostic; callers supply the model and tools.
  */
-/** 达到这个任务数就提示模型先建分批计划。 */
+/**
+ * 任务数达到这么多就算「不是小任务」：只用于小任务软门（不拦模型主动新建
+ * 分批计划），不再触发分批硬门。
+ */
 const BATCH_HINT_TASKS = 5
-/** 已改动这么多文件仍没有分批计划时，分批门兑底拦一次。 */
+/** 已改动文件数达到这么多也算「不是小任务」，理由同上。 */
 const BATCH_GATE_PATHS = 8
 /** 同一轮里计划改写最多连拒这么多次，超过则放行并留痕。 */
 const MAX_PLAN_GUARD_REJECTS = 3
@@ -371,7 +487,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   // A dynamic budget replaces the static cap: `maxSteps` here is the *current*
   // allowance, which grows as the run keeps producing new evidence. `stepCeiling`
   // is the real stop. Without a budget the old fixed behaviour is unchanged.
-  const stepBudget: StepBudget | undefined = options.stepBudget
+  let stepBudget: StepBudget | undefined = options.stepBudget
   /**
    * 分批门与分批提示只认「真正要做的事」的件数。
    *
@@ -380,10 +496,12 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
    * `tax-per-line` 就这么被拦了一次。未提供时退回 taskCount，旧行为不变。
    */
   const subtaskCount = options.substantiveTasks ?? stepBudget?.taskCount ?? 1
-  const stepCeiling = Math.max(
+  let stepCeiling = Math.max(
     1,
     stepBudget ? stepBudget.ceiling : (options.maxSteps ?? 200),
   )
+  /** 只读分析预算已因实际写入工作区换成 `budgetAfterWrite`（见下方 for 循环顶部）。 */
+  let budgetEscalated = false
   let maxSteps = Math.max(
     1,
     stepBudget ? Math.min(stepBudget.initial, stepCeiling) : stepCeiling,
@@ -407,6 +525,15 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   // 多条独立运行。门只在工具真的被提供时才启用，否则会提醒一个无法调用的工具。
   const batchTool = options.batchToolName ?? 'plan_batches'
   const batchToolOffered = tools.has(batchTool)
+  /**
+   * 分批门（硬门：要求先建批次计划）只在用户原话明确要「整摊落地」时武装。
+   * 「任务数 ≥ 5」「已改文件 ≥ 8」两支已去掉：长任务对比（currency-settle /
+   * event-replay / refund-audit）里，event-replay 与 refund-audit 各被这两支
+   * 拦掉一次正常写文件，拦截后模型都没有建批次计划，只多花 1 步重试；refund-audit
+   * 还因此去写 plan_batches，参数撑到 16,384 输出上限被截断又浪费 1 步。
+   * 量化见 tmp/bench/summary-longcmp.md。
+   */
+  const batchGateArmed = batchToolOffered && options.largeFromPrompt === true
   const maxParallelReadTools = Math.max(
     1,
     Math.min(8, Math.round(options.maxParallelReadTools ?? 8)),
@@ -429,6 +556,24 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   )
 
   let messages: AgentMessage[] = [...options.messages]
+  /**
+   * 内部提醒的落点：能贴就贴在本步最后一条 tool 结果末尾，而不是新起一条 user 消息。
+   *
+   * 实测（tmp/bench/probe-cache2.mjs，同一前缀只换结尾）：末尾是 tool 结果时
+   * prompt 30,236 / 缓存命中 30,080（miss 156）；末尾换成一条 user 消息时 prompt
+   * 掉到 22,841 且整段对话的缓存前缀失配（live 日志里 cached 从 29,568 掉到 9,728，
+   * 一次注入多花约 13k miss token ≈ 0.013 元，相当于一次 epic 运行的 1/4 成本）。
+   * 所以只有末尾不是 tool（例如刚续写过一次回答）时才退回新起 user 消息。
+   */
+  const pushNote = (note: AgentMessage): void => {
+    const last = messages[messages.length - 1]
+    if (last && last.role === 'tool') {
+      const body = typeof last.content === 'string' ? last.content : ''
+      messages[messages.length - 1] = { ...last, content: `${body}\n\n${note.content}` }
+      return
+    }
+    messages.push({ ...note, role: 'user', internal: true })
+  }
   // A multi-task instruction gets the discipline that splitting it into several
   // turns would have imposed: one item at a time, each closed out with its own
   // evidence before the next starts. Without this, a five-task prompt tends to
@@ -439,7 +584,12 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       internal: true,
       content:
         `[分批执行] 本轮指令包含约 ${stepBudget.taskCount} 个独立任务。按拆分执行的同一套纪律处理：` +
-        '用 update_plan 为每一项列一条（不要合并，也不要额外扩张）；' +
+        // 计划工具在 `plan` 延迟组里，本轮默认不下发。此时再写「用 update_plan 为每一项列一条」
+        // 等于逼模型先去 enable_tools 解锁，实测三个长任务全部在第 1 步就解锁，延迟组形同虚设
+        // （deferred 臂 64 步 / 0.508 元，回到 control 水平）。解锁与否只能由用户诉求决定。
+        (options.planningToolsOff === true
+          ? '不必列清单，也不要为了列清单去解锁计划工具；逐项推进即可：'
+          : '用 update_plan 为每一项列一条（不要合并，也不要额外扩张）；') +
         // 一次发给五条时，顺序是模型自己定的：拆分执行时这份顺序由用户在每一轮里
         // 给出，单轮批量没有这个输入。不写这一条，模型会按收到的编号排（实测见
         // tests/plan-order.test.ts 注释），于是「先改依赖、再改被它影响的」这种
@@ -448,9 +598,8 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         '顺序按依赖而不是按收到的编号：别的项要等它的放前面，互不依赖的保持原顺序，顺序与指令不同就在 goal 里说明原因；' +
         '一次只推进一项，当前项验证通过就标记 done 再进入下一项；' +
         '不要在不同任务之间来回切换上下文。' +
-        (batchToolOffered && subtaskCount >= BATCH_HINT_TASKS
-          ? `任务数达到 ${subtaskCount} 项，超出一轮能交付的量：先用 ${batchTool} 把这批工作拆成多条批次（每条批次写成能独立执行的完整指令），再从第一批开始。`
-          : '') +
+        // 这里不再按任务数提示「先用 plan_batches」：分批门收窄到只认用户原话的
+        // 整摊活之后，数量多只要求逐项推进，不把模型引去多调一轮批次计划。
         '全部任务都处理完后，收尾报告里逐项给出「已完成（怎么验证的）/ 未完成（缺什么）」。',
     })
   }
@@ -474,6 +623,19 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   // error in the process box and cannot tell why nothing asked for approval.
   let denyNoticeSent = false
   let mutationSeq = 0
+  // 上一条 exec 调用（run_shell / run_command）的命令键与输出：紧接着原样重发同一条
+  // 命令时中间没有任何改动，输出必然一样。弱模型会在这里空转：epic/event-replay 在
+  // reasoningEffort=off 下把同一条 5 KB 内联断言连发了 23 次（29 步、成本 0.2255），
+  // 每步都在重传整段命令和整段报错。相同命令的直接重发不再执行，回上次结果加提示；
+  // 写文件或跑别的调用后清空，所以「改了代码再跑同一条命令」不受影响。
+  let lastExec: {
+    key: string
+    callId: string
+    ok: boolean
+    output: string
+    error?: string
+    metadata?: ToolResult['metadata']
+  } | null = null
 
   // Reads from earlier user turns remain in the transcript. Remember them so a
   // new run can re-read the file, compare the result, and reuse the earlier
@@ -532,19 +694,15 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
     if (changedPaths.size > 0) verification.checkedAfterLastEdit = result.ok
     options.onVerification?.({ ...verification, filesChanged: changedPaths.size > 0 })
   }
-  // Set once the model has delivered a report-shaped answer. The verification
-  // gate reads it: past that point asking for a check no longer prevents an
-  // unverified claim, it only makes the model re-open finished work.
-  let deliveredReport = false
   let continuations = 0
   let step = 0
   let planSeen = options.hasPlan === true
   let planGateUsed = false
   let mutationsSeen = 0
-  // 计划门只在第二次及以后才拦：最常见的单步任务
-  // （改一个文件、跑一次构建）本来就不需要计划，为它们拦一次要花掉一整个往返
-  // （运行周报里这是排第一的重复信号，7 天 68 次）；真正的多步任务到第二个改动
-  // 时仍会被提醒。
+  // 计划提醒只在第二次及以后才出现：最常见的单步任务（改一个文件、跑一次构建）
+  // 本来就不需要计划；真正的多步任务到第二个改动时会被提醒。附在工具结果后的
+  // 那句文字，由 appendResult 消费后清空。
+  let pendingPlanReminder = ''
   // 分批门的两个状态：batchPlanSeen 见到成功建立的批次计划就永久放行；
   // batchGateUsed 保证这道门每轮最多拦一次，模型不建计划时也不会被卡死。
   let batchPlanSeen = options.hasBatchPlan === true
@@ -567,22 +725,10 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
     filesChanged: false,
     checkedAfterLastEdit: false,
   }
-  // One reminder per task item, not one per run: a batch that edits for task 1,
-  // checks it, then edits for task 2 must be asked again, exactly as five
-  // separate turns would have been. A single request keeps the old behaviour.
-  // Capped: every reminder is an extra model request, and a write re-arms the
-  // gate, so an unchecked batch of twelve items would otherwise spend a tenth
-  // of its steps on the same question. Past the cap the close-out still reports
-  // the run as unverified, so the gap stays visible instead of being dropped.
-  let verificationReminders = 0
-  const verificationReminderLimit =
-    options.stepBudget && options.stepBudget.taskCount >= 2
-      ? Math.min(options.stepBudget.taskCount, MAX_VERIFICATION_REMINDERS)
-      : 1
   // A multi-task instruction relies on the plan having one item per task: the
-  // per-item verification reminders and the close-out check below both count
-  // plan items. Track the plan the model actually submitted instead of trusting
-  // the first "list every task" instruction to have been followed.
+  // close-out checks below count plan items. Track the plan the model actually
+  // submitted instead of trusting the first "list every task" instruction to
+  // have been followed.
   // Count starts from the instruction's requested tasks, but a single-task-looking
   // instruction can still turn into a multi-item plan: the model writes several
   // items itself, then stops after some of them with the rest still open. The
@@ -590,7 +736,12 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   // the accepted plan below and every gate keyed on it follows. Without this a
   // long unnumbered instruction stayed at taskCount=1 forever and no close-out
   // was ever asked (real run: 7-item plan, 4 items left open, status=completed).
-  let batchTaskCount = stepBudget && stepBudget.taskCount >= 2 ? stepBudget.taskCount : 0
+  let batchTaskCount =
+    options.planningToolsOff === true
+      ? 0
+      : stepBudget && stepBudget.taskCount >= 2
+        ? stepBudget.taskCount
+        : 0
   // A split batch produces one final answer per task, so a single run is allowed
   // the same number of close-out attempts instead of one. Capped at three: a
   // model that refuses to update its plan gets a few chances, not a loop.
@@ -668,6 +819,16 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   const failureLog: string[] = []
   let failureTotal = 0
   let stepFailures = 0
+  // 连续失败的内联断言探针（`node -e "assert …"`）计数：成功一次就清零。
+  // 内联断言探针失败时提醒：模型通常是在猜期望值，再发一条改过期望的 assert
+  // 只是再猜一次（loop-reflection.test.ts 的两处断言依赖这里只提醒一次）。
+  let assertProbeFailures = 0
+  let assertProbeNotes = 0
+  // 打印式探针以非 0 退出（领域异常没包进 try/catch、导入名写错）：
+  // 实测（cov8+cov9 的 6 次探针报错，其中 epic/reserve-ledger 一轮连抛 3 次）
+  // 这种失败从来不进 assertProbeFailures，模型一次提醒也拿不到。
+  let throwProbeFailures = 0
+  let throwProbeNotes = 0
   let emptyResponses = 0
   /** 续写用尽后换招重试的次数，见 MAX_TRUNCATION_RESCUES。 */
   let truncationRescues = 0
@@ -676,7 +837,6 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   // transcript shows rather than what the dedupe bookkeeping believes.
   let dedupedReads = 0
   let reflectedAtFailure = 0
-  let toolsmithHintSent = false
 
   const finish = (
     status: LoopStatus,
@@ -715,6 +875,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       reflections,
       dedupedReads,
     },
+    ...(budgetEscalated ? { budgetEscalated } : {}),
     summarizeFailures,
     ...(lastSummaryText ? { summary: lastSummaryText } : {}),
     ...(error ? { error } : {}),
@@ -809,6 +970,18 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
     result: ToolResult,
     publish = true,
   ): Promise<void> => {
+    if (pendingPlanReminder) {
+      const reminder = pendingPlanReminder
+      pendingPlanReminder = ''
+      result.output = result.output ? `${result.output}\n\n${reminder}` : reminder
+      result.metadata = { ...(result.metadata ?? {}), planReminder: true }
+    }
+    if (result.ok && isInlineAssertCommand(commandText(call.arguments))) {
+      assertProbeFailures = 0
+    }
+    if (result.ok && isInlineProbeCommand(commandText(call.arguments))) {
+      throwProbeFailures = 0
+    }
     const message = toolMessage(call, result, maxToolOutputChars, await entryPointHint(result))
     messages.push(message)
     produced.push(message)
@@ -821,6 +994,8 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
     // 让续跑把「刚才被暂停」误读成「这条命令一直失败」。
     if (result.ok || result.interrupted) return
     const key = callKey(call)
+    if (isInlineAssertCommand(commandText(call.arguments))) assertProbeFailures += 1
+    else if (isInlineProbeCommand(commandText(call.arguments))) throwProbeFailures += 1
     failureCounts.set(key, (failureCounts.get(key) ?? 0) + 1)
     failureTotal += 1
     stepFailures += 1
@@ -989,15 +1164,11 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
     }
     if (result.risk === 'write') {
       // Documentation-only writes (a skill, an MCP config entry) add no code to
-      // verify, so they must not arm the verification gate.
+      // verify, so they do not count as a change that still needs a check.
       if (tools.get(call.name)?.noVerification === true) return
       dirty = true
       checkRan = false
       verification.checkedAfterLastEdit = false
-      // A new edit after a delivered report is a new unverified change: the
-      // gate has to speak again, otherwise "report, then keep editing" would
-      // end as verified just because something was reported earlier.
-      deliveredReport = false
     } else if (result.risk === 'exec' && dirty && !checkRan) {
       if (result.metadata?.['verification'] === true) {
         checkRan = true
@@ -1086,39 +1257,34 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         await emit({
           type: 'notice',
           level: 'warn',
-          message: `「${call.name}」的参数被模型输出上限截断，本次没有执行；已要求它把参数拆小后重试。`,
+          message: looksTruncatedJson(truncated)
+            ? `「${call.name}」的参数被模型输出上限截断，本次没有执行；已要求它把参数拆小后重试。`
+            : `「${call.name}」的参数不是合法 JSON（多了一个括号或字符），本次没有执行；已要求它改正后重发。`,
         })
       }
       return
     }
 
-    // 分批门：规模由用户原话（整个项目 / 1:1 / 全部页面）或已经改过的文件数决定，
-    // 两者都不依赖模型自己写的计划条目数——那正是它能改小的东西。同样是软门：
-    // 每轮最多拦一次，模型据此建批次计划，或说明为什么不需要。
+    // 分批门：只由用户原话的「整摊活」武装（见 batchGateArmed），不依赖模型自己
+    // 写的计划条目数——那正是它能改小的东西。同样是软门：每轮最多拦一次，模型据此
+    // 建批次计划，或说明为什么不需要。
     const largeScale =
       options.largeFromPrompt === true ||
       (subtaskCount ?? 0) >= BATCH_HINT_TASKS ||
       changedPaths.size >= BATCH_GATE_PATHS
     if (
-      largeScale &&
+      batchGateArmed &&
       !batchPlanSeen &&
       !batchGateUsed &&
-      batchToolOffered &&
       (risk === 'write' || risk === 'exec') &&
       !isReadOnlyShellCall(call)
     ) {
       batchGateUsed = true
-      const scale =
-        options.largeFromPrompt === true
-          ? '用户原话要求整摊落地'
-          : subtaskCount >= BATCH_HINT_TASKS
-            ? `约 ${subtaskCount} 个独立任务`
-            : `已改动 ${changedPaths.size} 个文件`
       const result: ToolResult = {
         ok: false,
         output: '',
         error:
-          `分批门：这轮的工作量（${scale}）超出单轮能交付的范围。` +
+          '分批门：这轮的工作量（用户原话要求整摊落地）超出单轮能交付的范围。' +
           `请先调用 ${batchTool} 建立有序批次计划（每条批次是能独立执行的完整指令），` +
           '再回来做第一批。如果这项工作确实一轮能做完，请直接说明理由后重试本操作。',
         risk,
@@ -1133,9 +1299,10 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
     }
 
     // 小任务软门：`plan_batches` 默认下发后，模型能对小任务也新建分批计划。
-    // 规模判据与上面的分批门共用但方向相反：没有任何规模信号却要新建计划时
-    // 拒一次，让它直接用 update_plan 或说明理由后重试（每轮最多拦一次，append
-    // 补批次与已有计划的会话不受限）。
+    // 规模判据仍用上面的 largeScale（含任务数与已改文件数）：数量多时模型主动
+    // 建批次计划不被拦；没有任何规模信号却要新建计划时拒一次，让它直接用
+    // update_plan 或说明理由后重试（每轮最多拦一次，append 补批次与已有计划的
+    // 会话不受限）。
     if (
       call.name === batchTool &&
       batchToolOffered &&
@@ -1246,26 +1413,22 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       }
     }
 
-    // Soft plan gate: the first mutating call runs with a note in place of a
-    // blocked round trip; the second one blocks if no plan exists yet.
+    // 计划提示（原计划门）：第一次改动放行并发 notice；第二次改动仍无计划时
+    // 不再用 ok:false 拒绝——拒一次等于多一个完整往返（长任务对比里计划门 0 次
+    // 硬拦、12 步只做 update_plan），改成在该调用的工具结果后附一句提醒，每轮
+    // 只附一次，模型下一次响应就能看到。
     const mutating = (risk === 'write' || risk === 'exec') && !isReadOnlyShellCall(call)
     if (mutating) mutationsSeen += 1
     if (options.requirePlan && !planSeen && !planGateUsed && mutating && mutationsSeen >= 2) {
       planGateUsed = true
-      const result: ToolResult = {
-        ok: false,
-        output: '',
-        error:
-          '计划门：本轮已执行过一次改动但仍没有计划，任务不只一步。请先调用 update_plan 列出 3-6 个步骤（包含验证步骤），然后再重试这个操作。若任务确实只需一步，可忽略本提示直接重试。',
-        risk,
-      }
-      await appendResult(call, result)
+      pendingPlanReminder =
+        '计划门提醒：本轮已执行两次改动但仍没有任务计划。若这项任务不止一步，' +
+        '请先调用 update_plan 列出 3-6 个步骤（包含验证步骤）再继续。'
       await emit({
         type: 'notice',
         level: 'info',
-        message: '已提醒模型先建立任务计划。',
+        message: '已提醒模型先建立任务计划（不阻塞本次操作）。',
       })
-      return
     }
     if (options.requirePlan && mutating && mutationsSeen === 1 && !planSeen) {
       // 放行但让人看得见：否则没有计划的运行在界面上与有计划的长得一样。
@@ -1379,6 +1542,25 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       return
     }
 
+    if (
+      lastExec &&
+      lastExec.key === key &&
+      (call.name === RUN_SHELL || call.name === RUN_COMMAND)
+    ) {
+      const result: ToolResult = {
+        ok: lastExec.ok,
+        output: `${lastExec.output}\n\n[重复命令已省略] 这条命令在调用 ${lastExec.callId} 刚跑过，期间没有任何改动，再跑一遍输出不会变。先改源码或改断言，再换一条命令；不要原样重发。`,
+        ...(lastExec.error ? { error: lastExec.error } : {}),
+        risk,
+        metadata: { ...(lastExec.metadata ?? {}), cached: true },
+      }
+      if (stepBudget) noteStallStep(progress)
+      dedupedReads += 1
+      if (result.ok) await appendResult(call, result)
+      else await appendFailure(call, result)
+      return
+    }
+
     // A model can loop on an identical failing read. Let it retry once (the
     // failure may be transient), then refuse to re-execute the same call and
     // force a different approach or a user question. Exec and write calls are
@@ -1466,6 +1648,18 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
     if (REPLAYABLE_READS.has(call.name) && result.ok && !result.metadata?.['truncated']) {
       priorReads.set(key, { callId: call.id, mutationSeq })
     }
+    if (call.name === RUN_SHELL || call.name === RUN_COMMAND) {
+      lastExec = {
+        key,
+        callId: call.id,
+        ok: result.ok,
+        output: result.output,
+        ...(result.error ? { error: result.error } : {}),
+        ...(result.metadata ? { metadata: result.metadata } : {}),
+      }
+    } else if (!REPLAYABLE_READS.has(call.name)) {
+      lastExec = null
+    }
     if (!REPLAYABLE_READS.has(call.name)) mutationSeq += 1
     noteResult(call, result)
     recordVerification(call, tool, result, step)
@@ -1475,26 +1669,57 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   }
 
   /**
-   * The longest prefix of the remaining calls that is read-only and
-   * auto-approved, capped at `maxParallelReadTools`. Two or more are executed
-   * concurrently; policy verdicts are cached so a fallback to the sequential
-   * path does not re-classify.
+   * The longest auto-approved prefix of the remaining calls, capped at
+   * `maxParallelReadTools`. Two or more are executed concurrently; policy verdicts
+   * are cached so a fallback to the sequential path does not re-classify.
    *
-   * Deliberately a *prefix*: a read that follows a write in the same block must
-   * still observe the written file, so crossing a mutating call would change
-   * what the model sees.
+   * Two kinds of batch, never mixed:
+   * - reads: a read that follows a write in the same block must still observe the
+   *   written file, so a mutating call ends the prefix;
+   * - writes (write_file / apply_patch): only when every call targets a disjoint
+   *   file and no gate is pending (plan seen, batch gate not armed). The plan and
+   *   batch gates live in the sequential path, so a write batch must not bypass
+   *   them; `mutationSeq` still advances once per write after the batch.
    */
   const takeParallelPrefix = async (
     calls: ToolCall[],
   ): Promise<Array<{ call: ToolCall; tool: AgentToolDefinition }>> => {
     if (maxParallelReadTools < 2) return []
+    const first = calls[0]
+    const firstTool = first ? tools.get(first.name) : undefined
+    if (!first || !firstTool) return []
+    const writing = firstTool.risk === 'write' && WRITE_TOOLS.has(first.name)
+    if (writing) {
+      // 未建计划时，第二次写本该被计划门拦下；未建批次计划且规模已到分批门时
+      // 第一写本该被分批门拦下。两种情况都退回串行，让门有机会说话。
+      if (options.requirePlan && !planSeen) return []
+      if (batchGateArmed && !batchPlanSeen && !batchGateUsed) return []
+    } else if (firstTool.risk !== 'read') return []
     const prefix: Array<{ call: ToolCall; tool: AgentToolDefinition }> = []
+    const claimed = new Set<string>()
+    let style = ''
     for (const call of calls) {
       const tool = tools.get(call.name)
-      if (!tool || tool.risk !== 'read') break
-      const raw = await resolvePolicy(tool, call)
-      if (decisionOf(raw) !== 'auto') break
-      prefix.push({ call, tool })
+      if (!tool) break
+      if (writing) {
+        if (tool.risk !== 'write' || !WRITE_TOOLS.has(call.name)) break
+        const targets = writeTargetKeys(call)
+        if (!targets) break
+        const marker = targets[0]!.slice(0, targets[0]!.indexOf(':'))
+        // 绝对路径与相对路径混在一批里无法判断是否指向同一文件，退回串行。
+        if (style !== '' && marker !== style) break
+        if (targets.some((key) => claimed.has(key))) break
+        const raw = await resolvePolicy(tool, call)
+        if (decisionOf(raw) !== 'auto') break
+        style = marker
+        for (const key of targets) claimed.add(key)
+        prefix.push({ call, tool })
+      } else {
+        if (tool.risk !== 'read') break
+        const raw = await resolvePolicy(tool, call)
+        if (decisionOf(raw) !== 'auto') break
+        prefix.push({ call, tool })
+      }
       if (prefix.length >= maxParallelReadTools) break
     }
     return prefix.length >= 2 ? prefix : []
@@ -1616,6 +1841,14 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         result.durationMs ??= Date.now() - startedAt
         // 暂停/停止后工具报的失败按中断处理：用户要的是「停」，不是红色报错。
         if (signal?.aborted && !result.ok) result.interrupted = true
+        // 写批同样要跑保存后钩子，与串行路径保持一致（否则并行写会跳过格式化）。
+        if (result.ok && result.risk === 'write' && options.postEdit) {
+          const hookOutput = await options.postEdit(entry.call, entry.tool, result).catch(() => null)
+          if (hookOutput) {
+            result.output = `${result.output}\n\n${hookOutput}`
+            result.metadata = { ...(result.metadata ?? {}), hookOutput: true }
+          }
+        }
         // Cancellation is not a failed test and must not erase the last completed check.
         recordVerification(entry.call, entry.tool, result, step)
         entry.result = result
@@ -1659,6 +1892,12 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         })
       }
       noteResult(entry.call, result)
+      // 串行路径每写一次都推进 mutationSeq；并行写批同样要推进，否则批后的读会
+      // 被当成「其间没有变更」而命中重复读取的捷径。
+      if (!REPLAYABLE_READS.has(entry.call.name)) {
+        mutationSeq += 1
+        lastExec = null
+      }
     }
 
     // Append in the original call order, even though execution completed out of
@@ -1675,6 +1914,30 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       stepFailures = 0
       await refreshTools()
       if (signal?.aborted) throw abortError()
+      // 只读分析这一轮只要真的写了工作区，它就不再是只读分析：意图判定把
+      // 「有个问题：…」这类报障读成「只需排查」时，这一轮原本只有 34 步分析额度，
+      // 修到一半就被切断（2026-12-24 那一轮改了 6 个文件、给出完整结论，界面仍停在
+      // 「达到步数上限」）。写文件是比意图判定更硬的事实：第一次写入就换成普通任务
+      // 预算，关掉只读分析的按步收尾，并告诉模型按普通任务继续。
+      if (!budgetEscalated && options.budgetAfterWrite && (dirty || changedPaths.size > 0)) {
+        budgetEscalated = true
+        stepBudget = options.budgetAfterWrite
+        stepCeiling = Math.max(stepCeiling, stepBudget.ceiling)
+        maxSteps = Math.max(maxSteps, Math.min(stepCeiling, step + stepBudget.initial))
+        pushNote({
+          role: 'user',
+          internal: true,
+          content:
+            '[预算调整] 这一轮已经改动了工作区，不再按只读分析处理：系统提示里的只读分析规则（不编辑文件、约 20 次工具调用上限）不再适用，' +
+            '按普通任务继续——可以修改文件、跑验证并更新计划。' +
+            `当前上限 ${maxSteps} 步（最高 ${stepCeiling} 步，有进展会继续延展）。`,
+        })
+        await emit({
+          type: 'notice',
+          level: 'info',
+          message: `已改动工作区，不再按只读分析处理：步数预算换成普通任务额度（${maxSteps}/${stepCeiling} 步）。`,
+        })
+      }
       if (maxTokens > 0 && usage.totalTokens >= maxTokens) {
         await emit({
           type: 'notice',
@@ -1696,13 +1959,13 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       // extra message, not two.
       const tokenWrapAt = maxTokens > 0 ? maxTokens * 0.85 : 0
       if (
-        options.budgetWrapUp &&
+        (options.budgetWrapUp || budgetEscalated) &&
         !closeOutSent &&
         tokenWrapAt > 0 &&
         usage.totalTokens >= tokenWrapAt
       ) {
         closeOutSent = true
-        messages.push({
+        pushNote({
           role: 'user',
           internal: true,
           content:
@@ -1748,7 +2011,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
           step < maxSteps
         ) {
           stallCloseOutSent = true
-          messages.push({
+          pushNote({
             role: 'user',
             internal: true,
             content:
@@ -1788,7 +2051,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
             // 模型看不到 notice，只能靠消息：连续只读一段后就把它自己的“漂移时长”
             // 摆出来，但不因此扣额度或强制收尾——这是提示，不是新的终止条件。
             if (progress.drift >= DRIFT_NUDGE_AT) {
-              messages.push({
+              pushNote({
                 role: 'user',
                 internal: true,
                 content:
@@ -2099,7 +2362,6 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         }
       }
 
-        if (answerMessage && isDeliverableText(answerMessage.content)) deliveredReport = true
 
       const willContinue =
         toolCalls.length === 0 &&
@@ -2129,7 +2391,13 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       if (toolCalls.length === 0) {
         if (willContinue) {
           continuations += 1
-          messages.push({ role: 'user', content: CONTINUE_OUTPUT_PROMPT, internal: true })
+          // 上下文里有半句话才谈得上续写；纯推理的截断没有任何可续的内容，改发「立刻动手」。
+          const resumable = answer.trim().length > 0
+          pushNote({
+            role: 'user',
+            content: resumable ? CONTINUE_OUTPUT_PROMPT : REASONING_CUTOFF_PROMPT,
+            internal: true,
+          })
           continue
         }
         // 续写用尽却仍被长度切断：这不是正常收尾，是输出预算耗尽。接着写没用
@@ -2141,7 +2409,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
           step < maxSteps
         ) {
           truncationRescues += 1
-          messages.push({ role: 'user', content: TRUNCATION_RESCUE_PROMPT, internal: true })
+          pushNote({ role: 'user', content: TRUNCATION_RESCUE_PROMPT, internal: true })
           await emit({
             type: 'notice',
             level: 'warn',
@@ -2155,48 +2423,11 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         // run silently with an empty result.
         if (answerMessage === null && emptyResponses < 1 && step < maxSteps) {
           emptyResponses += 1
-          messages.push({ role: 'user', content: EMPTY_RESPONSE_PROMPT, internal: true })
+          pushNote({ role: 'user', content: EMPTY_RESPONSE_PROMPT, internal: true })
           await emit({
             type: 'notice',
             level: 'info',
             message: '模型本轮没有返回内容，已提醒它给出结论。',
-          })
-          continue
-        }
-        // Verification runs before the per-item close-out. Closing out a batch
-        // while the current edit is still unverified would invite the model to
-        // report an item as done on work nobody checked.
-        // A run that already put its report on screen is not asked again. The
-        // reminder exists so a change is never announced as done before it is
-        // checked; once the answer is delivered, asking makes the model reopen
-        // the work and write a second answer, and the reader cannot tell which
-        // of the two is the conclusion. The gap stays visible instead: the
-        // close-out below still reports the run as unverified.
-        if (
-          options.verificationGate !== false &&
-          dirty &&
-          !checkRan &&
-          !deliveredReport &&
-          verificationReminders < verificationReminderLimit
-        ) {
-          verificationReminders += 1
-          const paths = [...changedPaths].slice(0, 6)
-          // The project-wide list names every check the repo can run; following it
-          // after each edit reruns the whole suite. Narrow it to what this change
-          // needs, and for visual files ask for one launch instead of one per tweak.
-          const narrow = narrowVerificationHint([...changedPaths], options.verificationHint ?? '')
-          const hint = narrow ? `\n建议运行的检查：${narrow}` : ''
-          messages.push({
-            role: 'user',
-            internal: true,
-            content:
-              `[验证检查] 你修改了 ${paths.length > 0 ? paths.join('、') : '工作区文件'}，但之后没有成功运行任何验证命令。` +
-              `请现在运行最窄的检查（单个测试文件、类型检查或 lint）确认改动；如果确实无法验证，请明确说明原因并直接给出结论。${hint}`,
-          })
-          await emit({
-            type: 'notice',
-            level: 'info',
-            message: '改动尚未验证，已提醒模型运行检查。',
           })
           continue
         }
@@ -2221,7 +2452,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
                   .map((item) => item.text)
                   .slice(0, 6)
                   .join('；')}。`
-            messages.push({
+            pushNote({
               role: 'user',
               internal: true,
               content:
@@ -2257,15 +2488,6 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
                   .join('；')}——最终回答可能只覆盖已完成部分。`,
             })
           }
-        }
-        if (options.verificationGate !== false && dirty && !checkRan) {
-          // The gate already asked once. Never end silently as if the change
-          // were verified: the UI and the run record both keep this visible.
-          await emit({
-            type: 'notice',
-            level: 'warn',
-            message: '任务结束时改动仍未运行验证命令；这次结果按“未验证”处理。',
-          })
         }
         return finish('completed')
       }
@@ -2304,6 +2526,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       // before continuing instead of silently retrying. The prompt is capped so
       // a broken tool cannot turn the run into an expensive reflection loop.
       if (
+        !NO_REFLECTION &&
         reflectionAfterFailures > 0 &&
         maxReflections > 0 &&
         reflections < maxReflections &&
@@ -2315,7 +2538,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         reflections += 1
         reflectedAtFailure = failureTotal
         const digest = failureLog.slice(-6).join('\n')
-        messages.push({
+        pushNote({
           role: 'user',
           internal: true,
           content:
@@ -2333,38 +2556,82 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         })
       }
 
-      // A repeated failure can mean a missing reusable capability instead of a
-      // bad command. Offer the toolsmith path once, with the boundaries stated
-      // explicitly, and let the model decide whether it is warranted.
-      if (
-        options.toolsmith === true &&
-        !toolsmithHintSent &&
-        failureTotal >= 3 &&
-        step < maxSteps
-      ) {
-        toolsmithHintSent = true
-        messages.push({
+      // 内联断言探针失败一次就提醒：模型通常是在猜期望值，再发一条改过期望的 assert
+      // 只是第二次猜。让它先拿真实输出，对照需求再判断是源码错还是期望错。
+      // 只提醒一次，贴在本步最后一条 tool 结果尾巴上（不改前缀，缓存还能命中）。
+      // 仍在连续失败时再补一条短提醒：真实轨迹里提醒之后模型还会连发 2–3 条
+      // 改过期望的断言（cov4+cov5 中 26 次探针失败里有 17 次下一步还是探针）。
+      if (assertProbeNotes === 0 && assertProbeFailures >= 1 && step < maxSteps) {
+        assertProbeNotes = 1
+        pushNote({
           role: 'user',
           internal: true,
           content:
-            '[能力缺口] 本次运行已连续出现多次工具失败。如果根因是缺少一个会反复用到的能力（例如批量登录授权测试环境、固定格式转换、调用某个内部接口），而不是一次性的命令错误，可以先调用 list_tools 检查是否已有等价工具；确实没有时：\n' +
-            '1) 用 subagent(mode="toolsmith") 在 .pilot/tools/<name>/ 写 tool.json、入口文件和自测文件；\n' +
-            '2) 用 register_tool 登记，只有自测通过才会被批准；\n' +
-            '3) 用 run_tool 传入 JSON 参数运行，并按输出修正。\n' +
-            '升级已有工具：先用 list_tools 查重；同名工具已存在时改写它再 register_tool（版本自动 +1，旧版本保留为快照），不要复制成新工具；新版本自测或运行回归时用 rollback_tool 回到上一个批准版本。\n' +
-            '如果工具已多次成功、且没有写死本仓库的绝对路径（不依赖工作区即可复用），用 promote_tool 提升为系统默认工具：之后每个工作区都自带它，升级与回滚仍然有效。只做过一次的工具不要提升。\n' +
-            '边界：工具只能访问 localhost 或「设置 → 测试目标」里已登记的地址；不得写入或外传任何密钥、Cookie 或真实用户凭据；不得为未授权的验证码训练识别或绕过代码；一次性任务不要造工具。',
+            '[探针失败] 你写的内联 assert 失败了。先别改期望值再发一条断言——那只是再猜一次：\n' +
+            '1) 把断言换成打印——只跑 `console.log(JSON.stringify(实际返回值))`，拿到真实输出；\n' +
+            '2) 拿真实输出对照需求原文逐行判断：是源码写错，还是你猜的期望写错；\n' +
+            '3) 源码错就改源码一次，期望错就直接把期望改成需求原文写明的值（需求没写错误类型就不要断言类型）；\n' +
+            '4) 一个探针里串了多条断言时，第一条失败就停下，后面的检查根本没跑——按需求逐条拆成小探针，不要再整串重跑。',
         })
         await emit({
           type: 'notice',
           level: 'info',
-          message: '检测到反复失败，已提示模型评估是否可以沉淀为可复用工具。',
+          message: '内联断言失败，已提示改用打印式探针。',
+        })
+      } else if (assertProbeNotes === 1 && assertProbeFailures >= 2 && step < maxSteps) {
+        assertProbeNotes = 2
+        pushNote({
+          role: 'user',
+          internal: true,
+          content:
+            '[探针又失败] 连续两条自写断言失败了。下一条命令只打印、不 assert：\n' +
+            '`node --input-type=module -e "import { x } from \'./src/x.js\'; console.log(JSON.stringify(x()))"`；\n' +
+            '一次只验证一个场景，不要改仓库里的测试文件，也不要重跑刚才那串断言。',
+        })
+        await emit({
+          type: 'notice',
+          level: 'info',
+          message: '内联断言再次失败，已提示改为打印式探针。',
+        })
+      }
+
+      // 打印式探针抛异常（不是 assert 猜错）：整条命令变成报错，模型却拿不到提示。
+      if (throwProbeNotes === 0 && throwProbeFailures >= 1 && step < maxSteps) {
+        throwProbeNotes = 1
+        pushNote({
+          role: 'user',
+          internal: true,
+          content:
+            '[探针抛错] 这条打印式探针以非 0 退出：脚本里某一次调用直接抛了异常，整条命令就变成了报错。下一条探针：\n' +
+            '1) 用命名空间导入（`import * as m from \'./src/x.js\'` 再取 `m.foo`）——导入名猜错时在探针里表现为 undefined，而不是加载器报错；\n' +
+            '2) import 留在顶层（`import` 写进 try 里是 SyntaxError），import 之后的全部语句包进一层 try/catch：`try { ...调用与打印... } catch (e) { console.log(\'THREW\', e.constructor.name, e.message) }`——任何一次调用（包括你以为会成功的那个）都可能抛，逐调用包助手总会漏掉一个；输出是 SyntaxError（Unexpected end of input）则说明括号没闭合；\n' +
+            '3) 读 e.message（RangeError / Error 等）对照需求：领域异常说明你的调用数据违反了模块校验，判断该改源码还是改数据。',
+        })
+        await emit({
+          type: 'notice',
+          level: 'info',
+          message: '打印式探针抛错，已提示把每次调用包进 try/catch。',
+        })
+      } else if (throwProbeNotes === 1 && throwProbeFailures >= 2 && step < maxSteps) {
+        throwProbeNotes = 2
+        pushNote({
+          role: 'user',
+          internal: true,
+          content:
+            '[探针又抛错] 连续两条探针抛异常了。下一条只验证一个场景，整个脚本包一层顶层 try/catch：\n' +
+            '`node --input-type=module -e "import * as m from \'./src/x.js\'; try { console.log(JSON.stringify(m.foo(1))) } catch (e) { console.log(\'THREW\', e.constructor.name, e.message) }"`',
+        })
+        await emit({
+          type: 'notice',
+          level: 'info',
+          message: '打印式探针再次抛错，已提示单场景打印。',
         })
       }
 
       // A read-only analysis that keeps searching past this point is usually
       // avoiding the answer. Ask once for a conclusion and the remaining gaps.
-      const wrapUpAt = Math.max(0, Math.round(options.wrapUpAt ?? 0))
+      // 换过普通预算之后，只读分析的「停止扩展调查」提醒不再适用。
+      const wrapUpAt = budgetEscalated ? 0 : Math.max(0, Math.round(options.wrapUpAt ?? 0))
       // 收尾提醒点：初始上限前 2 步提醒一次；上限被延展之后，在新的上限前 2 步
       // 再提醒一次。不能守着初始数字不放（延展后它在半途就催收尾，抵消刚拿到的
       // 额度），也不能延展之后再也不提醒（`!canExtend` 只在到达上限时才为真，
@@ -2377,7 +2644,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
           : stepBudget !== undefined && maxSteps > wrapUpSentFor && step >= maxSteps - 2)
       if (wrapUpDue) {
         wrapUpSentFor = maxSteps
-        messages.push({
+        pushNote({
           role: 'user',
           internal: true,
           content:
@@ -2403,7 +2670,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       // and must not get an extra nudge.
       if (
         !softWrapSent &&
-        options.budgetWrapUp !== false &&
+        (options.budgetWrapUp !== false || budgetEscalated) &&
         progress.drift >= SOFT_NUDGE_DRIFT
       ) {
         const softAt =
@@ -2412,7 +2679,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
             : Math.max(6, Math.round(maxSteps * 0.6))
         if (softAt >= 2 && step >= softAt && step < maxSteps) {
           softWrapSent = true
-          messages.push({
+          pushNote({
             role: 'user',
             internal: true,
             content:
@@ -2434,7 +2701,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       // follows has a concrete first action to resume from. Separate from the
       // analysis `wrapUpAt` above: that one says "stop searching", this one says
       // "finish what you are verifying and report".
-      const budgetMargin = options.budgetWrapUp
+      const budgetMargin = options.budgetWrapUp || budgetEscalated
         ? stepBudget
           ? // With a dynamic budget the reminder is only worth sending once the
             // allowance really cannot grow: extending is the preferred outcome,
@@ -2455,7 +2722,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         (step < maxSteps || stepBudget !== undefined)
       ) {
         closeOutSent = true
-        messages.push({
+        pushNote({
           role: 'user',
           internal: true,
           content:
@@ -2474,8 +2741,8 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       // rewrite that dropped untouched work left the model itself unaware of what
       // it had cut. One message per new removal, after the tool result for this
       // step is already in the transcript, and never the same item twice.
-      if (pendingRemovalGaps.length > 0) {
-        messages.push({ role: 'user', internal: true, content: pendingRemovalGaps.join('\n\n') })
+      if (pendingRemovalGaps.length > 0 && !PLAN_COARSE_DRY) {
+        pushNote({ role: 'user', internal: true, content: pendingRemovalGaps.join('\n\n') })
         await emit({
           type: 'notice',
           level: 'info',
@@ -2486,11 +2753,11 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
 
       // 条目上限截断的告知。与上一条同一个位置：此时本步的工具结果已经入列，
       // 追加一条 user 消息不会打断 assistant→tool→assistant 的顺序。
-      if (pendingPlanTrim) {
+      if (pendingPlanTrim && !PLAN_COARSE_DRY) {
         const trim = pendingPlanTrim
         pendingPlanTrim = null
         const lost = trim.submitted - trim.kept
-        messages.push({
+        pushNote({
           role: 'user',
           internal: true,
           content:
@@ -2516,7 +2783,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
         step - lastPlanReminderStep >= reminderEvery
       ) {
         lastPlanReminderStep = step
-        messages.push({
+        pushNote({
           role: 'user',
           internal: true,
           content:
@@ -2528,13 +2795,13 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       // one item per task: a three-item plan for a five-task instruction makes
       // every per-item mechanism (verification reminders, close-out) undercount
       // and lets two tasks finish without ever being reported.
-      if (batchTaskCount >= 2 && !planCoverageAsked && plannedItems.length > 0 && step < maxSteps) {
+      if (batchTaskCount >= 2 && !PLAN_COARSE && !planCoverageAsked && plannedItems.length > 0 && step < maxSteps) {
         planCoverageAsked = true
         if (plannedItems.length < batchTaskCount) {
           const shown = plannedItems
             .map((item, index) => `${index + 1}. ${item.text}（${item.status}）`)
             .join('\n')
-          messages.push({
+          pushNote({
             role: 'user',
             internal: true,
             content:
@@ -2572,7 +2839,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
           const listed = open
             .map((item, index) => `${index + 1}. ${item.text}（${item.status}）`)
             .join('\n')
-          messages.push({
+          pushNote({
             role: 'user',
             internal: true,
             content:
@@ -2604,7 +2871,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       !signal?.aborted &&
       !(maxTokens > 0 && usage.totalTokens >= maxTokens)
     ) {
-      messages.push({
+      pushNote({
         role: 'user',
         internal: true,
         content:

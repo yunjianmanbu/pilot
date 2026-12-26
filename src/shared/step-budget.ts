@@ -62,14 +62,7 @@ export const SOFT_START_HEADROOM = 4
 
 /**
  * 批量运行里「改动未验证」提醒的次数上限。
- *
- * 提醒按任务项发放（第一项改完、检查、再去改第二项时必须重新问一次，效果
- * 才等同于拆成多轮），但次数直接等于任务数的上限太贵：每次提醒都是一次
- * 额外的模型请求，而循环层在每次 write 之后都会把 checkRan 置回 false，
- * 所以任务越多、提醒越可能反复触发。超过封顶后不再追问，收尾处仍有
- * 「这次结果按未验证处理」的 warn 兜底，不会静默放过。
  */
-export const MAX_VERIFICATION_REMINDERS = 5
 
 export interface StepBudgetInput {
   /** 本轮用户原始指令，用来数独立任务条数。 */

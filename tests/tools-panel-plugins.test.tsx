@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { setLocale } from '../src/renderer/src/i18n'
-import { ToolCard } from '../src/renderer/src/components/SystemToolsPanel'
+import { ToolCard, toolMatchesFilter } from '../src/renderer/src/components/SystemToolsPanel'
 import { toolSourceLabel } from '../src/renderer/src/components/SessionResourcesPanel'
 import type { ToolCatalogEntry } from '../src/shared/types'
 
@@ -58,13 +58,33 @@ describe('tool panel rows for plugins', () => {
     expect(render(entry({ calls: 12 }))).toContain('调用 12 次')
   })
 
-  it('leaves built-in and MCP rows unchanged', () => {
+  it('leaves built-in rows unchanged', () => {
     expect(render(entry({ source: 'builtin', name: 'read_file', risk: 'read', calls: 3 }))).toContain(
       '内置',
     )
-    expect(toolSourceLabel(entry({ source: 'mcp', server: 'github', plugin: undefined }))).toBe(
-      'MCP · github',
-    )
+  })
+})
+
+describe('插件工具与工具分开列出', () => {
+  const builtin = entry({ source: 'builtin', name: 'read_file', risk: 'read', plugin: undefined, pluginName: undefined })
+  const control = entry({ source: 'control', name: 'add_todo', risk: 'control', plugin: undefined, pluginName: undefined })
+  const plugin = entry({})
+
+  it('「全部」只列工具，不把插件工具混进去', () => {
+    expect(toolMatchesFilter(builtin, 'all')).toBe(true)
+    expect(toolMatchesFilter(control, 'all')).toBe(true)
+    expect(toolMatchesFilter(plugin, 'all')).toBe(false)
+  })
+
+  it('「插件」页签只列插件工具', () => {
+    expect(toolMatchesFilter(plugin, 'plugin')).toBe(true)
+    expect(toolMatchesFilter(builtin, 'plugin')).toBe(false)
+    expect(toolMatchesFilter(control, 'plugin')).toBe(false)
+  })
+
+  it('其他来源页签按来源过滤，不会带出插件工具', () => {
+    expect(toolMatchesFilter(builtin, 'builtin')).toBe(true)
+    expect(toolMatchesFilter(plugin, 'builtin')).toBe(false)
   })
 })
 
@@ -74,9 +94,8 @@ describe('session resources source label', () => {
     expect(toolSourceLabel(entry({ pluginName: undefined }))).toBe('插件')
   })
 
-  it('keeps the existing labels for the other three sources', () => {
+  it('keeps the existing labels for the other sources', () => {
     expect(toolSourceLabel(entry({ source: 'builtin' }))).toBe('内置')
     expect(toolSourceLabel(entry({ source: 'control' }))).toBe('控制')
-    expect(toolSourceLabel(entry({ source: 'dynamic' }))).toBe('自写')
   })
 })

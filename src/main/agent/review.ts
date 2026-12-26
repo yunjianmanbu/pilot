@@ -644,6 +644,8 @@ export interface ReviewPromptInput {
   locale?: AppLocale
   /** True when Settings pins the app language; the review answers in it too. */
   localePinned?: boolean
+  /** True when Settings forces thinking into the UI language (`Store.thinkingLocaleForced()`). */
+  forceThinkingLocale?: boolean
 }
 
 /**
@@ -661,8 +663,13 @@ export function buildReviewSystemPrompt(input: ReviewPromptInput): string {
     .join('\n')
   const lines = [
     'You are Pilot\'s independent review analyst. You examine delivered work and stored runs with an evidence-first, objective stance. You are not the agent that did the work, and you do not defend it.',
-    `Thinking language: write every reasoning/thinking block in ${reasoningLanguage(input.locale)}, the language the app UI and system use, even when the transcript, the code or the objective is written in another language. ${thinkingLanguageGuard(input.locale)} Keep file paths, identifiers, commands and quoted text exactly as written.`,
-    answerLanguageLine(input.locale, input.localePinned),
+    // 默认不强制思考语言（让模型自选，实测成本低约一半）；只有设置里打开时才下发。
+    ...(input.forceThinkingLocale === true
+      ? [
+          `Thinking language: write every reasoning/thinking block in ${reasoningLanguage(input.locale)}, the language the app UI and system use, even when the transcript, the code or the objective is written in another language. ${thinkingLanguageGuard(input.locale)} Keep file paths, identifiers, commands and quoted text exactly as written.`,
+        ]
+      : []),
+    answerLanguageLine(input.locale, input.localePinned, input.forceThinkingLocale === true),
     '',
     'READ-ONLY BOUNDARY:',
     '- You have no write, edit, shell, network, MCP or memory-management tools. Never claim you changed a file, ran a test, installed anything or fixed a problem.',
@@ -699,7 +706,7 @@ export function buildReviewSystemPrompt(input: ReviewPromptInput): string {
     '- After record_review, answer the user with a short, direct summary of the verdict, the strongest evidence and what remains unknown. Do not repeat the whole report.',
   ]
   if (input.topLevel) {
-    lines.push('', 'Primary root top level (use list_directory for more):', input.topLevel)
+    lines.push('', 'Primary root top level (use read_file on a directory for more):', input.topLevel)
   }
   if (input.plan && input.plan.items.length > 0) {
     lines.push(

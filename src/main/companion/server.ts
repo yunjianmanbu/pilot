@@ -27,7 +27,6 @@ import type { ModuleCheckSummary } from '../../shared/module-check'
 import { deviceIdForChannel } from '../../shared/build-channel'
 import { normalizeRelayUrl, splitRelayUrl } from '../../shared/relay'
 import { PluginHost } from '../plugins/runtime'
-import { DynamicToolRegistry } from '../agent/toolsmith'
 import type { AgentRunner } from '../agent/runner'
 import { abortWorkspaceUpload } from '../workspace'
 import {
@@ -181,7 +180,6 @@ import {
   sessionKnowledge,
   sessionLinks,
   sessionTools,
-  toolRegistry,
   phoneDirectory,
   matchPhoneRoot,
   createWorkspace,
@@ -1016,12 +1014,9 @@ export class CompanionServer {
       risk: ToolCatalogEntry['risk']
       source: ToolCatalogEntry['source']
       enabled: boolean
-      approved?: boolean
-      version?: number
     }>
     total: number
     hasMore: boolean
-    mcpEnabled: boolean
   }> {
     return sessionTools(this, params)
   }phoneSafeMessages(messages: StoredMessage[]): StoredMessage[] {
@@ -1046,8 +1041,6 @@ export class CompanionServer {
     params: Record<string, unknown>,
   ): Promise<{ deleted: number; skipped: number; deletedIds: string[] }> {
     return clearFinishedSessions(this, params)
-  }async toolRegistry(workspacePath: string): Promise<DynamicToolRegistry> {
-    return toolRegistry(this, workspacePath)
   }async phoneDirectory(
     root: string,
     input: unknown,

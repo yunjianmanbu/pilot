@@ -446,7 +446,8 @@ export async function runBrowserAccountTool(
         ports[item.platform] = result.outcome.port
         lines.push(
           `- ${result.account.label}（${result.account.platformLabel}）→ 端口 ${result.outcome.port}` +
-            (result.outcome.state === 'running' ? '，复用已打开的窗口' : '，新起窗口'),
+            (result.outcome.state === 'running' ? '，复用已打开的窗口' : '，新起窗口') +
+            (result.outcome.focused ? '（已切到前台）' : '（未能切到前台）'),
         )
       } catch (error) {
         lines.push(
@@ -531,6 +532,12 @@ export async function runBrowserAccountTool(
       `DevTools 端口：${outcome.port}（用 app_targets / app_control 的 port 参数连它）`,
       `profile 目录：${account.profileDir}`,
       account.loginUrl ? `登录/入口页：${account.loginUrl}` : '',
+      outcome.navigatedUrl ? `已把复用的窗口导航到：${outcome.navigatedUrl}` : '',
+      outcome.focused
+        ? '窗口已切到前台（最小化会先还原）：登录/扫码由用户自己完成，Pilot 不代填凭据。'
+        : outcome.state === 'running'
+          ? '这次没能把窗口切到前台：用户可能看不到它，可以从任务栏把它点开，或用 app_control 截图确认。'
+          : '',
       outcome.state === 'started'
         ? '窗口是新起的：如果里面还是登录页，需要用户自己扫码或输入密码完成登录，Pilot 不代填凭据。'
         : '',

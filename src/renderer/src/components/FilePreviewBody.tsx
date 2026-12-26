@@ -12,6 +12,8 @@ import {
 } from '../../../shared/media'
 import { DocumentPreview } from './DocumentPreview'
 import { Markdown } from './Markdown'
+import { clearPageHighlights, findRanges, paintActiveHighlight, paintHighlights } from '../preview/page-find'
+import { stepHit } from '../preview/pdf-find'
 import { PopoutIcon } from '../icons'
 import { t } from '../i18n'
 import { documentHtmlFrom, exportBaseName, exportHtmlDocument } from '../export-document'
@@ -91,6 +93,85 @@ export function FilePreviewBody({
   // Code, prose and pictures all scale; a video or a <audio> player does not.
   const zoomable =
     preview.kind === 'text' || preview.kind === 'markdown' || preview.kind === 'image'
+
+  /*
+   * 页内查找（Ctrl + F）。PDF 与走高保真预览的办公文档在 PdfScroll 里自带一份，
+   * 这里补上由 React 直接渲染的 Markdown 与纯文本：命中用 Range 交给 CSS 上色，
+   * 不动 DOM。
+   */
+  const findable = preview.kind === 'text' || preview.kind === 'markdown'
+  const [findOpen, setFindOpen] = useState(false)
+  const [findQuery, setFindQuery] = useState('')
+  const [findTotal, setFindTotal] = useState(0)
+  const [findActive, setFindActive] = useState(-1)
+  const findRangesRef = useRef<Range[]>([])
+  const findInputRef = useRef<HTMLInputElement>(null)
+
+  // 换了文件，上一份的命中坐标全部失效。
+  useEffect(() => {
+    setFindOpen(false)
+    setFindQuery('')
+    setFindTotal(0)
+    setFindActive(-1)
+    findRangesRef.current = []
+    clearPageHighlights()
+  }, [preview.path, preview.content])
+
+  useEffect(() => {
+    if (!findable) return
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      if (event.key.toLowerCase() !== 'f') return
+      event.preventDefault()
+      setFindOpen(true)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [findable])
+
+  // 查找条第一次打开才挂载，聚焦放在它渲染之后。
+  useEffect(() => {
+    if (!findOpen) return
+    const input = findInputRef.current
+    if (!input) return
+    input.focus()
+    input.select()
+  }, [findOpen])
+
+  // 查询或正文变了就重算命中；正文是同步渲染的，不用防抖。
+  useEffect(() => {
+    if (!findOpen || !findable) return
+    const root = scrollRef.current
+    if (!root) return
+    const ranges = findRanges(root, findQuery)
+    findRangesRef.current = ranges
+    setFindTotal(ranges.length)
+    setFindActive(ranges.length > 0 ? 0 : -1)
+    paintHighlights(ranges)
+  }, [findOpen, findable, findQuery, preview.content, preview.kind])
+
+  // 当前那一处描深并滚进视野。
+  useEffect(() => {
+    if (!findOpen) return
+    paintActiveHighlight(findRangesRef.current[findActive])
+  }, [findOpen, findActive, findTotal])
+
+  useEffect(() => {
+    if (findOpen) return
+    clearPageHighlights()
+  }, [findOpen])
+
+  useEffect(() => () => clearPageHighlights(), [])
+
+  const stepFind = useCallback(
+    (delta: 1 | -1) => setFindActive((previous) => stepHit([findTotal], previous, delta)),
+    [findTotal],
+  )
+
+  const closeFind = useCallback(() => {
+    setFindOpen(false)
+    setFindQuery('')
+  }, [])
 
   const applyZoom = useCallback((next: number) => {
     setZoom(clampZoom(next))
@@ -250,6 +331,16 @@ export function FilePreviewBody({
           {t('新窗口')}
         </button>
       ) : null}
+      {findable ? (
+        <button
+          type="button"
+          className="preview-window-button"
+          title={t('在文档中查找（Ctrl + F）')}
+          onClick={() => setFindOpen(true)}
+        >
+          {t('查找')}
+        </button>
+      ) : null}
       {preview.kind === 'markdown' ? (
         <>
           <button
@@ -292,6 +383,65 @@ export function FilePreviewBody({
       {!exportError && exportNote ? (
         <div className="preview-export-note" role="status">
           {exportNote}
+        </div>
+      ) : null}
+
+      {findOpen && findable ? (
+        <div className="doc-find preview-find" role="search">
+          <input
+            ref={findInputRef}
+            className="doc-find-input"
+            type="text"
+            value={findQuery}
+            placeholder={t('在文档中查找')}
+            aria-label={t('在文档中查找')}
+            onChange={(event) => setFindQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                stepFind(event.shiftKey ? -1 : 1)
+              } else if (event.key === 'Escape') {
+                event.preventDefault()
+                closeFind()
+              }
+            }}
+          />
+          <span className="doc-find-count" aria-live="polite">
+            {findQuery.trim()
+              ? findTotal > 0
+                ? t('第 {v1}/{v2} 处', { v1: findActive + 1, v2: findTotal })
+                : t('没有匹配')
+              : ''}
+          </span>
+          <button
+            type="button"
+            className="doc-find-step"
+            disabled={findTotal === 0}
+            onClick={() => stepFind(-1)}
+            title={t('上一处（Shift + Enter）')}
+            aria-label={t('上一处（Shift + Enter）')}
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            className="doc-find-step"
+            disabled={findTotal === 0}
+            onClick={() => stepFind(1)}
+            title={t('下一处（Enter）')}
+            aria-label={t('下一处（Enter）')}
+          >
+            ↓
+          </button>
+          <button
+            type="button"
+            className="doc-find-step"
+            onClick={closeFind}
+            title={t('关闭查找（Esc）')}
+            aria-label={t('关闭查找（Esc）')}
+          >
+            ×
+          </button>
         </div>
       ) : null}
 

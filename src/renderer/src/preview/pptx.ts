@@ -10,6 +10,18 @@
  */
 
 import JSZip from 'jszip'
+import {
+  decodeXmlText,
+  notesParagraphs,
+  parseRelationships,
+  resolvePartPath,
+  slideOrder,
+  slideParagraphs,
+} from '../../../shared/pptx-xml'
+
+// 解析原语住在 shared 里（主进程的 read_file 用同一套），这里继续导出，
+// 既有调用方与测试的 import 路径不变。
+export { decodeXmlText, notesParagraphs, parseRelationships, slideParagraphs }
 
 /** One picture of a slide, already inlined as a `data:` URL. */
 export interface PptxImage {
@@ -40,106 +52,10 @@ export interface PptxDeck {
 const MAX_SLIDES = 200
 /** Total bytes of inlined pictures; past this the rest are skipped by name. */
 const MAX_INLINE_BYTES = 24 * 1024 * 1024
-const MAX_PARAGRAPHS = 400
 
 const EMU_PER_INCH = 914_400
 const DEFAULT_WIDTH = 12_192_000
 const DEFAULT_HEIGHT = 6_858_000
-
-const XML_ENTITIES: Record<string, string> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-}
-
-/** Decode the five XML entities plus numeric references. */
-export function decodeXmlText(value: string): string {
-  return String(value ?? '').replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (whole, body: string) => {
-    if (body.startsWith('#x') || body.startsWith('#X')) {
-      const code = Number.parseInt(body.slice(2), 16)
-      return Number.isFinite(code) ? String.fromCodePoint(code) : whole
-    }
-    if (body.startsWith('#')) {
-      const code = Number.parseInt(body.slice(1), 10)
-      return Number.isFinite(code) ? String.fromCodePoint(code) : whole
-    }
-    return XML_ENTITIES[body.toLowerCase()] ?? whole
-  })
-}
-
-/**
- * Paragraphs of one slide, in document order.
- *
- * A paragraph is `<a:p>` … `</a:p>`; each visible character sits in an `<a:t>`
- * run, and PowerPoint splits a sentence across runs whenever the formatting
- * changes, so the runs of one paragraph are concatenated. `<a:br/>` becomes a
- * newline inside the paragraph.
- */
-export function slideParagraphs(xml: string): string[] {
-  const out: string[] = []
-  for (const raw of String(xml ?? '').split(/<\/a:p>/)) {
-    const runs: string[] = []
-    for (const matched of raw.matchAll(/<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g)) {
-      runs.push(decodeXmlText(matched[1] ?? ''))
-    }
-    if (runs.length === 0) continue
-    const text = runs.join('').replace(/\u000b/g, '\n').trim()
-    if (!text) continue
-    out.push(text)
-    if (out.length >= MAX_PARAGRAPHS) break
-  }
-  return out
-}
-
-/** Absolute ZIP paths are the only thing we accept from a relationship. */
-function resolvePartPath(fromPart: string, target: string): string | null {
-  const clean = String(target ?? '').replace(/\\/g, '/').trim()
-  if (!clean || /^[a-z][a-z0-9+.-]*:/i.test(clean)) return null
-  const base = fromPart.split('/').slice(0, -1)
-  for (const segment of clean.split('/')) {
-    if (!segment || segment === '.') continue
-    if (segment === '..') {
-      if (base.length === 0) return null
-      base.pop()
-      continue
-    }
-    base.push(segment)
-  }
-  return base.join('/')
-}
-
-interface Relationship {
-  type: string
-  target: string
-}
-
-/** `rId5 → { type, target }` from one `*.rels` part. */
-export function parseRelationships(xml: string): Map<string, Relationship> {
-  const map = new Map<string, Relationship>()
-  for (const matched of String(xml ?? '').matchAll(/<Relationship\b([^>]*)\/?>/g)) {
-    const attrs = matched[1] ?? ''
-    const id = /\bId="([^"]*)"/.exec(attrs)?.[1]
-    const target = /\bTarget="([^"]*)"/.exec(attrs)?.[1]
-    const type = /\bType="([^"]*)"/.exec(attrs)?.[1] ?? ''
-    if (id && target) map.set(id, { type, target: decodeXmlText(target) })
-  }
-  return map
-}
-
-/** Order of the slides as the deck presents them, from `sldIdLst`. */
-function slideOrder(presentationXml: string, rels: Map<string, Relationship>): string[] {
-  const order: string[] = []
-  for (const matched of String(presentationXml ?? '').matchAll(/<p:sldId\b([^>]*)\/?>/g)) {
-    const id = /\br:id="([^"]*)"/.exec(matched[1] ?? '')?.[1]
-    const rel = id ? rels.get(id) : undefined
-    if (!rel) continue
-    const part = resolvePartPath('ppt/presentation.xml', rel.target)
-    if (part) order.push(part)
-  }
-  return order
-}
 
 function slideSize(presentationXml: string): { width: number; height: number } {
   const matched = /<p:sldSz\b([^>]*)\/?>/.exec(String(presentationXml ?? ''))
@@ -161,11 +77,6 @@ function mimeForPart(name: string): string {
   if (ext === 'tif' || ext === 'tiff') return 'image/tiff'
   if (ext === 'emf' || ext === 'wmf') return 'image/emf'
   return 'image/png'
-}
-
-/** Speaker notes of one slide, flattened to plain paragraphs. */
-function notesParagraphs(xml: string): string[] {
-  return slideParagraphs(xml).slice(0, 40)
 }
 
 /**

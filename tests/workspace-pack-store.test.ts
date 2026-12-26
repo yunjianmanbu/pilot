@@ -414,7 +414,6 @@ describe('workspace pack across two clients', () => {
         learningMode: false,
         checkpointEnabled: true,
         checkpointMaxBytes: 2147483648,
-        mcpEnabled: false,
         reflectEnabled: false,
         reflectDailyTime: '09:00',
         notifyEmailEvents: ['run.failed'],

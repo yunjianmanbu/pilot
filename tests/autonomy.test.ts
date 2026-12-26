@@ -658,15 +658,15 @@ describe('git 工具的作用范围', () => {
 
   it('refuses an absolute repository outside the tier', async () => {
     await expect(
-      runGitTool('git_status', { repo }, host(), new AbortController().signal),
+      runGitTool('git', { action: 'status', repo }, host(), new AbortController().signal),
     ).rejects.toThrow(/只能作用于工作区/)
   })
 
   it('still refuses a private directory as a repository', async () => {
     await expect(
       runGitTool(
-        'git_status',
-        { repo: privateRepo },
+        'git',
+        { action: 'status', repo: privateRepo },
         host({ fullAutonomy: true }),
         new AbortController().signal,
       ),
@@ -679,8 +679,8 @@ describe('git 工具的作用范围', () => {
     const init = spawnSync('git', ['init', '--quiet'], { cwd: repo, encoding: 'utf8' })
     expect(init.status).toBe(0)
     const result = await runGitTool(
-      'git_status',
-      { repo },
+      'git',
+      { action: 'status', repo },
       host({ fullAutonomy: true }),
       new AbortController().signal,
     )
@@ -688,8 +688,8 @@ describe('git 工具的作用范围', () => {
     expect(result?.output).toContain('?? notes.txt')
 
     const diff = await runGitTool(
-      'git_diff',
-      { repo, stat: true },
+      'git',
+      { action: 'diff', repo, stat: true },
       host({ fullAutonomy: true }),
       new AbortController().signal,
     )
@@ -731,7 +731,7 @@ describe('提示词如实反映放开范围', () => {
   it('tells the model the execution range and the two remaining hard limits', () => {
     const text = prompt(true)
     expect(text).toContain('FULL-AUTONOMY MODE')
-    expect(text).toContain('git_status / git_diff / git_log take repo=<absolute path>')
+    expect(text).toContain('git (action status, diff or log) takes repo=<absolute path>')
     expect(text).toContain('Writes are still limited to the workspace')
     expect(text).toContain('hard deny')
     // 命令执行早已不受路径牢笼限制，两档都这么写；牢笼只管文件工具。

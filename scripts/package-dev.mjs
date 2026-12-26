@@ -33,11 +33,15 @@
  * 用法（在 pilot/pilot 下，或从仓库根用 --cwd 无关的绝对调用）：
  *   node scripts/package-dev.mjs              当前平台，出安装包并投放
  *   node scripts/package-dev.mjs --dir        只出免安装目录（最快，够用来自测；不投放）
+ *   node scripts/package-dev.mjs --keep-days=3  产物保留天数（默认 7，0 = 不清理）
  *   node scripts/package-dev.mjs --win        指定平台（mac / linux 同理）
  *   node scripts/package-dev.mjs --skip-build 复用现有 out/，只重新打包
  *   node scripts/package-dev.mjs --notes="本次改了什么"  写进 latest.json 给面板显示
  *                                              （只认等号形式，空格分隔会被判用法错误并 exit 2）
  *   PILOT_NO_MIRROR=1 node scripts/package-dev.mjs  下载项回官方 GitHub 源（镜像故障时）
+ *
+ * 出包结束会自动清理 `pilot/release-dev*` 里超过保留期（默认 7 天）的旧产物目录，
+ * 本轮产物与正在运行的目录不动；删不动的（被进程占住）只警告不失败。
  *
  * 退出码：0 = 产物就位；1 = 构建失败；2 = 用法错误；3 = 某一步被判定为挂住并主动中止。
  */
@@ -50,6 +54,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
@@ -68,6 +73,7 @@ import {
   productVersionFromDev,
 } from './lib/open-source-version.mjs'
 import { devCounterPath, readDevCounter, writeDevCounter } from './lib/dev-version-counter.mjs'
+import { DEFAULT_KEEP_DAYS, selectExpiredOutputs } from './lib/dev-output-retention.mjs'
 
 const clientDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(readFileSync(join(clientDir, 'package.json'), 'utf8'))
@@ -187,7 +193,18 @@ const known = new Set([
 ])
 let notesArg = ''
 let versionFlag = ''
+let keepDays = DEFAULT_KEEP_DAYS
 for (const arg of process.argv.slice(2)) {
+  if (arg.startsWith('--keep-days=')) {
+    const raw = arg.slice('--keep-days='.length).trim()
+    const parsed = Number(raw)
+    if (!raw || !Number.isInteger(parsed) || parsed < 0) {
+      console.error('--keep-days 需要非负整数，例如 --keep-days=7（0 表示不清理）\n')
+      process.exit(2)
+    }
+    keepDays = parsed
+    continue
+  }
   if (arg.startsWith('--notes=')) {
     notesArg = arg.slice('--notes='.length)
     continue
@@ -222,6 +239,7 @@ function printUsage() {
   --win/mac/linux  指定平台；都不给时按当前平台
   --skip-build  跳过 typecheck 与 electron-vite 构建，直接复用 out/
   --notes=…     写进 latest.json 的更新说明，开发版面板与手机端都会显示
+  --keep-days=N 产物目录（pilot/release-dev*）保留天数，默认 7；0 表示不清理
   --version=…   覆盖版本号（默认取 dev-version.json 的 lastDev 末位 +1，再缀 -dev.年月日时分）`)
 }
 
@@ -606,6 +624,88 @@ if (flags.has('--dir')) {
   publishLocalRelease(outputDir)
 }
 
+/**
+ * 清理超过保留期的开发版产物目录（`pilot/release-dev*`）。
+ *
+ * 目录名里的序号只会涨（被占用时换下一个），所以不清就一直堆（2026-12-23 实测
+ * 161 个目录，约 40 GB）。规则在 `./lib/dev-output-retention.mjs`：按目录修改时间
+ * 保留最近 keepDays 天，本轮产物与正在运行的目录不动；删不掉的（Windows 下被进程
+ * 占住会 EBUSY）只警告，不让已经成功的出包变失败。
+ */
+function pruneExpiredOutputs(currentDir) {
+  if (keepDays === 0) {
+    console.log('\n🧹 产物保留天数设为 0，跳过清理。')
+    return
+  }
+  const root = resolve(clientDir, '..')
+  let entries
+  try {
+    entries = readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => ({ name: entry.name, mtimeMs: statSync(join(root, entry.name)).mtimeMs }))
+  } catch (error) {
+    console.warn(`\n⚠ 列不出产物目录 ${root}，跳过清理：${error.message}`)
+    return
+  }
+  const expired = selectExpiredOutputs(entries, { keepDays, keep: [basename(currentDir)] })
+  if (expired.length === 0) {
+    console.log(`\n🧹 产物目录都在 ${keepDays} 天内，不用清理。`)
+    return
+  }
+  console.log(`\n🧹 清理 ${keepDays} 天前的开发版产物（${expired.length} 个目录）…`)
+  let removed = 0
+  let freedBytes = 0
+  const skipped = []
+  /**
+   * 逐文件删。旧产物里通常只剩一两个被正在运行的 Pilot 扫着、按住了句柄的
+   * `app.asar`（Windows 报 EBUSY），整个目录 rmSync 会失败，但其余文件能删。
+   * 先把能删的删掉回收空间，空壳留给下次出包再收。
+   */
+  const purge = (dir) => {
+    let items
+    try {
+      items = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const item of items) {
+      const target = join(dir, item.name)
+      if (item.isDirectory()) {
+        purge(target)
+        continue
+      }
+      try {
+        const size = statSync(target).size
+        unlinkSync(target)
+        freedBytes += size
+      } catch {
+        /* 被占住，留着下次再删 */
+      }
+    }
+  }
+  for (const name of expired) {
+    const dir = join(root, name)
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 2 })
+      removed += 1
+      continue
+    } catch {
+      purge(dir)
+    }
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 2 })
+      removed += 1
+    } catch {
+      skipped.push(name)
+    }
+  }
+  const freedText = freedBytes > 0 ? `，回收 ${(freedBytes / 1024 ** 3).toFixed(2)} GB` : ''
+  console.log(`  已删除 ${removed} 个旧产物目录${freedText}，保留最近 ${keepDays} 天与本次产物。`)
+  if (skipped.length > 0) {
+    console.warn(`  ⚠ ${skipped.length} 个目录还有文件被占住，已删掉能删的部分、留空壳下次再收：${skipped.join(', ')}`)
+  }
+}
+
 console.log(`\n✓ 开发版 ${version} 已产出到 pilot/${outputDisplay}/`)
 // 号只在真正有安装包可装时推进：--dir 只产目录、不投放，不占号。
 if (!flags.has('--dir')) commitDevCounter(productVersionFromDev(version) || version)
@@ -613,3 +713,5 @@ console.log(`  安装包名与产品化版不同（带 Pilot-Dev 前缀），不
 console.log(`  版本号带出包时间戳，所以同一天连打两次也能被判定为更新。`)
 console.log(`  out/ 现在是 dev 通道的产物：下一次打产品包请照常跑 pnpm package:win / package:mac / package:linux，`)
 console.log(`  它们会自己重新构建，不需要手工清理。`)
+
+pruneExpiredOutputs(outputDir)

@@ -8,7 +8,7 @@ import {
 } from '../src/main/local-permissions'
 
 describe('localPermissionIds：各平台列出的权限项', () => {
-  it('macOS 列全七项，Windows 列 SSH/通知/防火墙/开机启动，Linux 只列 SSH', () => {
+  it('macOS 列全八项（多一个登录窗口会话代理），Windows 列 SSH/通知/防火墙/开机启动，Linux 只列 SSH', () => {
     expect(localPermissionIds('darwin')).toEqual([
       'ssh',
       'screen-recording',
@@ -17,6 +17,7 @@ describe('localPermissionIds：各平台列出的权限项', () => {
       'local-network',
       'full-disk-access',
       'login-item',
+      'session-proxy',
     ])
     expect(localPermissionIds('win32')).toEqual(['ssh', 'notifications', 'local-network', 'login-item'])
     expect(localPermissionIds('linux')).toEqual(['ssh'])
@@ -25,6 +26,7 @@ describe('localPermissionIds：各平台列出的权限项', () => {
   it('只认受支持的权限 id', () => {
     expect(isLocalPermissionId('ssh')).toBe(true)
     expect(isLocalPermissionId('screen-recording')).toBe(true)
+    expect(isLocalPermissionId('session-proxy')).toBe(true)
     expect(isLocalPermissionId('camera')).toBe(false)
     expect(isLocalPermissionId(null)).toBe(false)
   })
@@ -105,6 +107,7 @@ describe('listLocalPermissions：状态探测', () => {
       platform: 'darwin',
       probeSsh: async () => ({ available: false }),
       screenStatus: async () => 'missing',
+      proxyStatus: async () => ({ state: 'missing' }),
     })
     expect(items).toEqual([
       { id: 'ssh', status: 'missing', canOpen: true },
@@ -114,6 +117,7 @@ describe('listLocalPermissions：状态探测', () => {
       { id: 'local-network', status: 'unknown', canOpen: true },
       { id: 'full-disk-access', status: 'unknown', canOpen: true },
       { id: 'login-item', status: 'unknown', canOpen: true },
+      { id: 'session-proxy', status: 'missing', canOpen: true },
     ])
 
     const ready = await listLocalPermissions({
@@ -125,6 +129,23 @@ describe('listLocalPermissions：状态探测', () => {
     expect(ready[0]?.status).toBe('ready')
     expect(ready[1]?.status).toBe('ready')
     expect(ready[6]?.status).toBe('ready')
+  })
+
+  it('登录窗口会话代理：已就绪 / 未安装 / 读不到分别记成三档', async () => {
+    const run = async (state: string): Promise<string | undefined> => {
+      const items = await listLocalPermissions({
+        platform: 'darwin',
+        probeSsh: async () => ({ available: false }),
+        screenStatus: async () => 'ready',
+        loginItem: () => true,
+        proxyStatus: async () => ({ state }),
+      })
+      return items.find((item) => item.id === 'session-proxy')?.status
+    }
+    expect(await run('ready')).toBe('ready')
+    expect(await run('missing')).toBe('missing')
+    expect(await run('stopped')).toBe('missing')
+    expect(await run('unsupported')).toBe('unknown')
   })
 
   it('开机自启：系统里被禁用时记为未开启，读不到时记为需确认', async () => {
@@ -214,6 +235,26 @@ describe('openLocalPermission：去开启', () => {
     })
     expect(out).toEqual({ opened: true })
     expect(calls).toEqual([['/d', '/c', 'start', '', 'ms-settings:optionalfeatures']])
+  })
+
+  it('登录窗口会话代理：拿不到可执行文件位置时回报原因，非 macOS 直接拒绝', async () => {
+    const program = { execPath: '/Applications/Pilot.app/Contents/MacOS/Pilot', args: [], workingDir: '/' }
+    const calls: string[][] = []
+    const out = await openLocalPermission('session-proxy', {
+      platform: 'darwin',
+      proxyRun: async (command, args) => {
+        calls.push([command, ...args])
+        return { code: 0, stdout: 'PILOT_SESSION_PROXY_INSTALLED\n', stderr: '' }
+      },
+    })
+    // 单测环境里 currentProxyProgram 拿不到 Electron app：应给出原因而不是假装成功。
+    expect(out.opened).toBe(false)
+    expect(out.reason).toContain('Pilot 可执行文件')
+    expect(calls).toEqual([])
+
+    const wrongPlatform = await openLocalPermission('session-proxy', { platform: 'win32' })
+    expect(wrongPlatform).toEqual({ opened: false, reason: '只有 macOS 需要登录窗口会话代理' })
+    void program
   })
 
   it('这个平台没有对应设置页时不开命令，直接返回原因', async () => {

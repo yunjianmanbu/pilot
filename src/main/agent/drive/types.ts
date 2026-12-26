@@ -14,7 +14,6 @@ export type DriveSurface =
   | 'uia'
   | 'adb'
   | 'screenshot'
-  | 'custom'
 
 export type DriveKind = 'electron' | 'tauri' | 'web' | 'native' | 'android' | 'http' | 'unknown'
 
@@ -52,7 +51,6 @@ export interface DriveProbeResult {
     primary: DriveSurface
     fallbackOrder: DriveSurface[]
     reason: string
-    selfExtend: string | null
   }
   recipes: DriveRecipeSummary[]
   discoveredPort?: number
@@ -72,7 +70,6 @@ export type DriveStepDo =
   | 'cli'
   | 'uia'
   | 'adb'
-  | 'tool'
 
 export type UiaActionName =
   | 'read'
@@ -129,8 +126,6 @@ export interface DriveStep {
   args?: string[]
   expectExit?: number
   expectOutput?: string
-  tool?: string
-  toolArgs?: Record<string, unknown>
   /**
    * uia 动作。read/invoke/setText 是 UIA 原生访问；focus/click/keys/paste 走
    * Win32 输入层（窗口焦点被抢时靠 AttachThreadInput 兑底）；sequence 把多个
@@ -189,8 +184,6 @@ export interface DriveHints {
 
 export interface DriveProbeContext {
   canScreenshot: boolean
-  canCustom: boolean
-  canTool: boolean
   /** Run every platform check even when the fingerprint makes it unlikely. */
   deep?: boolean
 }
@@ -246,9 +239,4 @@ export interface DriveRunOptions {
     label?: string
     maxWidth?: number
   }) => Promise<{ ok: boolean; output: string; metadata?: Record<string, unknown> }>
-  runDynamicTool?: (name: string, args: Record<string, unknown>) => Promise<{
-    ok: boolean
-    output: string
-    error?: string
-  }>
 }

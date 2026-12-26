@@ -15,7 +15,6 @@
 
 import type { BrowserAccountsSnapshot } from '../../shared/browser-accounts'
 import type {
-  DynamicToolInfo,
   KnowledgePair,
   SessionArtifact,
   SessionLink,
@@ -29,7 +28,6 @@ export interface SessionResourceSnapshot {
   links?: SessionLink[]
   tools?: ToolCatalogEntry[]
   /** 动态工具清单按工作区读，和目录里的工具定义同步。 */
-  dynamicTools?: DynamicToolInfo[]
   knowledge?: { pairs: KnowledgePair[]; total: number }
   artifacts?: SessionArtifact[]
 }

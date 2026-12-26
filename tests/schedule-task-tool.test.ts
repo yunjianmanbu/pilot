@@ -69,7 +69,7 @@ describe('schedule_task tool definition', () => {
     expect(REVIEW_TOOL_ALLOWLIST.has(SCHEDULE_TASK)).toBe(false)
     const everyone = pilotTools
     expect(selectExploreTools(everyone).some((tool) => tool.name === SCHEDULE_TASK)).toBe(false)
-    for (const mode of ['general', 'explore', 'toolsmith'] as const) {
+    for (const mode of ['general', 'explore'] as const) {
       expect(selectSubagentTools(mode).some((tool) => tool.name === SCHEDULE_TASK)).toBe(false)
     }
   })

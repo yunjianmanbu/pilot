@@ -1397,6 +1397,15 @@ button.header-title:hover {
   transform: translateY(-1px);
 }
 
+/* 浅色下 --bg 与 --panel 同为 #fbfbfb，--border 又恒为 transparent：示例卡与
+   快捷卡的填充和页面同色、又没有描边，整张卡只剩文字浮在白底上（深色靠
+   --panel 对 --bg 的色阶差分层）。浅色补一条 --line 细线；示例卡 hover 会
+   把边框换成强调色，所以这里用 :not(:hover) 把 hover 让回原规则。 */
+:root[data-theme='light'] .sample-card:not(:hover),
+:root[data-theme='light'] .quick-card {
+  border-color: var(--line);
+}
+
 .quick-index {
   color: var(--faint);
   font-family: var(--mono);
@@ -2084,13 +2093,20 @@ button.header-title:hover {
   align-items: center;
   gap: 0;
   height: 24px;
-  max-width: 320px;
+  max-width: 480px;
   padding: 0 2px 0 0;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--panel);
   font-size: calc(12px * var(--font-scale));
   color: var(--text-soft);
+}
+
+/* 浅色下芯片的 --panel 与那一行的 --bg 同色、--border 透明，整枚芯片看不出
+   边界（深色有 --panel 对 --bg 的色阶差）。浅色另给一条 --line 细线，
+   .pending 的虚线样式照旧叠在它上面。 */
+:root[data-theme='light'] .running-process-chip {
+  border-color: var(--line);
 }
 
 /* 芯片主体是一个按钮：点整块打开详情，关闭键单独放在右端。 */
@@ -2138,6 +2154,7 @@ button.header-title:hover {
 }
 
 .running-process-name {
+  flex: none;
   min-width: 0;
   max-width: 140px;
   overflow: hidden;
@@ -2145,6 +2162,17 @@ button.header-title:hover {
   text-overflow: ellipsis;
   color: var(--text);
   font-weight: 550;
+}
+
+/* 命令行是芯片上最该看的一项：标签与 PID/时长都定宽不缩，只在它这里省略。 */
+.running-process-command {
+  flex: 1 1 auto;
+  min-width: 60px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-soft);
+  font-size: calc(11px * var(--font-scale));
 }
 
 .running-process-meta {

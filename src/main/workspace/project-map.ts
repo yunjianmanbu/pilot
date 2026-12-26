@@ -127,7 +127,7 @@ export function manifestDetail(name: string, text: string): string {
 /**
  * One deterministic pass over a project: file counts per top-level directory
  * and extension, manifests, entry points, configs and test layout. It replaces
- * the dozens of list_directory / shell counting calls a model otherwise makes
+ * the dozens of directory-listing / shell counting calls a model otherwise makes
  * before it can answer an analysis question, and every number comes from the
  * same walk, so counts cannot drift between steps.
  */

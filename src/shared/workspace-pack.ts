@@ -379,6 +379,7 @@ const PACK_MODEL_SETTING_KEYS = [
   'sessionModelId',
   'evaluationModelIds',
   'reviewModelId',
+  'observerModelId',
   'reviewModel',
   'reflectModelId',
   'classifierModel',

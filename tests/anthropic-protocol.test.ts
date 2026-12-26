@@ -90,12 +90,12 @@ describe('anthropic request body', () => {
   it('hoists system, converts tools and folds tool results into one user turn', () => {
     const messages: AgentMessage[] = [
       { role: 'system', content: 'You are Pilot.' },
-      { role: 'user', content: 'list the files' },
+      { role: 'user', content: 'map the project' },
       {
         role: 'assistant',
         content: '',
         toolCalls: [
-          { id: 'call_1', name: 'list_directory', arguments: { path: '.' } },
+          { id: 'call_1', name: 'project_map', arguments: { path: '.' } },
           { id: 'call_2', name: 'read_file', arguments: { path: 'a.txt' } },
         ],
       },
@@ -127,7 +127,7 @@ describe('anthropic request body', () => {
     expect(out[1]?.content[0]).toMatchObject({
       type: 'tool_use',
       id: 'call_1',
-      name: 'list_directory',
+      name: 'project_map',
     })
     expect(out[1]?.content[1]).toMatchObject({ type: 'tool_use', id: 'call_2', name: 'read_file' })
     // 两个工具结果必须并进同一条 user 消息，否则 Anthropic 判定 turn 结构非法。

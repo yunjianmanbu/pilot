@@ -132,6 +132,23 @@ describe('one run, one execution box', () => {
     expect(box.text).toEqual(['再看另一处'])
   })
 
+  it('keeps a file-only user message whose text is empty', () => {
+    // 拖一个文件就发，正文为空、只有 references：以前会被整条跳过，会话里看不到。
+    const blocks = buildTranscript([
+      {
+        id: 'u-file',
+        role: 'user',
+        content: '',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        references: ['uploads/report.crash'],
+      },
+    ])
+    expect(blocks.map((block) => block.kind)).toEqual(['user'])
+    const user = blocks[0]
+    if (!user || user.kind !== 'user') throw new Error('missing user block')
+    expect(user.references).toEqual(['uploads/report.crash'])
+  })
+
   it('starts a new box when the next turn runs again', () => {
     // 新一轮的提问把上一轮的框结束掉：两个 run 就是两个框。
     const blocks = buildTranscript([

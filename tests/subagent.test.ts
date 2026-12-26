@@ -9,7 +9,6 @@ import {
   selectSubagentTools,
   SUBAGENT_GENERAL_NAMES,
   SUBAGENT_READ_NAMES,
-  SUBAGENT_TOOLSMITH_NAMES,
 } from '../src/main/agent/subagent'
 
 const cleanups: string[] = []
@@ -36,20 +35,30 @@ function scripted(responses: ModelResponse[]): ModelClient & { requests: ModelRe
 }
 
 describe('subagent thinking language', () => {
-  it('passes the app language to the system prompt so thinking follows the UI', async () => {
+  it('leaves thinking free by default and pins it to the app language only when forced', async () => {
     const root = await mkdtemp(join(tmpdir(), 'pilot-subagent-'))
     cleanups.push(root)
-    const model = scripted([{ content: 'nothing to do', toolCalls: [] }])
+    const free = scripted([{ content: 'nothing to do', toolCalls: [] }])
 
     await runSubagent({
-      client: model,
+      client: free,
       workspacePath: root,
       mode: 'explore',
       task: 'look around',
       locale: 'en',
     })
+    expect(free.requests[0]?.messages[0]?.content ?? '').not.toContain('reasoning/thinking block')
 
-    const system = model.requests[0]?.messages[0]?.content ?? ''
+    const forced = scripted([{ content: 'nothing to do', toolCalls: [] }])
+    await runSubagent({
+      client: forced,
+      workspacePath: root,
+      mode: 'explore',
+      task: 'look around',
+      locale: 'en',
+      forceThinkingLocale: true,
+    })
+    const system = forced.requests[0]?.messages[0]?.content ?? ''
     expect(system).toContain('reasoning/thinking block in English')
   })
 })
@@ -66,11 +75,6 @@ describe('subagent tools', () => {
     expect(general).not.toContain('run_shell')
     expect(general).not.toContain('subagent')
 
-    const toolsmith = selectSubagentTools('toolsmith').map((tool) => tool.name)
-    expect(toolsmith.sort()).toEqual([...SUBAGENT_TOOLSMITH_NAMES].sort())
-    expect(toolsmith).toContain('write_file')
-    expect(toolsmith).not.toContain('run_command')
-    expect(toolsmith).not.toContain('register_tool')
   })
 })
 
@@ -168,46 +172,6 @@ describe('runSubagent', () => {
     )
     expect(toolMessage?.content).toContain('子智能体不能修改这个路径')
     await expect(readFile(join(root, '.pilot', 'hooks.json'), 'utf8')).rejects.toThrow()
-  })
-
-  it('limits toolsmith writes to .pilot/tools', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pilot-subagent-'))
-    cleanups.push(root)
-    const model = scripted([
-      {
-        content: '',
-        toolCalls: [
-          {
-            id: 'w1',
-            name: 'write_file',
-            arguments: { path: '.pilot/tools/echo/main.js', content: 'process.exit(0)\n' },
-          },
-          {
-            id: 'w2',
-            name: 'write_file',
-            arguments: { path: 'src/evil.js', content: 'process.exit(0)\n' },
-          },
-        ],
-      },
-      { content: 'Created the tool entry; the outside write was rejected.', toolCalls: [] },
-    ])
-
-    const result = await runSubagent({
-      client: model,
-      workspacePath: root,
-      mode: 'toolsmith',
-      task: 'Write a tool',
-    })
-
-    expect(await readFile(join(root, '.pilot', 'tools', 'echo', 'main.js'), 'utf8')).toContain(
-      'process.exit',
-    )
-    await expect(readFile(join(root, 'src', 'evil.js'), 'utf8')).rejects.toThrow()
-    expect(result.changedPaths).toEqual(['.pilot/tools/echo/main.js'])
-    const blocked = model.requests[1]?.messages.find(
-      (message) => message.role === 'tool' && message.toolCallId === 'w2',
-    )
-    expect(blocked?.content).toContain('工具匠只能写 .pilot/tools')
   })
 
   it('refuses write tools in explore mode', async () => {

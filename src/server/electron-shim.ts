@@ -365,3 +365,9 @@ export const screen = {
   getPrimaryDisplay: () => ({ workAreaSize: { width: 1280, height: 800 }, scaleFactor: 1 }),
   getAllDisplays: () => [],
 }
+
+// 服务器没有系统权限面板：授权状态一律当作未知，申请一律拒绝。
+export const systemPreferences = {
+  getMediaAccessStatus: (): string => 'unknown',
+  askForMediaAccess: async (): Promise<boolean> => false,
+}

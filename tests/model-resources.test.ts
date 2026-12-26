@@ -373,6 +373,41 @@ describe('unified model resources', () => {
     expect(reloaded.settingsView().reviewModel).toBe('')
   })
 
+  it('观察者模型默认跟随会话模型，指定后落盘、重读回显，清空后回落', async () => {
+    const { store } = await setup()
+    await store.updateSettings({
+      modelResources: [
+        {
+          id: 'primary',
+          label: '主模型',
+          baseUrl: 'https://api.deepseek.com',
+          model: 'deepseek-chat',
+          enabled: true,
+          apiKey: 'sk-main',
+        },
+        {
+          id: 'judge-qwen',
+          label: '通义千问',
+          baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+          model: 'qwen-plus',
+          enabled: true,
+          apiKey: 'sk-qwen',
+        },
+      ],
+      observerModelId: 'judge-qwen',
+    })
+    expect(store.observerModelTarget()?.model).toBe('qwen-plus')
+
+    // 落盘 + 冷启动重读：只有写侧白名单也加了 observerModelId 才会回显。
+    const reloaded = new Store()
+    await reloaded.load()
+    expect(reloaded.modelSettingsView().observerModelId).toBe('judge-qwen')
+    expect(reloaded.observerModelTarget()?.model).toBe('qwen-plus')
+
+    await reloaded.updateSettings({ observerModelId: '' })
+    expect(reloaded.observerModelTarget()?.model).toBe('deepseek-chat')
+  })
+
   it('lists every resource in billing with the session resource first', async () => {
     const { store } = await setup()
     await store.updateSettings({

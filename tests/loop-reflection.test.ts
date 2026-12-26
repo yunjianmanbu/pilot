@@ -21,6 +21,7 @@ function tool(name: string, risk: AgentToolDefinition['risk']): AgentToolDefinit
 const tools = [
   tool('read_file', 'read'),
   tool('run_command', 'exec'),
+  tool('write_file', 'write'),
 ]
 
 function call(id: string, name: string, args: Record<string, unknown> = {}): ToolCall {
@@ -64,7 +65,6 @@ describe('in-run reflection on tool failures', () => {
       messages: [{ role: 'user', content: 'read two files' }],
       tools,
       maxSteps: 5,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => ({
         ok: false,
@@ -93,7 +93,6 @@ describe('in-run reflection on tool failures', () => {
       messages: [{ role: 'user', content: 'run tests' }],
       tools,
       maxSteps: 5,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({
         ok: false,
@@ -123,7 +122,6 @@ describe('in-run reflection on tool failures', () => {
       messages: [{ role: 'user', content: 'read a file' }],
       tools,
       maxSteps: 5,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: false, output: '', error: 'ENOENT: missing.ts' }),
     })
@@ -147,7 +145,6 @@ describe('in-run reflection on tool failures', () => {
       messages: [{ role: 'user', content: 'read the file' }],
       tools,
       maxSteps: 8,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => {
         executions += 1
@@ -166,12 +163,13 @@ describe('in-run reflection on tool failures', () => {
     expect(messagesFor(model.requests[2]!)).toContain('[运行反思]')
   })
 
-  it('keeps retrying identical commands because the same test can legitimately fail again', async () => {
+  it('re-runs an identical failing command only after something changed', async () => {
     const args = { command: 'pnpm test' }
     const model = scripted([
       response('', [call('e1', 'run_command', args)]),
       response('', [call('e2', 'run_command', args)]),
-      response('', [call('e3', 'run_command', args)]),
+      response('', [call('e3', 'write_file', { path: 'src/x.js', content: 'x' })]),
+      response('', [call('e4', 'run_command', args)]),
       response('done'),
     ])
     let executions = 0
@@ -181,17 +179,112 @@ describe('in-run reflection on tool failures', () => {
       messages: [{ role: 'user', content: 'run tests' }],
       tools,
       maxSteps: 8,
-      verificationGate: false,
       policy: () => 'auto',
-      executeTool: async () => {
+      executeTool: async ({ call: current }) => {
+        if (current.name === 'write_file') return { ok: true, output: 'written' }
         executions += 1
         return { ok: false, output: '', error: '1 test failed' }
       },
     })
 
     expect(result.status).toBe('completed')
-    expect(executions).toBe(3)
-    expect(messagesFor(model.requests[1]!)).toContain('[运行反思]')
+    // 没有任何改动时同一条命令被去重、不重复执行；写过文件之后再跑才真的执行。
+    expect(executions).toBe(2)
+    expect(messagesFor(model.requests[2]!)).toContain('[重复命令已省略]')
+    expect(messagesFor(model.requests[3]!)).toContain('[运行反思]')
+  })
+
+  it('nudges a print-style probe after a failing inline assert probe', async () => {
+    const probe = (n: number) => ({
+      command: `node --input-type=module -e "import assert from 'node:assert/strict'; assert(${n} === ${n + 1})"`,
+    })
+    const model = scripted([
+      response('', [call('p1', 'run_command', probe(1))]),
+      response('', [call('p2', 'run_command', probe(2))]),
+      response('', [call('p3', 'run_command', probe(3))]),
+      response('done'),
+    ])
+
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'check it' }],
+      tools,
+      maxSteps: 6,
+      policy: () => 'auto',
+      executeTool: async () => ({ ok: false, output: '', error: 'AssertionError [ERR_ASSERTION]' }),
+    })
+
+    expect(result.status).toBe('completed')
+    // 第一次失败就提醒（下一条请求里能看到），之后不再重复贴。
+    expect(messagesFor(model.requests[1]!)).toContain('[探针失败]')
+    const seen = messagesFor(model.requests[model.requests.length - 1]!)
+    expect(seen.split('[探针失败]').length - 1).toBe(1)
+    expect(seen).toContain('内联 assert 失败了')
+    // 第二次连续失败再补一条短提醒，之后仍不再重复。
+    expect(seen.split('[探针又失败]').length - 1).toBe(1)
+  })
+
+  it('nudges the same way when the probe arrives as run_command argv', async () => {
+    // 真实轨迹（epic/event-replay 第 5 轮）：模型用 command:"node" + args 传同一段探针，
+    // 只检查 command 串时识别不出来，四条猜期望值的 assert 一条提示也没拿到。
+    const probe = (n: number) => ({
+      command: 'node',
+      args: [
+        '--input-type=module',
+        '-e',
+        `import assert from 'node:assert/strict'; assert(${n} === ${n + 1})`,
+      ],
+    })
+    const model = scripted([
+      response('', [call('p1', 'run_command', probe(1))]),
+      response('', [call('p2', 'run_command', probe(2))]),
+      response('done'),
+    ])
+
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'check it' }],
+      tools,
+      maxSteps: 6,
+      policy: () => 'auto',
+      executeTool: async () => ({ ok: false, output: '', error: 'AssertionError [ERR_ASSERTION]' }),
+    })
+
+    expect(result.status).toBe('completed')
+    expect(messagesFor(model.requests[1]!)).toContain('[探针失败]')
+  })
+
+  it('nudges a print-style probe whose call threw a domain error', async () => {
+    // 真实轨迹（cov8/cov9 epic reserve-ledger、fx-ledger）：探针已经是打印式的，
+    // 但有一次调用没包进 try/catch、或者导入名猜错，整条命令以 exit 1 结束。
+    const probe = (n: number) => ({
+      command: `node --input-type=module -e "import * as m from './src/x.js'; const t=(f)=>{try{return {ok:f()}}catch(e){return {err:e.message}}}; console.log(JSON.stringify(t(()=>m.foo(${n}))))"`,
+    })
+    const model = scripted([
+      response('', [call('t1', 'run_command', probe(1))]),
+      response('', [call('t2', 'run_command', probe(2))]),
+      response('', [call('t3', 'run_command', probe(3))]),
+      response('done'),
+    ])
+
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'check it' }],
+      tools,
+      maxSteps: 6,
+      policy: () => 'auto',
+      executeTool: async () => ({
+        ok: false,
+        output: 'RangeError: over reserved: a',
+        error: 'Command failed with exit code 1',
+      }),
+    })
+
+    expect(result.status).toBe('completed')
+    expect(messagesFor(model.requests[1]!)).toContain('[探针抛错]')
+    const seen = messagesFor(model.requests[model.requests.length - 1]!)
+    expect(seen.split('[探针抛错]').length - 1).toBe(1)
+    expect(seen.split('[探针又抛错]').length - 1).toBe(1)
   })
 
   it('caps the number of reflection prompts per run', async () => {
@@ -207,7 +300,6 @@ describe('in-run reflection on tool failures', () => {
       messages: [{ role: 'user', content: 'read files' }],
       tools,
       maxSteps: 10,
-      verificationGate: false,
       maxReflections: 1,
       policy: () => 'auto',
       executeTool: async () => ({ ok: false, output: '', error: 'not found' }),

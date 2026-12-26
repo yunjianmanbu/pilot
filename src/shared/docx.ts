@@ -5,16 +5,18 @@
  * Google Docs 就成了一坨原文，用户会以为是导出坏了。`.docx` 是 zip 里的几个
  * XML，自己拼出来既可控也不引新依赖——`jszip` 已经是主进程的运行时依赖。
  *
- * 两个刻意的取舍：
- *   - **列表用文字前缀 + 缩进**，不走 `numbering.xml`。编号定义要在 4 个部件里
- *     互相对齐，写错一处 Word 会把整篇列表变成普通段落；而 `1.` / `•` 加悬挂
- *     缩进在 Word / WPS / Pages 里都稳定，用户看到的就是他在界面上看到的。
+ * 三个刻意的取舍：
+ *   - **列表走 `numbering.xml` 的 Word 自动编号**：每个列表一份 abstractNum + 一个 num，
+ *     编号样式（decimal / lowerLetter / …）与起始值都写进 lvl，Word 里能继续编号。
+ *     以前用「文字前缀 + 悬挂缩进」，导出后看不见自动续号，也算不上无损。
+ *   - **合并单元格走 `w:gridSpan` / `w:vMerge`**，对齐走 `w:jc`，颜色/高亮/上下标写进 `w:rPr`。
  *   - **图片降级为 alt 文本**。内联图片要读字节进 `word/media/` 并换算 EMU，
  *     而预览里的 `pilot-media:` 地址在主进程之外不可解析；与其导出一张裂图，
  *     不如保留图注，并在文档末尾说明。PDF 那条路是有图的。
  */
 
-import type { DocBlock, DocCell, DocRun, DocTable } from './doc-export'
+import type { DocBlock, DocCell, DocGridRow, DocRun, DocTable } from './doc-export'
+import type { DocAlign, DocListFormat, DocParagraphFormat } from './doc-model'
 
 /** 一个 zip 条目：条目名 + 文本内容。二进制（图片）不走这里。 */
 export interface DocxPart {
@@ -38,14 +40,26 @@ function xml(text: string): string {
     .replace(/"/g, '&quot;')
 }
 
-const FONT_LATIN = 'Segoe UI'
-const FONT_CJK = 'Microsoft YaHei'
+export const FONT_LATIN = 'Segoe UI'
+export const FONT_CJK = 'Microsoft YaHei'
 const FONT_MONO = 'Consolas'
 /** 正文 11pt；`w:sz` 的单位是半磅。 */
 const BODY_HALF_POINTS = 22
 
+/** 一份列表的自动编号定义：每个列表各占一个 num，引用自己那份 abstractNum。 */
+interface NumberingDef {
+  abstractId: number
+  numId: number
+  ordered: boolean
+  format?: DocListFormat
+  start: number
+}
+
 interface LinkSink {
   rels: { id: string; target: string }[]
+  numbering: NumberingDef[]
+  nextAbstractId: number
+  nextNumId: number
 }
 
 /** 只登记真正的外部地址；`#anchor` 这类站内跳转在 Word 里没有落点。 */
@@ -59,30 +73,55 @@ function externalLink(href: string | undefined, sink: LinkSink): string | null {
   return id
 }
 
+/** 文本里的换行与制表符要写成 `<w:br/>` / `<w:tab/>`；留在 `<w:t>` 里会被渲染成一个空格。 */
+function runBodyXml(text: string): string {
+  return text
+    .split(/(\n|\t)/)
+    .map((chunk) => {
+      if (chunk === '\n') return '<w:br/>'
+      if (chunk === '\t') return '<w:tab/>'
+      return chunk ? `<w:t xml:space="preserve">${xml(chunk)}</w:t>` : ''
+    })
+    .join('')
+}
+
 function runXml(run: DocRun, sink: LinkSink, mono = false): string {
   const text = run.text
   if (!text) return ''
+  // 子元素顺序按 OOXML CT_RPr 排列：rStyle、rFonts、b、i、strike、color、highlight、u、shd、vertAlign
   const props: string[] = []
-  const font = mono || run.code ? FONT_MONO : FONT_LATIN
-  props.push(
-    `<w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:eastAsia="${mono || run.code ? FONT_MONO : FONT_CJK}" w:cs="${font}"/>`,
-  )
+  const linkId = externalLink(run.href, sink)
+  if (linkId) props.push('<w:rStyle w:val="Hyperlink"/>')
+  // 正文的字体字号写在 styles.xml 的 docDefaults 里，run 上不再重复写：写死的 `<w:sz>`
+  // 会把 Heading 样式自己的字号盖掉（标题缩成正文大小）。只有等宽代码才换字体。
+  if (mono || run.code) {
+    props.push(
+      `<w:rFonts w:ascii="${FONT_MONO}" w:hAnsi="${FONT_MONO}" w:eastAsia="${FONT_MONO}" w:cs="${FONT_MONO}"/>`,
+    )
+  }
   if (run.bold) props.push('<w:b/><w:bCs/>')
   if (run.italic) props.push('<w:i/><w:iCs/>')
   if (run.strike) props.push('<w:strike/>')
-  if (run.code) props.push('<w:shd w:val="clear" w:color="auto" w:fill="F2F4F7"/>')
-  props.push(`<w:sz w:val="${BODY_HALF_POINTS}"/><w:szCs w:val="${BODY_HALF_POINTS}"/>`)
-
-  const body = text
-    .split('\n')
-    .map((line, index) => `${index > 0 ? '<w:br/>' : ''}<w:t xml:space="preserve">${xml(line)}</w:t>`)
-    .join('')
-  const rPr = `<w:rPr>${props.join('')}</w:rPr>`
-
-  const linkId = externalLink(run.href, sink)
-  if (linkId) {
-    return `<w:hyperlink r:id="${linkId}"><w:r>${rPr.replace('<w:rPr>', '<w:rPr><w:color w:val="1A5FD0"/><w:u w:val="single"/>')}${body}</w:r></w:hyperlink>`
+  if (run.color && /^#[0-9A-Fa-f]{6}$/.test(run.color)) {
+    props.push(`<w:color w:val="${run.color.slice(1).toUpperCase()}"/>`)
   }
+  // 只有模型里显式带了字号（比如原文档用 22pt 加粗写标题）才写 w:sz；否则由段落样式决定，
+  // 这样既不会把 Heading 缩回正文大小，也不会给普通 run 凭空造出一个字号标记。
+  if (typeof run.size === 'number' && Number.isFinite(run.size)) {
+    const halfPoints = Math.round(run.size * 2)
+    if (halfPoints > 0) props.push(`<w:sz w:val="${halfPoints}"/><w:szCs w:val="${halfPoints}"/>`)
+  }
+  if (run.highlight && /^[a-zA-Z]+$/.test(run.highlight)) props.push(`<w:highlight w:val="${run.highlight}"/>`)
+  if (run.underline) props.push('<w:u w:val="single"/>')
+  if (run.code) props.push('<w:shd w:val="clear" w:color="auto" w:fill="F2F4F7"/>')
+  if (run.sup) props.push('<w:vertAlign w:val="superscript"/>')
+  else if (run.sub) props.push('<w:vertAlign w:val="subscript"/>')
+
+  const rPr = props.length > 0 ? `<w:rPr>${props.join('')}</w:rPr>` : ''
+  const body = runBodyXml(text)
+  // 超链接的外观（蓝字 + 下划线）放在 `Hyperlink` 字符样式里，而不写进 run 的直接格式：
+  // 直接写 `<w:u/>` 会让「导出再导入」凭空多出一个下划线标记，往返就不干净了。
+  if (linkId) return `<w:hyperlink r:id="${linkId}"><w:r>${rPr}${body}</w:r></w:hyperlink>`
   return `<w:r>${rPr}${body}</w:r>`
 }
 
@@ -90,37 +129,155 @@ function runsXml(runs: DocRun[], sink: LinkSink, mono = false): string {
   return runs.map((run) => runXml(run, sink, mono)).join('')
 }
 
-function paragraph(inner: string, options: { style?: string; extra?: string } = {}): string {
+function jcXml(align: DocAlign | undefined): string {
+  if (!align || align === 'left') return ''
+  return `<w:jc w:val="${align === 'justify' ? 'both' : align}"/>`
+}
+
+/**
+ * 段落版式 → `<w:spacing>`（行距/段前段后）与 `<w:ind>`（首行/左缩进）。
+ *
+ * 按 OOXML `CT_PPr` 的序列，spacing 在 ind 之前、二者都在 jc 之前。缩进同时写
+ * 字符单位（`firstLineChars`/`leftChars`，Word 优先读）与 twip 值（其他程序读），
+ * 两者用同一个字号换算，不依赖它们各自怎么取整。
+ *
+ * `indent=false` 用在列表项里：那一层的缩进由 `listIndent` 按编号层级写，同一个
+ * `w:pPr` 里两个 `w:ind` 不合 OOXML schema；中性值（0 / 单倍行距）也不写，否则
+ * 导回模型时会平白多出字段。
+ */
+function formatXml(format: DocParagraphFormat | undefined, sizePt = BODY_HALF_POINTS / 2, indent = true): string {
+  if (!format) return ''
+  let out = ''
+  const spacing: string[] = []
+  if (format.spaceBefore !== undefined && format.spaceBefore !== 0) {
+    spacing.push(`w:before="${Math.round(format.spaceBefore * 20)}"`)
+  }
+  if (format.spaceAfter !== undefined && format.spaceAfter !== 0) {
+    spacing.push(`w:after="${Math.round(format.spaceAfter * 20)}"`)
+  }
+  if (format.lineHeight !== undefined && format.lineHeight !== 1) {
+    spacing.push(`w:line="${Math.round(format.lineHeight * 240)}"`, 'w:lineRule="auto"')
+  }
+  if (spacing.length > 0) out += `<w:spacing ${spacing.join(' ')}/>`
+  if (!indent) return out
+  const ind: string[] = []
+  if (format.leftIndent !== undefined && format.leftIndent !== 0) {
+    const chars = Math.round(format.leftIndent * 100)
+    ind.push(`w:leftChars="${chars}"`, `w:left="${Math.round(format.leftIndent * sizePt * 20)}"`)
+  }
+  if (format.firstLineIndent !== undefined && format.firstLineIndent !== 0) {
+    const chars = Math.round(Math.abs(format.firstLineIndent) * 100)
+    const twips = Math.round(Math.abs(format.firstLineIndent) * sizePt * 20)
+    if (format.firstLineIndent < 0) ind.push(`w:hangingChars="${chars}"`, `w:hanging="${twips}"`)
+    else ind.push(`w:firstLineChars="${chars}"`, `w:firstLine="${twips}"`)
+  }
+  if (ind.length > 0) out += `<w:ind ${ind.join(' ')}/>`
+  return out
+}
+
+function paragraph(
+  inner: string,
+  options: {
+    style?: string
+    extra?: string
+    align?: DocAlign
+    numPr?: { numId: number; ilvl: number }
+    format?: DocParagraphFormat
+  } = {},
+): string {
   const pPr: string[] = []
   if (options.style) pPr.push(`<w:pStyle w:val="${options.style}"/>`)
+  if (options.numPr) {
+    pPr.push(`<w:numPr><w:ilvl w:val="${options.numPr.ilvl}"/><w:numId w:val="${options.numPr.numId}"/></w:numPr>`)
+  }
   if (options.extra) pPr.push(options.extra)
+  const fmt = formatXml(options.format)
+  if (fmt) pPr.push(fmt)
+  const jc = jcXml(options.align)
+  if (jc) pPr.push(jc)
   const pPrXml = pPr.length > 0 ? `<w:pPr>${pPr.join('')}</w:pPr>` : ''
   return `<w:p>${pPrXml}${inner}</w:p>`
 }
 
-function cellParagraphs(cell: DocCell, sink: LinkSink): string {
-  if (cell.length === 0) return paragraph('')
-  return paragraph(runsXml(cell, sink))
+function cellParagraphs(cell: DocCell, sink: LinkSink, align?: DocAlign): string {
+  const options = align ? { align } : {}
+  if (cell.length === 0) return paragraph('', options)
+  return paragraph(runsXml(cell, sink), options)
 }
 
-function tableXml(table: DocTable, sink: LinkSink): string {
-  const columns = Math.max(table.head.length, ...table.rows.map((row) => row.length), 1)
-  const grid = Array.from({ length: columns }, () => '<w:gridCol w:w="2400"/>').join('')
-  const rowXml = (cells: DocCell[], header: boolean): string => {
-    const tcs = Array.from({ length: columns }, (_, index) => {
-      const cell = cells[index] ?? []
-      const shading = header
-        ? '<w:shd w:val="clear" w:color="auto" w:fill="F2F4F7"/>'
-        : ''
-      const halign = header ? '<w:vAlign w:val="center"/>' : ''
-      return `<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/>${shading}${halign}</w:tcPr>${cellParagraphs(cell, sink)}</w:tc>`
-    }).join('')
-    const trPr = header ? '<w:trPr><w:tblHeader/></w:trPr>' : ''
-    return `<w:tr>${trPr}${tcs}</w:tr>`
+/** 版心宽度（twip）= A4 宽 11906 − 左右页边距各 900；表格列宽的百分比按它换算。 */
+const PAGE_TEXT_WIDTH = 11906 - 900 - 900
+
+/** 单元格底纹：#RRGGBB → `w:shd`；不是合法颜色就不写。 */
+function shadeXml(shade: string | undefined): string {
+  const fill = shade && /^#[0-9A-Fa-f]{6}$/.test(shade) ? shade.slice(1).toUpperCase() : undefined
+  return fill ? `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>` : ''
+}
+
+/** 表格行：`cells` 缺的格子当空单元格；合并范围按 gridSpan / vMerge 写出。 */
+function tableXml(rows: DocGridRow[], sink: LinkSink, widths?: readonly number[]): string {
+  const columns = Math.max(1, ...rows.map((row) => row.cells.reduce((sum, cell) => sum + Math.max(1, cell.colSpan ?? 1), 0)))
+  // 列宽占比 → twip；列数对不上或没给就当等宽（2400 twip = 0.25 英寸）
+  const usable = widths?.filter((value) => typeof value === 'number' && Number.isFinite(value) && value > 0) ?? []
+  const total = usable.reduce((sum, value) => sum + value, 0)
+  const cols =
+    usable.length === columns && total > 0
+      ? usable.map((value) => Math.max(240, Math.round((value / total) * PAGE_TEXT_WIDTH)))
+      : Array.from({ length: columns }, () => 2400)
+  const widthOf = (start: number, span: number): number => {
+    let sum = 0
+    for (let col = start; col < Math.min(start + span, cols.length); col += 1) sum += cols[col] ?? 0
+    return sum || 2400
   }
-  const head = table.head.length > 0 ? rowXml(table.head, true) : ''
-  const body = table.rows.map((row) => rowXml(row, false)).join('')
-  return `<w:tbl><w:tblPr><w:tblStyle w:val="DocTable"/><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="autofit"/><w:tblBorders><w:top w:val="single" w:sz="4" w:color="D7DDE4"/><w:left w:val="single" w:sz="4" w:color="D7DDE4"/><w:bottom w:val="single" w:sz="4" w:color="D7DDE4"/><w:right w:val="single" w:sz="4" w:color="D7DDE4"/><w:insideH w:val="single" w:sz="4" w:color="D7DDE4"/><w:insideV w:val="single" w:sz="4" w:color="D7DDE4"/></w:tblBorders></w:tblPr><w:tblGrid>${grid}</w:tblGrid>${head}${body}</w:tbl>`
+  const grid = cols.map((width) => `<w:gridCol w:w="${width}"/>`).join('')
+  const fixed = usable.length === columns && total > 0
+  // 纵向合并：colStart → 还要持续几行。键是起始列，所以只要从左往右扫列就能对齐。
+  let carry = new Map<number, { span: number; left: number; props: string }>()
+  const rowXml = (row: DocGridRow): string => {
+    const header = Boolean(row.header)
+    // 表头默认浅灰底（模型里没显式底纹时）；显式底纹优先
+    const headerFill = header ? '<w:shd w:val="clear" w:color="auto" w:fill="F2F4F7"/>' : ''
+    const vAlign = header ? '<w:vAlign w:val="center"/>' : ''
+    const tcs: string[] = []
+    const next = new Map<number, { span: number; left: number; props: string }>()
+    let col = 0
+    let index = 0
+    while (col < columns) {
+      const carried = carry.get(col)
+      if (carried) {
+        // 上一行开始的纵向合并延续到本行：Word 要求续格存在且只带空的 `<w:vMerge/>`
+        tcs.push(
+          `<w:tc><w:tcPr><w:tcW w:w="${widthOf(col, carried.span)}" w:type="dxa"/>${carried.span > 1 ? `<w:gridSpan w:val="${carried.span}"/>` : ''}<w:vMerge/>${carried.props}</w:tcPr>${paragraph('')}</w:tc>`,
+        )
+        if (carried.left > 1) next.set(col, { ...carried, left: carried.left - 1 })
+        col += carried.span
+        continue
+      }
+      const cell = row.cells[index]
+      index += 1
+      const span = Math.max(1, Math.trunc(cell?.colSpan ?? 1))
+      const rowSpan = Math.max(1, Math.trunc(cell?.rowSpan ?? 1))
+      const props = `${shadeXml(cell?.shade) || headerFill}${vAlign}`
+      tcs.push(
+        `<w:tc><w:tcPr><w:tcW w:w="${widthOf(col, span)}" w:type="dxa"/>${span > 1 ? `<w:gridSpan w:val="${span}"/>` : ''}${rowSpan > 1 ? '<w:vMerge w:val="restart"/>' : ''}${props}</w:tcPr>${cellParagraphs(cell?.runs ?? [], sink, cell?.align)}</w:tc>`,
+      )
+      if (rowSpan > 1) next.set(col, { span, left: rowSpan - 1, props })
+      col += span
+    }
+    carry = next
+    const trPr = header ? '<w:trPr><w:tblHeader/></w:trPr>' : ''
+    return `<w:tr>${trPr}${tcs.join('')}</w:tr>`
+  }
+  const body = rows.map(rowXml).join('')
+  return `<w:tbl><w:tblPr><w:tblStyle w:val="DocTable"/><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="${fixed ? 'fixed' : 'autofit'}"/><w:tblBorders><w:top w:val="single" w:sz="4" w:color="D7DDE4"/><w:left w:val="single" w:sz="4" w:color="D7DDE4"/><w:bottom w:val="single" w:sz="4" w:color="D7DDE4"/><w:right w:val="single" w:sz="4" w:color="D7DDE4"/><w:insideH w:val="single" w:sz="4" w:color="D7DDE4"/><w:insideV w:val="single" w:sz="4" w:color="D7DDE4"/></w:tblBorders></w:tblPr><w:tblGrid>${grid}</w:tblGrid>${body}</w:tbl>`
+}
+
+/** Markdown 路径的表格（没有合并范围也没有表头行标记之外的东西）→ 通用表格行。 */
+function tableRows(table: DocTable): DocGridRow[] {
+  const rows: DocGridRow[] = []
+  if (table.head.length > 0) rows.push({ header: true, cells: table.head.map((cell) => ({ runs: cell })) })
+  for (const row of table.rows) rows.push({ cells: row.map((cell) => ({ runs: cell })) })
+  return rows
 }
 
 /** 列表项的缩进：一级 0，逐级 +0.25 英寸（360 twips）。 */
@@ -129,11 +286,28 @@ function listIndent(depth: number): string {
   return `<w:ind w:left="${left + 360}" w:hanging="360"/>`
 }
 
+/** 给一个列表分配自动编号：新 abstractNum + 新 numId，列表之间互不串号。 */
+function allocateNumbering(sink: LinkSink, block: Extract<DocBlock, { type: 'list' }>): number {
+  const abstractId = sink.nextAbstractId
+  sink.nextAbstractId += 1
+  const numId = sink.nextNumId
+  sink.nextNumId += 1
+  sink.numbering.push({
+    abstractId,
+    numId,
+    ordered: block.ordered,
+    ...(block.format ? { format: block.format } : {}),
+    start: block.ordered && block.start && block.start > 1 ? block.start : 1,
+  })
+  return numId
+}
+
 function listItemXml(
   blocks: DocBlock[],
   marker: string,
   depth: number,
   sink: LinkSink,
+  autoNumId?: number,
 ): string {
   let out = ''
   let first = true
@@ -143,13 +317,31 @@ function listItemXml(
       continue
     }
     const inner = inlineOf(block, sink)
-    const leading = first ? `<w:t xml:space="preserve">${xml(marker)}</w:t>` : ''
-    const pPr = `<w:pPr><w:pStyle w:val="ListParagraph"/>${listIndent(depth)}</w:pPr>`
+    // 列表项里的段落对齐/行距也写进 `w:jc` 与 `w:spacing`，否则导回模型时就丢了
+    const align = block.type === 'paragraph' || block.type === 'heading' ? jcXml(block.align) : ''
+    const fmt =
+      block.type === 'paragraph' || block.type === 'heading' ? formatXml(block.format, BODY_HALF_POINTS / 2, false) : ''
+    if (autoNumId !== undefined) {
+      // 自动编号：项目的第一个段落挂 `w:numPr`，同一项里的续段只缩进不再编号
+      const pPr = first
+        ? `<w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="${depth}"/><w:numId w:val="${autoNumId}"/></w:numPr>${fmt}${align}</w:pPr>`
+        : `<w:pPr><w:pStyle w:val="ListParagraph"/>${listIndent(depth)}${fmt}${align}</w:pPr>`
+      out += `<w:p>${pPr}${inner}</w:p>`
+      first = false
+      continue
+    }
+    // 编号前缀必须包在 `<w:r>` 里：直接写在 `<w:p>` 下的 `<w:t>` 不合 OOXML schema，
+    // Word / LibreOffice 会直接忽略，导出的列表就看不到编号。
+    const leading = first ? `<w:r><w:t xml:space="preserve">${xml(marker)}</w:t></w:r>` : ''
+    const pPr = `<w:pPr><w:pStyle w:val="ListParagraph"/>${listIndent(depth)}${fmt}${align}</w:pPr>`
     out += `<w:p>${pPr}${leading}${inner}</w:p>`
     first = false
   }
   if (!out) {
-    out = `<w:p><w:pPr>${listIndent(depth)}</w:pPr><w:r><w:t xml:space="preserve">${xml(marker)}</w:t></w:r></w:p>`
+    out =
+      autoNumId !== undefined
+        ? `<w:p><w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="${depth}"/><w:numId w:val="${autoNumId}"/></w:numPr></w:pPr></w:p>`
+        : `<w:p><w:pPr>${listIndent(depth)}</w:pPr><w:r><w:t xml:space="preserve">${xml(marker)}</w:t></w:r></w:p>`
   }
   return out
 }
@@ -176,6 +368,11 @@ function inlineOf(block: DocBlock, sink: LinkSink): string {
         block.table.rows.flat().flatMap((cell) => cell),
         sink,
       )
+    case 'grid':
+      return runsXml(
+        block.rows.flatMap((row) => row.cells.flatMap((cell) => cell.runs)),
+        sink,
+      )
     case 'list':
       return ''
   }
@@ -183,17 +380,34 @@ function inlineOf(block: DocBlock, sink: LinkSink): string {
 
 function blocksXml(blocks: DocBlock[], sink: LinkSink, depth = 0): string {
   let out = ''
-  for (const block of blocks) {
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index] as DocBlock
+    const next = blocks[index + 1]
+    // 两张表格紧挨着在 Word 里会被并成一张，表格是正文最后一块时 Word 也要求补一段；
+    // 其余情况不补空段，否则「导出再导入」会多出一个被丢弃的空段落。
+    const needSpacer = !next || next.type === 'table' || next.type === 'grid'
     switch (block.type) {
       case 'heading': {
         const level = Math.min(Math.max(block.level, 1), 6)
-        out += paragraph(runsXml(block.runs, sink), { style: `Heading${level}` })
+        out += paragraph(runsXml(block.runs, sink), {
+          style: `Heading${level}`,
+          ...(block.align ? { align: block.align } : {}),
+          ...(block.format ? { format: block.format } : {}),
+        })
         break
       }
       case 'paragraph':
-        out += paragraph(runsXml(block.runs, sink))
+        out += paragraph(runsXml(block.runs, sink), {
+          ...(block.align ? { align: block.align } : {}),
+          ...(block.format ? { format: block.format } : {}),
+        })
         break
       case 'list': {
+        if (block.autoNumber) {
+          const numId = allocateNumbering(sink, block)
+          for (const item of block.items) out += listItemXml(item, '', depth, sink, numId)
+          break
+        }
         let index = 0
         for (const item of block.items) {
           index += 1
@@ -219,9 +433,12 @@ function blocksXml(blocks: DocBlock[], sink: LinkSink, depth = 0): string {
         }
         break
       case 'table':
-        out += tableXml(block.table, sink)
-        // 表格后面紧跟空段，否则两个相邻表格在 Word 里会被并成一张
-        out += paragraph('')
+        out += tableXml(tableRows(block.table), sink)
+        if (needSpacer) out += paragraph('')
+        break
+      case 'grid':
+        out += tableXml(block.rows, sink, block.widths)
+        if (needSpacer) out += paragraph('')
         break
       case 'hr':
         out += paragraph('', {
@@ -275,6 +492,8 @@ const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:pPr><w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="CFD6DE"/></w:pBdr><w:ind w:left="240" w:right="120"/><w:spacing w:before="80" w:after="80"/></w:pPr><w:rPr><w:color w:val="4A525C"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="Caption"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="40" w:after="160"/></w:pPr><w:rPr><w:color w:val="6B7480"/><w:sz w:val="19"/><w:szCs w:val="19"/></w:rPr></w:style>
 <w:style w:type="table" w:styleId="DocTable"><w:name w:val="Doc Table"/><w:basedOn w:val="TableNormal"/><w:uiPriority w:val="59"/><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr></w:style>
+<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/><w:unhideWhenUsed/></w:style>
+<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:basedOn w:val="DefaultParagraphFont"/><w:uiPriority w:val="99"/><w:unhideWhenUsed/><w:rPr><w:color w:val="1A5FD0"/><w:u w:val="single"/></w:rPr></w:style>
 </w:styles>`
 
 function coreXml(title: string, createdAt: Date): string {
@@ -292,11 +511,47 @@ function coreXml(title: string, createdAt: Date): string {
 const APP_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Pilot</Application></Properties>`
 
+const NUM_FMT: Record<DocListFormat, string> = {
+  decimal: 'decimal',
+  lowerLetter: 'lowerLetter',
+  upperLetter: 'upperLetter',
+  lowerRoman: 'lowerRoman',
+  upperRoman: 'upperRoman',
+  chineseCounting: 'chineseCounting',
+}
+
+/** 自动编号部件：每个列表一份 abstractNum（九级都定义，级别决定缩进），各自一个 num。 */
+function numberingXml(defs: readonly NumberingDef[]): string {
+  const abstracts = defs
+    .map((def) => {
+      const levels = Array.from({ length: 9 }, (_, ilvl) => {
+        const fmt = def.ordered ? NUM_FMT[def.format ?? 'decimal'] : 'bullet'
+        const text = def.ordered ? `%${ilvl + 1}.` : '•'
+        return `<w:lvl w:ilvl="${ilvl}"><w:start w:val="${def.start}"/><w:numFmt w:val="${fmt}"/><w:lvlText w:val="${text}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${720 + ilvl * 360}" w:hanging="360"/></w:pPr></w:lvl>`
+      }).join('')
+      return `<w:abstractNum w:abstractNumId="${def.abstractId}"><w:nsid w:val="${(0x1a2b3c00 + def.abstractId).toString(16).toUpperCase()}"/><w:multiLevelType w:val="hybridMultilevel"/>${levels}</w:abstractNum>`
+    })
+    .join('')
+  const nums = defs
+    .map((def) => `<w:num w:numId="${def.numId}"><w:abstractNumId w:val="${def.abstractId}"/></w:num>`)
+    .join('')
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${abstracts}${nums}</w:numbering>`
+}
+
+function contentTypesXml(hasNumbering: boolean): string {
+  const extra = hasNumbering
+    ? '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>'
+    : ''
+  return CONTENT_TYPES.replace('</Types>', `${extra}</Types>`)
+}
+
 /** 生成 `.docx` 的全部文本部件，顺序无关；打包交给调用方。 */
 export function docxParts(title: string, blocks: DocBlock[], options: DocxOptions = {}): DocxPart[] {
-  const sink: LinkSink = { rels: [] }
+  const sink: LinkSink = { rels: [], numbering: [], nextAbstractId: 0, nextNumId: 1 }
   const language = options.language ?? 'zh-CN'
   const body = blocksXml(blocks, sink)
+  const numbering = sink.numbering.length > 0 ? numberingXml(sink.numbering) : null
 
   const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
@@ -305,6 +560,11 @@ export function docxParts(title: string, blocks: DocBlock[], options: DocxOption
 
   const rels = [
     '<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>',
+    ...(numbering !== null
+      ? [
+          '<Relationship Id="rIdNumbering" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>',
+        ]
+      : []),
     ...sink.rels.map(
       (rel) =>
         `<Relationship Id="${rel.id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${xml(rel.target)}" TargetMode="External"/>`,
@@ -315,10 +575,11 @@ export function docxParts(title: string, blocks: DocBlock[], options: DocxOption
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}</Relationships>`
 
   return [
-    { name: '[Content_Types].xml', xml: CONTENT_TYPES },
+    { name: '[Content_Types].xml', xml: contentTypesXml(numbering !== null) },
     { name: '_rels/.rels', xml: ROOT_RELS },
     { name: 'word/document.xml', xml: document },
     { name: 'word/styles.xml', xml: STYLES },
+    ...(numbering !== null ? [{ name: 'word/numbering.xml', xml: numbering }] : []),
     { name: 'word/_rels/document.xml.rels', xml: documentRels },
     { name: 'docProps/core.xml', xml: coreXml(title, options.createdAt ?? new Date()) },
     { name: 'docProps/app.xml', xml: APP_XML },

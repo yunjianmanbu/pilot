@@ -45,7 +45,6 @@ describe('add_todo tool', () => {
     expect(selectExploreTools().some((entry) => entry.name === ADD_TODO)).toBe(false)
     expect(selectSubagentTools('general').some((entry) => entry.name === ADD_TODO)).toBe(false)
     expect(selectSubagentTools('explore').some((entry) => entry.name === ADD_TODO)).toBe(false)
-    expect(selectSubagentTools('toolsmith').some((entry) => entry.name === ADD_TODO)).toBe(false)
   })
 
   it('cleans the texts and reports what was added', async () => {

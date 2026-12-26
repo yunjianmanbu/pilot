@@ -26,7 +26,6 @@ import {
 } from "../instructions";
 import { fetchBalance } from "../billing";
 import { filterLearningTools, pilotTools, RUN_SHELL } from "../agent/tools";
-import { loadMcpConfig } from "../agent/mcp";
 import {
   createHookRule,
   deleteHookRule,
@@ -35,7 +34,6 @@ import {
 } from "../agent/hook-rules";
 import { loadHookConfig } from "../agent/hooks";
 import { evolutionEnabled } from "../evolution-gate";
-import { specialistsEnabled } from "../specialists-gate";
 import { processBuildChannel } from "../build-info";
 import type {
   HookRuleAction,
@@ -114,8 +112,6 @@ export function registerSettingsIpc(ctx: IpcContext): void {
           : "desktop",
       // 产品版关整套自进化：渲染层据此隐藏进化入口与进化类通知。
       evolution: evolutionEnabled(),
-      // 专员暂时只在开发版开放：渲染层据此隐藏专员入口、面板与顶栏标签。
-      specialists: specialistsEnabled(),
     };
   });
 
@@ -391,18 +387,8 @@ export function registerSettingsIpc(ctx: IpcContext): void {
         : pilotTools.filter((tool) => tool.name !== RUN_SHELL),
       resolveLearningPolicy(settings).enabled,
     );
-    const servers = await loadMcpConfig(session.workspacePath).catch(
-      () => ({}),
-    );
     return buildToolCatalog({
       builtin,
-      dynamic: await (
-        await ctx.toolRegistryFor(session.workspacePath)
-      )
-        .list()
-        .catch(() => []),
-      mcpServers: Object.keys(servers),
-      mcpEnabled: settings.mcpEnabled === true,
       // Same host the run uses, so a disabled plugin drops its rows too.
       plugins: await pluginCatalogTools(session.workspacePath),
       // 「按调用次数排序」用的就是这次会话的记录，不跨会话累加。
@@ -440,7 +426,6 @@ export function registerSettingsIpc(ctx: IpcContext): void {
         : pilotTools.filter((tool) => tool.name !== RUN_SHELL),
       resolveLearningPolicy(settings).enabled,
     );
-    const servers = await loadMcpConfig(workspacePath).catch(() => ({}));
     const calls: Record<string, number> = {};
     for (const session of ctx.store.sessions(workspacePath)) {
       const full = ctx.store.session(session.id);
@@ -453,13 +438,6 @@ export function registerSettingsIpc(ctx: IpcContext): void {
     }
     return buildToolCatalog({
       builtin,
-      dynamic: await (
-        await ctx.toolRegistryFor(workspacePath)
-      )
-        .list()
-        .catch(() => []),
-      mcpServers: Object.keys(servers),
-      mcpEnabled: settings.mcpEnabled === true,
       plugins: await pluginCatalogTools(workspacePath),
       calls,
     });
@@ -738,10 +716,6 @@ export function registerSettingsIpc(ctx: IpcContext): void {
     return file;
   });
 
-  ctx.handle("pilot:tools-list", async (path: string) =>
-    (await ctx.toolRegistryFor(path)).list(),
-  );
-
   /**
    * 技能入口：把 `.pilot/skills/<名称>/SKILL.md` 变成用户看得见的列表。
    *
@@ -971,44 +945,6 @@ export function registerSettingsIpc(ctx: IpcContext): void {
       };
     },
   );
-
-  ctx.handle(
-    "pilot:tool-enabled",
-    async (
-      path: string,
-      source: "workspace" | "global",
-      name: string,
-      enabled: boolean,
-    ) => {
-      const tools = await (
-        await ctx.toolRegistryFor(path)
-      ).setEnabled(source, name, enabled === true);
-      ctx.broadcast({ type: "tools.changed", workspacePath: path });
-      return tools;
-    },
-  );
-
-  ctx.handle(
-    "pilot:tool-remove",
-    async (path: string, source: "workspace" | "global", name: string) => {
-      const tools = await (
-        await ctx.toolRegistryFor(path)
-      ).remove(source, name);
-      ctx.broadcast({ type: "tools.changed", workspacePath: path });
-      return tools;
-    },
-  );
-
-  ctx.handle("pilot:tool-promote", async (path: string, name: string) => {
-    // An explicit user action in the settings panel: the user is the one deciding
-    // the tool is generic, so the "ran successfully once" gate does not apply.
-    // The hardcoded-workspace-path check still does.
-    const tools = await (
-      await ctx.toolRegistryFor(path)
-    ).promote(name, { force: true });
-    ctx.broadcast({ type: "tools.changed", workspacePath: path });
-    return tools;
-  });
 
   // 声明式 hook 规则：`.pilot/hooks/*.md` 与 `.pilot/hooks.json` 命令钩子。
   // 设置页只看、只改开关与内容，不提供「运行规则」的入口——规则本身不能执行命令。

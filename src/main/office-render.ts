@@ -14,11 +14,14 @@
  * machine, so the renderer keeps drawing it through the same jailed PDF.js path
  * it already uses for `.pdf` files.
  *
- * Engine order is WPS → Microsoft Office → LibreOffice. The first engine that
- * produced a PDF is remembered for the rest of the process: on the machine this
- * was written on, every Office COM call failed with RPC_E_CALL_REJECTED while
- * WPS converted the same files, so always trying Office first would cost ~10s
- * per file before falling through.
+ * Engine order is bundled LibreOffice → LibreOffice installed on this machine.
+ * The bundled engine (`office-kit.ts`) is preferred because it lays the file
+ * out the same way on every machine and needs nothing installed. The locally
+ * installed WPS / Microsoft Office are never driven from the preview: those
+ * applications belong to the explicit "open with the system application"
+ * action, where the user's own office suite opens the file natively (and a
+ * COM call can neither pop a window into the preview nor fail silently on a
+ * machine where the suite refuses automation).
  */
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -28,6 +31,7 @@ import { basename, extname, join } from 'node:path'
 import { app } from 'electron'
 import type { DocumentRender, DocumentRenderEngine } from '../shared/types'
 import { log } from './diagnostics'
+import { convertWithOfficeKit, officeKitAvailable } from './office-kit'
 
 /** Which office application family a document belongs to. */
 export type OfficeFamily = 'word' | 'excel' | 'ppt'
@@ -43,6 +47,7 @@ const FAMILY_BY_EXTENSION: Record<string, OfficeFamily> = {
   docm: 'word',
   dot: 'word',
   dotx: 'word',
+  dotm: 'word',
   rtf: 'word',
   odt: 'word',
   xls: 'excel',
@@ -55,6 +60,8 @@ const FAMILY_BY_EXTENSION: Record<string, OfficeFamily> = {
   pptm: 'ppt',
   pps: 'ppt',
   ppsx: 'ppt',
+  potx: 'ppt',
+  potm: 'ppt',
   odp: 'ppt',
 }
 
@@ -117,23 +124,6 @@ async function findSoffice(): Promise<string | null> {
   return null
 }
 
-function powershellPath(): string {
-  const root = process.env['SystemRoot'] ?? process.env['windir'] ?? 'C:\\Windows'
-  return join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-}
-
-/**
- * Which COM applications are registered. `Test-Path` on the ProgID is cheap and
- * does not start the application, so this stays a probe instead of a launch.
- */
-const COM_PROBE_SCRIPT = [
-  "$ErrorActionPreference = 'SilentlyContinue'",
-  "$ids = 'KWps.Application','Ket.Application','Kwpp.Application','Word.Application','Excel.Application','PowerPoint.Application'",
-  'foreach ($id in $ids) {',
-  '  if (Test-Path -LiteralPath "Registry::HKEY_CLASSES_ROOT\\$id") { Write-Output $id }',
-  '}',
-].join('\n')
-
 interface ProbeState {
   at: number
   engines: DocumentRenderEngine[]
@@ -141,49 +131,29 @@ interface ProbeState {
 }
 
 let probe: ProbeState | null = null
-/** Remembered across documents: the engine that last produced a PDF. */
-let preferredEngine: DocumentRenderEngine | null = null
 
+/**
+ * Which LibreOffice flavours this build can drive: the bundled engine first,
+ * then an installed LibreOffice as the fallback. Installed WPS / Microsoft
+ * Office are deliberately absent — the preview never drives them.
+ */
 async function detectEngines(): Promise<ProbeState> {
   if (probe && Date.now() - probe.at < PROBE_TTL_MS) return probe
   const engines: DocumentRenderEngine[] = []
+  if (officeKitAvailable()) engines.push('libreoffice-kit')
   const soffice = await findSoffice()
-  if (process.platform === 'win32') {
-    const { output } = await runProcess(
-      powershellPath(),
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-EncodedCommand',
-        encodePowerShell(COM_PROBE_SCRIPT),
-      ],
-      15_000,
-    )
-    const lines = output.split(/\r?\n/).map((line) => line.trim())
-    if (lines.includes('KWps.Application')) engines.push('wps')
-    if (lines.includes('Word.Application') || lines.includes('Excel.Application')) {
-      engines.push('office')
-    }
-  }
   if (soffice) engines.push('libreoffice')
   probe = { at: Date.now(), engines, soffice }
   return probe
 }
 
+/** The bundled engine always comes first; the installed one is the fallback. */
 function orderedEngines(available: DocumentRenderEngine[]): DocumentRenderEngine[] {
-  if (!preferredEngine || !available.includes(preferredEngine)) return available
-  return [preferredEngine, ...available.filter((engine) => engine !== preferredEngine)]
+  if (!available.includes('libreoffice-kit')) return available
+  return ['libreoffice-kit', ...available.filter((engine) => engine !== 'libreoffice-kit')]
 }
 
 /* ── process helpers ───────────────────────────────────────────────────── */
-
-function encodePowerShell(script: string): string {
-  // PowerShell reads `-EncodedCommand` as UTF-16LE base64, which is also how a
-  // Chinese file name survives the trip without any quoting rules.
-  return Buffer.from(script, 'utf16le').toString('base64')
-}
 
 interface ProcessOutcome {
   code: number
@@ -206,114 +176,8 @@ function runProcess(command: string, args: string[], timeoutMs: number): Promise
   })
 }
 
-/** Single-quoted PowerShell literal: a lone quote is doubled, nothing else. */
-function psQuote(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`
-}
 
 /* ── conversion ────────────────────────────────────────────────────────── */
-
-const PROG_IDS: Record<'wps' | 'office', Record<OfficeFamily, string>> = {
-  wps: {
-    word: 'KWps.Application',
-    excel: 'Ket.Application',
-    ppt: 'Kwpp.Application',
-  },
-  office: {
-    word: 'Word.Application',
-    excel: 'Excel.Application',
-    ppt: 'PowerPoint.Application',
-  },
-}
-
-/**
- * The export calls, in the order that works for each suite.
- *
- * Measured on this machine with WPS:
- * - Word: `SaveAs2(file, 17)` produced the PDF; `ExportAsFixedFormat` did not.
- * - Excel: `Workbook.ExportAsFixedFormat(0, file)` (type first) produced a PDF
- *   that can be read immediately, while `SaveAs(file, 17)` writes the same
- *   bytes but keeps the file handle open, so the caller cannot verify it. The
- *   export call therefore comes first for the spreadsheet family.
- * - PowerPoint: `SaveAs(file, 32)` produced the PDF.
- *
- * Real Office keeps the documented argument order, where the explicit export
- * call is the reliable one:
- * - Word: `ExportAsFixedFormat(OutputFileName, ExportFormat)`, 17 = wdExportFormatPDF
- * - Excel: `ExportAsFixedFormat(Type, Filename)`, 0 = xlTypePDF
- * - PowerPoint: `ExportAsFixedFormat(Path, FixedFormatType)`, 2 = ppFixedFormatTypePDF
- */
-function exportAttempts(family: OfficeFamily, engine: DocumentRenderEngine): string[] {
-  if (family === 'word') {
-    return engine === 'wps'
-      ? ['$doc.SaveAs2($out, 17)', '$doc.SaveAs($out, 17)', '$doc.ExportAsFixedFormat($out, 17)']
-      : ['$doc.ExportAsFixedFormat($out, 17)', '$doc.SaveAs2($out, 17)', '$doc.SaveAs($out, 17)']
-  }
-  if (family === 'excel') {
-    return engine === 'wps'
-      ? ['$doc.ExportAsFixedFormat(0, $out)', '$doc.SaveAs($out, 17)', '$app.ActiveSheet.PrintOut(1, 1, 1, $false, $null, $false, $false, $out)']
-      : ['$doc.ExportAsFixedFormat(0, $out)', '$doc.SaveAs($out, 57)', '$doc.SaveAs($out, 17)']
-  }
-  return [
-    '$doc.SaveAs($out, 32)',
-    '$doc.ExportAsFixedFormat($out, 2)',
-    '$doc.ExportAsFixedFormat($out)',
-  ]
-}
-
-function officeScript(
-  engine: 'wps' | 'office',
-  family: OfficeFamily,
-  source: string,
-  out: string,
-): string {
-  const progId = PROG_IDS[engine][family]
-  const openCall =
-    family === 'word'
-      ? '$doc = $app.Documents.Open($src, $false, $true)'
-      : family === 'excel'
-        ? '$doc = $app.Workbooks.Open($src)'
-        : '$doc = $app.Presentations.Open($src, $true, $false, $false)'
-  const attempts = exportAttempts(family, engine)
-  return [
-    "$ErrorActionPreference = 'Continue'",
-    `$src = ${psQuote(source)}`,
-    `$out = ${psQuote(out)}`,
-    `$attempts = @(${attempts.map((body) => `{ ${body} }`).join(', ')})`,
-    '$app = $null',
-    '$doc = $null',
-    'try {',
-    `  $app = New-Object -ComObject '${progId}'`,
-    // Neither property exists on every suite/version; a missing one is not fatal.
-    '  try { $app.Visible = $false } catch { }',
-    '  try { $app.DisplayAlerts = 0 } catch { }',
-    `  ${openCall}`,
-    '  if ($doc -eq $null) { throw "open returned nothing" }',
-    '  Write-Output "OPENED"',
-    '} catch {',
-    '  Write-Output ("OPENFAIL " + $_.Exception.Message)',
-    '  if ($app -ne $null) { try { $app.Quit() } catch { } }',
-    '  exit 3',
-    '}',
-    // Each attempt clears the target first, so a stale file cannot be mistaken
-    // for a fresh success.
-    'foreach ($attempt in $attempts) {',
-    '  if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }',
-    '  try {',
-    '    & $attempt',
-    '    Start-Sleep -Milliseconds 300',
-    '    if (Test-Path -LiteralPath $out) {',
-    '      if ((Get-Item -LiteralPath $out).Length -gt 1024) { Write-Output "SAVED"; break }',
-    '    }',
-    '  } catch { Write-Output ("STEPFAIL " + $_.Exception.Message) }',
-    '}',
-    // WPS reports DISP_E_NOTACOLLECTION when closing a presentation it opened
-    // read-only; the PDF is already on disk at that point, so it is ignored.
-    'if ($doc -ne $null) { try { $doc.Close($false) } catch { } }',
-    'if ($app -ne $null) { try { $app.Quit() } catch { } }',
-    'if (Test-Path -LiteralPath $out) { Write-Output "DONE" } else { Write-Output "NOFILE"; exit 4 }',
-  ].join('\n')
-}
 
 async function convertWithEngine(
   engine: DocumentRenderEngine,
@@ -322,9 +186,19 @@ async function convertWithEngine(
   out: string,
   soffice: string | null,
 ): Promise<boolean> {
-  // The office application always works on a copy inside the cache directory:
-  // it drops `~$` lock files next to the original, and a read-only workspace
-  // file must not make the preview fail for a reason the user cannot see.
+  if (engine === 'libreoffice-kit') {
+    const started = Date.now()
+    // The kit refuses an existing output path: a leftover from an interrupted
+    // run is cleared first so it cannot be mistaken for a fresh result.
+    await unlink(out).catch(() => undefined)
+    const result = await convertWithOfficeKit(source, out)
+    const ok = result.ok && (await isUsablePdf(out))
+    logConversion(engine, family, ok, Date.now() - started, ok ? '' : result.note)
+    return ok
+  }
+  // The installed LibreOffice works on a copy inside the cache directory: it
+  // drops `~$` lock files next to the original, and a read-only workspace file
+  // must not make the preview fail for a reason the user cannot see.
   const dir = dirnameOf(out)
   const work = join(dir, `in-${basename(out, '.pdf')}${extname(source)}`)
   try {
@@ -333,47 +207,27 @@ async function convertWithEngine(
     return false
   }
   try {
-    if (engine === 'libreoffice') {
-      if (!soffice) return false
-      const started = Date.now()
-      const result = await runProcess(
-        soffice,
-        [
-          '--headless',
-          '--norestore',
-          '--nolockcheck',
-          `-env:UserInstallation=${pathToFileUrl(join(dir, 'lo-profile'))}`,
-          '--convert-to',
-          'pdf',
-          '--outdir',
-          dir,
-          work,
-        ],
-        CONVERT_TIMEOUT_MS,
-      )
-      // LibreOffice names the output after the input, so it lands beside `work`.
-      const produced = join(dir, `${basename(work, extname(work))}.pdf`)
-      const ok = await moveInto(produced, out)
-      logConversion(engine, family, ok, Date.now() - started, ok ? '' : firstLine(result.output))
-      return ok
-    }
+    if (!soffice) return false
     const started = Date.now()
-    const script = officeScript(engine, family, work, out)
     const result = await runProcess(
-      powershellPath(),
+      soffice,
       [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-EncodedCommand',
-        encodePowerShell(script),
+        '--headless',
+        '--norestore',
+        '--nolockcheck',
+        `-env:UserInstallation=${pathToFileUrl(join(dir, 'lo-profile'))}`,
+        '--convert-to',
+        'pdf',
+        '--outdir',
+        dir,
+        work,
       ],
       CONVERT_TIMEOUT_MS,
     )
-    const ok = result.output.includes('DONE') && (await isUsablePdf(out))
-    const note = ok ? (result.timedOut ? 'late' : '') : conversionNote(result.output)
-    logConversion(engine, family, ok, Date.now() - started, note)
+    // LibreOffice names the output after the input, so it lands beside `work`.
+    const produced = join(dir, `${basename(work, extname(work))}.pdf`)
+    const ok = await moveInto(produced, out)
+    logConversion(engine, family, ok, Date.now() - started, ok ? '' : firstLine(result.output))
     return ok
   } finally {
     await unlink(work).catch(() => undefined)
@@ -435,21 +289,6 @@ function firstLine(output: string): string {
     .find((entry) => entry.length > 0)
   if (!line) return ''
   return line.length > 120 ? `${line.slice(0, 117)}…` : line
-}
-
-/**
- * The line worth reading when a conversion failed.
- *
- * The script prints `OPENED` first and then one line per export attempt, so the
- * first line says nothing about why it failed; the failure marker does.
- */
-function conversionNote(output: string): string {
-  const lines = output
-    .split(/\r?\n/)
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0)
-  const marked = lines.filter((entry) => /^(STEPFAIL|OPENFAIL|NOFILE|error|Exception)/i.test(entry))
-  return firstLine(marked.length > 0 ? marked.join('\n') : output)
 }
 
 function logConversion(
@@ -539,7 +378,6 @@ export async function renderDocumentPdf(absolutePath: string): Promise<DocumentR
     if (await isUsablePdf(out)) {
       const bytes = await readFile(out).catch(() => null)
       if (bytes) {
-        preferredEngine = engine
         return { engine, pdf: new Uint8Array(bytes), cached: true }
       }
     }
@@ -559,7 +397,6 @@ export async function renderDocumentPdf(absolutePath: string): Promise<DocumentR
     }
     const produced = await inflight.get(key)
     if (produced) {
-      preferredEngine = engine
       return { engine, pdf: produced, cached: false }
     }
   }
@@ -570,5 +407,4 @@ export async function renderDocumentPdf(absolutePath: string): Promise<DocumentR
 /** Test seam: forget the probe so a changed machine is re-read. */
 export function resetOfficeRenderState(): void {
   probe = null
-  preferredEngine = null
 }

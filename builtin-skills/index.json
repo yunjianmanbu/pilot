@@ -1,7 +1,22 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-17",
+  "updatedAt": "2026-12-22",
   "skills": [
+    {
+      "name": "document-explainer",
+      "title": "文档解读与概念梳理",
+      "description": "解读上传的文档（简历、论文、技术方案等）并按层梳理概念：先给整体判断与主线图，再分层讲清每个概念、指出薄弱点与学习顺序，最后出自测题。",
+      "when_to_use": "用户上传 PDF/Word/文本并说「帮我分析这份文档」「把里面的知识点或基础概念整理出来」「我要弄懂这份材料」时。",
+      "version": "1.0.0",
+      "tags": [
+        "document",
+        "reading",
+        "concepts",
+        "explainer"
+      ],
+      "sha256": "85cbff1b247fcc050309dff7d0bdf4cc6a80a7b7f8d9039c0e2a8acc62f50688",
+      "bodyUrl": "./document-explainer/SKILL.md"
+    },
     {
       "name": "excel-workbooks",
       "title": "Excel 工作簿（.xlsx）",
@@ -19,7 +34,7 @@
     },
     {
       "name": "html-editable-slides",
-      "title": "HTML 可编辑课件（→ .pptx）",
+      "title": "HTML 可编辑课件 → .pptx（截图铺页）",
       "description": "写单文件可编辑 HTML 课件，逐页截图铺进 .pptx 并写入备注，HTML 里带简版编辑器可改文字。",
       "when_to_use": "用户要做有设计感的 PPT 课件、希望先出可在线打开的 HTML、要边看边改文字再导出 pptx 时。",
       "version": "1.0.0",

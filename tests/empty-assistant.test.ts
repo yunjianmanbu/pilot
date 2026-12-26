@@ -121,7 +121,6 @@ describe('empty assistant messages', () => {
       messages: [{ role: 'user', content: 'do it' }],
       tools: [tool],
       maxSteps: 5,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'ok' }),
     })
@@ -161,7 +160,6 @@ describe('empty assistant messages', () => {
       messages: [{ role: 'user', content: 'do it' }],
       tools: [tool],
       maxSteps: 5,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'ok' }),
     })

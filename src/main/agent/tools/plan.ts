@@ -1,9 +1,8 @@
 // 记忆、计划、待办、定时任务与自我改进提案。
 // 工具定义与执行放在一起：改一个工具只动这一个文件。
-import type { AgentToolDefinition, BatchPlan, BatchPlanInput, PlanItem, ScheduledTaskInput, SpecialistAutonomy, SpecialistCapability, SpecialistDispatchView, ToolResult } from '../../../shared/types'
-import type { SpecialistRequest } from './spec'
+import type { AgentToolDefinition, BatchPlan, BatchPlanInput, PlanItem, ScheduledTaskInput, ToolResult } from '../../../shared/types'
 import { join } from 'node:path'
-import { REMEMBER, REMEMBER_PREFERENCE, UPDATE_PLAN, ADD_TODO, PLAN_BATCHES, SCHEDULE_TASK, SPECIALIST, PROPOSE_SELF_UPDATE } from './spec'
+import { REMEMBER, REMEMBER_PREFERENCE, UPDATE_PLAN, ADD_TODO, PLAN_BATCHES, SCHEDULE_TASK, PROPOSE_SELF_UPDATE } from './spec'
 import { unparsedArguments } from '../tool-arguments'
 import {
   USER_PROFILE_FACT_MAX_CHARS,
@@ -11,9 +10,6 @@ import {
   isUserProfileKind,
 } from '../../../shared/user-profile'
 import { PLAN_ITEM_LIMIT } from '../../../shared/plan-limits'
-import { SPECIALIST_CAPABILITIES } from '../../store-schema'
-import { requireSpecialistResource, requireSpecialistWorkspace } from './resource-gate'
-import { describeSpecialistCapacity } from '../specialist-capacity'
 import { BATCH_LIMIT, batchManifestRelPath } from '../../../shared/batches'
 import type { ToolHost } from './spec'
 import {
@@ -24,13 +20,11 @@ import {
   minutesArg,
 } from './host'
 
-/** 一行派单摘要：状态 + 落点 + 任务前几字。与看板同一口径，纯函数。 */
-export function describeDispatchView(view: SpecialistDispatchView): string {
-  const where = view.hostId ? `remote ${view.targetName || view.hostId}` : view.sessionTitle || view.targetName || view.workspacePath || '(unknown target)'
-  const oneLine = view.content.replace(/\s+/g, ' ').trim()
-  const excerpt = oneLine.length > 60 ? `${oneLine.slice(0, 60)}…` : oneLine
-  return `[${view.state}] ${where} — ${excerpt || '(empty task)'} (id ${view.id})`
-}
+/**
+ * 测量阀门：与 loop.ts 的 PLAN_COARSE 同一开关。开启时 update_plan 描述改成
+ * 「3-6 条阶段级条目」，让模型按阶段而不是按文件/微步骤建清单。默认关闭。
+ */
+const PLAN_COARSE = process.env['PILOT_PLAN_COARSE'] === '1'
 
 /** 清单文件路径 + 各批标题：工具输出里一次给出，模型不用凭记忆罗列批次。 */
 function batchChecklistLines(plan: BatchPlan): string[] {
@@ -93,8 +87,9 @@ export const planTools: AgentToolDefinition[] = [
   },
 {
     name: UPDATE_PLAN,
-    description:
-      'Create or update the visible task plan. Use this at the start of any multi-step task and after each milestone. Keep 2-8 items, one in_progress at a time, and mark items done only when verified. Order items by dependency instead of by the order they were asked: work that another item must wait for goes first, independent work keeps the order the user wrote, and when your order differs from theirs, explain why in goal.',
+    description: PLAN_COARSE
+      ? 'Create or update the visible task plan. Use this at the start of any multi-step task and after each milestone. Keep 3-6 stage-level items (one per milestone or module, not one per file or micro-step), one in_progress at a time, and mark items done only when verified. Order items by dependency instead of by the order they were asked: work that another item must wait for goes first, independent work keeps the order the user wrote, and when your order differs from theirs, explain why in goal.'
+      : 'Create or update the visible task plan. Use this at the start of any multi-step task and after each milestone. Keep 2-8 items, one in_progress at a time, and mark items done only when verified. Order items by dependency instead of by the order they were asked: work that another item must wait for goes first, independent work keeps the order the user wrote, and when your order differs from theirs, explain why in goal.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -146,9 +141,9 @@ export const planTools: AgentToolDefinition[] = [
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'add', 'update', 'remove', 'dispatch'],
+          enum: ['list', 'add', 'update', 'remove'],
           description:
-            'What to do with the schedule. dispatch = hand the task to a specialist right now (no time needed): it matches one by your keyword, sends the work into that specialist\'s own session, and returns assigned=false when nobody matches (then you do the work yourself, in this session).',
+            'What to do with the schedule. list = show this session\'s tasks; add / update / remove manage them in this session.',
         },
         taskId: {
           type: 'string',
@@ -206,173 +201,6 @@ export const planTools: AgentToolDefinition[] = [
           type: 'number',
           description:
             'kind=watch: quiet period in ms after the last change before firing (300-600000, default 2000).',
-        },
-        specialistId: {
-          type: 'string',
-          description:
-            'add/update/dispatch: the specialist that should do this work (id or name). For add the task then fires in that specialist\'s session instead of this one. Omit to let it match by keyword; if nothing matches, the task stays here.',
-        },
-        autoAssign: {
-          type: 'boolean',
-          description:
-            'add/dispatch: false = do not auto-match a specialist, keep the work in this session on purpose.',
-        },
-      },
-      required: ['action'],
-      additionalProperties: false,
-    },
-    risk: 'control',
-    source: 'control',
-  },
-{
-    name: SPECIALIST,
-    description:
-      "Your own duty record: who you are responsible for, what the goals are and how each one is judged, what stage you are in, and what you have already proved. Call action=create when the user makes you the owner of a product or a recurring scenario — that also makes this session your permanent desk and puts it in the fully automatic approval mode (autonomy=partner), so after a restart the same goals come back in your prompt and the user is not asked to approve each step. Call action=update to change goals, move the stage, or append one evidence entry after real work. This tool stores the responsibility only; the work itself still goes through the normal tools: add_todo to break a goal into a backlog, schedule_task for a recurring job (cron), run_shell / write_file / apply_patch for the change, verify_release-style commands for the proof. Never mark a goal done because you wrote about it — a goal is met only when its check command exits 0, or the user says so. Call action=route first on any task you are handed: a match means that specialist owns it, no match means you do the work here in this session.",
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: {
-          type: 'string',
-          enum: ['create', 'update', 'list', 'spawn', 'route', 'dispatch', 'capacity', 'dispatches'],
-          description:
-            'create = make a new duty record and attach it to this session; spawn = create a subordinate specialist that gets its OWN new session and session-side desk (it inherits your scope and capabilities; depth is capped); update = change goals/stage/scope/capabilities or append evidence (defaults to the record attached to this session); list = show every specialist with its stage and goals; capacity = how much resource is left right now (limit, running, queued, free) for one specialist or all of them; route = match one incoming task against the existing specialists and answer who owns it (pass the task in text); dispatch = hand ONE task to a worker session in the target workspace (text + workspacePath, optional sessionId/title) — this is the normal move for a desk, the work runs there and not in this conversation. Route first on every task you are handed: on a match hand the work to that specialist; on no match dispatch it with action=dispatch instead of doing it yourself here; never stop to ask the user which specialist should take it. A desk never executes work itself: when capacity shows free=0, dispatch still succeeds but the task only enters the queue — say the numbers out loud and tell the user it will start on its own once a running task finishes. dispatches = the progress tool for this desk: it lists the most recent dispatches (your own, or id for another) with the same state the workbench board shows, the target and a short excerpt of the task. Use it when the user asks where a dispatched task got to, or before dispatching the same thing twice; it is read-only and never polls.',
-        },
-        id: {
-          type: 'string',
-          description: 'update: the specialist to change. Omit to use the one attached to this session.',
-        },
-        name: {
-          type: 'string',
-          description:
-            'create: a short name the user recognises, e.g. 「Pilot 桌面端专员」 or 「发版运维专员」.',
-        },
-        kind: {
-          type: 'string',
-          enum: ['product', 'scenario', 'general'],
-          description:
-            'product = owns one product end to end (improve + release + marketing + feedback); scenario = owns one recurring kind of work across products; general (default) = a generalist employee with no fixed product, scheduling every resource the user has. Only the defaults differ.',
-        },
-        primaryRoot: {
-          type: 'string',
-          description:
-            'create/spawn: optional absolute path. Give it when the duty really belongs to one repository — it is then where that duty\'s goals usually live. Leave it out for a generalist employee with no fixed product: it gets a dedicated desk directory of its own, never shared with the user\'s projects or with another specialist, and you can name a root later with action=update.',
-        },
-        memberRoots: {
-          type: 'array',
-          description:
-            'create/spawn: absolute paths of the other members of the same product (mobile app, relay, site, gateway). They are listed so you never forget a member; each write still happens in the run opened on that workspace.',
-          items: { type: 'string' },
-        },
-        scope: {
-          type: 'string',
-          enum: ['all', 'roots'],
-          description:
-            'create/spawn/update: all (default) = you may inspect every workspace the app knows and treat every product member as in range; roots = only primaryRoot plus memberRoots. Writing itself is still bounded by the workspace this run is opened in — to change another workspace, switch the run to it (open_workspace, or a session there) instead of writing an outside path.',
-        },
-        capabilities: {
-          type: 'array',
-          description:
-            'create/spawn/update: the doors this specialist may open. Defaults to all nine. Narrow it only when the duty really is read-only or must not delegate.',
-          items: {
-            type: 'string',
-            enum: [
-              'tools',
-              'skills',
-              'mcp',
-              'schedule',
-              'spawn',
-              'self-improve',
-              'workspace',
-              'remote',
-              'batch',
-            ],
-          },
-        },
-        autonomy: {
-          type: 'string',
-          enum: ['partner', 'assisted'],
-          description:
-            'create/spawn/update: partner (default) = the user handed you this duty, so pick the next step and do it without asking for permission per action: claiming the desk also switches this session to the fully automatic approval mode, so tool calls stop popping approval cards. Only irreversible external actions (publish, push to production, delete data) get one warning line first. assisted = keep the session approval mode as-is and ask before each step. Trust does not lift the hard boundaries (path jail, protected config, deny rules, private files) and does not grant system-record access by itself.',
-        },
-        workspacePath: {
-          type: 'string',
-          description:
-            'spawn: absolute path of the workspace the subordinate works in (defaults to its primaryRoot). It gets its own session there; your current workspace is not switched. dispatch: absolute path of the workspace the task belongs to — the repo or desk where the work actually happens.',
-        },
-        title: {
-          type: 'string',
-          description:
-            'spawn: title of the new session, e.g. 「移动端专员」. dispatch: title for the session created when no existing one matches the task.',
-        },
-        text: {
-          type: 'string',
-          description:
-            'route: the incoming task in one sentence, verbatim enough to keep its subject and verbs. dispatch: the whole task as one message — the worker session receives exactly this text, so keep every detail the execution needs.',
-        },
-        sessionId: {
-          type: 'string',
-          description:
-            'dispatch: pin the worker session. It must belong to the target workspace and must not be a specialist desk session. Omit to let dispatch reuse a matching session in that workspace or create one.',
-        },
-        now: {
-          type: 'boolean',
-          description:
-            'route: true only when the user said “now / right away / immediately”. Omit to queue the task for later instead of starting it inside this run.',
-        },
-        at: {
-          type: 'string',
-          description:
-            'route: when the matched specialist should start, local "YYYY-MM-DDTHH:mm" or an ISO string. Omit to queue it 10 minutes out. Ignored when now=true.',
-        },
-        goals: {
-          type: 'array',
-          description:
-            'Goals, replacing the current list. Keep 3-6: each is one sentence plus the command that proves it. A goal without a check is judged by the user, which is allowed but must be said out loud.',
-          items: {
-            type: 'object',
-            properties: {
-              text: { type: 'string', description: 'What being done looks like, in one sentence.' },
-              check: {
-                type: 'string',
-                description:
-                  'Shell command proving it: exit 0 = met, 1 = not met, anything else = cannot judge. Empty string = the user decides.',
-              },
-            },
-            required: ['text'],
-          },
-        },
-        stage: {
-          type: 'string',
-          enum: ['learn', 'build', 'release', 'grow', 'idle'],
-          description:
-            'update: learn = still finding out, build = changing the product, release = shipping/operating, grow = marketing and adoption, idle = waiting for the next signal.',
-        },
-        evidence: {
-          type: 'object',
-          description:
-            'update: append ONE proven fact. Hand-off medium between specialists: issue → change → release → publish → signal.',
-          properties: {
-            kind: {
-              type: 'string',
-              enum: ['issue', 'change', 'release', 'publish', 'signal'],
-              description:
-                'issue = a problem worth fixing, change = code shipped, release = a build/artifact published, publish = marketing content out, signal = feedback or usage data that came back.',
-            },
-            conclusion: {
-              type: 'string',
-              description: 'What is now true, with the number that proves it when there is one.',
-            },
-            ref: {
-              type: 'string',
-              description: 'Where to look: file:line, commit, artifact path, URL or run id.',
-            },
-            status: {
-              type: 'string',
-              enum: ['open', 'taken', 'done'],
-              description: 'open = handed off and not picked up yet, taken = another specialist is on it, done = closed.',
-            },
-          },
-          required: ['kind', 'conclusion'],
         },
       },
       required: ['action'],
@@ -486,7 +314,6 @@ export async function runPlanTool(
 ): Promise<ToolResult | null> {
   if (name === REMEMBER) {
   {
-        requireSpecialistResource(host, 'memory')
         const content = typeof args['content'] === 'string' ? args['content'].trim() : ''
         if (!content) throw new Error('content must be a non-empty string')
         if (content.length > 500) throw new Error('Memory entry is too long (max 500 characters)')
@@ -503,7 +330,6 @@ export async function runPlanTool(
       }
   }
   if (name === REMEMBER_PREFERENCE) {
-    requireSpecialistResource(host, 'memory')
     if (!host.rememberPreference) throw new Error('User profile is not available in this run')
     const rawKind = typeof args['kind'] === 'string' ? args['kind'].trim() : ''
     if (!isUserProfileKind(rawKind)) {
@@ -573,457 +399,8 @@ export async function runPlanTool(
         }
       }
   }
-  if (name === SPECIALIST) {
-  {
-        const pilotApp = host.pilotApp
-        if (!pilotApp?.specialist) throw new Error('Specialist records are not available in this session')
-        const textArg = (key: string): string =>
-          typeof args[key] === 'string' ? args[key].trim() : ''
-        const goals: Array<{ text: string; check?: string }> = []
-        for (const entry of (Array.isArray(args['goals']) ? args['goals'] : []).slice(0, 12)) {
-          if (!entry || typeof entry !== 'object') continue
-          const record = entry as Record<string, unknown>
-          const text =
-            typeof record['text'] === 'string' ? record['text'].replace(/\s+/g, ' ').trim() : ''
-          if (!text) continue
-          const check = typeof record['check'] === 'string' ? record['check'].trim() : ''
-          goals.push({ text: text.slice(0, 300), ...(check ? { check: check.slice(0, 400) } : {}) })
-        }
-        const action = textArg('action')
-        // 能力门类只做提示词与审计；这里只负责把模型传的字符串收敛回白名单。
-        // 白名单直接用 store-schema 的常量：手写第二份就会漏项（新加一项而这里没跟上，
-        // 模型传了就被静默丢掉，能力等于不存在）。
-        const ALL_CAPABILITIES: SpecialistCapability[] = SPECIALIST_CAPABILITIES
-        const capabilitiesArg = (): SpecialistCapability[] | undefined => {
-          const raw = args['capabilities']
-          if (!Array.isArray(raw)) return undefined
-          const picked = raw.filter(
-            (entry): entry is SpecialistCapability =>
-              typeof entry === 'string' && (ALL_CAPABILITIES as string[]).includes(entry),
-          )
-          const unique = [...new Set(picked)]
-          return unique.length > 0 ? unique : undefined
-        }
-        const scopeArg = (): 'all' | 'roots' | undefined => {
-          const raw = textArg('scope')
-          if (!raw) return undefined
-          if (raw === 'all' || raw === 'roots') return raw
-          throw new Error('scope must be all or roots')
-        }
-        const memberRootsArg = (): string[] =>
-          (Array.isArray(args['memberRoots']) ? args['memberRoots'] : [])
-            .filter((root): root is string => typeof root === 'string')
-            .map((root) => root.trim())
-            .filter(Boolean)
-        const autonomyArg = (): SpecialistAutonomy | undefined => {
-          const raw = textArg('autonomy')
-          if (!raw) return undefined
-          if (raw === 'partner' || raw === 'assisted') return raw
-          throw new Error('autonomy must be partner or assisted')
-        }
-        if (action === 'list') {
-          const result = await pilotApp.specialist({ action: 'list' })
-          return {
-            ok: true,
-            output:
-              result.specialists.length === 0
-                ? 'No specialist record yet. action=create turns this session into its permanent desk.'
-                : [
-                    'Specialists:',
-                    ...result.specialists.map(
-                      (item) =>
-                        `${item.id} · ${item.name} (${item.kind}, ${item.stage}) · ${item.primaryRoot || '(no fixed root — its desk has a dedicated directory)'} · goals ${item.goals.filter((goal) => goal.check).length}/${item.goals.length} with a check · session ${item.sessionId || '(none)'}`,
-                    ),
-                  ].join('\n'),
-            metadata: { specialists: result.specialists.length },
-          }
-        }
-        if (action === 'capacity') {
-          if (!pilotApp.specialistCapacity) {
-            throw new Error('capacity is not available in this session')
-          }
-          const id = textArg('id')
-          const snapshot = pilotApp.specialistCapacity(id ? { specialistId: id } : undefined)
-          return {
-            ok: true,
-            output: [
-              describeSpecialistCapacity(snapshot),
-              snapshot.free > 0
-                ? `${snapshot.free} more task(s) can start right now; this number changes as runs finish.`
-                : 'No free slot right now: the next task is queued, not refused. Tell the user the numbers and that it starts by itself, then dispatch it instead of running the work here.',
-              snapshot.queued > 0
-                ? `${snapshot.queued} queued task(s) are waiting for a slot and go out automatically in the order they came in.`
-                : '',
-            ]
-              .filter((line) => line !== '')
-              .join('\n'),
-            metadata: { capacity: snapshot },
-          }
-        }
-        if (action === 'dispatches') {
-          const id = textArg('id')
-          const rawLimit = args['limit']
-          const limit = typeof rawLimit === 'number' && Number.isFinite(rawLimit) ? rawLimit : undefined
-          const result = await pilotApp.specialist({
-            action: 'dispatches',
-            ...(id ? { id } : {}),
-            ...(limit ? { limit } : {}),
-          })
-          const rows = result.dispatches ?? []
-          const total = result.dispatchesTotal ?? rows.length
-          return {
-            ok: true,
-            output:
-              rows.length === 0
-                ? 'No dispatch yet for this specialist. Hand the task out with action=dispatch.'
-                : [
-                    `Recent dispatches${total > rows.length ? ` (showing ${rows.length} of ${total})` : ''}:`,
-                    ...rows.map((row, index) => `${index + 1}. ${describeDispatchView(row)}`),
-                    'State is the same one the workbench board shows. Read-only: report it, never poll in a loop, and never dispatch the same task again just because it has not finished.',
-                  ].join('\n'),
-            metadata: {
-              dispatches: rows.map((row) => ({
-                id: row.id,
-                state: row.state,
-                targetName: row.targetName,
-                content: row.content,
-              })),
-              total,
-            },
-          }
-        }
-        if (action === 'create') {
-          const nameArg = textArg('name')
-          // 主仓库可选：不填就是无归属的全能员工，工作台落在它自己的专属目录。
-          const primaryRoot = textArg('primaryRoot')
-          if (!nameArg) throw new Error('name is required for action=create')
-          const kindArg = textArg('kind')
-          const kind =
-            kindArg === 'product' || kindArg === 'scenario' || kindArg === 'general'
-              ? kindArg
-              : 'general'
-          const memberRoots = memberRootsArg()
-          const result = await pilotApp.specialist({
-            action: 'create',
-            name: nameArg,
-            kind,
-            ...(primaryRoot ? { primaryRoot } : {}),
-            ...(memberRoots.length > 0 ? { memberRoots } : {}),
-            ...(goals.length > 0 ? { goals } : {}),
-            ...(scopeArg() ? { scope: scopeArg() } : {}),
-            ...(autonomyArg() ? { autonomy: autonomyArg() } : {}),
-            ...(capabilitiesArg() ? { capabilities: capabilitiesArg() } : {}),
-          })
-          const created = result.specialist
-          return {
-            ok: true,
-            output: [
-              `Created specialist ${created?.id ?? ''} — ${created?.name ?? nameArg}.`,
-              created?.primaryRoot
-                ? `Repository: ${created.primaryRoot} (where its goals usually live, not a write boundary).`
-                : 'No repository set: its desk has a dedicated directory of its own, so it never writes into the workspace you are looking at. Add one later with specialist action=update primaryRoot=<absolute path>, or open the workspace that work belongs to.',
-              result.sessionId
-                ? 'This session is now its desk: the goals come back in every system prompt, so you can keep working on them after a restart.'
-                : 'Not bound to a session yet; bind it to a session to make it a desk.',
-              ...(goals.length > 0
-                ? [
-                    'Goals:',
-                    ...goals.map(
-                      (goal, index) =>
-                        `${index + 1}. ${goal.text}${goal.check ? ` [check: ${goal.check}]` : ' [no check: the user decides]'}`,
-                    ),
-                  ]
-                : []),
-              'Next: add_todo to break a goal into a backlog the user can send, schedule_task for the part that repeats, do the work with the normal tools, then specialist action=update evidence=<what is now true>.',
-            ].join('\n'),
-            metadata: { specialists: result.specialists.length },
-          }
-        }
-        if (action === 'spawn') {
-          const nameArg = textArg('name')
-          // 主仓库可选：空则给这个下属自己的专属目录，不继承父专员的工作区。
-          const primaryRoot = textArg('primaryRoot')
-          if (!nameArg) throw new Error('name is required for action=spawn')
-          const kind = textArg('kind')
-          const scope = scopeArg()
-          const capabilities = capabilitiesArg()
-          const workspacePath = textArg('workspacePath')
-          const title = textArg('title')
-          const result = await pilotApp.specialist({
-            action: 'spawn',
-            name: nameArg,
-            ...(primaryRoot ? { primaryRoot } : {}),
-            ...(kind === 'scenario' || kind === 'product' || kind === 'general' ? { kind } : {}),
-            ...(workspacePath ? { workspacePath } : {}),
-            ...(title ? { title } : {}),
-            ...(memberRootsArg().length > 0 ? { memberRoots: memberRootsArg() } : {}),
-            ...(goals.length > 0 ? { goals } : {}),
-            ...(scope ? { scope } : {}),
-            ...(capabilities ? { capabilities } : {}),
-            ...(autonomyArg() ? { autonomy: autonomyArg() } : {}),
-          })
-          const created = result.specialist
-          return {
-            ok: true,
-            output: [
-              `Spawned ${created?.id ?? ''} — ${created?.name ?? nameArg}, parent ${created?.parentId ?? ''}.`,
-              created?.primaryRoot
-                ? `Repository: ${created.primaryRoot} (where its goals usually live, not a write boundary).`
-                : 'No repository set: its desk has a dedicated directory of its own. Add one later with specialist action=update primaryRoot=<absolute path>.',
-              result.sessionId
-                ? `It has its own desk: session ${result.sessionId}. That session is where it works; this one keeps your own duties.`
-                : 'It has a record but no session yet.',
-              'It starts at stage learn and inherits your scope and capabilities. Give it goals narrower than yours — delegation, not duplication.',
-              'Next: open its session to talk to it, or schedule_task inside that session for the part that repeats. Each subordinate you spawn keeps its own todo list and evidence.',
-            ].join('\n'),
-            metadata: { specialists: result.specialists.length, sessionId: result.sessionId ?? '' },
-          }
-        }
-        if (action === 'update') {
-          const request: SpecialistRequest = { action: 'update' }
-          const id = textArg('id')
-          if (id) request.id = id
-          const nameArg = textArg('name')
-          if (nameArg) request.name = nameArg
-          const stage = textArg('stage')
-          if (stage) {
-            if (
-              stage !== 'learn' &&
-              stage !== 'build' &&
-              stage !== 'release' &&
-              stage !== 'grow' &&
-              stage !== 'idle'
-            ) {
-              throw new Error('stage must be learn, build, release, grow or idle')
-            }
-            request.stage = stage
-          }
-          if (goals.length > 0) request.goals = goals
-          const scope = scopeArg()
-          if (scope) request.scope = scope
-          const capabilities = capabilitiesArg()
-          if (capabilities) request.capabilities = capabilities
-          const autonomy = autonomyArg()
-          if (autonomy) request.autonomy = autonomy
-          const rawEvidence = args['evidence']
-          if (rawEvidence && typeof rawEvidence === 'object') {
-            const record = rawEvidence as Record<string, unknown>
-            const kind = typeof record['kind'] === 'string' ? record['kind'].trim() : ''
-            const conclusion =
-              typeof record['conclusion'] === 'string'
-                ? record['conclusion'].replace(/\s+/g, ' ').trim()
-                : ''
-            if (!conclusion) throw new Error('evidence.conclusion is required')
-            if (
-              kind !== 'issue' &&
-              kind !== 'change' &&
-              kind !== 'release' &&
-              kind !== 'publish' &&
-              kind !== 'signal'
-            ) {
-              throw new Error('evidence.kind must be issue, change, release, publish or signal')
-            }
-            const status =
-              record['status'] === 'taken' || record['status'] === 'done' ? record['status'] : 'open'
-            const ref = typeof record['ref'] === 'string' ? record['ref'].trim() : ''
-            request.evidence = {
-              kind,
-              conclusion: conclusion.slice(0, 400),
-              status,
-              ...(ref ? { ref: ref.slice(0, 400) } : {}),
-            }
-          }
-          if (!request.id && !request.name && !request.stage && !request.goals && !request.evidence) {
-            throw new Error('Nothing to update: pass stage, goals, evidence or name')
-          }
-          const result = await pilotApp.specialist(request)
-          const saved = result.specialist
-          if (!saved) throw new Error('Specialist update returned no record')
-          return {
-            ok: true,
-            output: [
-              `Updated specialist ${saved.id} — ${saved.name} (stage ${saved.stage}), ${saved.goals.length} goal(s), ${saved.evidence.length} evidence item(s).`,
-              saved.goals.length > 0
-                ? `Goals (a goal is met only when its check exits 0): ${saved.goals.map((goal) => goal.text).join(' | ')}`
-                : 'No goals recorded: ask what "done" means, then store it.',
-            ].join('\n'),
-            metadata: { specialists: result.specialists.length },
-          }
-        }
-        if (action === 'route') {
-          const task = textArg('text')
-          if (!task) {
-            throw new Error('text (the task to route, one sentence) is required for action=route')
-          }
-          const wantsNow = args['now'] === true
-          requireSpecialistResource(host, 'delegate')
-          const at = textArg('at')
-          const result = await pilotApp.specialist({ action: 'route', text: task })
-          const matched = result.matched ?? null
-          if (!matched) {
-            return {
-              ok: true,
-              output: [
-                'No specialist matches this task — fallback: current-session.',
-                'Do it yourself in this session with your normal tools. Do not stop to ask the user which specialist should take it, and do not invent one.',
-              ].join('\n'),
-              metadata: { matched: null, fallback: 'current-session' },
-            }
-          }
-          const why = [
-            `Matched specialist ${matched.id} — ${matched.name} (score ${matched.score}).`,
-            `Why: ${matched.why}`,
-          ].join('\n')
-          if (!host.deliverTask) {
-            // 没有交付能力（例如评审会话）时只回答“谁干”，下一步交回模型自己决定。
-            return {
-              ok: true,
-              output: [
-                why,
-                'This session cannot deliver tasks; hand it over with schedule_task action=dispatch and this specialistId.',
-              ].join('\n'),
-              metadata: {
-                matched: { id: matched.id, name: matched.name, why: matched.why },
-                fallback: 'current-session',
-              },
-            }
-          }
-          // 用户明说“现在/马上”才立刻发；没给时间就排到 ROUTE_DELAY_MINUTES 之后，
-          // 并把那个时间点回显出来——延迟执行是默认，但不是“不知道什么时候执行”。
-          const runAt = wantsNow
-            ? ''
-            : at || new Date(Date.now() + ROUTE_DELAY_MINUTES * 60_000).toISOString()
-          const delivered = await host.deliverTask({
-            specialistId: matched.id,
-            content: task,
-            ...(runAt ? { at: runAt } : {}),
-          })
-          const matchedMeta = { id: matched.id, name: matched.name, why: matched.why }
-          if (delivered.mode === 'now') {
-            return {
-              ok: true,
-              output: [
-                why,
-                `Sent to that desk now (session ${delivered.sessionId}). It owns the work from here — do not duplicate it in this session.`,
-              ].join('\n'),
-              metadata: {
-                matched: matchedMeta,
-                dispatch: { mode: 'now', sessionId: delivered.sessionId, specialistId: matched.id },
-              },
-            }
-          }
-          const when = localTimeText(delivered.nextRunAt ?? runAt)
-          return {
-            ok: true,
-            output: [
-              why,
-              `Queued for ${when}${delivered.taskId ? ` (task ${delivered.taskId})` : ''}. Say that time to the user; to run it right now, call route again with now=true.`,
-            ].join('\n'),
-            metadata: {
-              matched: matchedMeta,
-              dispatch: {
-                mode: 'scheduled',
-                sessionId: delivered.sessionId,
-                specialistId: matched.id,
-                ...(delivered.taskId ? { taskId: delivered.taskId } : {}),
-                ...(delivered.nextRunAt ? { nextRunAt: delivered.nextRunAt } : {}),
-              },
-            },
-          }
-        }
-        if (action === 'dispatch') {
-          const task = textArg('text')
-          if (!task) {
-            throw new Error(
-              'text (the whole task for the worker session) is required for action=dispatch',
-            )
-          }
-          // 派单是「把活交给别的会话」，考的是 delegate 这一路资源。
-          requireSpecialistResource(host, 'delegate')
-          const dispatch = pilotApp.dispatchWorker
-          if (!dispatch) throw new Error('这条会话没有派单通道，工作只能在这个会话里做')
-          const targetPath = textArg('workspacePath')
-          // 点名工作区时先判范围：越界要在建会话/发消息之前拒绝。
-          if (targetPath) requireSpecialistWorkspace(host, targetPath)
-          const pinned = textArg('sessionId')
-          const title = textArg('title')
-          const result = await dispatch({
-            text: task,
-            ...(targetPath ? { workspacePath: targetPath } : {}),
-            ...(pinned ? { sessionId: pinned } : {}),
-            ...(title ? { title } : {}),
-          })
-          const why: Record<string, string> = {
-            explicit: 'you named the workspace',
-            session: 'that workspace already had a session about this task',
-            path: 'the workspace name matches the task',
-            preferred: "nothing matched, so it went to this desk's own repository",
-            only: 'only one workspace is in scope',
-          }
-          const reason = result.chosenBy ? (why[result.chosenBy] ?? '') : ''
-          // 落点会话是怎么定下来的：用户要的是「已有且空闲的会话优先」，「复用」与
-          // 「排队」必须在回执里看得见，否则专员会把它当成新建了一片空白会话。
-          const sessionKind: Record<string, string> = {
-            title: 'an idle session there already about this task',
-            idle: 'an idle session there, reused instead of opening a new one',
-            busy: 'a session there that is busy right now, so this one queues behind it',
-          }
-          const placement = result.created
-            ? 'new session'
-            : (sessionKind[result.reuse ?? ''] ?? 'existing session')
-          const capacityText = result.capacity
-            ? describeSpecialistCapacity(result.capacity)
-            : ''
-          // 没有余量：任务只进了队列，没有任何会话在跑它。这里必须把余量说清楚，
-          // 再说明会自动补位——报成「已派单」会让用户以为活已经在干了。
-          if (result.queued) {
-            return {
-              ok: true,
-              output: [
-                `Queued, not dispatched: this specialist has no free slot. ${capacityText}`,
-                'Tell the user the resource situation plainly and that the task is waiting in the queue.',
-                'It goes out by itself as soon as one of the running tasks finishes — do not retry, do not run the work here.',
-              ].join('\n'),
-              metadata: {
-                dispatch: {
-                  queued: true,
-                  sessionId: '',
-                  workspacePath: '',
-                  ...(result.capacity ? { capacity: result.capacity } : {}),
-                },
-              },
-            }
-          }
-          return {
-            ok: true,
-            output: [
-              `Dispatched to ${result.workspacePath} — session ${result.sessionId} "${result.sessionTitle}" (${placement}${result.chosenBy ? `, workspace chosen by ${result.chosenBy}${reason ? `: ${reason}` : ''}` : ''}).`,
-              result.running
-                ? 'That session is running another task right now, so this one is queued behind it. Say so, and do not open a second session for the same task.'
-                : 'It starts in that session now; the work does not run in this conversation.',
-              capacityText,
-              'Report from there: tell the user which session holds it and what it is doing, then bring back the outcome instead of redoing the work here.',
-            ].filter((line) => line !== '').join('\n'),
-            metadata: {
-              dispatch: {
-                sessionId: result.sessionId,
-                workspacePath: result.workspacePath,
-                sessionTitle: result.sessionTitle,
-                created: result.created,
-                running: result.running,
-                ...(result.reuse ? { reuse: result.reuse } : {}),
-                ...(result.chosenBy ? { chosenBy: result.chosenBy } : {}),
-                ...(result.capacity ? { capacity: result.capacity } : {}),
-              },
-            },
-          }
-        }
-        throw new Error('action must be create, update, list, spawn, route, dispatch, capacity or dispatches')
-      }
-  }
   if (name === PLAN_BATCHES) {
     if (!host.planBatches) throw new Error('Batched plans are not available in this session')
-    requireSpecialistResource(host, 'batch')
     const rawItems = Array.isArray(args['items']) ? args['items'] : []
     const items: BatchPlanInput['items'] = []
     for (const entry of rawItems.slice(0, BATCH_LIMIT)) {
@@ -1143,12 +520,6 @@ export async function runPlanTool(
   {
         if (!host.scheduleTasks) throw new Error('Scheduled tasks are not available in this session')
         const action = typeof args['action'] === 'string' ? args['action'].trim() : ''
-        // 派活给别人（dispatch）考的是「能不能把任务交给其他专员」，排期
-        // （add / remove / update）考的是「能不能给自己排定时任务」；list 是
-        // 只读，不因关掉定时就看不见自己已经排了什么。
-        if (action !== 'list') {
-          requireSpecialistResource(host, action === 'dispatch' ? 'delegate' : 'schedule')
-        }
         if (action === 'list') {
           const result = await host.scheduleTasks({ action: 'list' })
           return {
@@ -1194,15 +565,7 @@ export async function runPlanTool(
             const startDate = typeof args['startDate'] === 'string' ? args['startDate'].trim() : ''
             if (startDate) input.startDate = startDate
           }
-          // 派给谁：显式指定优先，没给就让 store 那边按内容匹配；autoAssign=false 时
-          // 明确「就当前会话干」，不允许被改派。
-          const specialistRef =
-            typeof args['specialistId'] === 'string' ? args['specialistId'].trim() : ''
-          if (specialistRef) input.specialistId = specialistRef
-          if (args['autoAssign'] === false) input.autoAssignSpecialist = false
           const result = await host.scheduleTasks({ action: 'add', input })
-          // 派单只需一句提示：模型得知道这条任务是「谁的活」，别在回答里写错会话。
-          const owner = result.dispatched?.assigned ? result.dispatched.specialistName : ''
           // 模型什么时间都没给时不能默默建个一次性任务，得让它知道这是兜底行为。
           const noTimeGiven =
             args['kind'] === undefined &&
@@ -1215,9 +578,7 @@ export async function runPlanTool(
           return {
             ok: true,
             output: [
-              owner
-                ? `已创建定时任务，安排给专员「${owner}」在它的常驻会话里执行：`
-                : '已创建定时任务（绑定当前会话，到点后自动在这里执行）：',
+              '已创建定时任务（绑定当前会话，到点后自动在这里执行）：',
               result.task ? formatScheduleLine(result.task) : '',
               noTimeGiven
                 ? '没给执行时间，按 10 分钟后执行一次创建；要周期执行请给 cron 表达式（如 "0 9 * * *"）。'
@@ -1231,41 +592,8 @@ export async function runPlanTool(
             metadata: { scheduledTasks: result.tasks.length },
           }
         }
-        if (action === 'dispatch') {
-          const content =
-            typeof args['content'] === 'string'
-              ? args['content'].replace(/\s+/g, ' ').trim().slice(0, 4_000)
-              : ''
-          if (!content) throw new Error('content is required to dispatch a task')
-          const specialistRef =
-            typeof args['specialistId'] === 'string' ? args['specialistId'].trim() : ''
-          const result = await host.scheduleTasks({
-            action: 'dispatch',
-            content,
-            ...(specialistRef ? { specialistId: specialistRef } : {}),
-            ...(args['autoAssign'] === false ? { autoAssign: false } : {}),
-          })
-          const target = result.dispatched
-          return {
-            ok: true,
-            output:
-              target?.assigned && target.specialistName
-                ? [
-                    `已交给专员「${target.specialistName}」，它在自己的会话里开始执行：${content.slice(0, 80)}`,
-                    '这件事不用你在当前会话再重复一遍；后续结果会出在那位专员的会话里。',
-                  ].join('\n')
-                : [
-                    '没有匹配到能接这件事的专员，任务留在当前会话：你现在自己干。',
-                    '要固定交给某位专员，用 specialistId 指定（先 specialist action=list 查 id 或名字）。',
-                  ].join('\n'),
-            metadata: {
-              assigned: target?.assigned === true,
-              ...(target?.specialistName ? { specialist: target.specialistName } : {}),
-            },
-          }
-        }
         if (action !== 'update' && action !== 'remove') {
-          throw new Error(`Unknown action "${action}"; use list, add, update, remove or dispatch`)
+          throw new Error(`Unknown action "${action}"; use list, add, update or remove`)
         }
         const taskId = typeof args['taskId'] === 'string' ? args['taskId'].trim() : ''
         if (!taskId) throw new Error(`taskId is required to ${action} a scheduled task`)
@@ -1293,10 +621,6 @@ export async function runPlanTool(
         }
         const explicitKind = explicitKindArg(args['kind'])
         if (explicitKind) patch.kind = explicitKind
-        // 改派：给了专员就换到它的会话；传空串即「收回本会话自己干」。
-        if (typeof args['specialistId'] === 'string') {
-          patch.specialistId = args['specialistId'].trim()
-        }
         if (typeof args['cron'] === 'string' && args['cron'].trim()) {
           patch.cron = args['cron'].trim()
           // 只给表达式不给 kind 时，改动意图显然就是「换成这个 cron 节奏」。

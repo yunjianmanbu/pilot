@@ -1328,24 +1328,27 @@
 /* ── 会话内账号条 ─────────────────────────────────────────────────────────
  * 同平台多号时它是会话顶部的一条提醒（带候选按钮）；无歧义时收成一行小签。
  * 两者共用外层：位置固定、不随消息滚动，所以不复用 review-banner 的大块样式。
+ * 横条不带圆角也不带边框：它与会话区靠背景色差区分，底部不留间隔，
+ * 否则会在色差上再叠一条灰线，看起来像是两段界面之间的空隙。
  */
 .session-accounts {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin: 0 0 8px;
+  margin: 0;
   padding: 7px 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: 0;
+  border-radius: 0;
   background: var(--panel-2);
   font-size: calc(12px * var(--font-scale));
 }
 
+/* 歧义提醒去掉整圈边框后靠左侧一条琥珀竖线标出来（inset 阴影不吃布局宽度）。 */
 .session-accounts.is-ambiguous {
   flex-direction: column;
   align-items: stretch;
   gap: 8px;
-  border-color: var(--amber);
+  box-shadow: inset 3px 0 0 var(--amber);
   background: var(--panel-2);
 }
 

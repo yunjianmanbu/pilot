@@ -33,12 +33,14 @@ vi.mock('electron', () => ({
 
 import { BatchController, type BatchRunHost } from '../src/main/agent/batches'
 import {
+  batchCarriesOver,
   batchChainStopped,
   batchContentDigest,
   batchContextPreamble,
   batchManifestRelPath,
   batchPlanManifest,
   batchProgress,
+  shouldArchiveBatches,
 } from '../src/shared/batches'
 import { Store } from '../src/main/store'
 import type { BatchItem, BatchPlan, BatchStatus } from '../src/shared/types'
@@ -724,5 +726,96 @@ describe('分批计划清单文件', () => {
     const saved = await h.controller.save(h.sessionId, { ...batchInput(2), startOnSettle: false })
     expect(saved?.items).toHaveLength(2)
     expect(h.store.batches(h.sessionId)?.items).toHaveLength(2)
+  })
+})
+
+/**
+ * 分批计划跟着创建它的那条指令记录走：与「本轮计划」（shouldResetPlan）同一口径。
+ *
+ * 之前的问题：上一轮建好的分批计划一直挂在会话上，用户发新指令（如「出开发版」）
+ * 后输入框上方仍显示「分批任务 共 2 批 · 完成 0 · 失败 0」。所以分四个分支钉住：
+ * 真实新指令归档、续跑沿用、批次自己发出的下一批沿用、评审会话不动。
+ */
+describe('分批计划归属当前这一轮指令', () => {
+  function planWith(statuses: BatchStatus[]): BatchPlan {
+    return {
+      id: 'plan-1',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      autoAdvance: true,
+      items: statuses.map((status, index) => ({
+        id: `b-${index + 1}`,
+        index: index + 1,
+        title: `第 ${index + 1} 批`,
+        content: `生成第 ${index + 1} 批页面`,
+        status,
+      })),
+    }
+  }
+
+  it('没有计划：无需归档（普通对话也没有东西可清）', () => {
+    expect(shouldArchiveBatches({ plan: null, userMessage: {} })).toBe(false)
+    expect(shouldArchiveBatches({ plan: planWith([]), userMessage: {} })).toBe(false)
+  })
+
+  it('真实用户新指令：上一回合留下的批次归档', () => {
+    expect(shouldArchiveBatches({ plan: planWith(['done', 'pending']), userMessage: {} })).toBe(
+      true,
+    )
+  })
+
+  it('续跑（control 消息）沿用原计划，不归档', () => {
+    expect(batchCarriesOver({ control: true })).toBe(true)
+    expect(
+      shouldArchiveBatches({ plan: planWith(['done', 'pending']), userMessage: { control: true } }),
+    ).toBe(false)
+  })
+
+  it('这一轮就是批次自己发出的下一批：不归档（否则下一批跑到一半计划就没了）', () => {
+    expect(
+      shouldArchiveBatches({
+        plan: planWith(['done', 'running', 'pending']),
+        userMessage: {},
+        batchRun: true,
+      }),
+    ).toBe(false)
+  })
+
+  it('评审会话不动分批计划', () => {
+    expect(
+      shouldArchiveBatches({ plan: planWith(['done']), userMessage: {}, isReview: true }),
+    ).toBe(false)
+  })
+
+  it('archive：先挂到上一轮结果消息，再清掉会话上的批次，并落盘', async () => {
+    const h = await open()
+    await h.controller.save(h.sessionId, { ...batchInput(2), startOnSettle: false })
+    await h.store.addMessages(h.sessionId, [
+      { id: 'u1', role: 'user', content: '帮我拆成两批', createdAt: '2026-01-01T00:00:00.000Z' },
+      { id: 'a1', role: 'assistant', content: '已拆分两批', createdAt: '2026-01-01T00:00:01.000Z' },
+      { id: 'u2', role: 'user', content: '出开发版', createdAt: '2026-01-01T00:00:02.000Z' },
+    ])
+    const emitted = h.emits.length
+
+    await h.controller.archive(h.sessionId)
+
+    expect(h.store.batches(h.sessionId)).toBeNull()
+    const messages = h.store.session(h.sessionId)!.messages
+    expect(messages.find((m) => m.id === 'a1')?.batches?.items).toHaveLength(2)
+    expect(messages.find((m) => m.id === 'u1')?.batches).toBeUndefined()
+    expect(messages.find((m) => m.id === 'u2')?.batches).toBeUndefined()
+    expect(h.emits.length).toBe(emitted + 1)
+
+    // 真落盘：重读一份新的 Store，会话上确实不再挂着这份分批计划。
+    await h.store.flush()
+    const after = new Store()
+    await after.load()
+    expect(after.batches(h.sessionId)).toBeNull()
+  })
+
+  it('archive：没有计划时什么都不做', async () => {
+    const h = await open()
+    await h.controller.archive(h.sessionId)
+    expect(h.store.batches(h.sessionId)).toBeNull()
+    expect(h.emits).toEqual([])
   })
 })

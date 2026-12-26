@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest'
 import type { AgentToolDefinition, ToolCall } from '../src/shared/types'
 import {
   ENABLE_TOOLS,
+  PLUGIN_GROUP_ID,
   TOOL_GROUPS,
   deferredToolNames,
   executePilotTool,
@@ -60,21 +61,75 @@ describe('按需下放的工具分组', () => {
     const offered = filterDeferredTools(pilotTools, new Set()).map((tool) => tool.name)
     for (const name of deferredToolNames()) expect(offered).not.toContain(name)
     expect(offered).toContain(ENABLE_TOOLS)
-    // 常用工具一个都不能少：读、改、命令、计划、委托、记忆。
-    for (const name of [
-      'read_file',
-      'apply_patch',
-      'write_file',
-      'run_command',
-      'run_shell',
-      'update_plan',
-      'add_todo',
-      'remember',
-      'subagent',
-      'explore',
-    ]) {
+    // 常用工具一个都不能少：读、改、命令。
+    for (const name of ['read_file', 'apply_patch', 'write_file', 'run_command', 'run_shell']) {
       expect(offered).toContain(name)
     }
+  })
+
+  it('计划/待办/批次三个工具默认不下发，解锁 plan 组后才出现', () => {
+    const offered = filterDeferredTools(pilotTools, new Set()).map((tool) => tool.name)
+    expect(toolGroup('plan')?.tools.slice().sort()).toEqual(['add_todo', 'plan_batches', 'update_plan'])
+    for (const name of ['update_plan', 'add_todo', 'plan_batches']) {
+      expect(offered, `${name} 不应该在默认下发集`).not.toContain(name)
+    }
+    const unlocked = filterDeferredTools(pilotTools, new Set(['plan'])).map((tool) => tool.name)
+    for (const name of ['update_plan', 'add_todo', 'plan_batches']) {
+      expect(unlocked, `${name} 在解锁 plan 组后应该出现`).toContain(name)
+    }
+  })
+
+  it('8 个热点工具仍在默认集', () => {
+    const offered = filterDeferredTools(pilotTools, new Set()).map((tool) => tool.name)
+    for (const name of ['read_file', 'run_shell', 'run_command', 'write_file', 'apply_patch', 'project_map', 'git']) {
+      expect(offered, `${name} 不在默认下发集`).toContain(name)
+    }
+  })
+
+  it('编码任务用不上的四个工具收进 delegate / memory 两组', () => {
+    // 15 次评测运行（tags 5-7）里这四个工具一次都没被调用，却每一步都要付 schema。
+    const offered = filterDeferredTools(pilotTools, new Set()).map((tool) => tool.name)
+    for (const name of ['subagent', 'explore', 'remember', 'remember_preference']) {
+      expect(offered).not.toContain(name)
+    }
+    expect(toolGroup('delegate')?.tools.slice().sort()).toEqual(['explore', 'subagent'])
+    expect(toolGroup('memory')?.tools.slice().sort()).toEqual(['remember', 'remember_preference'])
+  })
+
+  it('app-drive 只含本机界面驱动，远程与浏览器账号拆到 remote 组', () => {
+    expect(toolGroup('app-drive')?.tools.slice().sort()).toEqual([
+      'app_control',
+      'app_targets',
+      'drive_probe',
+      'drive_recipes',
+      'drive_run',
+      'list_windows',
+      'screenshot',
+    ])
+    expect(toolGroup('remote')?.tools.slice().sort()).toEqual([
+      'browser_account',
+      'pilot_app',
+      'remote_pilot',
+      'remote_ssh',
+    ])
+    // 拆组的全部意义：解锁 app-drive 不再顺带下发 remote 组那四个 schema。
+    const unlocked = filterDeferredTools(pilotTools, new Set(['app-drive'])).map((tool) => tool.name)
+    for (const name of ['browser_account', 'pilot_app', 'remote_pilot', 'remote_ssh']) {
+      expect(unlocked, `${name} 跟着 app-drive 一起下发了`).not.toContain(name)
+    }
+  })
+
+  it('evolve 组只管 Pilot 自身配置，不包含已移除的动态工具与 MCP', () => {
+    expect(toolGroup('evolve')?.tools.slice().sort()).toEqual([
+      'create_skill',
+      'propose_self_update',
+      'read_execution_records',
+      'read_system_strategy',
+      'request_system_access',
+    ])
+    expect(toolGroup('toolsmith')).toBeUndefined()
+    const evolveOnly = filterDeferredTools(pilotTools, new Set(['evolve'])).map((tool) => tool.name)
+    expect(evolveOnly).not.toContain('register_tool')
   })
 
   it('解锁后集合是未解锁集合的严格超集，差别正好是那一组', () => {
@@ -155,6 +210,52 @@ describe('enable_tools', () => {
   })
 })
 
+describe('插件工具按需下发', () => {
+  const pluginTool: AgentToolDefinition = {
+    name: 'plugin__demo__run',
+    description: 'demo plugin tool',
+    inputSchema: { type: 'object', properties: {} },
+    risk: 'read',
+    source: 'plugin',
+  }
+
+  it('默认集合不含插件工具，解锁 plugins 组后才出现', () => {
+    expect(filterDeferredTools([pluginTool], new Set())).toHaveLength(0)
+    expect(filterDeferredTools([pluginTool], new Set([PLUGIN_GROUP_ID]))).toEqual([pluginTool])
+    expect(filterDeferredTools([pluginTool], new Set(['memory']))).toHaveLength(0)
+  })
+
+  it('enable_tools 接受 plugins 组并原样转给宿主', async () => {
+    const calls: string[] = []
+    const result = await executePilotTool(
+      ENABLE_TOOLS,
+      { group: PLUGIN_GROUP_ID },
+      host({
+        enableToolGroup: (groupId) => {
+          calls.push(groupId)
+          return { ok: true, tools: ['plugin__demo__run'] }
+        },
+      }),
+      signal,
+    )
+    expect(result.ok).toBe(true)
+    expect(calls).toEqual([PLUGIN_GROUP_ID])
+    expect(result.output).toContain('plugin__demo__run')
+  })
+
+  it('系统提示的延迟组名单里提到 plugins', async () => {
+    const text = buildSystemPrompt({
+      root: 'E:/tmp/ws',
+      topLevel: 'ws',
+      memory: [],
+      profile: null,
+      plan: null,
+      selfUpdate: false,
+    })
+    expect(text).toContain('plugins')
+  })
+})
+
 describe('系统提示词与延迟工具的衔接', () => {
   const prompt = (): string =>
     buildSystemPrompt({
@@ -172,6 +273,28 @@ describe('系统提示词与延迟工具的衔接', () => {
     // 延迟组被引用到的规则句必须补上解锁指引，否则模型只会报告「没有这个工具」。
     expect(text).toContain('app-drive')
     expect(text).toContain('"desk"')
+  })
+
+  it('默认延迟 plan 组时只给解锁指引；测量阀门关掉时两条规则原样保留', () => {
+    const base = {
+      root: 'E:/tmp/ws',
+      topLevel: 'ws',
+      memory: [],
+      profile: null,
+      plan: null,
+      selfUpdate: false,
+    } as never
+    const deferred = buildSystemPrompt({ ...(base as object), planToolsDeferred: true } as never)
+    expect(deferred).toContain('unlock the "plan" group')
+    expect(deferred).not.toContain('call update_plan first')
+
+    const visible = buildSystemPrompt(base)
+    expect(visible).toContain('call update_plan first')
+    expect(visible).not.toContain('unlock the "plan" group')
+
+    const valve = buildSystemPrompt({ ...(base as object), noBookkeepingTools: true, planToolsDeferred: true } as never)
+    expect(valve).not.toContain('unlock the "plan" group')
+    expect(valve).not.toContain('call update_plan first')
   })
 })
 
@@ -212,7 +335,6 @@ describe('解锁后 prompt 缓存前缀', () => {
       tools: filterDeferredTools(pilotTools, unlocked),
       pullTools: () => filterDeferredTools(pilotTools, unlocked),
       maxSteps: 3,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call }: { call: ToolCall }) => {
         // 真实链路里这一步是 host.enableToolGroup，它只记意图，下一步才生效。
@@ -262,7 +384,6 @@ describe('解锁后 prompt 缓存前缀', () => {
       tools: offered(),
       pullTools: offered,
       maxSteps: 3,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call }: { call: ToolCall }) => {
         if (call.name === ENABLE_TOOLS) unlocked.add(String(call.arguments['group']))

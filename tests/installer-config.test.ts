@@ -34,14 +34,11 @@ describe('installer configuration', () => {
   it('takes the source payload from one switchable directory, never from the repo root', () => {
     const yml = read('electron-builder.yml')
     expect(yml).toMatch(/^\s+- from: build\/self-source\s*$/m)
-    // 顶层 `builtin-tools → builtin-tools` 是另一回事（工具注册表自己用），
     // 这里只管“被搬进 source/ 的东西不允许直接来自仓库根”。
     for (const entry of ['src', 'tests', 'scripts', 'companion']) {
       expect(yml).not.toMatch(new RegExp(`^\\s+- from: ${entry}\\s*$`, 'm'))
       expect(yml).not.toMatch(new RegExp(`to: source/${entry}\\s*$`, 'm'))
     }
-    // builtin-tools 仍有顶层条目（工具注册表自己用），但不能直接从仓库根进 source/。
-    expect(yml).not.toMatch(/to: source\/builtin-tools\s*$/m)
   })
 
   it('lets only development packaging ship source', () => {

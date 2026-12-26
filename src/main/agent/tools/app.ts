@@ -6,13 +6,12 @@
 //     权限层（`permissions.ts` 的 delete-workspace 分支）对它强制弹审批卡片，任何档位
 //     （含全部自动）与 allow 规则都绕不过；卡片上写明工作区名、路径与是否连磁盘一起删。
 //   - 删除默认只移除 Pilot 的登记记录，不碰磁盘文件；连磁盘目录一起删必须 deleteFiles=true。
-//   - 创建/改名/改路径不弹卡片（自动档直接执行），但仍受专员范围与工作区边界约束。
+//   - 创建/改名/改路径不弹卡片（自动档直接执行），但仍受工作区边界约束。
 //   - 全部动作都通过 `ToolHost.pilotApp` 落到主进程，并在之后广播事件让界面刷新，
 //     所以用户在对话框里说完，侧栏与标题栏会真的跟着变，而不是只改了一份内存。
 import type { AgentToolDefinition, ToolResult } from '../../../shared/types'
 import { PILOT_APP } from './spec'
 import type { ToolHost } from './spec'
-import { requireSpecialistWorkspace } from './resource-gate'
 import { requireOwnWorkspace } from '../workspace-boundary'
 
 const ACTION_LIST = [
@@ -170,8 +169,7 @@ export async function runAppTool(
 
     case 'list-sessions': {
       const scopePath = str(args, 'workspacePath')
-      // 只看会话也一样算「访问了别的工作区」：范围外的目录连名字都不该被列出来。
-      if (scopePath) requireSpecialistWorkspace(host, scopePath)
+      // 只看会话也一样算「访问了别的工作区」：别的注册工作区连名字都不该被列出来。
       const rows = app.listSessions(scopePath || undefined).slice(0, limit)
       if (rows.length === 0) return { ok: true, output: '这个工作区还没有会话。' }
       return {
@@ -214,7 +212,6 @@ export async function runAppTool(
     case 'new-session': {
       const scopePath = str(args, 'workspacePath')
       if (scopePath) {
-        requireSpecialistWorkspace(host, scopePath)
         requireOwnWorkspace(host, scopePath, '新会话所在的工作区')
       }
       const created = await app.createSession(
@@ -236,8 +233,7 @@ export async function runAppTool(
     case 'open-workspace': {
       const path = str(args, 'workspacePath')
       if (!path) throw new Error('open-workspace 需要 workspacePath（绝对目录）')
-      // 先判范围再开：开关没勾、或范围里没有这个目录时，不去碰主进程的工作区表。
-      requireSpecialistWorkspace(host, path)
+      // 已注册的另一个工作区不能靠这个工具切过去：它会把用户的界面从当前工作区拿走，
       // 已注册的另一个工作区不能靠这个工具切过去：它会把用户的界面从当前工作区拿走，
       // 后续工具调用也可能跟着跑在那儿（写日报的会话就是这么跑的）。
       requireOwnWorkspace(host, path, '要打开的工作区')
@@ -248,7 +244,6 @@ export async function runAppTool(
     case 'create-workspace': {
       const path = str(args, 'workspacePath') || str(args, 'targetPath')
       if (!path) throw new Error('create-workspace 需要 workspacePath（目录的绝对路径）')
-      requireSpecialistWorkspace(host, path)
       // 普通会话只能建在自己范围内：别的工作区不能靠这一步顺手登记进来。
       requireOwnWorkspace(host, path, '要创建的工作区')
       const created = await app.createWorkspace(path, { name: str(args, 'name') || undefined })
@@ -263,7 +258,6 @@ export async function runAppTool(
       const name = str(args, 'name') || str(args, 'title')
       if (!path) throw new Error('rename-workspace 需要 workspacePath（要改名的工作区）')
       if (!name) throw new Error('rename-workspace 需要 name（新的显示名称）')
-      requireSpecialistWorkspace(host, path)
       requireOwnWorkspace(host, path, '要改名的工作区')
       const renamed = await app.renameWorkspace(path, name)
       return {
@@ -277,21 +271,18 @@ export async function runAppTool(
       const target = str(args, 'targetPath')
       if (!path) throw new Error('update-workspace-path 需要 workspacePath（当前登记的工作区路径）')
       if (!target) throw new Error('update-workspace-path 需要 targetPath（已经存在的新目录）')
-      requireSpecialistWorkspace(host, path)
-      requireSpecialistWorkspace(host, target)
       requireOwnWorkspace(host, path, '要改路径的工作区')
       requireOwnWorkspace(host, target, '新路径')
       const moved = await app.updateWorkspacePath(path, target)
       return {
         ok: true,
-        output: `工作区「${moved.name}」的登记路径已从 ${moved.previousPath} 改为 ${moved.path}。这只改登记指向，没有搬动磁盘文件（新目录必须事先存在）；该工作区的会话、运行记录与专员范围已一并跟着换。`,
+        output: `工作区「${moved.name}」的登记路径已从 ${moved.previousPath} 改为 ${moved.path}。这只改登记指向，没有搬动磁盘文件（新目录必须事先存在）；该工作区的会话与运行记录已一并跟着换。`,
       }
     }
 
     case 'delete-workspace': {
       const path = str(args, 'workspacePath')
       if (!path) throw new Error('delete-workspace 需要 workspacePath（要移除的工作区）')
-      requireSpecialistWorkspace(host, path)
       requireOwnWorkspace(host, path, '要移除的工作区')
       // 审批卡由权限层在调用之前弹出（删除工作区强制 ask，任何档位都绕不过）。
       const deleteFiles = args['deleteFiles'] === true

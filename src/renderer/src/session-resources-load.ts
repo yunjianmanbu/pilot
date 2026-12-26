@@ -16,7 +16,6 @@
 
 import type { BrowserAccountsSnapshot } from '../../shared/browser-accounts'
 import type {
-  DynamicToolInfo,
   KnowledgePair,
   SessionArtifact,
   SessionLink,
@@ -60,7 +59,7 @@ export interface SessionResourceContext {
   sessionId: string
   /** 缓存版本。运行中的会话传空串，避免每条消息刷新 `updatedAt` 触发全量重拉。 */
   resourceVersion: string
-  /** 动态工具清单按工作区读；没有工作区时这一项为空数组。 */
+  /** 会话所属工作区；没有工作区时为空。 */
   workspacePath: string | null
 }
 
@@ -68,18 +67,16 @@ export interface SessionResourceContext {
 export interface SessionResourceValues {
   links: SessionLink[]
   tools: ToolCatalogEntry[]
-  dynamicTools: DynamicToolInfo[]
   knowledge: { pairs: KnowledgePair[]; total: number }
   artifacts: SessionArtifact[]
 }
 
 export type SessionResourceKind = keyof SessionResourceValues
 
-/** 只声明这里用到的五个方法；类型对齐由返回值注释保证（写错会被 TS 捕获）。 */
+/** 只声明这里用到的四个方法；类型对齐由返回值注释保证（写错会被 TS 捕获）。 */
 interface PilotResourceApi {
   sessionLinks(sessionId: string): Promise<SessionLink[]>
   toolsCatalog(sessionId: string): Promise<ToolCatalogEntry[]>
-  listTools(workspacePath: string): Promise<DynamicToolInfo[]>
   knowledgePairs(
     sessionId: string,
     query: string,
@@ -93,7 +90,7 @@ function pilotApi(): PilotResourceApi {
   return (window as unknown as { pilot: PilotResourceApi }).pilot
 }
 
-const KINDS: SessionResourceKind[] = ['links', 'tools', 'dynamicTools', 'knowledge', 'artifacts']
+const KINDS: SessionResourceKind[] = ['links', 'tools', 'knowledge', 'artifacts']
 
 const inflight = new Map<string, Promise<unknown>>()
 /** 账号库这一次探测；与抽屉共用，避免预热和首开各探一遍端口。 */
@@ -117,8 +114,6 @@ async function requestResource(
       return pilotApi().sessionLinks(ctx.sessionId)
     case 'tools':
       return pilotApi().toolsCatalog(ctx.sessionId)
-    case 'dynamicTools':
-      return ctx.workspacePath ? pilotApi().listTools(ctx.workspacePath) : []
     case 'knowledge': {
       const result = await pilotApi().knowledgePairs(ctx.sessionId, '', RESOURCE_PAIR_LIMIT)
       return { pairs: result.pairs, total: result.total }

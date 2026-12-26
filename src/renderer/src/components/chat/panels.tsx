@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type {
   QueuedTask,
@@ -17,6 +17,7 @@ import {
   CheckIcon,
   ChevronIcon,
   ClockIcon,
+  FileIcon,
   FolderIcon,
   ImageIcon,
   LightbulbIcon,
@@ -30,6 +31,8 @@ import {
   SparkIcon,
   XIcon,
 } from '../../icons'
+import { ReferencePicker } from '../ReferencePicker'
+import { MAX_MESSAGE_REFERENCES } from '../../../../shared/uploads'
 import { getLocale, t } from '../../i18n'
 import { QuickCommandsDialog } from '../QuickCommandsDialog'
 import { TodoPrioritySelect } from '../TodoPrioritySelect'
@@ -635,6 +638,8 @@ export function QueuePanel({
   queue,
   running,
   paused,
+  workspacePath,
+  workspaces,
   onInsert,
   onRemove,
   onUpdate,
@@ -645,6 +650,9 @@ export function QueuePanel({
   running: boolean
   /** 会话停在「等用户继续」的状态：队列不会自动开始。 */
   paused: boolean
+  /** 给排队项上传文件与挑参照项目要用；旧调用方不传时按钮不发请求。 */
+  workspacePath?: string
+  workspaces?: WorkspaceSummary[]
   onInsert: (taskId: string) => void
   onRemove: (taskId: string) => void
   onUpdate: (
@@ -664,6 +672,12 @@ export function QueuePanel({
   } | null>(null)
   const [saving, setSaving] = useState(false)
   const [picking, setPicking] = useState(false)
+  const [filing, setFiling] = useState(false)
+  const [refOpen, setRefOpen] = useState(false)
+  // 参照弹层打开期间输入框会失焦：这时的失焦不能当成「编辑完成」把编辑态关掉。
+  const refOpenRef = useRef(false)
+  refOpenRef.current = refOpen
+  const editInputRef = useRef<HTMLInputElement | null>(null)
   if (queue.length === 0) return null
 
   const commit = async () => {
@@ -709,6 +723,49 @@ export function QueuePanel({
     }
   }
 
+  /** 给排队项传文件：上传后落到工作区，路径进这条排队项的 references。 */
+  const addFiles = async (target: { id: string; text: string; images: string[]; references: string[] }) => {
+    if (filing) return
+    if (!workspacePath) {
+      onNotice(t("当前会话没有工作区，无法上传文件"))
+      return
+    }
+    setFiling(true)
+    try {
+      const uploaded = await window.pilot.pickFiles(workspacePath)
+      if (uploaded.length > 0) {
+        setEditing((current) => {
+          if (!current || current.id !== target.id) return current
+          const merged = [...current.references]
+          for (const file of uploaded) {
+            const path = String(file?.path || '').trim()
+            if (path && !merged.includes(path)) merged.push(path)
+          }
+          const next = merged.slice(0, MAX_MESSAGE_REFERENCES)
+          if (next.length < merged.length) onNotice(t("最多参照 8 个项目"))
+          return { ...current, references: next }
+        })
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      onNotice(reason)
+    } finally {
+      setFiling(false)
+    }
+  }
+
+  /** 参照其他项目：路径直接记在这条排队项上，不改输入框里的附件。 */
+  const toggleQueueReference = (path: string) => {
+    setEditing((current) => {
+      if (!current) return current
+      if (current.references.includes(path)) {
+        return { ...current, references: current.references.filter((entry) => entry !== path) }
+      }
+      if (current.references.length >= MAX_MESSAGE_REFERENCES) return current
+      return { ...current, references: [...current.references, path] }
+    })
+  }
+
   return (
     <details className="queue-panel">
       <summary className="queue-head">
@@ -738,7 +795,11 @@ export function QueuePanel({
                     const text = event.target.value
                     setEditing((current) => (current ? { ...current, text } : current))
                   }}
-                  onBlur={() => void commit()}
+                  ref={editInputRef}
+                  onBlur={() => {
+                    if (refOpenRef.current) return
+                    void commit()
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
                       event.preventDefault()
@@ -790,6 +851,32 @@ export function QueuePanel({
                     ) : (
                       <ImageIcon width={12} height={12} />
                     )}
+                  </button>
+                  <button
+                    type="button"
+                    className="queue-edit-add"
+                    disabled={filing || editing.references.length >= MAX_MESSAGE_REFERENCES}
+                    title={t("给这条排队任务加文件")}
+                    aria-label={t("给这条排队任务加文件")}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => void addFiles(editing)}
+                  >
+                    {filing ? (
+                      <i className="spinner tiny" />
+                    ) : (
+                      <FileIcon width={12} height={12} />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="queue-edit-add"
+                    disabled={editing.references.length >= MAX_MESSAGE_REFERENCES}
+                    title={t("给这条排队任务加参照")}
+                    aria-label={t("给这条排队任务加参照")}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setRefOpen(true)}
+                  >
+                    <FolderIcon width={12} height={12} />
                   </button>
                 </div>
               </div>
@@ -852,6 +939,18 @@ export function QueuePanel({
           </div>
         ))}
       </div>
+      {refOpen && editing ? (
+        <ReferencePicker
+          workspacePath={workspacePath ?? ''}
+          workspaces={workspaces ?? []}
+          selected={editing.references}
+          onClose={() => {
+            setRefOpen(false)
+            editInputRef.current?.focus()
+          }}
+          onToggle={toggleQueueReference}
+        />
+      ) : null}
     </details>
   )
 }

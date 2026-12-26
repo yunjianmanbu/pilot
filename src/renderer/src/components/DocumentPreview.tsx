@@ -13,20 +13,27 @@
  * system application), instead of rendering a blank page.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { DocumentRender, DocumentRenderEngine, FilePreview } from '../../../shared/types'
-import { isDocumentKind, isParsedDocumentKind } from '../../../shared/media'
+import { isDocumentKind, isParsedDocumentKind, legacyOfficeFamilyOf } from '../../../shared/media'
+import { reportTotals, type ConversionReport, type ReportFidelity } from '../../../shared/doc-report'
 import type { PptxDeck } from '../preview/pptx'
-import type { OpenedPdf, PageRender } from '../preview/pdf'
-import type { SheetTable } from '../preview/xlsx'
+import type { OpenedPdf } from '../preview/pdf'
+import { PdfScroll } from './PdfScroll'
 import { t } from '../i18n'
+
+/** The spreadsheet engine is a heavy chunk, so it arrives when a sheet opens. */
+const SheetWorkbook = lazy(() =>
+  import('./SheetWorkbook').then((module) => ({ default: module.SheetWorkbook })),
+)
 
 /** Past this the browser would stutter long before the parser saw the data. */
 const MAX_DOCUMENT_BYTES = 64 * 1024 * 1024
 
 type Loaded =
-  | { kind: 'docx'; html: string; messages: string[] }
-  | { kind: 'xlsx'; sheets: SheetTable[] }
+  | { kind: 'docx'; html: string; messages: string[]; report?: ConversionReport }
+  | { kind: 'xlsx'; bytes: ArrayBuffer }
   | { kind: 'pptx'; deck: PptxDeck }
   | { kind: 'pdf'; pages: number; opened: OpenedPdf }
 
@@ -51,6 +58,12 @@ async function fetchBytes(url: string, signal: AbortSignal): Promise<ArrayBuffer
 
 /** Human message for the exceptions the parsers actually throw. */
 function explain(error: unknown): Failure {
+  if (error instanceof Error && error.name === 'ExcelPreviewError') {
+    const code = (error as Error & { code?: string }).code
+    return code === 'too-large'
+      ? { message: t('这个表格太大，超出预览能处理的规模，请用系统应用打开。') }
+      : { message: t('这个表格无法读取，可能已损坏或有密码保护。') }
+  }
   const raw = error instanceof Error ? error.message : String(error ?? '')
   const message = raw.trim() || '未知错误'
   if (/password|encrypt/i.test(message)) {
@@ -82,7 +95,7 @@ export function tidyParserMessage(raw: string): string {
 export function renderEngineLabel(engine: DocumentRenderEngine | null): string {
   if (engine === 'wps') return 'WPS'
   if (engine === 'office') return 'Microsoft Office'
-  if (engine === 'libreoffice') return 'LibreOffice'
+  if (engine === 'libreoffice' || engine === 'libreoffice-kit') return 'LibreOffice'
   return ''
 }
 
@@ -99,23 +112,42 @@ export function renderFallbackCopy(result: DocumentRender | null): {
 } {
   if (result?.reason === 'no-engine') {
     return {
-      title: t('这台电脑上没有找到 WPS、Office 或 LibreOffice。'),
-      detail: t('装其中任意一个，文档就会按它自己的排版显示；现在用的是应用内置解析。'),
+      title: t('内置的 LibreOffice 排版引擎没有就绪。'),
+      detail: t('重装 Pilot 或装一个 LibreOffice 后，文档就会按它自己的排版显示；现在用的是应用内置解析。'),
     }
   }
   if (result?.reason === 'failed') {
     return {
-      title: t('本机办公软件没能把这份文档转成 PDF。'),
-      detail: t('现在用的是应用内置解析；要看真正的排版，可以用系统应用直接打开。'),
+      title: t('LibreOffice 没能把这份文档转成 PDF。'),
+      detail: t('现在用的是应用内置解析；要看真正的排版，可以用系统应用打开。'),
     }
   }
   if (result?.reason === 'large') {
     return {
-      title: t('文件太大，没有交给本机办公软件排版。'),
+      title: t('文件太大，没有交给 LibreOffice 排版。'),
       detail: t('现在用的是应用内置解析；用系统应用打开可以保留完整排版。'),
     }
   }
-  return { title: t('本机办公软件不可用，现在用的是应用内置解析。') }
+  return { title: t('LibreOffice 不可用，现在用的是应用内置解析。') }
+}
+
+/**
+ * What the drawer says when a document can be neither parsed in the renderer
+ * nor handed to the office engine: a legacy Office file with no workspace to
+ * lay it out, or an Apple document no engine opens. Exported so the copy can
+ * be asserted without a DOM.
+ */
+export function unavailableCopy(path: string): { title: string; detail: string } {
+  if (legacyOfficeFamilyOf(path) !== null) {
+    return {
+      title: t('这份旧版 Office 文档要先由 LibreOffice 排版成 PDF 才能显示'),
+      detail: t('打开一个工作区后就会用它排版；也可以在系统应用里打开。'),
+    }
+  }
+  return {
+    title: t('这类文档还不支持应用内预览'),
+    detail: t('可以在系统应用里打开查看（.pages / .numbers / .key 这类 Apple 文档请用系统应用）。'),
+  }
 }
 
 export function DocumentPreview({
@@ -154,9 +186,16 @@ export function DocumentPreview({
   const url = preview.url ?? ''
   const parsable = isParsedDocumentKind(preview.kind)
   const skipNative = skipped.path === preview.path && skipped.value
-  // A PDF is already a layout, so it goes straight to the pager; everything
-  // else in the document family is worth handing to the office application.
-  const renderable = Boolean(workspacePath) && preview.kind !== 'pdf' && !skipNative
+  // A PDF is already a layout, and a workbook reads better as a live grid than
+  // as the printed pages an office application would produce, so only Word and
+  // PowerPoint are handed to the office application.
+  // Legacy formats (`.doc` / `.xls` / `.ppt` / `.rtf` / `.odt` …) have no
+  // built-in parser at all: the office engine is their only way into the app.
+  const legacy = legacyOfficeFamilyOf(preview.path) !== null
+  const renderable =
+    Boolean(workspacePath) &&
+    (preview.kind === 'docx' || preview.kind === 'pptx' || (preview.kind === 'document' && legacy)) &&
+    !skipNative
 
   useEffect(() => {
     if (!isDocumentKind(preview.kind)) {
@@ -202,7 +241,11 @@ export function DocumentPreview({
             opened = pdf
             const label = renderEngineLabel(rendered.engine)
             if (label) {
-              setNote(t('由本机 {v1} 排版，与它自己打印出来的一致。', { v1: label }))
+              setNote(
+                rendered.engine === 'libreoffice-kit'
+                  ? t('由内置 LibreOffice 排版，与它自己打印出来的一致。')
+                  : t('由本机 {v1} 排版，与它自己打印出来的一致。', { v1: label }),
+              )
             }
             setLoaded({ kind: 'pdf', pages: pdf.doc.numPages, opened: pdf })
             return
@@ -225,19 +268,23 @@ export function DocumentPreview({
         const data = await fetchBytes(url, controller.signal)
         if (cancelled) return
         if (preview.kind === 'docx') {
-          const { docxToHtml } = await import('../preview/docx')
+          const { docxToHtml, reportMessages } = await import('../preview/docx')
           const result = await docxToHtml(data)
           if (cancelled) return
-          setLoaded({ kind: 'docx', html: result.html, messages: result.messages })
+          // 报告里的降级/丢失项由下面的明细面板展示，这里只留报告之外的话（如截断提示），
+          // 避免同一件事在页面下方说两遍。
+          const report = result.report
+          const fromReport = new Set(report ? reportMessages(report) : [])
+          setLoaded({
+            kind: 'docx',
+            html: result.html,
+            messages: result.messages.filter((message) => !fromReport.has(message)),
+            ...(report ? { report } : {}),
+          })
         } else if (preview.kind === 'xlsx') {
-          const { parseXlsx } = await import('../preview/xlsx')
-          const sheets = await parseXlsx(data)
-          if (cancelled) return
-          if (sheets.length === 0) {
-            setFailure({ message: t('这个表格没有可预览的内容（可能是空的或被隐藏了）。') })
-          } else {
-            setLoaded({ kind: 'xlsx', sheets })
-          }
+          // The spreadsheet surface parses its own bytes in a Worker, so loading,
+          // failure and retry stay where the reader can see them.
+          setLoaded({ kind: 'xlsx', bytes: data })
         } else if (preview.kind === 'pptx') {
           const { parsePptx } = await import('../preview/pptx')
           const deck = await parsePptx(data)
@@ -274,20 +321,15 @@ export function DocumentPreview({
   }, [parsable, renderable, skipNative, workspacePath, preview.kind, preview.path, preview.size, url])
 
   if (!parsable && !renderable) {
-    return (
-      <Unavailable
-        title={t('这类文档还不支持应用内预览')}
-        detail={t('可以在系统应用里打开查看（.doc / .xls / .ppt / .odt 等旧格式请用系统应用）。')}
-        onOpenFallback={onOpenFallback}
-      />
-    )
+    const copy = unavailableCopy(preview.path)
+    return <Unavailable title={copy.title} detail={copy.detail} onOpenFallback={onOpenFallback} />
   }
 
   if (loading) {
     return (
       <div className="doc-state">
         <span className="doc-spinner" aria-hidden />
-        <p>{stage === 'render' ? t('正在用本机办公软件排版…') : t('正在解析文档…')}</p>
+        <p>{stage === 'render' ? t('正在用 LibreOffice 排版…') : t('正在解析文档…')}</p>
         {stage === 'render' ? (
           <p className="doc-state-detail">
             {t('第一次打开要等几秒，之后同一个文件会直接读缓存。')}
@@ -334,11 +376,13 @@ export function DocumentPreview({
 
   const body =
     loaded.kind === 'pdf' ? (
-      <PdfPager doc={loaded.opened.doc} pages={loaded.pages} />
+      <PdfScroll doc={loaded.opened.doc} pages={loaded.pages} />
     ) : loaded.kind === 'docx' ? (
-      <DocxFrame html={loaded.html} messages={loaded.messages} />
+      <DocxFrame html={loaded.html} messages={loaded.messages} report={loaded.report} />
     ) : loaded.kind === 'xlsx' ? (
-      <SheetTables sheets={loaded.sheets} />
+      <Suspense fallback={null}>
+        <SheetWorkbook data={loaded.bytes} />
+      </Suspense>
     ) : (
       <SlideDeck deck={loaded.deck} />
     )
@@ -373,96 +417,18 @@ function Unavailable({
   )
 }
 
-/* ---------------------------------------------------------------- PDF ---- */
-
-function PdfPager({ doc, pages }: { doc: import('pdfjs-dist').PDFDocumentProxy; pages: number }) {
-  const [page, setPage] = useState(1)
-  const [error, setError] = useState<string | null>(null)
-  const [rendering, setRendering] = useState(true)
-  const canvasRef = useRef<HTMLCanvasElement>(null)
-  const holderRef = useRef<HTMLDivElement>(null)
-  const pendingRef = useRef<PageRender | null>(null)
-  const [width, setWidth] = useState(0)
-
-  // Track the pane width so the page is redrawn when the drawer is resized.
-  useEffect(() => {
-    const node = holderRef.current
-    if (!node) return
-    const measure = (): void => setWidth(node.clientWidth)
-    measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [])
-
-  useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas || width <= 0) return
-    let cancelled = false
-    setRendering(true)
-    setError(null)
-    void (async () => {
-      try {
-        const { renderPdfPage, PdfRenderCancelled } = await import('../preview/pdf')
-        /*
-          The drawer resizes while it opens, so a render is often replaced
-          mid-paint. PDF.js refuses a second paint on a canvas whose previous
-          task has not settled, hence the wait on the cancelled handle.
-        */
-        await pendingRef.current?.done.catch(() => undefined)
-        pendingRef.current = null
-        if (cancelled) return
-        // 32px keeps the page off the scrollbar; 900px is the reading width.
-        const handle = renderPdfPage(doc, page, canvas, Math.min(900, Math.max(240, width - 32)))
-        pendingRef.current = handle
-        await handle.done
-        if (!cancelled) setRendering(false)
-      } catch (caught) {
-        if (cancelled) return
-        const { PdfRenderCancelled } = await import('../preview/pdf')
-        if (cancelled || caught instanceof PdfRenderCancelled) return
-        const failure = explain(caught)
-        setError(failure.hint ?? failure.message)
-        setRendering(false)
-      }
-    })()
-    return () => {
-      cancelled = true
-      pendingRef.current?.cancel()
-    }
-  }, [doc, page, width])
-
-  const go = useCallback(
-    (delta: number) => setPage((current) => Math.min(pages, Math.max(1, current + delta))),
-    [pages],
-  )
-
-  return (
-    <div className="doc-pdf">
-      <div className="doc-toolbar">
-        <button type="button" disabled={page <= 1} onClick={() => go(-1)} title={t('上一页')}>
-          ‹
-        </button>
-        <span className="doc-toolbar-label">
-          {page} / {pages}
-        </span>
-        <button type="button" disabled={page >= pages} onClick={() => go(1)} title={t('下一页')}>
-          ›
-        </button>
-        {rendering ? <span className="doc-toolbar-hint">{t('渲染中…')}</span> : null}
-      </div>
-      <div className="doc-canvas-holder" ref={holderRef}>
-        <canvas ref={canvasRef} className="doc-pdf-canvas" />
-      </div>
-      {error ? <p className="doc-state-detail doc-pdf-error">{error}</p> : null}
-    </div>
-  )
-}
-
 /* --------------------------------------------------------------- Word ---- */
 
-function DocxFrame({ html, messages }: { html: string; messages: string[] }) {
+function DocxFrame({
+  html,
+  messages,
+  report,
+}: {
+  html: string
+  messages: string[]
+  /** 走文档模型时的导入报告：逐项说明哪些无损、哪些降级/未带入。 */
+  report?: ConversionReport
+}) {
   const [source, setSource] = useState('')
 
   // The frame document is built off the render thread: a 2 MB conversion would
@@ -491,10 +457,64 @@ function DocxFrame({ html, messages }: { html: string; messages: string[] }) {
           <iframe className="doc-docx-frame" title={t('文档预览')} sandbox="" srcDoc={source} />
         ) : null}
       </div>
+      {report ? <ConversionReportPanel report={report} /> : null}
       {messages.length > 0 ? (
         <p className="doc-note">{messages.slice(0, 3).join('；')}</p>
       ) : null}
     </div>
+  )
+}
+
+/**
+ * 转换说明面板：Word 预览页面下方的一行计数，展开后逐项列出降级与未带入
+ * 的内容及原因。报告本来就在每次导入时产出，这里只是把它从一行小字变成
+ * 用户能查的账——「导出后样式变了」时能回答变了哪一项。
+ *
+ * 没有降级也没有丢失时不占位：那是 Word 里看到什么、这里就显示什么的情况。
+ */
+export function ConversionReportPanel({ report }: { report: ConversionReport }) {
+  const totals = reportTotals(report)
+  if (totals.degraded + totals.dropped === 0) return null
+  // 标签用字面量 t() 写出：verify-i18n 靠静态扫描统计用到的 key，动态拼 key 会被当成死文案。
+  const groups: Array<{ fidelity: ReportFidelity; label: string; place: number }> = [
+    { fidelity: 'degraded', label: t('降级'), place: totals.degraded },
+    { fidelity: 'dropped', label: t('未带入'), place: totals.dropped },
+  ]
+  return (
+    <details className="doc-report">
+      <summary className="doc-report-line">
+        {t('转换说明：降级 {v1} 处 · 未带入 {v2} 处（无损保留 {v3} 处）', {
+          v1: totals.degraded,
+          v2: totals.dropped,
+          v3: totals.preserved,
+        })}
+      </summary>
+      <div className="doc-report-body">
+        {groups.map((group) => {
+          const entries = report.entries.filter((entry) => entry.fidelity === group.fidelity)
+          if (entries.length === 0) return null
+          return (
+            <div className="doc-report-group" key={group.fidelity}>
+              <p className="doc-report-group-title">
+                {group.label}（{group.place}）
+              </p>
+              <ul className="doc-report-list">
+                {entries.map((entry) => (
+                  <li key={`${entry.fidelity}:${entry.feature}`}>
+                    <span className="doc-report-feature">
+                      {entry.feature}（{entry.count}）
+                    </span>
+                    {entry.detail ? (
+                      <span className="doc-report-detail">{entry.detail}</span>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )
+        })}
+      </div>
+    </details>
   )
 }
 
@@ -511,83 +531,6 @@ function readThemeColors(): { fg?: string; bg?: string } {
   }
 }
 
-/* -------------------------------------------------------------- Excel ---- */
-
-function SheetTables({ sheets }: { sheets: SheetTable[] }) {
-  const [active, setActive] = useState(0)
-  const sheet = sheets[Math.min(active, sheets.length - 1)]
-  const columns = useMemo(() => {
-    if (!sheet) return 0
-    return sheet.rows.reduce((widest, row) => Math.max(widest, row.length), 0)
-  }, [sheet])
-
-  if (!sheet) return null
-
-  return (
-    <div className="doc-sheets">
-      {sheets.length > 1 ? (
-        <div className="doc-sheet-tabs" role="tablist">
-          {sheets.map((entry, index) => (
-            <button
-              key={`${entry.name}-${index}`}
-              type="button"
-              role="tab"
-              aria-selected={index === active}
-              className={index === active ? 'active' : ''}
-              onClick={() => setActive(index)}
-            >
-              {entry.name}
-            </button>
-          ))}
-        </div>
-      ) : null}
-      <div className="doc-sheet-scroll">
-        <table className="doc-sheet">
-          <thead>
-            <tr>
-              <th className="doc-sheet-gutter" />
-              {Array.from({ length: columns }, (_, index) => (
-                <th key={index}>{columnName(index)}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {sheet.rows.map((row, rowIndex) => (
-              <tr key={rowIndex}>
-                <th className="doc-sheet-gutter">{rowIndex + 1}</th>
-                {Array.from({ length: columns }, (_, columnIndex) => (
-                  <td key={columnIndex}>{row[columnIndex] ?? ''}</td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {sheet.truncatedRows || sheet.truncatedCols ? (
-        <p className="doc-note">
-          {t('表格较大，只显示前 {v1} 行 × {v2} 列（共 {v3} 行 × {v4} 列）。', {
-            v1: sheet.rows.length,
-            v2: columns,
-            v3: sheet.totalRows,
-            v4: sheet.totalCols,
-          })}
-        </p>
-      ) : null}
-    </div>
-  )
-}
-
-/** `A`, `Z`, `AA` — duplicated from `preview/xlsx` so the table stays sync-loaded. */
-function columnName(index: number): string {
-  let remaining = index
-  let label = ''
-  while (true) {
-    label = String.fromCharCode(65 + (remaining % 26)) + label
-    remaining = Math.floor(remaining / 26) - 1
-    if (remaining < 0) return label
-  }
-}
-
 /* --------------------------------------------------------- PowerPoint ---- */
 
 function SlideDeck({ deck }: { deck: PptxDeck }) {
@@ -597,14 +540,36 @@ function SlideDeck({ deck }: { deck: PptxDeck }) {
 
   if (!slide) return null
   const ratio = deck.width > 0 && deck.height > 0 ? deck.width / deck.height : 16 / 9
+  const turn = (delta: -1 | 1): void =>
+    setIndex((current) => Math.min(total - 1, Math.max(0, current + delta)))
+
+  // The arrow and page keys turn slides, the way a native office viewer does.
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return
+    const target = event.target as HTMLElement | null
+    if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') return
+    if (event.code === 'ArrowLeft' || event.code === 'PageUp') {
+      event.preventDefault()
+      turn(-1)
+    } else if (event.code === 'ArrowRight' || event.code === 'PageDown' || event.code === 'Space') {
+      event.preventDefault()
+      turn(1)
+    } else if (event.code === 'Home') {
+      event.preventDefault()
+      setIndex(0)
+    } else if (event.code === 'End') {
+      event.preventDefault()
+      setIndex(total - 1)
+    }
+  }
 
   return (
-    <div className="doc-slides">
+    <div className="doc-slides" onKeyDown={onKeyDown} tabIndex={0}>
       <div className="doc-toolbar">
         <button
           type="button"
           disabled={index <= 0}
-          onClick={() => setIndex((current) => Math.max(0, current - 1))}
+          onClick={() => turn(-1)}
           title={t('上一页')}
         >
           ‹
@@ -615,7 +580,7 @@ function SlideDeck({ deck }: { deck: PptxDeck }) {
         <button
           type="button"
           disabled={index >= total - 1}
-          onClick={() => setIndex((current) => Math.min(total - 1, current + 1))}
+          onClick={() => turn(1)}
           title={t('下一页')}
         >
           ›

@@ -43,7 +43,6 @@ const SOURCE_ENTRIES = [
   'tests',
   'companion',
   'scripts',
-  'builtin-tools',
   'SELF.md',
   'pnpm-lock.yaml',
   'pnpm-workspace.yaml',

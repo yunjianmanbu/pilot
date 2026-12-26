@@ -88,12 +88,20 @@ const ALIAS_TOKENS = [
   '--syn-function',
 ]
 
+/**
+ * 不在样式表里定义、由渲染进程在运行时写到元素内联样式上的 token。
+ * `--total-scale-factor` 由 `preview/pdf.ts` 的 `paintTextLayer` 按当前缩放写入。
+ */
+const RUNTIME_TOKENS = ['--total-scale-factor']
+
 /** 带字面值的 token 必须两种模式各定一次，否则浅色会继承深色的白线。 */
 const PER_MODE_TOKENS = ['--line', '--line-strong']
 
 describe('stylesheet tokens', () => {
   it('never references an undefined custom property', () => {
-    const missing = [...new Set(USED.filter((name) => !DEFINED.has(name)))].sort()
+    const missing = [
+      ...new Set(USED.filter((name) => !DEFINED.has(name) && !RUNTIME_TOKENS.includes(name))),
+    ].sort()
     expect(missing, `未定义的 token：${missing.join('、')}`).toEqual([])
   })
 
@@ -178,6 +186,37 @@ describe('stylesheet tokens', () => {
       ...CSS.matchAll(/var\(\s*--(?:success|warning|danger|yellow|orange|ok|warn|bad)\s*,/g),
     ].map((match) => match[0])
     expect(offenders, `仍有写死兜底：${offenders.join(' ')}`).toEqual([])
+  })
+
+  it('outlines the controls whose fill matches the page in light mode', () => {
+    // 浅色里 --bg / --panel / --surface 同为 #fbfbfb，--border 又恒为 transparent。
+    // 靠填充与底色分层的控件在浅色下整块融进页面（用户报的「输入框不在输入
+    // 状态时看不清界限」「顶部运行条看不清」就是这个），要么浅色专属补一条
+    // --line 细线，要么基础规则本身改走 --line。这里逐条钉住，别再改回 --border。
+    const OUTLINED = [
+      '.sample-card',
+      '.quick-card',
+      '.composer',
+      '.running-process-chip',
+      '.memory-filters .chip-button',
+      '.memory-scope-picker .chip-button',
+      '.plugins-fold',
+      '.plugins-form',
+      '.plugins-result',
+      '.button.ghost',
+    ]
+    const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const BORDER_LINE = /border(?:-color|-top|-bottom|-left|-right)?\s*:[^;]*var\(\s*--line(?:-strong)?\s*\)/
+    const missing: string[] = []
+    for (const selector of OUTLINED) {
+      const lightRule = new RegExp(
+        `:root\\[data-theme='light'\\][^{}]*${escape(selector)}(?=$|[\\s,:.])[^{}]*\\{([^{}]*)\\}`,
+      ).exec(CSS)
+      const fromLight = lightRule ? BORDER_LINE.test(lightRule[1] as string) : false
+      const base = CSS.indexOf(`${selector} {`) >= 0 ? ruleBody(selector) : ''
+      if (!fromLight && !BORDER_LINE.test(base)) missing.push(selector)
+    }
+    expect(missing, `浅色下仍然没描边：${missing.join('、')}`).toEqual([])
   })
 
   it('gives the thinking row a surface of its own inside the process box', () => {

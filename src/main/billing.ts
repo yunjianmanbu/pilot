@@ -29,6 +29,8 @@ import type {
   ModelBalanceState,
   ModelBillingAccount,
   ModelBillingReport,
+  ModelPlanQuota,
+  ModelQuotaWindow,
 } from '../shared/types'
 
 /**
@@ -111,6 +113,32 @@ interface GlmLegacyPayload {
     currency?: string | null
   } | null
 }
+
+interface GlmQuotaLimit {
+  type?: string | null
+  unit?: number | string | null
+  number?: number | string | null
+  usage?: number | string | null
+  currentValue?: number | string | null
+  remaining?: number | string | null
+  percentage?: number | string | null
+  nextResetTime?: number | string | null
+}
+
+interface GlmQuotaPayload {
+  success?: boolean | null
+  code?: number | string | null
+  msg?: string | null
+  data?: {
+    limits?: GlmQuotaLimit[] | null
+    level?: string | null
+  } | null
+}
+
+/** Both bigmodel.cn and z.ai expose the coding-plan quota on the same origin. */
+const GLM_QUOTA_PATH = '/api/monitor/usage/quota/limit'
+const GLM_CODING_UNSUPPORTED =
+  'GLM Coding Plan 使用订阅额度，没有查询到套餐信息；请在智谱控制台查看套餐用量。'
 
 export type BalanceFlavor = 'deepseek' | 'qwen' | 'glm' | 'moonshot'
 
@@ -315,6 +343,104 @@ function glmEntry(data: NonNullable<GlmAccountPayload['data']>): ModelBalanceEnt
   }
 }
 
+/** Window kind per the provider's `unit` field (3 = 5 hours, 6 = weekly). */
+function glmQuotaWindow(limit: GlmQuotaLimit): ModelQuotaWindow['window'] | null {
+  const type = String(limit.type ?? '')
+    .trim()
+    .toUpperCase()
+  if (type !== 'TOKENS_LIMIT' && type !== 'CREDIT_LIMIT') return null
+  const unit = Number(limit.unit)
+  if (unit === 3) return 'five_hour'
+  if (unit === 6) return 'weekly'
+  return null
+}
+
+/**
+ * A pay-as-you-go account answers the quota route with HTTP 200 and a business
+ * error such as `{"code":500,"msg":"当前用户不存在coding plan","success":false}`.
+ * Only that shape means "no plan": a rejected key (401/403), a network failure
+ * or any other business error must not be mistaken for an empty balance.
+ */
+function glmBodyHasNoPlan(payload: GlmQuotaPayload): boolean {
+  if (payload.success !== false) return false
+  const msg = String(payload.msg ?? '').toLowerCase()
+  if (!msg.replace(/[\s_-]+/g, '').includes('codingplan')) return false
+  return [
+    '不存在',
+    '没有',
+    '未开通',
+    'not exist',
+    'not found',
+    'not have',
+    "doesn't have",
+    'no coding plan',
+    'not subscribed',
+  ].some((word) => msg.includes(word))
+}
+
+function glmPlanQuota(payload: GlmQuotaPayload): ModelPlanQuota | null {
+  const limits = payload.data?.limits
+  if (!Array.isArray(limits)) return null
+  const windows: ModelQuotaWindow[] = []
+  for (const limit of limits) {
+    const window = glmQuotaWindow(limit)
+    if (!window || windows.some((item) => item.window === window)) continue
+    const used = Number(limit.percentage)
+    const usedPercent = Number.isFinite(used) ? Math.min(100, Math.max(0, used)) : 0
+    const reset = Number(limit.nextResetTime)
+    const resetsAt =
+      Number.isFinite(reset) && reset > 0 ? new Date(reset).toISOString() : undefined
+    windows.push({ window, usedPercent, ...(resetsAt ? { resetsAt } : {}) })
+  }
+  if (windows.length === 0) return null
+  const level = typeof payload.data?.level === 'string' ? payload.data.level.trim() : ''
+  return { ...(level ? { planName: level } : {}), windows }
+}
+
+async function parseGlmQuota(
+  response: Response,
+  apiKey: string,
+  source: string,
+  at: string,
+): Promise<ModelBalanceState | 'fallback'> {
+  if (!response.ok) {
+    if (response.status === 404 || response.status === 405) return 'fallback'
+    const code = await httpFailure(response, apiKey)
+    return errorState(
+      source,
+      at,
+      code,
+      `${response.status} ${await responseDetail(response, apiKey)}`.trim(),
+    )
+  }
+  let payload: GlmQuotaPayload
+  try {
+    payload = (await response.json()) as GlmQuotaPayload
+  } catch {
+    return 'fallback'
+  }
+  if (payload.success === false) {
+    if (glmBodyHasNoPlan(payload)) return 'fallback'
+    const codeText = String(payload.code ?? '')
+    const code = codeText === '401' || codeText === '1001' ? 'unauthorized' : 'error'
+    const detail = redact(
+      [String(payload.code ?? ''), String(payload.msg ?? '')].filter(Boolean).join(' '),
+      apiKey,
+    ).slice(0, 300)
+    return errorState(source, at, code, detail || undefined)
+  }
+  const plan = glmPlanQuota(payload)
+  if (!plan) return 'fallback'
+  return {
+    ok: true,
+    available: plan.windows.some((item) => item.usedPercent < 100),
+    entries: [],
+    plan,
+    source,
+    fetchedAt: at,
+  }
+}
+
 async function parseGlmAccount(
   response: Response,
   apiKey: string,
@@ -372,14 +498,21 @@ async function fetchGlmBalance(input: {
   }
   const accountSource = `${origin}/api/biz/account/query-customer-account-report`
   const legacySource = `${origin}/api/paas/v4/balance`
+  const quotaSource = `${origin}${GLM_QUOTA_PATH}`
   const auth: 'bearer' | 'raw' = hostOf(input.baseUrl).endsWith('z.ai') ? 'bearer' : 'raw'
-  if (normalizeBaseUrl(input.baseUrl).includes('/api/coding/')) {
-    return errorState(
-      accountSource,
-      input.at,
-      'unsupported',
-      'GLM Coding Plan 使用订阅额度，不返回现金余额；请在智谱控制台查看套餐用量。',
-    )
+  const coding = normalizeBaseUrl(input.baseUrl).includes('/api/coding/')
+
+  // Zhipu's coding plan is a subscription: its quota route is the only place
+  // that reports what is left. A pay-as-you-go account gets a "no coding plan"
+  // business error there and falls through to the cash balance below.
+  const quota = await requestBalance(quotaSource, input.apiKey, auth, input.doFetch)
+  if (!quota.ok) {
+    return errorState(quotaSource, input.at, 'network', quota.detail)
+  }
+  const quotaState = await parseGlmQuota(quota.response, input.apiKey, quotaSource, input.at)
+  if (quotaState !== 'fallback') return quotaState
+  if (coding) {
+    return errorState(accountSource, input.at, 'unsupported', GLM_CODING_UNSUPPORTED)
   }
 
   const account = await requestBalance(

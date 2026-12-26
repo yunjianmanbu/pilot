@@ -2,11 +2,10 @@
 //
 // 起因是一次真实的误执行：用户在「工作日志」工作区写日报，会话找不到素材后
 // 直接 `cd "E:/code/CMCC/jiangnanjinzu-workspace"` 去另一个工作区里搜文件。
-// 工具侧原本只判「专员的范围」，普通会话（没有座位）一律放行，于是另一个已注册
-// 工作区和本工作区没有区别。
+// 工具侧原本一律放行，于是另一个已注册工作区和本工作区没有区别。
 //
-// 这里的断言全部落在 `workspace-boundary.ts` 与工具入口：普通会话跨工作区被拒、
-// 自己的工作区与系统路径照常、专员的座位范围仍可跨（那是它的职责）。
+// 这里的断言全部落在 `workspace-boundary.ts` 与工具入口：跨工作区被拒、
+// 自己的工作区与系统路径照常。
 
 import { describe, expect, it } from 'vitest'
 import {
@@ -17,7 +16,6 @@ import {
   requireOwnWorkspace,
 } from '../src/main/agent/workspace-boundary'
 import type { ToolHost } from '../src/main/agent/tools/spec'
-import type { Specialist } from '../src/shared/types'
 
 const OWN = 'E:\\code\\CMCC\\工作日志'
 const OTHER = 'E:\\code\\CMCC\\jiangnanjinzu-workspace'
@@ -34,30 +32,6 @@ function host(extra: Partial<ToolHost> = {}): ToolHost {
     workspaces: () => REGISTERED,
     ...extra,
   } as ToolHost
-}
-
-function specialist(overrides: Partial<Specialist> = {}): Specialist {
-  return {
-    id: 'spec-1',
-    kind: 'general',
-    name: '专员001',
-    primaryRoot: '',
-    memberRoots: [],
-    goals: [],
-    stage: 'build',
-    evidence: [],
-    sessionId: 'session-2',
-    scope: 'all',
-    workspacePaths: [],
-    remoteScope: 'all',
-    remoteHostIds: [],
-    parentId: '',
-    capabilities: ['tools', 'workspace'],
-    keywords: [],
-    autonomy: 'partner',
-    updatedAt: new Date(0).toISOString(),
-    ...overrides,
-  }
 }
 
 describe('insideRoot', () => {
@@ -79,18 +53,6 @@ describe('foreignWorkspace', () => {
     expect(foreignWorkspace(`${OWN}\\memory\\x.md`, host())).toBeNull()
     expect(foreignWorkspace('E:\\code\\scattered\\notes.md', host())).toBeNull()
     expect(foreignWorkspace('C:\\Windows\\system32', host())).toBeNull()
-  })
-
-  it('专员的座位范围覆盖那个工作区时放行', () => {
-    const seat = host({ specialist: () => specialist({ scope: 'all' }) })
-    expect(foreignWorkspace(OTHER, seat)).toBeNull()
-  })
-
-  it('专员范围是「指定」而没勾那个工作区时仍然命中', () => {
-    const seat = host({
-      specialist: () => specialist({ scope: 'selected', workspacePaths: ['E:\\code\\other-repo'] }),
-    })
-    expect(foreignWorkspace(OTHER, seat)?.path).toBe(OTHER)
   })
 })
 
@@ -232,5 +194,41 @@ describe('requireOwnCommand：祖先工作区也注册在列时', () => {
 
   it('指向兄弟工作区时命中的是兄弟工作区而不是祖先', () => {
     expect(() => requireOwnCommand(nested(), `cd "${OTHER}" && ls`)).toThrow(/jiangnanjinzu-workspace/)
+  })
+
+  it('子工作区里带展开语法、git 区间的命令不算相对跳转', () => {
+    const child = host({ root: `${OWN}\\pilot`, workspaces: () => [...REGISTERED, ANCESTOR] })
+    expect(() => requireOwnCommand(child, 'node -e "console.log(...args)"')).not.toThrow()
+    expect(() => requireOwnCommand(child, 'git diff ..HEAD')).not.toThrow()
+    expect(() => requireOwnCommand(child, 'cd .. && ls')).toThrow(/跨工作区访问被拒绝/)
+  })
+
+  it('带引号且名字里有空格的路径整段算一个路径，不截成父工作区里的半截', () => {
+    const spaced = host({
+      root: 'E:\\code\\CMCC\\my child',
+      workspaces: () => [...REGISTERED, ANCESTOR],
+    })
+    expect(() => requireOwnCommand(spaced, 'cat "E:/code/CMCC/my child/src/a.ts"')).not.toThrow()
+    expect(() => requireOwnCommand(spaced, 'cat "../my child/src/a.ts"')).not.toThrow()
+    expect(() => requireOwnCommand(spaced, 'cat "E:/code/CMCC/other/a.ts"')).toThrow(/「CMCC」/)
+  })
+
+  it('没加引号（或 Git Bash 的 `\\ `）带空格路径同样不截成半截', () => {
+    const spaced = host({
+      root: 'E:\\code\\CMCC\\my child',
+      workspaces: () => [...REGISTERED, ANCESTOR],
+    })
+    expect(() => requireOwnCommand(spaced, 'cat E:/code/CMCC/my child/src/a.ts')).not.toThrow()
+    expect(() => requireOwnCommand(spaced, 'cat E:/code/CMCC/my\\ child/src/a.ts')).not.toThrow()
+  })
+
+  it('先 cd 进子目录再 ../ 回到自己工作区时，按切过的 cwd 解析而不是工作区根', () => {
+    const child = host({ root: `${OWN}\\pilot`, workspaces: () => [...REGISTERED, ANCESTOR] })
+    expect(() => requireOwnCommand(child, 'cd src && cat ../package.json')).not.toThrow()
+    expect(() => requireOwnCommand(child, 'cd "src" && cd .. && ls')).not.toThrow()
+    expect(() => requireOwnCommand(child, 'cd src; node ../package.json')).not.toThrow()
+    expect(() => requireOwnCommand(child, '(cd src && cat ../package.json)')).not.toThrow()
+    // 连跳两级真的跳到了祖先工作区「工作日志」，仍然被拒
+    expect(() => requireOwnCommand(child, 'cd src && cd ../.. && ls')).toThrow(/跨工作区访问被拒绝/)
   })
 })

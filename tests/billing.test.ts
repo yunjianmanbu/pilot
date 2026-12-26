@@ -325,6 +325,69 @@ describe('provider-specific balance lookup', () => {
     })
   })
 
+  it('reads GLM Coding Plan quota windows instead of a cash balance', async () => {
+    let seenUrl = ''
+    let seenAuth = ''
+    const reset = 1798075344983
+    const state = await fetchBalance({
+      apiKey: 'glm-secret',
+      baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4',
+      model: 'glm-4.7',
+      fetchImpl: (async (url: string, init: RequestInit) => {
+        seenUrl = url
+        seenAuth = String((init.headers as Record<string, string>).Authorization)
+        return new Response(
+          JSON.stringify({
+            code: 200,
+            msg: '操作成功',
+            success: true,
+            data: {
+              level: 'pro',
+              limits: [
+                { type: 'CREDIT_LIMIT', unit: 3, number: 5, usage: 12000, currentValue: 0, remaining: 12000, percentage: 0 },
+                { type: 'CREDIT_LIMIT', unit: 6, number: 1, usage: 60000, currentValue: 60036, remaining: 0, percentage: 100, nextResetTime: reset },
+              ],
+            },
+          }),
+          { status: 200 },
+        )
+      }) as unknown as typeof fetch,
+    })
+    expect(seenUrl).toBe('https://open.bigmodel.cn/api/monitor/usage/quota/limit')
+    expect(seenAuth).toBe('glm-secret')
+    expect(state.ok).toBe(true)
+    expect(state.available).toBe(true)
+    expect(state.entries).toEqual([])
+    expect(state.plan?.planName).toBe('pro')
+    expect(state.plan?.windows).toEqual([
+      { window: 'five_hour', usedPercent: 0 },
+      { window: 'weekly', usedPercent: 100, resetsAt: new Date(reset).toISOString() },
+    ])
+  })
+
+  it('treats a no-plan business error as fallback, not as a broken key', async () => {
+    const calls: string[] = []
+    const state = await fetchBalance({
+      apiKey: 'glm-secret',
+      baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4',
+      model: 'glm-4.7',
+      fetchImpl: (async (url: string) => {
+        calls.push(url)
+        if (String(url).includes('/api/monitor/usage/quota/limit')) {
+          return new Response(
+            JSON.stringify({ code: 500, msg: '当前用户不存在coding plan', success: false }),
+            { status: 200 },
+          )
+        }
+        return new Response('', { status: 404 })
+      }) as unknown as typeof fetch,
+    })
+    expect(calls).toHaveLength(1)
+    expect(state.ok).toBe(false)
+    expect(state.error).toBe('unsupported')
+    expect(state.errorDetail).toContain('Coding Plan')
+  })
+
   it('falls back to the GLM legacy balance route', async () => {
     const calls: string[] = []
     const state = await fetchBalance({
@@ -333,14 +396,16 @@ describe('provider-specific balance lookup', () => {
       model: 'glm-5.3',
       fetchImpl: (async (url: string) => {
         calls.push(url)
-        if (calls.length === 1) return new Response('', { status: 404 })
+        // The quota and account routes answer 404 for a pay-as-you-go key;
+        // only the legacy balance route then returns cash balance.
+        if (!String(url).includes('/api/paas/v4/balance')) return new Response('', { status: 404 })
         return new Response(
           JSON.stringify({ data: { total_balance: '5.00', available_balance: '4.00' } }),
           { status: 200 },
         )
       }) as unknown as typeof fetch,
     })
-    expect(calls).toHaveLength(2)
+    expect(calls).toHaveLength(3)
     expect(state.ok).toBe(true)
     expect(state.source).toBe('https://open.bigmodel.cn/api/paas/v4/balance')
     expect(state.entries[0]?.totalBalance).toBe('4.00')
@@ -540,6 +605,12 @@ describe('billing service', () => {
       store: store({ billingAccounts: () => accounts }),
       fetchImpl: (async (url: string) => {
         calls += 1
+        if (String(url).includes('/api/monitor/usage/quota/limit')) {
+          return new Response(
+            JSON.stringify({ success: false, code: 500, msg: '当前用户不存在coding plan' }),
+            { status: 200 },
+          )
+        }
         if (String(url).includes('bigmodel')) {
           return new Response(
             JSON.stringify({ success: true, data: { availableBalance: '9.00' } }),
@@ -569,13 +640,14 @@ describe('billing service', () => {
     expect(report.accounts?.[1]?.balance.entries[0]?.totalBalance).toBe('9.00')
     // A reviewer without a saved key is reported, not skipped or fetched.
     expect(report.accounts?.[2]?.balance.error).toBe('missing-key')
-    expect(calls).toBe(2)
+    // primary 1 call + GLM quota 1 call + GLM account 1 call
+    expect(calls).toBe(3)
 
     // Reviewer balances are cached like the primary one, and a refresh clears it.
     await service.report()
-    expect(calls).toBe(2)
+    expect(calls).toBe(3)
     await service.report(true)
-    expect(calls).toBe(4)
+    expect(calls).toBe(6)
 
     const serialized = JSON.stringify(report)
     expect(serialized).not.toContain('sk-test')

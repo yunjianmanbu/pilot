@@ -35,12 +35,16 @@ window.addEventListener('error', (event) => {
 document.documentElement.dataset['doc'] = '1'
 document.title = path ? `Pilot · ${path.split(/[\\/]/).pop() ?? path}` : 'Pilot'
 
+// No React.StrictMode here, for the reason DSH's client has none either:
+// FortuneSheet 1.0.4 is not StrictMode-safe. Its sheet-tab mount effect clears
+// the opening selection, and StrictMode runs that effect twice, once after the
+// workbook has already applied `luckysheet_select_save` — the name box and the
+// formula bar then stay empty. In production builds StrictMode does nothing,
+// so this is about the dev server only.
 ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    {workspace && path ? (
-      <DocumentWindow workspace={workspace} path={path} />
-    ) : (
-      <div className="doc-window-error">{t('缺少文件参数，请从主界面重新打开。')}</div>
-    )}
-  </React.StrictMode>,
+  workspace && path ? (
+    <DocumentWindow workspace={workspace} path={path} />
+  ) : (
+    <div className="doc-window-error">{t('缺少文件参数，请从主界面重新打开。')}</div>
+  ),
 )

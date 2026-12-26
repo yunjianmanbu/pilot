@@ -76,7 +76,6 @@ async function run(script: ModelResponse[]): Promise<{
     messages: [{ role: 'user', content: '把整个项目落地' }],
     tools,
     maxSteps: 10,
-    verificationGate: false,
     policy: () => 'auto',
     executeTool: async () => ({ ok: true, output: 'ok' }),
   })
@@ -138,7 +137,8 @@ describe('plan gap notice', () => {
     const messages = requests[2]?.messages as AgentMessage[]
     const gapIndex = messages.findIndex((message) => message.content.includes('[计划缺口]'))
     expect(gapIndex).toBeGreaterThan(0)
-    // 缺口提醒之前必须有这一轮 update_plan 的工具结果，不能插在调用与结果之间
-    expect(messages[gapIndex - 1]?.role).toBe('tool')
+    // 缺口提醒贴在这次 update_plan 的工具结果上（pushNote），而工具结果紧跟在调用之后：
+    // 提醒只可能出现在结果里或结果之后，不能插在调用与结果之间。
+    expect(messages[gapIndex]?.role).toBe('tool')
   })
 })

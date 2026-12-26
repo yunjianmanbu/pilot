@@ -10,7 +10,11 @@ import { buildPrompt as buildSubagentPrompt } from '../src/main/agent/subagent'
  *   - 用户在设置里固定了语言（pin）= 明确指令，回答必须跟随它；
  *   - auto（跟随系统）不变，避免英文系统上的中文用户收到英文回答。
  */
-function mainPrompt(extra: { locale?: 'zh-CN' | 'en'; localePinned?: boolean }): string {
+function mainPrompt(extra: {
+  locale?: 'zh-CN' | 'en'
+  localePinned?: boolean
+  forceThinkingLocale?: boolean
+}): string {
   return buildSystemPrompt({
     root: '/repo',
     topLevel: 'src',
@@ -28,10 +32,12 @@ describe('answer language follows a pinned app language', () => {
     expect(prompt).toContain('Answer in English:')
     expect(prompt).toContain('the user pinned the app language to English')
     expect(prompt).toContain('even when the request, the files, the repository or the tool output')
-    // 思考语言仍按界面语言，且带防漂移子句。
+    // 回答语言已锁定；思考语言默认由模型自选（设置里打开「思考强制用界面语言」才下发）。
     expect(prompt).toContain('must be written in English')
-    expect(prompt).toContain('restate it in English')
+    expect(prompt).not.toContain('reasoning/thinking block')
     expect(prompt).not.toContain('Answer in the language the user writes in')
+    const forced = mainPrompt({ locale: 'en', localePinned: true, forceThinkingLocale: true })
+    expect(forced).toContain('restate it in English')
   })
 
   it('pins Simplified Chinese the same way', () => {

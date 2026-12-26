@@ -1,5 +1,5 @@
 /**
- * 批次 6：左下角入口页 B（工具 / 技能 / 账号 / 专员 / 远程 / 定时）。
+ * 批次 6：左下角入口页 B（工具 / 技能 / 账号 / 远程 / 定时）。
  *
  * 与批次 5 同一套断言思路：静态渲染真实组件（不挂载浏览器 API，useEffect 不执行），
  * 断言统一骨架（unified-page / unified-toolbar / unified-search / unified-empty）确实
@@ -13,7 +13,6 @@ import { AllScheduledPanel } from '../src/renderer/src/components/AllScheduledPa
 import { BrowserAccountsPanel } from '../src/renderer/src/components/BrowserAccountsPanel'
 import { RemotePilotsPanel } from '../src/renderer/src/components/RemotePilotsPanel'
 import { SkillsPanel } from '../src/renderer/src/components/SkillsPanel'
-import { SpecialistsPanel } from '../src/renderer/src/components/SpecialistsPanel'
 import { SystemToolsPanel } from '../src/renderer/src/components/SystemToolsPanel'
 import { setLocale, t } from '../src/renderer/src/i18n'
 import type { WorkspaceSummary } from '../src/shared/types'
@@ -28,7 +27,6 @@ const components = {
   tools: read('src', 'renderer', 'src', 'components', 'SystemToolsPanel.tsx'),
   skills: read('src', 'renderer', 'src', 'components', 'SkillsPanel.tsx'),
   accounts: read('src', 'renderer', 'src', 'components', 'BrowserAccountsPanel.tsx'),
-  specialists: read('src', 'renderer', 'src', 'components', 'SpecialistsPanel.tsx'),
   remote: read('src', 'renderer', 'src', 'components', 'RemotePilotsPanel.tsx'),
   scheduled: read('src', 'renderer', 'src', 'components', 'AllScheduledPanel.tsx'),
 }
@@ -42,7 +40,7 @@ const workspace = {
 } as unknown as WorkspaceSummary
 
 describe('左下角入口页 B：统一骨架', () => {
-  it('六个组件根节点都带 unified-page', () => {
+  it('五个组件根节点都带 unified-page', () => {
     for (const [name, source] of Object.entries(components)) {
       expect(source, `${name} 根节点缺 unified-page`).toMatch(/className="[^"]*\bunified-page\b[^"]*"/)
     }
@@ -107,16 +105,6 @@ describe('左下角入口页 B：统一骨架', () => {
     expect(html).toContain('正在读取账号库')
   })
 
-  it('专员页：页头右侧操作带 unified-head-actions，左栏有统一搜索框', () => {
-    const html = renderToStaticMarkup(
-      <SpecialistsPanel workspaces={[workspace]} sessions={[]} onOpenDesk={() => {}} />,
-    )
-    expect(html).toContain('unified-page')
-    expect(html).toContain('unified-head-actions')
-    expect(html).toContain('unified-search')
-    expect(html).toContain('aria-label="搜索专员"')
-  })
-
   it('远程页：空态是 unified-empty，根节点带 unified-page', () => {
     const html = renderToStaticMarkup(
       <RemotePilotsPanel
@@ -162,11 +150,6 @@ describe('左下角入口页 B：新增文案都有英文', () => {
     '搜索技能',
     '没有匹配的技能',
     '换个关键词，或清空搜索查看全部技能。',
-    '按名称或职责搜索专员',
-    '搜索专员',
-    '还没有专员',
-    '没有匹配的专员',
-    '换个关键词，或清空搜索查看全部专员。',
     '查看全部定时任务',
   ] as const
 

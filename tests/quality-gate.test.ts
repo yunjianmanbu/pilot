@@ -41,7 +41,6 @@ function settings(overrides: Partial<SettingsView> = {}): SettingsView {
     checkpointIgnore: [],
     notifyDesktop: true,
     hooksEnabled: false,
-    mcpEnabled: false,
     relayUrl: '',
     globalInstructionsPath: '',
     theme: 'dark',

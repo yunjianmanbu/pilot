@@ -8,7 +8,6 @@ import {
 } from '../shared/self-check'
 import { DISK_LOW_BYTES, formatBytes } from '../shared/system-info'
 import type {
-  DynamicToolInfo,
   ModelResource,
   PluginOverview,
   SandboxStatus,
@@ -53,9 +52,7 @@ export interface SelfCheckContext {
   update: UpdateState | null
   systemInfo: SystemInfo | null
   feedback: { dir: string; pending: number | null }
-  dynamicTools: DynamicToolInfo[]
   plugins: PluginOverview | null
-  mcpServers: Record<string, unknown> | null
   /** 采集阶段失败的来源：id → 原因。 */
   errors: Record<string, string>
   /** 取样时间，测试可固定。 */
@@ -257,59 +254,6 @@ const PROBES: Probe[] = [
           `内联命令 ${settings.shellMode ? '开启' : '关闭'}`,
           `解释器 ${settings.shellInterpreter}`,
         ],
-      }
-    },
-  },
-  {
-    id: 'dynamicTools',
-    group: 'ext',
-    title: '自写工具',
-    run: (context) => {
-      if (!context.currentWorkspace) return NO_WORKSPACE
-      const tools = context.dynamicTools
-      const approved = tools.filter((tool) => tool.approved).length
-      const failing = tools.filter((tool) => tool.failureCount > 0 && Boolean(tool.lastError))
-      const facts = tools
-        .slice(0, 6)
-        .map(
-          (tool) =>
-            `${tool.name} v${tool.version} · ${tool.approved ? '已批准' : '待批准'} · 成功 ${tool.successCount} / 失败 ${tool.failureCount}${tool.lastError ? ` · 最近错误 ${tool.lastError}` : ''}`,
-        )
-      if (tools.length === 0) {
-        return {
-          status: 'off',
-          detail: '这个工作区还没有自写工具',
-          facts: ['自写工具由模型生成、经你批准后才会被调用。'],
-        }
-      }
-      return {
-        status: failing.length > 0 ? 'warn' : 'ok',
-        detail: `${tools.length} 个工具 · ${approved} 已批准 · ${tools.length - approved} 待批准`,
-        facts,
-        ...(approved < tools.length
-          ? { hint: '未批准的工具不会被调用；在工具面板里审阅后批准。' }
-          : {}),
-      }
-    },
-  },
-  {
-    id: 'mcp',
-    group: 'ext',
-    title: 'MCP 服务',
-    run: (context) => {
-      if (!context.currentWorkspace) return NO_WORKSPACE
-      const servers = context.mcpServers ?? {}
-      const names = Object.keys(servers)
-      return {
-        status: names.length > 0 ? 'ok' : 'off',
-        detail: names.length > 0 ? `${names.length} 个服务已配置` : '没有配置 MCP 服务',
-        facts:
-          names.length > 0
-            ? names.map((name) => `服务 ${name}`)
-            : ['工作区的 .pilot/mcp.json 里没有服务定义'],
-        ...(names.length > 0
-          ? { hint: '这里只读配置文件；实际连接在每次运行时建立。' }
-          : {}),
       }
     },
   },
@@ -575,9 +519,7 @@ export interface SelfCheckDeps {
   update: () => UpdateState
   systemInfo: () => Promise<SystemInfo>
   feedback: { dir: string; list: (limit?: number) => Promise<string[]> }
-  dynamicTools: () => Promise<DynamicToolInfo[]>
   plugins: (workspace: string) => Promise<PluginOverview>
-  mcpServers: (workspace: string) => Promise<Record<string, unknown>>
   now?: () => number
 }
 
@@ -606,13 +548,11 @@ export async function runSelfCheck(deps: SelfCheckDeps): Promise<SelfCheckReport
     }
   }
 
-  const [systemInfo, sandbox, feedbackFiles, dynamicTools, plugins, mcpServers] = await Promise.all([
+  const [systemInfo, sandbox, feedbackFiles, plugins] = await Promise.all([
     capture('system', deps.systemInfo),
     capture('sandbox', deps.sandbox),
     capture('feedback', () => deps.feedback.list()),
-    capture('dynamicTools', deps.dynamicTools),
     workspace ? capture('plugins', () => deps.plugins(workspace)) : Promise.resolve(null),
-    workspace ? capture('mcp', () => deps.mcpServers(workspace)) : Promise.resolve(null),
   ])
 
   const settings = sync('store', deps.settings)
@@ -637,9 +577,7 @@ export async function runSelfCheck(deps: SelfCheckDeps): Promise<SelfCheckReport
     update,
     systemInfo,
     feedback: { dir: deps.feedback.dir, pending: feedbackFiles ? feedbackFiles.length : null },
-    dynamicTools: dynamicTools ?? [],
     plugins,
-    mcpServers,
     errors,
     now,
   }

@@ -14,7 +14,7 @@ import { SUMMARIZE_SYSTEM_PROMPT } from './summarize'
 import { EVALUATION_SYSTEM } from './quality'
 import { MEMORY_LABEL_LEGEND } from './memory'
 import { CONTINUE_PROMPT, continuationPrompt } from './continuation-prompt'
-import { CONTINUE_OUTPUT_PROMPT, EMPTY_RESPONSE_PROMPT } from './loop'
+import { CONTINUE_OUTPUT_PROMPT, EMPTY_RESPONSE_PROMPT, REASONING_CUTOFF_PROMPT } from './loop'
 import {
   EXPLAINER_SYSTEM,
   GLOBAL_OPTIMIZER_SYSTEM,
@@ -90,6 +90,15 @@ const ENTRIES: PromptEntry[] = [
     read: () => CONTINUE_OUTPUT_PROMPT,
   },
   {
+    id: 'reasoning-cutoff',
+    title: '纯推理被截断后的动手指令',
+    node: '主循环',
+    trigger: '模型回复被输出上限切断且没有可见文字、没有工具调用时（思考不进上下文，无法续写）',
+    source: 'src/main/agent/loop.ts:126 REASONING_CUTOFF_PROMPT',
+    form: 'static',
+    read: () => REASONING_CUTOFF_PROMPT,
+  },
+  {
     id: 'empty-response',
     title: '空回答重试指令',
     node: '主循环',
@@ -100,9 +109,9 @@ const ENTRIES: PromptEntry[] = [
   },
   {
     id: 'loop-runtime-reminders',
-    title: '步内运行时提醒（停滞收尾 / 进度自检 / 验证催办）',
+    title: '步内运行时提醒（停滞收尾 / 进度自检）',
     node: '主循环',
-    trigger: '预算接近上限、连续只读未动手、任务项未验证等条件下注入',
+    trigger: '预算接近上限、连续只读未动手等条件下注入',
     source: 'src/main/agent/loop.ts:1258-1320',
     form: 'runtime',
     read: () => null,
@@ -161,7 +170,7 @@ const ENTRIES: PromptEntry[] = [
     id: 'subagent-prompt',
     title: '通用子代理提示词',
     node: '子代理',
-    trigger: '调用 subagent（explore / general / toolsmith）时',
+    trigger: '调用 subagent（explore / general）时',
     source: 'src/main/agent/subagent.ts:143 buildPrompt',
     form: 'template',
     read: () => null,

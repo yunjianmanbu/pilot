@@ -751,6 +751,15 @@
   margin-bottom: 12px;
 }
 
+/* 浅色下 --surface 与 --panel 同为 #fbfbfb，「模板搭一个」折叠块(.plugins-fold)
+   里的表单(.plugins-form / .plugins-result)实测与父级同色 d=0，整块边界看不出来。
+   深色有 --panel 与 --surface 的色阶差，只给浅色补 --line 描边。 */
+:root[data-theme='light'] .plugins-fold,
+:root[data-theme='light'] .plugins-form,
+:root[data-theme='light'] .plugins-result {
+  border-color: var(--line);
+}
+
 .plugins-draft {
   display: flex;
   flex-direction: column;
@@ -1047,7 +1056,9 @@
   gap: 3px;
   width: auto;
   min-width: 26px;
-  padding: 0 5px;
+  /* 16px 铃铛 + 左右各 4px + 2px 边框 = 26px，与相邻的图标按钮同宽，
+     图标到图标的空隙才会和其他按钮一致（5px 时是 28px）。 */
+  padding: 0 4px;
 }
 
 .quality-bell-button.alert {

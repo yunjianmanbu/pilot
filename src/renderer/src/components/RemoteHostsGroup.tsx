@@ -116,7 +116,7 @@ function stateLabel(host: RemoteHostView): string {
  * 对方自己报的资源里，值得在侧栏占一行的部分。
  *
  * 只在「派过去会排队」时才显示：空闲的机器多写一行字，只是把会话列表往下推。
- * 阈值与专员调度共用一份（`shared/remote-load.ts`），界面说忙就是调度说的忙。
+ * 阈值集中在 `shared/remote-load.ts` 一份。
  */
 function loadNote(load: RemoteHostLoad | undefined): string | null {
   if (!load) return null

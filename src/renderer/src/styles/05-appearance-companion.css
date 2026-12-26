@@ -231,12 +231,144 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
-.model-resource-head strong {
+.model-resource-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.model-resource-title strong {
   color: var(--text);
-  font-size: calc(12px * var(--font-scale));
+  font-size: calc(13px * var(--font-scale));
   font-weight: 600;
+}
+
+.model-resource-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--panel-3);
+  color: var(--muted);
+  font-size: calc(10px * var(--font-scale));
+}
+
+.model-resource-sub {
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-resource-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+.model-resource-balance {
+  font-size: calc(11px * var(--font-scale));
+  white-space: nowrap;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-resource-balance.ok {
+  color: var(--green);
+}
+
+.model-resource-balance.failed {
+  color: var(--red);
+}
+
+/* 行内的「充值」入口：默认浏览器打开服务商的充值/账单页。 */
+.model-resource-recharge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 5px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  font-size: calc(11px * var(--font-scale));
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--t-feedback) var(--ease-out);
+}
+
+.model-resource-recharge:hover {
+  background: var(--accent-soft);
+}
+
+.model-resource-hint {
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  margin: 0 0 8px;
+}
+
+.model-refresh-switch {
+  position: relative;
+  width: 28px;
+  height: 16px;
+  flex: none;
+  padding: 0;
+  border-radius: 999px;
+  background: var(--panel-3);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: background var(--t-feedback) var(--ease-out), border-color var(--t-feedback) var(--ease-out);
+}
+
+.model-refresh-switch i {
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--faint);
+  transition: transform var(--t-feedback) var(--ease-out), background var(--t-feedback) var(--ease-out);
+}
+
+.model-refresh-switch.is-on {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+
+.model-refresh-switch.is-on i {
+  transform: translateX(12px);
+  background: var(--accent);
+}
+
+.model-resource-balance.pending {
+  color: var(--muted);
+}
+
+.model-resource-inuse {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.model-resource-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.judge-row.is-collapsed {
+  padding: 9px 13px;
 }
 
 .model-eval-head {

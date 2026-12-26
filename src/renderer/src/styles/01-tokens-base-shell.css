@@ -27,10 +27,6 @@
      `html[data-host='desktop']` 下才置为 38（与 main/window-tray.ts 的
      `titleBarOverlay.height` 同一个数，改一处要同时改另一处）。 */
   --window-controls-height: 0px;
-  /* 会话右侧栏宽度。运行时由 ChatView 按拖拽/方向键/双击复位的结果写在
-     `.chat-side` 的内联 style 上（存 localStorage），这里只给没有内联值时的
-     第一帧默认值，与拖拽的默认宽度同一个数，改一处要同时改另一处。 */
-  --chat-side-width: 360px;
   color-scheme: dark;
   --bg: #191c22;
   /* 页面画布：比卡片再沉一档，卡片才有浮起来的位置（IDEA 的 island 感）。 */
@@ -100,6 +96,10 @@
   --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
   --accent-faint: color-mix(in srgb, var(--accent) 7%, transparent);
   --accent-ink: #07211f;
+  /* 选中卡片上「运行中」圆点的颜色：亮青底上唯一读得出来的是黑，纯黑点比
+     绿点描黑环干净，也没有环的毛边。浅色主题的卡底是深青 #0b6b64，黑点
+     沉进去看不见，所以那里取与 --accent-ink 同值的白。 */
+  --run-dot-ink: #000000;
   /* Status colours follow IDEA's syntax/notification scale (blue/yellow/red/
      green 90-100) instead of the older desaturated set, so diffs, badges and
      syntax highlighting match the editor the theme is modelled on. */
@@ -248,6 +248,7 @@
   --accent-soft: color-mix(in srgb, var(--accent) 11%, transparent);
   --accent-faint: color-mix(in srgb, var(--accent) 6%, transparent);
   --accent-ink: #ffffff;
+  --run-dot-ink: #ffffff;
   /* 浅底上的功能色取 IDEA 的 -70/-80 档：同色相、深一档才够 4.5:1。 */
   --blue: #1a57ce;
   --blue-soft: rgba(26, 87, 206, 0.1);
@@ -609,6 +610,10 @@ a:hover {
   }
 }
 
+/* 呼吸动画统一用 pulse（透明度 1 → 0.45 并叠 scale 0.82 变小再变大）。
+   dot-breathe 曾去掉 scale，但那样点只有颜色深浅在变、大小纹丝不动，
+   呼吸感就没了，所以 1.5.5 之后回到带缩放的 pulse。 */
+
 @keyframes blink {
   0%,
   100% {
@@ -720,6 +725,12 @@ html[data-host='desktop'] {
   align-items: center;
   gap: 14px;
   padding: 0 170px 0 18px;
+  /* 右侧给系统画的最小化/最大化/关闭让位。原来写死 170px，而原生控件实际占的
+     宽度随 DPI 与窗口状态变化（WCO 报 1442px 窗口里占 138px）：多出来的 32px
+     让「设置」与最小化之间像隔开了一组，和组内 2px 的 gap 对不上。这里按
+     windowControlsOverlay 实际可用的标题栏宽度算，只留与 .titlebar-actions
+     相同的 2px，整排按钮的间距才一致。env 不支持时退回上面的 170px。 */
+  padding-right: calc(100% - env(titlebar-area-width, calc(100% - 168px)) + 2px);
   background: var(--bg);
   /* 下边线由 .app-shell 的 border-top 负责：Windows 上右上角三按钮是原生
      titleBarOverlay，会盖住标题栏自身底部的 1px，那条线在右侧就断了。 */
@@ -941,6 +952,14 @@ html[data-host='desktop'] {
 .button.ghost:hover:not(:disabled) {
   background: var(--panel-hover);
   color: var(--text);
+}
+
+/* 浅色下 ghost 的底是 --panel-3，而设置弹窗的 .settings-section 也是
+   --panel-3：同色同底，按钮边界整块消失（「添加模型资源」实测 d=0）。
+   --border 恒透明，这里补一圈 --line 才看得出来；深色靠色阶已足够，
+   只给浅色加，不改深色观感。基础 .button 已留 1px 透明边占位，尺寸不变。 */
+:root[data-theme='light'] .button.ghost {
+  border-color: var(--line);
 }
 
 .button.danger {
@@ -1592,13 +1611,16 @@ html[data-host='desktop'] {
   text-overflow: ellipsis;
 }
 
+/* 侧栏里三枚指示圆点（顶部「执行中」、工作区名后的「当前工作区」、会话行
+   「运行中」）共用同一套尺寸：8px 实心圆、无描边、无 box-shadow 光晕。
+   6/7px 的点在 125%/150% 缩放下会落到半个设备像素上，边缘发虚、看着不圆；
+   光晕（14% 透明的外圈）又会在点边缘再叠一层半透明，形状更像一团雾。 */
 .session-group-active {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
   flex: none;
   border-radius: 50%;
   background: var(--sidebar-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sidebar-accent) 14%, transparent);
 }
 
 .session-group-count {
@@ -1700,15 +1722,24 @@ html[data-host='desktop'] {
   color: var(--accent-ink);
 }
 
-/* 已达成 / 进行中的计划点压成实心 ink，与未达成的半透明点还能一眼分开。 */
+/* 已达成 / 进行中的计划点压成实心深底，与未达成的半透明点还能一眼分开。
+   圆底用 --sidebar-bg、数字用 --sidebar-text：原来写的是 ink 圆 + --sidebar-accent
+   字，而选中卡片的底色正是 --sidebar-accent，数字等于和卡片底同色，字就从
+   圆里「抠」不出来；换成主题的深/浅一对，深色主题深底亮字、浅色主题浅底深字。 */
 .session-item.is-active .session-plan-dot.is-done,
 .session-item.is-active .session-plan-dot.is-active {
-  background: var(--accent-ink);
-  color: var(--sidebar-accent);
+  background: var(--sidebar-bg);
+  color: var(--sidebar-text);
 }
 
-/* 「当前步」的内描边原本用 --sidebar-bg，在 ink 实心点上等于看不见，换成强调色。 */
+/* 「当前步」的内描边原本用 --sidebar-bg，在实心深点上等于看不见，换成强调色。
+   进行中的点还有 pulse 呼吸（opacity → 0.45）：选中卡片上它一淡，圆底和数字
+   一起往卡片底色混，序号就歇在那里看不清（对比从 12:1 掉到 ~2.5:1）；
+   所以选中态停掉呼吸，只留这一圈标当前步。步数少的普通分支不给点加
+   is-current，这里把 is-active 本身也绑上同一圈，才和已完成点分得开。 */
+.session-item.is-active .session-plan-dot.is-active,
 .session-item.is-active .session-plan-dot.is-current {
+  animation: none;
   box-shadow: inset 0 0 0 calc(1.5px * var(--font-scale)) var(--sidebar-accent);
 }
 
@@ -1796,13 +1827,20 @@ html[data-host='desktop'] {
 }
 
 .run-dot {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
   flex: none;
   border-radius: 50%;
   background: var(--green);
-  box-shadow: 0 0 0 3px var(--green-soft);
   animation: pulse 1.6s ease-in-out infinite;
+}
+
+/* 选中卡片上的运行中圆点：卡片底是实心强调色（深色主题亮青、浅色主题深青），
+   绿点叠在青底上读不出来，所以只把颜色换成 --run-dot-ink（深色主题纯黑、
+   浅色主题白）；尺寸与呼吸动画都继承 `.run-dot`，不加描边、不加光晕、
+   不加涟漪。 */
+.session-item.is-active .run-dot {
+  background: var(--run-dot-ink);
 }
 
 .session-meta {

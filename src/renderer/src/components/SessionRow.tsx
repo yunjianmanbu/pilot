@@ -9,7 +9,7 @@
  */
 import type { ReactElement } from 'react'
 import type { Plan, SessionSummary } from '../../../shared/types'
-import { ListCheckIcon, PauseIcon, TrashIcon } from '../icons'
+import { EyeIcon, ListCheckIcon, PauseIcon, TrashIcon } from '../icons'
 import { formatElapsedSince, formatRelative } from '../ui'
 import { t } from '../i18n'
 import { Highlighted, excerptAround } from '../search-highlight'
@@ -128,6 +128,8 @@ export interface SessionRowProps {
   onSelect: () => void
   /** 不给就不画删除按钮（远程会话目前不在本机删）。 */
   onDelete?: () => void
+  /** 打开观察者面板。只在会话运行时才画入口，避免给侧栏添一排用不上的按钮。 */
+  onObserve?: () => void
 }
 
 export function SessionRow({
@@ -138,6 +140,7 @@ export function SessionRow({
   dataSessionId,
   onSelect,
   onDelete,
+  onObserve,
 }: SessionRowProps): ReactElement {
   const needle = query.trim().toLowerCase()
   const pathHit = sessionPathHit(session.title, session.workspacePath, needle)
@@ -233,6 +236,17 @@ export function SessionRow({
           ) : null}
         </span>
       </button>
+      {onObserve && session.running ? (
+        <button
+          type="button"
+          className="session-observe"
+          title={t('观察这条运行')}
+          aria-label={t('打开「{v1}」的观察者面板', { v1: session.title })}
+          onClick={onObserve}
+        >
+          <EyeIcon width={13} height={13} />
+        </button>
+      ) : null}
       {onDelete ? (
         <button
           type="button"

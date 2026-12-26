@@ -270,6 +270,10 @@ export interface BrowserLaunchOutcome {
   profileDir: string
   /** 复用的是用户确认归属的旧窗口（原本没有启动标记，这次补上）。 */
   adopted?: boolean
+  /** 这次打开/复用有没有把窗口切到前台（最小化会先还原）。 */
+  focused?: boolean
+  /** 复用时按调用方这次给的 url 重新导航到的地址。 */
+  navigatedUrl?: string
 }
 
 export interface BrowserOpenResult {

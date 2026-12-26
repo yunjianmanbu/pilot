@@ -47,7 +47,9 @@ export async function handleSessionRequest(
       }
       const images = sanitizeImages(params['images'])
       const references = sanitizeReferences(params['references'])
-      if (!content.trim() && images.length === 0) throw new Error('消息不能为空')
+      if (!content.trim() && images.length === 0 && references.length === 0) {
+        throw new Error('消息不能为空')
+      }
       const delivery = params['delivery'] === 'insert' ? 'insert' : 'queue'
       const result = await host.options.runner.sendMessage(sessionId, content, delivery, {
         images,

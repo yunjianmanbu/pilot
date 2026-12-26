@@ -14,7 +14,6 @@ import {
   type SelfCheckItem,
 } from '../src/shared/self-check'
 import type {
-  DynamicToolInfo,
   PluginOverview,
   SandboxStatus,
   SettingsView,
@@ -115,7 +114,6 @@ function fakeContext(overrides: Partial<SelfCheckContext> = {}): SelfCheckContex
     update: HEALTHY_UPDATE,
     systemInfo: fakeSystemInfo(),
     feedback: { dir: 'C:/pilot-data/feedback', pending: 3 },
-    dynamicTools: [],
     plugins: {
       workspace: 'C:/ws',
       pluginsDir: 'C:/ws/.pilot/plugins',
@@ -123,7 +121,6 @@ function fakeContext(overrides: Partial<SelfCheckContext> = {}): SelfCheckContex
       invalid: [],
       maxPlugins: 20,
     } as unknown as PluginOverview,
-    mcpServers: {},
     errors: {},
     now: Date.UTC(2026, 10, 16, 7, 0, 0),
     ...overrides,
@@ -163,9 +160,9 @@ describe('self-check report', () => {
 
   it('reports workspace-scoped modules as off when no workspace is open', () => {
     const report = buildSelfCheckReport(
-      fakeContext({ currentWorkspace: null, plugins: null, mcpServers: null, dynamicTools: [] }),
+      fakeContext({ currentWorkspace: null, plugins: null }),
     )
-    for (const id of ['dynamicTools', 'mcp', 'plugins']) {
+    for (const id of ['plugins']) {
       expect(findItem(report.items, id).status).toBe('off')
       expect(findItem(report.items, id).detail).toBe('未打开工作区')
     }
@@ -192,10 +189,9 @@ describe('self-check report', () => {
     expect(approval.facts.join('\n')).toContain('权限规则 3 条')
   })
 
-  it('treats a workspace with no generated tools as off, not broken', () => {
+  it('reports a workspace with no plugins as off, not broken', () => {
     const report = buildSelfCheckReport(fakeContext())
-    expect(findItem(report.items, 'dynamicTools').status).toBe('off')
-    expect(findItem(report.items, 'mcp').status).toBe('off')
+    expect(findItem(report.items, 'plugins').status).toBe('off')
   })
 
   it('内视把行数与拆分决策分开说，并在报告未命中时退回仓库决策表', () => {
@@ -349,9 +345,7 @@ describe('collecting sources', () => {
         throw new Error('statfs 不可用')
       },
       feedback: { dir: 'C:/pilot-data/feedback', list: async () => [] },
-      dynamicTools: async () => [] as DynamicToolInfo[],
       plugins: async () => ({}) as PluginOverview,
-      mcpServers: async () => ({}),
       now: () => 1_700_000_000_000,
     })
     expect(findItem(report.items, 'system').status).toBe('broken')

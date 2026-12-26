@@ -49,8 +49,8 @@ for (const type of ['dragover', 'drop'] as const) {
   window.addEventListener(type, (event) => event.preventDefault())
 }
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
-)
+// No React.StrictMode: the file preview renders FortuneSheet 1.0.4, which is not
+// StrictMode-safe — its sheet-tab mount effect clears the opening selection, and
+// the second invocation StrictMode adds in dev leaves the name box and formula
+// bar empty. document window doc.tsx omits it for the same reason.
+ReactDOM.createRoot(document.getElementById('root')!).render(<App />)

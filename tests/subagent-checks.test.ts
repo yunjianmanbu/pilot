@@ -290,15 +290,6 @@ describe('run_check inside a subagent', () => {
     })
     expect(explore.requests[0]?.tools.map((tool) => tool.name)).not.toContain(RUN_CHECK)
 
-    const toolsmith = scripted([{ content: 'ok', toolCalls: [] }])
-    await runSubagent({
-      client: toolsmith,
-      workspacePath: root,
-      mode: 'toolsmith',
-      task: 'write a tool',
-    })
-    expect(toolsmith.requests[0]?.tools.map((tool) => tool.name)).not.toContain(RUN_CHECK)
-
     const shellOff = scripted([{ content: 'ok', toolCalls: [] }])
     await runSubagent({
       client: shellOff,

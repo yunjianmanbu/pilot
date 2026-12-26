@@ -3,24 +3,31 @@ import type { ToolCatalogEntry, ToolRisk, WorkspaceSummary } from '../../../shar
 import { RefreshIcon, SearchIcon, WrenchIcon, XIcon } from '../icons'
 import { getLocale, t } from '../i18n'
 
-type SourceFilter = 'all' | 'builtin' | 'control' | 'mcp' | 'plugin' | 'dynamic'
+export type SourceFilter = 'all' | 'builtin' | 'control' | 'plugin'
 
+// 插件单独排在最后：「全部」只列工具（内置/控制），插件工具不进这一屏。
 const FILTERS: Array<{ key: SourceFilter; label: string }> = [
   { key: 'all', label: t('全部') },
   { key: 'builtin', label: t('内置') },
   { key: 'control', label: t('控制') },
-  { key: 'mcp', label: 'MCP' },
   { key: 'plugin', label: t('插件') },
-  { key: 'dynamic', label: t('自写') },
 ]
+
+/**
+ * 页签归属：「全部」只算工具，插件工具（source: plugin）只在「插件」页签出现。
+ * 插件是用户装的扩展，和内置工具不是一类，混在同一屏里会被当成 Pilot 自带的工具。
+ */
+export function toolMatchesFilter(tool: ToolCatalogEntry, filter: SourceFilter): boolean {
+  if (filter === 'all') return tool.source !== 'plugin'
+  return tool.source === filter
+}
 
 function sourceLabel(tool: ToolCatalogEntry): string {
   if (tool.source === 'builtin') return t('内置')
   if (tool.source === 'control') return t('控制')
-  if (tool.source === 'mcp') return tool.server ? `MCP · ${tool.server}` : 'MCP'
   // 两个插件都有 status 工具时，标签要能区分是谁的，否则两行看起来一样。
   if (tool.source === 'plugin') return tool.pluginName ? `${t('插件')} · ${tool.pluginName}` : t('插件')
-  return t('自写')
+  return t('工具')
 }
 
 function riskLabel(risk: ToolRisk): string {
@@ -36,13 +43,10 @@ function descriptionOf(tool: ToolCatalogEntry): string {
   return tool.descriptionZh || tool.description
 }
 
-/** 未启用的条目（MCP 关闭、自写工具被停用、插件没启用）照样列出，但要说清为什么不能用。 */
+/** 没启用的插件工具照样列出，但要说清为什么不能用。 */
 function availability(tool: ToolCatalogEntry): { label: string; state: 'ok' | 'warn' } | null {
-  if (tool.source !== 'dynamic' && tool.source !== 'mcp' && tool.source !== 'plugin') return null
+  if (tool.source !== 'plugin') return null
   if (tool.enabled === false) return { label: t('未启用'), state: 'warn' }
-  if (tool.source === 'dynamic' && tool.approved === false) {
-    return { label: t('需要重新登记'), state: 'warn' }
-  }
   return { label: t('可用'), state: 'ok' }
 }
 
@@ -127,17 +131,25 @@ export function SystemToolsPanel({
 
   const counts = useMemo(() => {
     const list = tools ?? []
+    const count = (items: ToolCatalogEntry[]) => ({
+      total: items.length,
+      available: items.filter((tool) => tool.enabled !== false).length,
+      used: items.filter((tool) => (tool.calls ?? 0) > 0).length,
+      calls: items.reduce((sum, tool) => sum + (tool.calls ?? 0), 0),
+    })
+    // 插件工具单独计数：页面上的「个工具」只算工具，插件在「插件」页签里按插件工具计数。
     return {
-      total: list.length,
-      available: list.filter((tool) => tool.enabled !== false && tool.approved !== false).length,
-      used: list.filter((tool) => (tool.calls ?? 0) > 0).length,
-      calls: list.reduce((sum, tool) => sum + (tool.calls ?? 0), 0),
+      ...count(list.filter((tool) => tool.source !== 'plugin')),
+      plugins: count(list.filter((tool) => tool.source === 'plugin')),
     }
   }, [tools])
 
+  // 当前页签统计的是哪一类：插件页签看插件工具，其余页签看工具。
+  const shown = filter === 'plugin' ? counts.plugins : counts
+
   const needle = query.trim().toLowerCase()
   const visible = useMemo(() => {
-    const bySource = filter === 'all' ? sorted : sorted.filter((tool) => tool.source === filter)
+    const bySource = sorted.filter((tool) => toolMatchesFilter(tool, filter))
     if (!needle) return bySource
     // 搜索只过滤展示，不改清单与累计调用次数。
     return bySource.filter((tool) =>
@@ -163,7 +175,7 @@ export function SystemToolsPanel({
         <div className="unified-empty empty-panel">
           <WrenchIcon width={30} height={30} />
           <strong>{t('还没有选择工作区')}</strong>
-          <span>{t('选择一个工作区后，这里会列出内置、控制、MCP、插件与自写工具。')}</span>
+          <span>{t('选择一个工作区后，这里会列出内置、控制与插件工具。')}</span>
         </div>
       </div>
     )
@@ -186,15 +198,15 @@ export function SystemToolsPanel({
         </div>
         <div className="stat-strip">
           <div className="stat">
-            <strong>{counts.total}</strong>
-            <span>{t('个工具')}</span>
+            <strong>{shown.total}</strong>
+            <span>{filter === 'plugin' ? t('个插件工具') : t('个工具')}</span>
           </div>
           <div className="stat">
-            <strong>{counts.available}</strong>
+            <strong>{shown.available}</strong>
             <span>{t('个可用')}</span>
           </div>
           <div className="stat">
-            <strong>{counts.used}</strong>
+            <strong>{shown.used}</strong>
             <span>{t('个用过')}</span>
           </div>
         </div>
@@ -232,6 +244,9 @@ export function SystemToolsPanel({
               onClick={() => setFilter(entry.key)}
             >
               {entry.label}
+              {entry.key === 'plugin' && counts.plugins.total > 0 ? (
+                <span className="page-tab-badge">{counts.plugins.total}</span>
+              ) : null}
             </button>
           ))}
           <button
@@ -255,8 +270,12 @@ export function SystemToolsPanel({
       ) : visible.length === 0 ? (
         <div className="unified-empty all-todos-empty">
           <WrenchIcon width={26} height={26} />
-          <strong>{t('这一栏没有工具')}</strong>
-          <span>{t('换个来源看看，或者让 Pilot 写一个自写工具。')}</span>
+          <strong>{filter === 'plugin' ? t('这一栏没有插件工具') : t('这一栏没有工具')}</strong>
+          <span>
+            {filter === 'plugin'
+              ? t('启用插件后，它在清单里声明的工具会出现在这里。')
+              : t('换个来源看看，或者让 Pilot 写一个自写工具。')}
+          </span>
           {query ? (
             <button type="button" className="button" onClick={() => setQuery('')}>
               {t('清空搜索')}
@@ -271,16 +290,29 @@ export function SystemToolsPanel({
       ) : (
         <div className="tools-list tools-grid">
           {visible.map((tool) => (
-            <ToolCard key={`${tool.source}:${tool.server ?? ''}:${tool.name}`} tool={tool} />
+            <ToolCard key={`${tool.source}:${tool.name}`} tool={tool} />
           ))}
         </div>
       )}
 
       <div className="tools-note">
         {t('累计调用 {v1} 次；这里的次数只统计已经执行过的调用，失败与拒绝的同样计入。', {
-          v1: counts.calls,
+          v1: shown.calls,
         })}
       </div>
+
+      {filter !== 'plugin' && counts.plugins.total > 0 ? (
+        <div className="tools-note">
+          <span>
+            {t('插件工具不和工具混列：{v1} 个插件工具在「插件」页签。', {
+              v1: counts.plugins.total,
+            })}
+          </span>{' '}
+          <button type="button" className="link-btn" onClick={() => setFilter('plugin')}>
+            {t('查看插件工具')}
+          </button>
+        </div>
+      ) : null}
     </div>
   )
 }

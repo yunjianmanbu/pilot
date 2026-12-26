@@ -120,9 +120,11 @@ describe('分批工具的入口守卫', () => {
     expect(calls).toHaveLength(0)
   })
 
-  it('plan_batches 不再在延迟组里：未解锁的默认集合就能拿到', () => {
+  it('plan_batches 在 plan 延迟组里：默认不下发，解锁 plan 组后才拿到', () => {
     const offered = filterDeferredTools(pilotTools, new Set()).map((tool) => tool.name)
-    expect(offered).toContain(PLAN_BATCHES)
+    expect(offered).not.toContain(PLAN_BATCHES)
+    const unlocked = filterDeferredTools(pilotTools, new Set(['plan'])).map((tool) => tool.name)
+    expect(unlocked).toContain(PLAN_BATCHES)
   })
 
   it('只读分析与评审不下发 plan_batches，普通 run 不受影响', () => {

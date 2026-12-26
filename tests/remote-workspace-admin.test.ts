@@ -1,16 +1,14 @@
-// 专员管理对端工作区与会话（集群大管家）：
+// 远程管理对端工作区与会话（集群大管家）：
 // `remote_pilot` 新增 workspaces / workspace-create / workspace-open / session-delete 四个动作。
 //
 // 约定：
 // 1. 只走对端既有协议（workspaces.list / workspaces.create / workspaces.open / sessions.delete），
 //    对端永远按 activate:false 登记——不切对方正在用的工作区，也不动已有会话；
-// 2. 对端的授权目录（phoneRoots 白名单）是唯一可落点：没有授权目录就明确报错，不偷偷放宽；
-// 3. 专员 remoteScope=selected 时仍由 requireSpecialistRemote 拦截，拦下就不发请求。
+// 2. 对端的授权目录（phoneRoots 白名单）是唯一可落点：没有授权目录就明确报错，不偷偷放宽。
 import { describe, expect, it } from 'vitest'
 import { remotePilotTools, runRemotePilotTool } from '../src/main/agent/tools/remote'
 import type { RemotePilotHost, ToolHost } from '../src/main/agent/tools/spec'
 import type { RemoteHostDescriptor } from '../src/main/agent/remote-dispatch'
-import type { Specialist } from '../src/shared/types'
 
 interface Calls {
   hostId: string
@@ -21,7 +19,6 @@ interface Calls {
 function harness(options: {
   roots?: string[]
   workspaces?: Array<{ path: string; name: string }>
-  specialist?: Partial<Specialist> | null
 } = {}): { host: ToolHost; calls: Calls[] } {
   const calls: Calls[] = []
   const roots = options.roots ?? ['E:/work']
@@ -45,21 +42,10 @@ function harness(options: {
       return { ok: true }
     },
   }
-  const specialist =
-    options.specialist === null
-      ? undefined
-      : {
-          id: 'spec-1',
-          capabilities: ['remote'],
-          remoteScope: 'all',
-          remoteHostIds: [],
-          ...(options.specialist ?? {}),
-        }
   return {
     host: {
       root: '.',
       remotePilots: port,
-      ...(specialist ? { specialist: () => specialist as never } : {}),
     } as unknown as ToolHost,
     calls,
   }
@@ -167,18 +153,6 @@ describe('remote_pilot 对端会话清理', () => {
       method: 'sessions.delete',
       params: { sessionId: 'remote-session-1' },
     })
-  })
-})
-
-describe('remote_pilot 专员范围门禁', () => {
-  it('remoteScope=selected 且清单不含该主机时拦下工作区动作，不发请求', async () => {
-    const { host, calls } = harness({
-      specialist: { remoteScope: 'selected', remoteHostIds: ['other-host'] },
-    })
-    await expect(
-      runRemotePilotTool('remote_pilot', { action: 'workspaces', hostId: 'mini' }, host),
-    ).rejects.toThrow(/remoteScope=selected/)
-    expect(calls).toHaveLength(0)
   })
 })
 

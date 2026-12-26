@@ -1,0 +1,1263 @@
+/* 侧栏会话行上的「观察」按钮：只在会话运行时出现，位置紧挨删除按钮左侧，
+   同样悬停/聚焦才显出，不给侧栏添一排常驻按钮。 */
+.session-observe {
+  position: absolute;
+  right: 28px;
+  top: 6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sidebar-muted);
+  opacity: 0;
+  transition: opacity var(--t-feedback) var(--ease-out), background var(--t-feedback) var(--ease-out), color var(--t-feedback) var(--ease-out);
+}
+
+.session-item:hover .session-observe,
+.session-item:focus-within .session-observe,
+.session-observe:focus-visible {
+  opacity: 1;
+}
+
+.session-observe:hover {
+  background: var(--sidebar-hover);
+  color: var(--sidebar-text);
+}
+
+/* 右下角常驻的观察者入口：一枚圆角矮方形的「眼睛按钮」。
+   底边对齐输入框发送按钮的底边，贴在输入框右侧留出一段距离；尺寸收到
+   34×26，比发送按钮更小一圈。两只眼睛就是两枚椭圆，不画瞳孔。
+   深色主题：主题色卡通 + 黑眼睛；浅色主题反过来：黑卡通 + 白眼睛。
+   一轮里眨三次眼、并向左上瞄两次，循环播放；动效只在小元素上，
+   不用 rAF，也不发任何请求。 */
+.observer-fab {
+  /* 身体与眼睛的配色，浅色主题在下面的 :root[data-theme='light'] 里换掉。 */
+  --observer-fab-body: var(--accent);
+  --observer-fab-eye: #0a0d10;
+  position: fixed;
+  /* 发送按钮：dock 底部留 18 + 卡片边框 1 + footer 下内边距 7 = 26。 */
+  right: 14px;
+  bottom: 26px;
+  z-index: 41;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: var(--observer-fab-body);
+  box-shadow: var(--float-shadow);
+  cursor: pointer;
+  animation: observer-fab-in 0.24s var(--ease-out);
+  transition:
+    background var(--t-feedback) var(--ease-out),
+    transform var(--t-feedback) var(--ease-out),
+    box-shadow var(--t-feedback) var(--ease-out);
+}
+
+:root[data-theme='light'] .observer-fab {
+  --observer-fab-body: #16181c;
+  --observer-fab-eye: #ffffff;
+}
+
+/* 面板开着时小卡通不再留在屏幕上：收起改由贴在面板左下角的竖条按钮负责，
+   见下面的 .observer-collapse。
+
+/* 面板左下角的竖条收回按钮：贴齐面板左缘、成一条窄竖条（左圆右直），
+   点它把观察者面板收起。与面板同层且排在后面，所以压在面板之上，
+   又低于文件/变更抽屉（45/46）。 */
+.observer-collapse {
+  position: fixed;
+  right: min(420px, 100vw - 44px);
+  bottom: 18px;
+  z-index: 44;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 64px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px 0 0 9px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  box-shadow: var(--float-shadow);
+  cursor: pointer;
+  transition:
+    width var(--t-feedback) var(--ease-out),
+    background var(--t-feedback) var(--ease-out),
+    transform var(--t-feedback) var(--ease-out);
+}
+
+.observer-collapse svg {
+  width: 13px;
+  height: 13px;
+}
+
+.observer-collapse:hover {
+  width: 22px;
+  background: color-mix(in srgb, var(--accent) 86%, #000);
+}
+
+.observer-collapse:active {
+  transform: scale(0.97);
+}
+
+.observer-collapse:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.observer-fab:hover {
+  background: color-mix(in srgb, var(--observer-fab-body) 86%, #000);
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--float-shadow);
+  transform: translateY(-1px);
+}
+
+.observer-fab:active {
+  transform: scale(0.96);
+}
+
+.observer-fab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 小卡通被右键收起后留在窗口右缘的一条窄按钮（左圆右直，贴齐窗口右边），
+   点它把小卡通拉回来；高度与小卡通同高，底边也跟发送按钮对齐。 */
+.observer-fab-restore {
+  position: fixed;
+  right: 0;
+  bottom: 26px;
+  z-index: 41;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px 0 0 9px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  box-shadow: var(--float-shadow);
+  cursor: pointer;
+  transition:
+    width var(--t-feedback) var(--ease-out),
+    background var(--t-feedback) var(--ease-out);
+}
+
+.observer-fab-restore svg {
+  width: 12px;
+  height: 12px;
+  transform: rotate(180deg);
+}
+
+.observer-fab-restore:hover {
+  width: 19px;
+  background: color-mix(in srgb, var(--accent) 86%, #000);
+}
+
+.observer-fab-restore:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.observer-fab-eyes {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  animation: observer-eyes-look 7.2s ease-in-out infinite;
+}
+
+/* 眼睛：竖椭圆直接就是眼白/黑眼，不带瞳孔。眨眼靠自身 scaleY 压扁。 */
+.observer-eye {
+  display: block;
+  width: 7px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--observer-fab-eye);
+  transform-origin: center;
+  animation: observer-eye-blink 7.2s ease-in-out infinite;
+}
+
+@keyframes observer-fab-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 7.2s 一轮：第 8% 眨一下 → 14%~38% 向左上瞄 → 回正；
+   第 53% 再眨一下 → 59%~84% 再向左上瞄 → 回正；
+   第 93% 补一次眨眼再回到正形，循环。 */
+@keyframes observer-eye-blink {
+  0%,
+  7% {
+    transform: scaleY(1);
+  }
+  8.2%,
+  8.8% {
+    transform: scaleY(0.12);
+  }
+  9.8%,
+  52% {
+    transform: scaleY(1);
+  }
+  53.2%,
+  53.8% {
+    transform: scaleY(0.12);
+  }
+  54.8%,
+  92% {
+    transform: scaleY(1);
+  }
+  93.2%,
+  93.8% {
+    transform: scaleY(0.12);
+  }
+  94.8%,
+  100% {
+    transform: scaleY(1);
+  }
+}
+
+/* 没有瞳孔可移，整对眼睛一起往左上让一点点，读起来仍是「瞄一眼」。 */
+@keyframes observer-eyes-look {
+  0%,
+  14% {
+    transform: translate(0, 0);
+  }
+  20%,
+  38% {
+    transform: translate(-1.4px, -1.3px);
+  }
+  43%,
+  59% {
+    transform: translate(0, 0);
+  }
+  65%,
+  84% {
+    transform: translate(-1.4px, -1.3px);
+  }
+  89%,
+  100% {
+    transform: translate(0, 0);
+  }
+}
+
+/* ── 观察者面板 ──────────────────────────────────────────────────────────
+   右侧滑出的旁路只读面板：不覆盖主会话正文（不挤压分栏，也不加遮罩），
+   面板里的一切输入只属于观察者，不往会话里写消息。层级低于文件/变更抽屉
+   （45/46），用户主动打开抽屉时它们仍然在最上面。 */
+
+.observer-panel {
+  position: fixed;
+  top: 38px;
+  right: 0;
+  bottom: 0;
+  z-index: 44;
+  width: 420px;
+  max-width: calc(100vw - 44px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+  box-shadow: var(--float-shadow);
+  animation: slide-in-right var(--t-feedback) var(--ease-out);
+}
+
+/* ── 头部：眉标 + 操作按钮 / 标题 / 状态行 ─────────────────────────────── */
+
+.observer-head {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 12px 16px 11px;
+  border-bottom: 1px solid var(--line);
+}
+
+.observer-head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 24px;
+}
+
+.observer-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  letter-spacing: 0.02em;
+}
+
+.observer-head-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: -4px;
+}
+
+.observer-refresh.is-spinning svg {
+  animation: observer-spin 0.8s linear infinite;
+}
+
+@keyframes observer-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.observer-title {
+  margin: 2px 0 0;
+  color: var(--text);
+  font-size: calc(14.5px * var(--font-scale));
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.observer-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 7px;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.2;
+}
+
+.observer-status {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--text-soft);
+  font-size: calc(10.5px * var(--font-scale));
+  line-height: 1;
+}
+
+.observer-status.is-running {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.observer-status.is-paused {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.observer-status.is-finished {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.observer-elapsed {
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.observer-refreshed {
+  margin-left: auto;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 正文滚动区 ────────────────────────────────────────────────────────── */
+
+.observer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--mk-gap, 14px);
+}
+
+/* 简报折叠条：默认只占一行的地方，点一下展开/收起正文；面板的高度
+   主要留给下面的问答。 */
+.observer-brief {
+  flex: none;
+  border-bottom: 1px solid var(--line);
+}
+
+.observer-brief-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 16px;
+  border: 0;
+  background: var(--bg-elev);
+  color: var(--text-soft);
+  font: inherit;
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--t-feedback) var(--ease-out);
+}
+
+.observer-brief-toggle:hover {
+  background: var(--hover);
+}
+
+.observer-brief-label {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.observer-brief-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--faint);
+  font-size: calc(11.5px * var(--font-scale));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.observer-brief-toggle .observer-more {
+  flex: none;
+  margin-top: 0;
+}
+
+/* 简报折起来时，问答区自己撑满面板剩下的高度：问答列表可以滚动，
+   输入框始终贴底。 */
+.observer-panel.is-brief-closed .observer-ask {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.observer-panel.is-brief-closed .observer-qa-list {
+  flex: 1 1 auto;
+  max-height: none;
+  min-height: 0;
+}
+
+.observer-panel.is-brief-closed .observer-composer {
+  margin-top: auto;
+}
+
+/* 「现在在做」主卡片：一屏里最先要看的一行。 */
+.observer-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 12px 10px;
+  border-radius: var(--radius-card);
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--line);
+}
+
+.observer-hero.is-running {
+  border-left-color: var(--accent);
+}
+
+.observer-hero.is-paused {
+  border-left-color: var(--amber);
+}
+
+.observer-hero.is-finished {
+  border-left-color: var(--green);
+}
+
+.observer-hero-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+/* 状态点：只改透明度，不做波纹也不改圆角。 */
+.observer-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.observer-dot.is-running {
+  background: var(--accent);
+  animation: observer-dot-breathe 1.8s ease-in-out infinite;
+}
+
+.observer-dot.is-paused {
+  background: var(--amber);
+}
+
+.observer-dot.is-finished {
+  background: var(--green);
+}
+
+@keyframes observer-dot-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* 进度一行：左边徽标说做到第几步，右边一句话说这一秒在干什么。 */
+.observer-now {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin: 0;
+  color: var(--text-soft);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.5;
+}
+
+.observer-now-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--radius-small);
+  background: var(--panel-2);
+  color: var(--text-soft);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.observer-now-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 方案清单：模型用 update_plan 写的那份计划，摊开给人看。 */
+.observer-plan-goal {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.observer-plan-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.observer-plan-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.5;
+}
+
+.observer-plan-mark {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  line-height: inherit;
+}
+
+.observer-plan-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.observer-plan-item.is-done {
+  color: var(--faint);
+}
+
+.observer-plan-item.is-done .observer-plan-text {
+  text-decoration: line-through;
+}
+
+.observer-plan-item.is-done .observer-plan-mark {
+  color: var(--green);
+}
+
+/* 当前在做的那项：加粗 + 正文色，一眼看出方案走到哪一项。 */
+.observer-plan-item.is-in_progress {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.observer-plan-item.is-in_progress .observer-plan-mark {
+  color: var(--accent);
+}
+
+/* 它刚才说的那段话：纯文字，不渲染 markdown，避免又一堆标题占满屏。 */
+.observer-note {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: var(--radius-card);
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  color: var(--text-soft);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.observer-plan-bar {
+  margin-top: 10px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+
+.observer-plan-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width var(--t-feedback) var(--ease-out);
+}
+
+/* ── 需要留意的信号 ────────────────────────────────────────────────────── */
+
+.observer-signals {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.observer-signal {
+  display: grid;
+  grid-template-columns: 7px minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--radius-card);
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.observer-signal-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  transform: translateY(-1px);
+}
+
+.observer-signal.is-failure {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.observer-signal.is-queue {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+.observer-signal.is-stalled {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+/* ── 通用小节 ──────────────────────────────────────────────────────────── */
+
+.observer-section {
+  min-width: 0;
+}
+
+.observer-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 7px;
+}
+
+.observer-section-title {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: calc(11.5px * var(--font-scale));
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+/* 相邻小节之间画一条分隔线：面板一屏里堆了五个小节，光靠间距分不出块。 */
+.observer-section + .observer-section {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.observer-section-count {
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  font-variant-numeric: tabular-nums;
+}
+
+.observer-empty {
+  margin: 0;
+  color: var(--faint);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.5;
+}
+
+.observer-error {
+  padding: 8px 10px;
+  border-radius: var(--radius-card);
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* ── 未刷新时的占位卡 ──────────────────────────────────────────────────── */
+
+.observer-idle {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 22px 16px 20px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-card);
+  text-align: center;
+}
+
+.observer-idle-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--bg-elev);
+  color: var(--muted);
+}
+
+.observer-idle-title {
+  margin: 2px 0 0;
+  color: var(--text);
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.observer-load {
+  height: 30px;
+  margin-top: 6px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1;
+  cursor: pointer;
+}
+
+.observer-load:hover {
+  filter: brightness(1.06);
+}
+
+.observer-load:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ── 最近的步骤 ────────────────────────────────────────────────────────── */
+
+/* 步骤整组画成一张卡：每行不再各自套卡片，8 行少占一大截高度，
+   行间只用一根分隔线，扫读时是一条连续的时间轴。 */
+.observer-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--bg-elev);
+  overflow: hidden;
+}
+
+.observer-step {
+  display: grid;
+  grid-template-columns: 13px minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: 7px;
+  row-gap: 3px;
+  padding: 6px 10px;
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.45;
+}
+
+.observer-step + .observer-step {
+  border-top: 1px solid var(--line);
+}
+
+.observer-step.is-running {
+  background: var(--accent-soft);
+}
+
+.observer-step-mark {
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  line-height: inherit;
+  text-align: center;
+}
+
+.observer-step.is-ok .observer-step-mark {
+  color: var(--green);
+}
+
+.observer-step.is-failed .observer-step-mark,
+.observer-step.is-failed .observer-step-label {
+  color: var(--red);
+}
+
+.observer-step.is-interrupted .observer-step-mark {
+  color: var(--amber);
+}
+
+.observer-step.is-running .observer-step-mark {
+  color: var(--accent);
+}
+
+.observer-step-label {
+  min-width: 0;
+  color: var(--text-soft);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.observer-step.is-running .observer-step-label {
+  color: var(--text);
+}
+
+.observer-step-duration {
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  font-variant-numeric: tabular-nums;
+}
+
+.observer-step-error {
+  grid-column: 2 / -1;
+  color: var(--red);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.observer-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: calc(11.5px * var(--font-scale));
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.observer-more svg {
+  transition: transform var(--t-feedback) var(--ease-out);
+}
+
+.observer-more.is-open svg {
+  transform: rotate(180deg);
+}
+
+.observer-more:hover {
+  text-decoration: underline;
+}
+
+.observer-section-head .observer-more {
+  margin-top: 0;
+}
+
+/* ── 上一轮结论（模型写的 markdown） ───────────────────────────────────── */
+
+.observer-prior {
+  padding: 9px 11px;
+  border-radius: var(--radius-card);
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  color: var(--text-soft);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+/* 折叠态：单段纯文字，高度按整数行（3 × 1.6em）裁切，不会把一行字切成两半；
+   `-webkit-line-clamp` 在 Chromium 里只限了高度不截内容，所以它只用来做
+   不会触发的高度限制，尾部用渐变淡出提示还有下文。 */
+.observer-prior-excerpt {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  max-height: calc(3 * 1.6em);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.5em), rgba(0, 0, 0, 0.3));
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 1.5em), rgba(0, 0, 0, 0.3));
+}
+
+.observer-prior .markdown,
+.observer-qa-answer .markdown {
+  color: var(--text-soft);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.observer-prior .markdown > :first-child,
+.observer-qa-answer .markdown > :first-child {
+  margin-top: 0;
+}
+
+.observer-prior .markdown > :last-child,
+.observer-qa-answer .markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.observer-prior .markdown h1,
+.observer-qa-answer .markdown h1,
+.observer-prior .markdown h2,
+.observer-qa-answer .markdown h2,
+.observer-prior .markdown h3,
+.observer-qa-answer .markdown h3,
+.observer-prior .markdown h4,
+.observer-qa-answer .markdown h4 {
+  margin: 0.85em 0 0.4em;
+  color: var(--text);
+  font-size: calc(12.5px * var(--font-scale));
+  font-weight: 650;
+  line-height: 1.45;
+}
+
+.observer-prior .markdown p,
+.observer-qa-answer .markdown p {
+  margin: 0.5em 0;
+}
+
+.observer-prior .markdown ul,
+.observer-qa-answer .markdown ul,
+.observer-prior .markdown ol,
+.observer-qa-answer .markdown ol {
+  margin: 0.5em 0;
+  padding-left: 1.4em;
+}
+
+.observer-prior .markdown li,
+.observer-qa-answer .markdown li {
+  margin: 0.2em 0;
+}
+
+.observer-prior .markdown code,
+.observer-qa-answer .markdown code {
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+/* 本轮任务原文：坐在「这一轮的任务」卡片里，默认两行，展开后全文。 */
+
+.observer-task {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text);
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 500;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.observer-task-text {
+  display: block;
+  min-width: 0;
+}
+
+.observer-task:not(.is-open) .observer-task-text {
+  max-height: calc(2 * 1.5em);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.5em), rgba(0, 0, 0, 0.3));
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 1.5em), rgba(0, 0, 0, 0.3));
+}
+
+/* ── 问观察者 ──────────────────────────────────────────────────────────── */
+
+/* 底部固定的提问区：简报在它上面滚动，问题和回答始终贴着输入框，
+   不会因为简报很长而被挤到看不见的地方。 */
+.observer-ask {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.observer-ask-head {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+
+.observer-qa-note {
+  margin: 0;
+  min-width: 0;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 问答范围切换：最新任务 / 当前会话 / 整个工作区。贴在提问区顶部，
+   只需换材料，不动会话；分段控件形式与设置页的同类控件一致。 */
+.observer-scope {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+}
+
+.observer-scope-option {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: calc(var(--radius-control) - 2px);
+  background: transparent;
+  color: var(--muted);
+  font-size: calc(11.5px * var(--font-scale));
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--t-feedback) var(--ease-out),
+    color var(--t-feedback) var(--ease-out);
+}
+
+.observer-scope-option:hover {
+  color: var(--text);
+}
+
+.observer-scope-option.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.observer-scope-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.observer-scope-note {
+  margin: 0;
+  min-width: 0;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.observer-qa-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: min(26vh, 220px);
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.observer-qa-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.observer-qa-question {
+  align-self: flex-end;
+  max-width: 86%;
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-card);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.observer-qa-answer,
+.observer-qa-pending,
+.observer-qa-error {
+  margin: 0;
+  padding: 8px 11px;
+  border-radius: var(--radius-card);
+  background: var(--bg-elev);
+  color: var(--text-soft);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.observer-qa-pending {
+  color: var(--faint);
+}
+
+.observer-qa-error {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.observer-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.observer-suggestion {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: calc(11.5px * var(--font-scale));
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.observer-suggestion:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* ── 底部提问输入 ──────────────────────────────────────────────────────── */
+
+.observer-composer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.observer-input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  color: var(--text);
+  font: inherit;
+  font-size: calc(12.5px * var(--font-scale));
+}
+
+.observer-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.observer-send {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--accent);
+  color: var(--accent-ink);
+  cursor: pointer;
+}
+
+.observer-send:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .observer-panel {
+    animation: none;
+  }
+
+  .observer-refresh.is-spinning svg {
+    animation: none;
+  }
+
+  .observer-dot.is-running {
+    animation: none;
+  }
+
+  .observer-fab,
+  .observer-collapse {
+    animation: none;
+  }
+
+  .observer-fab-eyes,
+  .observer-eye {
+    animation: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .observer-panel {
+    width: 100vw;
+    max-width: 100vw;
+  }
+}

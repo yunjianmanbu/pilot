@@ -51,7 +51,7 @@ describe('reasoning summary line', () => {
 
   it('shows the peek inside the folded row of a step', () => {
     const process = processOf([step('m1', '', '先检查依赖\n然后跑测试', ['t1'])])
-    const html = renderToStaticMarkup(<ProcessBox process={process} />)
+    const html = renderToStaticMarkup(<ProcessBox process={process} showReasoning />)
     expect(html).toContain('reasoning-peek')
     expect(html).toContain('先检查依赖')
     expect(html).not.toContain('然后跑测试')
@@ -68,7 +68,7 @@ describe('ProcessBox collapsed rendering', () => {
     ])
     expect(process.tools).toHaveLength(8)
 
-    const html = renderToStaticMarkup(<ProcessBox process={process} />)
+    const html = renderToStaticMarkup(<ProcessBox process={process} showReasoning />)
     // 13 recorded steps: 2 notes, 3 reasoning blocks, 8 tool cards.
     expect(countSteps(html)).toBe(5)
     expect(html).toContain('更早的 8 项执行过程')
@@ -80,7 +80,7 @@ describe('ProcessBox collapsed rendering', () => {
 
   it('renders every step of a short run without the expand hint', () => {
     const process = processOf([step('m1', '', '只有一步', ['only'])])
-    const html = renderToStaticMarkup(<ProcessBox process={process} />)
+    const html = renderToStaticMarkup(<ProcessBox process={process} showReasoning />)
     expect(countSteps(html)).toBe(2)
     expect(html).not.toContain('更早的')
   })
@@ -95,7 +95,7 @@ describe('ProcessBox collapsed rendering', () => {
       step('m6', '', '思考六', ['a6']),
     ])
 
-    const html = renderToStaticMarkup(<ProcessBox process={process} />)
+    const html = renderToStaticMarkup(<ProcessBox process={process} showReasoning />)
     // The window holds the newest five parts; every row carries the same short
     // 「思考」 tag with no run-wide index after it.
     expect(countSteps(html)).toBe(5)
@@ -123,7 +123,7 @@ describe('ProcessBox collapsed rendering', () => {
    */
   it('labels a thought and a note with the same pill a tool row uses', () => {
     const process = processOf([step('m1', '一句说明', '先看目录', ['t1'])])
-    const html = renderToStaticMarkup(<ProcessBox process={process} />)
+    const html = renderToStaticMarkup(<ProcessBox process={process} showReasoning />)
 
     expect(html).toContain('step-tag tag-think')
     expect(html).toContain('>思考<')
@@ -173,7 +173,7 @@ describe('every step opens in a dialog', () => {
 
   it('renders thinking, notes and calls as buttons when a dialog owner is present', () => {
     const process = processOf([step('m1', '先看目录', '思考一', ['t1'])])
-    const html = renderToStaticMarkup(<ProcessBox process={process} onOpenStep={() => {}} />)
+    const html = renderToStaticMarkup(<ProcessBox process={process} onOpenStep={() => {}} showReasoning />)
     expect(html).toContain('class="reasoning-block process-reasoning"')
     expect(html).toContain('class="reasoning-block process-note-row"')
     // 没有一行是就地展开的 div/detail：全部是按钮，交给上层的弹框。
@@ -300,6 +300,44 @@ describe('step dialog content', () => {
     expect(html.indexOf('tool-duration')).toBeGreaterThan(risk)
     expect(html.indexOf('tool-status')).toBeGreaterThan(risk)
     expect(html).toContain('tool-lead')
+  })
+})
+
+describe('showReasoning switch', () => {
+  /**
+   * 执行过程默认不展示思考（设置项 showReasoning 默认关）。这里锁的是：
+   * 思考不占步骤、不进头部「含思考」、不占「最新五条」的窗口，说明和工具照常。
+   */
+  it('hides thinking rows by default and keeps notes and tools', () => {
+    const process = processOf([step('m1', '一句说明', '先看目录', ['t1'])])
+    const html = renderToStaticMarkup(<ProcessBox process={process} />)
+    expect(html).not.toContain('class="reasoning-block process-reasoning"')
+    expect(html).not.toContain('glyph-think')
+    expect(html).not.toContain('先看目录')
+    expect(html).not.toContain('含思考')
+    expect(html).toContain('class="reasoning-block process-note-row"')
+    expect(html).toContain('tool-card')
+  })
+
+  it('shows thinking again once the setting is on', () => {
+    const process = processOf([step('m1', '一句说明', '先看目录', ['t1'])])
+    const html = renderToStaticMarkup(<ProcessBox process={process} showReasoning />)
+    expect(html).toContain('class="reasoning-block process-reasoning"')
+    expect(html).toContain('含思考')
+  })
+
+  it('does not let hidden thoughts fill the newest-five window', () => {
+    const process = processOf([
+      step('m1', '', '思考一', ['t1', 't2']),
+      step('m2', '', '思考二', []),
+      step('m3', '', '思考三', []),
+    ])
+    const html = renderToStaticMarkup(<ProcessBox process={process} />)
+    // 五个已记录步骤里三个是思考：看不到它们时，两个工具全部在窗口内。
+    expect(countSteps(html)).toBe(2)
+    expect(html).not.toContain('更早的')
+    expect(html).toContain('t1.ts')
+    expect(html).toContain('t2.ts')
   })
 })
 

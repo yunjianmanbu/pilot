@@ -7,11 +7,15 @@
 // Electron app；插件是 node 子进程，做不了这两件事。输入注入按平台分派，
 // 由主进程统一维护常驻进程，避免每点一下都起一个 PowerShell。
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { clipboard, desktopCapturer, screen } from 'electron'
+import { rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { clipboard, desktopCapturer, nativeImage, screen, systemPreferences } from 'electron'
 import type { PluginInputEvent, PluginScreenRequest, PluginScreenResult } from './runtime'
 import { describeScreenCaptureFailure, parseIoregScreenLocked } from './screen-diagnosis'
 import { MAC_FLAG_COMMAND, MAC_INPUT_SCRIPT, planMacInput } from './host-desktop-mac'
-import { frameFingerprint, nextEncodeStep, planCapture, type EncodeStep } from './host-desktop-frame'
+import { captureViaSessionProxy, inputViaSessionProxy, sessionProxyStatus } from './mac-session-proxy'
+import { frameFingerprint, nextEncodeStep, planCapture, type CapturePlan, type EncodeStep } from './host-desktop-frame'
 import { diffTileIndexes, planTileGrid, tileRect, type TileGrid } from '../../shared/remote-desktop-tiles'
 import type { RemoteDesktopTile, RemoteDesktopTiles } from '../../shared/types'
 
@@ -53,24 +57,12 @@ export async function captureHostScreen(request: PluginScreenRequest): Promise<P
     maxWidth: request.maxWidth,
     quality: request.quality,
   })
-  let sources: Electron.DesktopCapturerSource[]
-  try {
-    sources = await desktopCapturer.getSources({
-      types: ['screen'],
-      thumbnailSize: { width: plan.targetWidth, height: plan.targetHeight },
-      fetchWindowIcons: false,
-    })
-  } catch {
-    // Electron 在无源可抓时只会抛 `Failed to get sources.`；锁屏与没授权长得一样，
-    // 查一次锁屏状态再给出能照着做的提示。
-    throw new Error(describeScreenCaptureFailure({ locked: await screenLockedNow(), platform: process.platform }))
-  }
-  const source = sources.find((item) => item.display_id === String(display.id)) ?? sources[0]
-  if (!source || source.thumbnail.isEmpty()) {
-    throw new Error(describeScreenCaptureFailure({ locked: await screenLockedNow(), platform: process.platform }))
-  }
-  const size = source.thumbnail.getSize()
-  const pixels = source.thumbnail.toBitmap()
+  // Electron 在无源可抓时只会抛 `Failed to get sources.`，锁屏、没授权、登录窗口长得一样；
+  // macOS 上再走一次系统自带的 screencapture 兜底，两条都拿不到才报诊断提示。
+  const thumbnail = await captureThumbnail(display.id, plan)
+  if (!thumbnail) throw new Error(await captureFailureMessage())
+  const size = thumbnail.getSize()
+  const pixels = thumbnail.toBitmap()
   const frameId = frameFingerprint(pixels, `${size.width}x${size.height}@${plan.quality}`)
   const sinceId = typeof request.sinceId === 'string' ? request.sinceId.slice(0, 64) : ''
   if (sinceId && lastFrame && sinceId === frameId && lastFrame.frameId === frameId) {
@@ -89,7 +81,7 @@ export async function captureHostScreen(request: PluginScreenRequest): Promise<P
   // 控制端带回来的 sinceId 正是上次发出的那帧、尺寸与质量又没变：可以只发变化的块。
   const tiles =
     sinceId && lastFrame && sinceId === lastFrame.frameId && lastFrame.quality === plan.quality
-      ? encodeTileUpdate(source.thumbnail, pixels, grid, plan.quality, lastFrame)
+      ? encodeTileUpdate(thumbnail, pixels, grid, plan.quality, lastFrame)
       : null
   if (tiles) {
     lastFrame = {
@@ -112,7 +104,7 @@ export async function captureHostScreen(request: PluginScreenRequest): Promise<P
       tiles,
     }
   }
-  const encoded = encodeWithinBudget(source.thumbnail, plan.quality)
+  const encoded = encodeWithinBudget(thumbnail, plan.quality)
   const sameSize = encoded.width === size.width && encoded.height === size.height
   lastFrame = {
     frameId,
@@ -193,7 +185,106 @@ function encodeWithinBudget(
   throw new Error('画面太大：已经降到最低画质仍超出单帧预算，请调低 maxWidth 或 quality 再试')
 }
 
-/** macOS 上屏幕此刻是否锁定（其它平台一律 false）。仅抓屏失败后调用，超时也算未锁定。 */
+/** 当前锁屏画面是登录窗口会话代理给的：这时输入也得走代理，JXA 的 CGEvent 进不了登录窗口。 */
+let proxyFrameActive = false
+
+/**
+ * 抓一帧主屏：先 desktopCapturer；macOS 上拿不到源时依次退两步——系统自带的
+ * screencapture，以及「登录窗口会话代理」（同一份 Pilot 可执行文件带 `--session-proxy`
+ * 在登录窗口会话里起的实例，锁屏时只有它拿得到画面）。都拿不到返回 null，由调用方给出诊断提示。
+ */
+async function captureThumbnail(displayId: number, plan: CapturePlan): Promise<Electron.NativeImage | null> {
+  try {
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: plan.targetWidth, height: plan.targetHeight },
+      fetchWindowIcons: false,
+    })
+    const source = sources.find((item) => item.display_id === String(displayId)) ?? sources[0]
+    if (source && !source.thumbnail.isEmpty()) {
+      proxyFrameActive = false
+      return source.thumbnail
+    }
+  } catch {
+    // 错误信息分不出原因，落到下面的兜底与诊断。
+  }
+  if (process.platform !== 'darwin') return null
+  const direct = await captureMacScreen(plan.targetWidth)
+  if (direct) {
+    proxyFrameActive = false
+    return direct
+  }
+  const proxied = await captureMacScreenViaProxy(plan.targetWidth, plan.quality)
+  if (proxied) {
+    proxyFrameActive = true
+    return proxied
+  }
+  return null
+}
+
+/** 经登录窗口会话代理抓屏（macOS、锁屏时用）。拿不到就返回 null，不影响原来的诊断。 */
+async function captureMacScreenViaProxy(
+  targetWidth: number,
+  quality: number,
+): Promise<Electron.NativeImage | null> {
+  const frame = await captureViaSessionProxy(targetWidth, quality)
+  if (!frame) return null
+  const image = nativeImage.createFromBuffer(frame.jpeg)
+  if (image.isEmpty()) return null
+  const size = image.getSize()
+  if (size.width <= 0 || size.height <= 0) return null
+  return size.width > targetWidth ? image.resize({ width: targetWidth }) : image
+}
+
+/**
+ * macOS 兜底抓屏：`screencapture -x -m` 把主屏存成一张 JPEG 再读回来。只在 desktopCapturer
+ * 失败后走，正常路径不多跑子进程；整屏物理像素按目标宽度缩小，才和 desktopCapturer
+ * 那一路的尺寸（分块差分要对得上）一致。
+ */
+async function captureMacScreen(targetWidth: number): Promise<Electron.NativeImage | null> {
+  const file = join(tmpdir(), `pilot-screen-${process.pid}-${Date.now()}.jpg`)
+  try {
+    const result = await runProcess('/usr/sbin/screencapture', ['-x', '-m', '-t', 'jpg', file])
+    if (result.code !== 0) return null
+    const image = nativeImage.createFromPath(file)
+    if (image.isEmpty()) return null
+    const size = image.getSize()
+    if (size.width <= 0 || size.height <= 0) return null
+    return size.width > targetWidth ? image.resize({ width: targetWidth }) : image
+  } catch {
+    return null
+  } finally {
+    await rm(file, { force: true }).catch(() => undefined)
+  }
+}
+
+/** macOS 的屏幕录制授权状态；非 macOS 或读不到时为 undefined。 */
+function screenPermissionNow(): string | undefined {
+  if (process.platform !== 'darwin') return undefined
+  try {
+    return systemPreferences.getMediaAccessStatus('screen')
+  } catch {
+    return undefined
+  }
+}
+
+/** 抓屏失败时说清是哪一种：代理在跑的锁屏、授权没生效、锁屏，依次判断。 */
+async function captureFailureMessage(): Promise<string> {
+  const screenPermission = screenPermissionNow()
+  const locked = await screenLockedNow()
+  let proxy: 'ready' | 'missing' | undefined
+  if (process.platform === 'darwin') {
+    const status = await sessionProxyStatus().catch(() => null)
+    proxy = status?.supported ? (status.state === 'ready' ? 'ready' : 'missing') : undefined
+  }
+  return describeScreenCaptureFailure({
+    locked,
+    platform: process.platform,
+    screenPermission,
+    ...(proxy ? { proxy } : {}),
+  })
+}
+
 async function screenLockedNow(): Promise<boolean> {
   if (process.platform !== 'darwin') return false
   try {
@@ -440,7 +531,21 @@ export function sendKeysFor(key: string): string {
 
 async function injectMac(event: PluginInputEvent): Promise<{ ok: boolean }> {
   const plan = planMacInput(event)
-  if (plan.kind === 'paste') return pasteViaClipboard(plan.text)
+  if (plan.kind === 'paste') {
+    if (proxyFrameActive) {
+      throw new Error('锁屏或登录窗口里输入不了中文等无法直接映射键码的文字：请只用英文、数字和符号，或到那台电脑前解锁')
+    }
+    return pasteViaClipboard(plan.text)
+  }
+  // 画面是登录窗口会话代理给的：按键与鼠标也得从那个会话注入，用户会话的 CGEvent 进不了登录窗口。
+  if (proxyFrameActive) {
+    try {
+      await inputViaSessionProxy(plan as unknown as Record<string, unknown>)
+      return { ok: true }
+    } catch {
+      // 代理刚退（比如正好解锁了，launchd 换回 Aqua 实例）：退回 JXA。
+    }
+  }
   const result = await runProcess('osascript', [
     '-l',
     'JavaScript',

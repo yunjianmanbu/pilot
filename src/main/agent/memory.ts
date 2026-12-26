@@ -2,6 +2,7 @@ import type { MemoryCategory, MemoryEntry } from '../../shared/types'
 import {
   MEMORY_CATEGORIES,
   MEMORY_ENTRY_MAX_CHARS,
+  MEMORY_INJECT_CHARS,
   MEMORY_INJECT_LIMIT,
   memoryCategoryOf,
 } from '../../shared/memory'
@@ -63,6 +64,7 @@ export function selectMemories(
   memory: MemoryEntry[],
   limit = MEMORY_INJECT_LIMIT,
   at = Date.now(),
+  budgetChars = MEMORY_INJECT_CHARS,
 ): MemoryEntry[] {
   const seen = new Set<string>()
   const ranked = memory
@@ -77,21 +79,30 @@ export function selectMemories(
 
   const picked: MemoryEntry[] = []
   const used = new Set<string>()
+  // 预算按渲染后的整行长度算（memoryPromptLine 的结果），与 prompt.ts 真正发出的文本同口径。
+  let usedChars = 0
+  const fits = (entry: MemoryEntry): boolean =>
+    usedChars + memoryPromptLine(entry, at).length <= budgetChars
+  const take = (entry: MemoryEntry): void => {
+    picked.push(entry)
+    used.add(entry.id)
+    usedChars += memoryPromptLine(entry, at).length
+  }
   for (const category of MEMORY_CATEGORIES) {
     let taken = 0
     for (const item of ranked) {
       if (taken >= MEMORY_QUOTAS[category] || picked.length >= limit) break
       if (used.has(item.entry.id) || memoryCategoryOf(item.entry) !== category) continue
-      picked.push(item.entry)
-      used.add(item.entry.id)
+      if (!fits(item.entry)) continue
+      take(item.entry)
       taken += 1
     }
   }
   for (const item of ranked) {
     if (picked.length >= limit) break
     if (used.has(item.entry.id)) continue
-    picked.push(item.entry)
-    used.add(item.entry.id)
+    if (!fits(item.entry)) continue
+    take(item.entry)
   }
   return picked.slice(0, limit)
 }

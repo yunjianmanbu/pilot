@@ -49,7 +49,7 @@ function tool(name: string): AgentToolDefinition {
 function evaluate(
   args: Record<string, unknown>,
   rules: PermissionRules = { allow: [], ask: [], deny: [] },
-  options: { mode?: ApprovalMode; fullAutonomy?: boolean; privatesOpen?: boolean } = {},
+  options: { mode?: ApprovalMode; fullAutonomy?: boolean } = {},
 ) {
   const call: ToolCall = { id: 'call-1', name: READ_FILE, arguments: args }
   return evaluatePermission({
@@ -61,7 +61,6 @@ function evaluate(
     sandboxed: false,
     sandboxAutoAllow: true,
     fullAutonomy: options.fullAutonomy === true,
-    ...(options.privatesOpen === true ? { privatesOpen: true } : {}),
   })
 }
 
@@ -142,13 +141,10 @@ describe('批量路径的权限边界', () => {
     expect(evaluate({ paths: ['src/a.ts', PRIVATE_KEY] }, undefined, { fullAutonomy: true }).action).toBe(
       'deny',
     )
-    // 受托伙伴会话只放开私隐，不放开别的；这里验证开关仍按逐路径生效。
-    expect(
-      evaluate({ paths: ['src/a.ts', PRIVATE_KEY] }, undefined, {
-        fullAutonomy: true,
-        privatesOpen: true,
-      }).action,
-    ).not.toBe('deny')
+    // 逐路径判定：同一批里只要有一条隐私路径，整批拒掉，不靠“先读后筛”。
+    expect(evaluate({ paths: ['src/a.ts', '~/.aws/credentials'] }, undefined, { fullAutonomy: true }).action).toBe(
+      'deny',
+    )
   })
 
   it('applies a deny rule when any path in the batch matches', () => {

@@ -197,7 +197,13 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
     setPermissionNotice('')
     try {
       const result = await window.pilot.openLocalPermission(id)
-      if (result.opened) {
+      if (result.opened && result.message) {
+        setPermissionNotice(
+          id === 'session-proxy'
+            ? t('登录窗口会话代理已安装（随 Pilot 自己运行）：锁屏或登录窗口时也能抓屏并输入密码解锁。')
+            : t(result.message),
+        )
+      } else if (result.opened) {
         setPermissionNotice(t('已打开对应的系统设置页，请在该页里开启或勾选后回到这里。'))
       } else {
         const reason = result.reason || t('没能打开系统设置页，请手动打开系统设置')

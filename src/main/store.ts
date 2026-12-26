@@ -20,7 +20,7 @@ import type { ApiKeyState, ApprovalMode, BatchItem, BatchPlan, BatchPlanInput, C
 import { normalizeTodoPriority } from '../shared/todos'
 import { appendBatchPlan, buildBatchPlan } from '../shared/batches'
 import type { FavoriteFile, FavoriteFileInput } from '../shared/types'
-import type { RemoteDispatchOutcome, Specialist, SpecialistDispatch, SpecialistDispatchInput, SpecialistInput } from '../shared/types'
+import type { RemoteDispatchOutcome } from '../shared/types'
 import { evolutionPolicyKey } from '../shared/evolution'
 import { sanitizeCandidate, sanitizeQualityState } from '../shared/quality'
 import {
@@ -72,6 +72,7 @@ import {
   CHANGE_COMMENT_LINE_LIMIT,
   CHANGE_COMMENT_TEXT_LIMIT,
   sanitizeSession,
+  sanitizeStoredMessage,
   cleanTimeOfDay,
   cleanStartDate,
   nextDailyRun,
@@ -98,11 +99,6 @@ import {
   cleanTodoReferences,
   TODO_MAX_IMAGES,
   TODO_MAX_REFERENCES,
-  sanitizeSpecialist,
-  sanitizeSpecialistDispatch,
-  MAX_SPECIALIST_DISPATCHES,
-  MAX_SPECIALISTS,
-  MAX_SPECIALIST_DEPTH,
   sanitizeRemoteDispatch,
   validRemoteDispatchStatus,
   MAX_REMOTE_DISPATCHES,
@@ -132,7 +128,6 @@ const MAX_IMPORTED_WORKSPACE_SESSIONS = 200
  * 已回报的派单在本地保留多久（7 天）：过了就靠看板的「清理」入口删掉，
  * 未回报的交给用户自己决定（取消/重派/删除）。
  */
-export const SPECIALIST_DISPATCH_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
 
 // 公开 API 仍在 store.ts 导出：调用方不需要知道内部怎么分层。
 // 类型必须用 `export type`：打包器（rolldown）会按运行时导出解析，漏了就直接报
@@ -734,13 +729,6 @@ export class Store {
       benchmarkAdapt: this.state.benchmarkAdapt,
       reflectLastScheduledAt: this.state.reflectLastScheduledAt,
       scheduled: this.state.scheduled,
-      // 专员的职责记录是用户数据：不写进 core 就等于重启后目标、阶段、证据全丢，
-      // 「围绕目标开展工作」变成每次对话都把目标重新问一遍。
-      specialists: this.state.specialists,
-      // 派单记录同样是用户数据：漏写这一行的话，专题板在重启后就空了，
-      // 用户以为派出去的任务「消失了」（读侧 sanitizeSpecialistDispatches 只决定
-      // 磁盘上有什么能读回来，写侧不写就永远是空的）。
-      specialistDispatches: this.state.specialistDispatches,
       // 远程派单台账是控制端的用户数据：不写进 core 就等于重启后看不到派过什么。
       remoteDispatches: this.state.remoteDispatches,
       quickCommands: this.state.quickCommands,
@@ -966,6 +954,7 @@ export class Store {
     to.sessionModelId = from.sessionModelId
     to.evaluationModelIds = [...from.evaluationModelIds]
     to.reviewModelId = from.reviewModelId
+    to.observerModelId = from.observerModelId
     to.reflectModelId = from.reflectModelId
     to.reviewModel = from.reviewModel
     this.normalizeModelSelection()
@@ -1019,6 +1008,8 @@ export class Store {
         keyHint: key ? `••••${key.slice(-4)}` : '',
         // 只报「有密文但读不出」，没配过的行不必多说一句。
         ...(key || !resource.keyCipher ? {} : { keyUnreadable: true }),
+        // 每张卡片各自的余额自动刷新开关；缺省开。
+        autoRefreshBalance: resource.autoRefreshBalance !== false,
       }
     })
   }
@@ -1030,6 +1021,7 @@ export class Store {
       sessionModelId: this.state.settings.sessionModelId,
       evaluationModelIds: [...this.state.settings.evaluationModelIds],
       reviewModelId: this.state.settings.reviewModelId,
+      observerModelId: this.state.settings.observerModelId,
     }
   }
 
@@ -1057,6 +1049,17 @@ export class Store {
       ? this.resourceById(this.state.settings.reviewModelId)
       : null
     return review ? this.targetOf(review) : this.sessionModelTarget()
+  }
+
+  /**
+   * 观察者面板问答用的资源：用户在模型页指定了观察者模型就用它，
+   * 没指定（或指定项已失效）时跟随会话模型。
+   */
+  observerModelTarget(sessionId?: string): JudgeTarget | null {
+    const chosen = this.state.settings.observerModelId
+      ? this.resourceById(this.state.settings.observerModelId)
+      : null
+    return chosen ? this.targetOf(chosen) : this.sessionModelTarget(sessionId)
   }
 
   /** Reflection resource; falls back to the session resource when unset. */
@@ -1133,8 +1136,14 @@ export class Store {
       const model = normalizeOptionalText(entry.model, 200)
       if (!baseUrl || !model) continue
       const existing = entry.id ? this.resourceById(entry.id) : undefined
+      // 没传 autoRefreshBalance 时沿用已存值（新资源默认开），否则整体替换会把
+      // 单张卡片保存顺手把开关重置回开。
+      const autoRefreshBalance =
+        entry.autoRefreshBalance === undefined
+          ? (existing?.autoRefreshBalance ?? true)
+          : entry.autoRefreshBalance !== false
       const resource: PersistedModelResource = existing
-        ? { ...existing, baseUrl, model, enabled: entry.enabled !== false }
+        ? { ...existing, baseUrl, model, enabled: entry.enabled !== false, autoRefreshBalance }
         : {
             id: resourceId(entry.id, seen),
             label: model,
@@ -1144,6 +1153,7 @@ export class Store {
             enabled: entry.enabled !== false,
             keyCipher: null,
             keyPlain: false,
+            autoRefreshBalance,
           }
       // An empty name falls back to the model instead of resurrecting an old label.
       resource.label = normalizeOptionalText(entry.label, 40) || model
@@ -1186,6 +1196,12 @@ export class Store {
     if (settings.reviewModelId && (!review || !review.enabled)) {
       settings.reviewModelId = ''
     }
+    const observer = settings.observerModelId
+      ? this.resourceById(settings.observerModelId)
+      : null
+    if (settings.observerModelId && (!observer || !observer.enabled)) {
+      settings.observerModelId = ''
+    }
     this.syncLegacyModelFields()
   }
 
@@ -1221,6 +1237,15 @@ export class Store {
       }
       settings.reviewModelId = id
     }
+    if (input.observerModelId !== undefined) {
+      const id = typeof input.observerModelId === 'string' ? input.observerModelId.trim() : ''
+      if (id) {
+        const resource = this.resourceById(id)
+        if (!resource) throw new Error('观察者模型必须选择一个已配置的模型资源。')
+        if (!resource.enabled) throw new Error('观察者模型不能使用已停用的模型资源。')
+      }
+      settings.observerModelId = id
+    }
   }
 
   /** Legacy reviewer payload: upsert resources and select them as evaluators. */
@@ -1245,6 +1270,7 @@ export class Store {
             enabled: entry.enabled !== false,
             keyCipher: null,
             keyPlain: false,
+            autoRefreshBalance: true,
           }
       // An empty name falls back to the model instead of resurrecting an old label.
       resource.label = normalizeOptionalText(entry.label, 40) || model
@@ -1266,8 +1292,8 @@ export class Store {
   }
 
   /**
-   * 测试环境验证码固定值。只用于用户自己的测试环境，随 run_tool 注入到
-   * 通过 testTargets 白名单的调用，绝不写进工具代码或日志。
+   * 测试环境验证码固定值。只用于用户自己的测试环境，仅注入到通过
+   * testTargets 白名单的调用，绝不写进工具代码或日志。
    */
   getTestCaptcha(): string | null {
     const { testCaptchaCipher, testCaptchaPlain } = this.state.settings
@@ -1337,6 +1363,9 @@ export class Store {
       reasoningEffort: this.state.settings.reasoningEffort,
       autoReflect: this.state.settings.autoReflect,
       autoEvolve: this.state.settings.autoEvolve,
+      autoRefreshBalance: this.state.settings.autoRefreshBalance,
+      showReasoning: this.state.settings.showReasoning,
+      forceThinkingLocale: this.state.settings.forceThinkingLocale,
       autoContinue: this.state.settings.autoContinue,
       autoContinueLimit: this.state.settings.autoContinueLimit,
       screenshotFeedback: this.state.settings.screenshotFeedback,
@@ -1410,7 +1439,6 @@ export class Store {
       reflectSmtpSecurity: this.state.settings.reflectSmtpSecurity,
       hasSmtpPassword: Boolean(this.getSmtpPassword()),
       hooksEnabled: this.state.settings.hooksEnabled,
-      mcpEnabled: this.state.settings.mcpEnabled,
       relayUrl: this.state.settings.relayUrl,
       globalInstructionsPath: join(
         this.userHome ?? this.root ?? app.getPath('userData'),
@@ -1428,9 +1456,10 @@ export class Store {
       sessionModelId: this.state.settings.sessionModelId,
       evaluationModelIds: [...this.state.settings.evaluationModelIds],
       reviewModelId: this.state.settings.reviewModelId,
+      observerModelId: this.state.settings.observerModelId,
       judgeProviders: this.judgeProviders(),
       defaultWorkspacePath: this.state.settings.defaultWorkspacePath,
-      taskFolderMode: this.state.settings.taskFolderMode,
+      taskFolderMode: this.taskFolderModeEnabled(),
     }
   }
 
@@ -1453,6 +1482,17 @@ export class Store {
     return setting === 'zh-CN' || setting === 'en'
   }
 
+  /**
+   * True only when Settings turns on 「思考强制用界面语言」 AND 「执行过程显示思考」.
+   *
+   * 默认关：思考语言由模型自选（实测强制时输出 token 约翻倍、成本 +55%，判分不变，
+   * 见 `tmp/bench/summary-gap-review.md` §5）。思考不显示时语言看不见，一律走省成本的
+   * 最优策略，开关没开也不强制。
+   */
+  thinkingLocaleForced(): boolean {
+    return this.state.settings.forceThinkingLocale === true && this.state.settings.showReasoning === true
+  }
+
   async updateSettings(input: SettingsUpdate): Promise<SettingsView> {
     // Model resources and reviewer endpoints are validated before anything is
     // mutated: a bad entry must not leave half of the settings applied.
@@ -1471,15 +1511,22 @@ export class Store {
         }
       }
     }
-    applySettingsUpdate(this.state.settings, input, {
-      setTestCaptcha: (value) => this.setTestCaptcha(value),
-      setApiKey: (value) => this.setApiKey(value),
-      setSmtpPassword: (value) => this.setSmtpPassword(value),
-    })
+    applySettingsUpdate(
+      this.state.settings,
+      input,
+      {
+        setTestCaptcha: (value) => this.setTestCaptcha(value),
+        setApiKey: (value) => this.setApiKey(value),
+        setSmtpPassword: (value) => this.setSmtpPassword(value),
+      },
+      // 与运行期同一个判据：界面带上来的是当前显示的有效值，相同不算亲手改过。
+      this.taskFolderModeEnabled(),
+    )
     if (
       input.sessionModelId !== undefined ||
       input.evaluationModelIds !== undefined ||
-      input.reviewModelId !== undefined
+      input.reviewModelId !== undefined ||
+      input.observerModelId !== undefined
     ) {
       this.applyModelSelection(input)
     }
@@ -1808,24 +1855,16 @@ export class Store {
   }
 
   /**
-   * 专员工位的根目录：`<文档>/Pilot/specialists`，与系统默认工作区同一棵树。
+   * 「每个任务一个文件夹」此刻是否生效。
    *
-   * 没有主仓库的专员（无归属的全能员工）在这里各占一个 `spec-<id>` 目录。
-   * 以前这类专员借用「当前活动工作区」，于是所有专员和用户的项目共用一个目录：
-   * 一个专员的半成品会出现在别人的工作区里，侧栏也会把它们混成同一个项目。
-   *
-   * 拿不到文档目录（非 Electron 环境、文档目录只读）时退回默认工作区下的
-   * `specialists`；两者都没有返回空串，调用方给出「先填主仓库」的可读错误。
+   * 用户亲手选过就按他的选择；没选过时系统默认工作区（文档 / Pilot，所有任务
+   * 共用的工作台）默认开，每个任务各占一个目录才不会互相覆盖；用户自己指定
+   * 的默认工作区本就是项目目录，保持关。
    */
-  specialistDeskRoot(): string {
-    try {
-      const documents = String(app.getPath('documents') || '').trim()
-      if (documents) return join(documents, 'Pilot', 'specialists')
-    } catch {
-      // 没有真的 Electron（单测）：退到默认工作区。
-    }
-    const fallback = this.defaultWorkspacePath()
-    return fallback ? join(fallback, 'specialists') : ''
+  taskFolderModeEnabled(): boolean {
+    if (this.state.settings.taskFolderModePinned) return this.state.settings.taskFolderMode
+    // 还没准备出默认工作区（或它已被清掉）时不算「系统默认工作区下」，保持旧默认关。
+    return !this.state.settings.defaultWorkspacePinned && this.defaultWorkspacePath() !== null
   }
 
   /**
@@ -2004,7 +2043,7 @@ export class Store {
    * 一行都不用改。
    */
   private async taskDirectoryFor(parentPath: string, title?: string): Promise<string> {
-    if (!this.state.settings.taskFolderMode) return parentPath
+    if (!this.taskFolderModeEnabled()) return parentPath
     const parent = this.workspaceRecord(parentPath)
     // 任务目录里的任务不再往下套一层子目录。
     if (!parent || parent.parentPath) return parentPath
@@ -2142,16 +2181,6 @@ export class Store {
           this.state.settings.defaultWorkspacePath = to
           break
         }
-      }
-    }
-    // 专员面板里勾选的主仓库/成员仓库/范围清单也指向这个工作区，一起换。
-    for (const specialist of this.state.specialists) {
-      if (remap.has(specialist.primaryRoot)) specialist.primaryRoot = remap.get(specialist.primaryRoot)!
-      if (specialist.memberRoots?.length) {
-        specialist.memberRoots = specialist.memberRoots.map((entry) => remap.get(entry) ?? entry)
-      }
-      if (specialist.workspacePaths?.length) {
-        specialist.workspacePaths = specialist.workspacePaths.map((entry) => remap.get(entry) ?? entry)
       }
     }
     await this.save()
@@ -2362,12 +2391,57 @@ export class Store {
       changeComments: [...(session.changeComments ?? [])],
       ...(session.memoryIds?.length ? { memoryIds: [...session.memoryIds] } : {}),
       ...(session.summary ? { summary: session.summary } : {}),
-      // 这两项只挂在 `Session` 上、不在 `SessionSummary` 里，所以 `summary()` 展开
-      // 不会带上它们。`ensureSpecialistDesk` 靠 `desk` 判断「这条会话是我们建的
-      // 工位、可以迁到专属目录」，漏了它老工作台就永远留在用户的活动工作区里。
-      ...(session.specialistId ? { specialistId: session.specialistId } : {}),
-      ...(session.desk ? { desk: true } : {}),
     }
+  }
+
+  /**
+   * 手机端分页用的会话视图：不读转写正文。
+   *
+   * 正文已经在内存里时直接返回 `session(id)`（与以前完全一致）；没加载过的会话
+   * 只读元数据分片，避免为了手机上翻 25 条问答把上百 MB 的 .messages.jsonl 整个
+   * parse 进内存（实测 95 MB 的一份要 0.85 s，而且把 Electron 主进程连同其它手机请求
+   * 一起卡住）。`messages` 这里固定为空，由 `tailMessages()` 单独给尾部。
+   */
+  sessionHead(id: string): Session | null {
+    const entry = this.state.sessions.find((item) => item.id === id)
+    if (!entry) return null
+    if (this.bodies.get(entry)?.loaded) return this.session(id)
+    const view = (head: Session | null): Session => ({
+      ...this.summary(entry),
+      messages: [],
+      queue: head?.queue ?? [],
+      todos: head?.todos ?? [],
+      batches: head?.batches ?? null,
+      changeComments: [...(head?.changeComments ?? [])],
+      ...(head?.memoryIds?.length ? { memoryIds: [...head.memoryIds] } : {}),
+    })
+    try {
+      return view(sanitizeSession(this.storage().readShardSync(entry.id)))
+    } catch {
+      // 分片读不出来时退回摘要字段：手机端至少能看到列表里的会话。
+      return view(null)
+    }
+  }
+
+  /**
+   * 手机端分页要的那段转写：正文已加载就用内存里的；否则从 .messages.jsonl
+   * 尾部倒着读，`wants` 说够一页就停。`atStart` 为 true 表示读到的是完整转写
+   * （文件头已到或本身就是全量），此时 hasMore/条数都按全文算。
+   */
+  tailMessages(
+    id: string,
+    wants: (messages: StoredMessage[]) => boolean,
+  ): { messages: StoredMessage[]; atStart: boolean } | null {
+    const entry = this.state.sessions.find((item) => item.id === id)
+    if (!entry) return null
+    if (this.bodies.get(entry)?.loaded) return { messages: entry.messages, atStart: true }
+    const storage = this.storage()
+    if (!storage.hasMessagesFile(id)) {
+      // 旧布局：转写还内嵌在分片里，只能整段读（与改动前一致）。
+      const parsed = sanitizeSession(storage.readSessionSync(id))
+      return { messages: parsed?.messages ?? [], atStart: true }
+    }
+    return storage.readMessagesTailSync(id, sanitizeStoredMessage, wants)
   }
 
   /**
@@ -2497,7 +2571,7 @@ export class Store {
 
   async createSession(
     workspacePath: string,
-    options: { kind?: SessionKind; review?: ReviewScope; title?: string; desk?: boolean } = {},
+    options: { kind?: SessionKind; review?: ReviewScope; title?: string } = {},
   ): Promise<Session> {
     // 没给路径就落到默认工作区：顶栏「新建任务」在刚装好的机器上不该先弹一个
     // 选文件夹的框，普通用户并不知道「工作区」是什么。仍然没得落才报错。
@@ -2511,10 +2585,8 @@ export class Store {
     // 「每个任务一个文件夹」：任务目录真建在磁盘上并登记成父工作区的子目录，
     // 会话的 workspacePath 直接指向它，于是沙箱、回退点、写账本、变更审阅都
     // 天然按这个目录工作，不需要改引擎。复盘会话是只读的，不单独开目录。
-    // 专员工作台（`desk`）直接落在可写根上：它是这个岗位长期干活的地方，
-    // 不是一次性任务，套一层 TASK-* 会把沙箱与回退点都关进子目录里。
     const sessionPath =
-      kind === 'coding' && !options.desk
+      kind === 'coding'
         ? await this.taskDirectoryFor(parentPath, options.title)
         : parentPath
     const session: Session = {
@@ -2538,10 +2610,6 @@ export class Store {
       kind,
       review,
       reviewReport: null,
-      // 工作台会话要留个记号：专员没有主仓库时，未打开过工作台的老版本会把它建在
-      // 「当前活动工作区」里；靠这个标记才能把它迁到专属工位，而不误伤用户自己
-      // 认领给专员的那条项目会话。
-      ...(options.desk ? { desk: true } : {}),
       messages: [],
       queue: [],
       todos: [],
@@ -2554,9 +2622,7 @@ export class Store {
       .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))
     if (workspaceSessions.length > 200) {
       const removable = workspaceSessions
-        // 已被专员认领的会话是那个岗位的工作台，删掉记录里就会指向一条不存在的
-        // 会话（专员从此没法开工），所以自动清理只动普通任务会话。
-        .filter((entry) => !this.running.has(entry.id) && !entry.specialistId)
+        .filter((entry) => !this.running.has(entry.id))
         .slice(0, workspaceSessions.length - 200)
       const removeIds = new Set(removable.map((entry) => entry.id))
       this.state.sessions = this.state.sessions.filter((entry) => !removeIds.has(entry.id))
@@ -2599,7 +2665,7 @@ export class Store {
   /**
    * 把一条会话换到另一个工作区。
    *
-   * 只有一个真实用途：专员的工作台会话从「借用的共享目录」迁到自己的专属工位。
+   * 把一条会话换到另一个工作区：目录变了，沙箱边界跟着变。
    * 会话的消息、待办、分回执点都按会话 id 存，不跟着目录走，所以换工作区不丢历史；
    * 换掉的是「这条会话能读写哪个目录」，也就是沙箱边界。
    */
@@ -2618,11 +2684,6 @@ export class Store {
   async deleteSession(id: string): Promise<void> {
     this.state.sessions = this.state.sessions.filter((session) => session.id !== id)
     this.state.scheduled = this.state.scheduled.filter((task) => task.sessionId !== id)
-    // 会话没了，专员就失去了执行者：保留记录（目标还在），但把引用清空，
-    // 否则下次唤醒会往一条不存在的会话里塞消息。
-    this.state.specialists = this.state.specialists.map((specialist) =>
-      specialist.sessionId === id ? { ...specialist, sessionId: '' } : specialist,
-    )
     if (this.state.activeSession === id) {
       this.state.activeSession = this.sessions(this.state.activeWorkspace ?? '')[0]?.id ?? null
     }
@@ -3015,9 +3076,7 @@ export class Store {
     // 转过来的排队项带着图片：不写进去，用户按「转待办」那一刻图就没了。
     const images = cleanTodoImages(attachments.images)
     const references = cleanTodoReferences(attachments.references)
-    // 归属随会话落盘：记在专员常驻会话里的待办就是它的活，工作台按这个标记
-    // 认领；普通工作区会话里的待办没有标记，工作台不会把它们捞过来。
-    const ownerId = this.specialistOfSession(sessionId)
+    // 归属随会话落盘。
     const todo: TodoItem = {
       id: randomUUID(),
       sessionId,
@@ -3025,7 +3084,6 @@ export class Store {
       status: 'pending',
       priority: normalizeTodoPriority(priority),
       source,
-      ...(ownerId ? { specialistId: ownerId } : {}),
       ...(dedupeId ? { clientId: dedupeId } : {}),
       ...(images.length > 0 ? { images } : {}),
       ...(references.length > 0 ? { references } : {}),
@@ -3277,315 +3335,6 @@ export class Store {
     return this.benchmarkAdapt()
   }
 
-  /**
-   * 专员的职责记录。「专员 = 一个常驻会话 + 一份职责记录」：记录不存消息，只存
-   * 负责什么、怎么算完成、当前阶段与最近证据，所以这里返回拷贝，调用方改本地
-   * 对象不会静默改到磁盘状态。
-   */
-  specialists(): Specialist[] {
-    return this.state.specialists.map((specialist) => ({
-      ...specialist,
-      memberRoots: [...specialist.memberRoots],
-      goals: specialist.goals.map((goal) => ({ ...goal })),
-      evidence: specialist.evidence.map((entry) => ({ ...entry })),
-      capabilities: [...specialist.capabilities],
-      ...(specialist.keywords ? { keywords: [...specialist.keywords] } : {}),
-    }))
-  }
-
-  /**
-   * 专员派出去的任务，新的在前。传 specialistId 只看一个人的。
-   *
-   * 这里只返回静态记录：跑没跑完由调用方拿 sessionId 去问会话本身。
-   */
-  specialistDispatches(specialistId?: string): SpecialistDispatch[] {
-    const key = (specialistId ?? '').trim()
-    return this.state.specialistDispatches
-      .filter((entry) => !key || entry.specialistId === key)
-      .map((entry) => ({ ...entry }))
-  }
-
-  /** 记一条已经发出去的派单，返回该专员的最新派单列表。 */
-  async recordSpecialistDispatch(input: SpecialistDispatchInput): Promise<SpecialistDispatch[]> {
-    const dispatch = sanitizeSpecialistDispatch({
-      ...input,
-      id: randomUUID(),
-      createdAt: new Date().toISOString(),
-    })
-    if (!dispatch) throw new Error('派单记录不完整：缺少专员或会话')
-    this.state.specialistDispatches = [dispatch, ...this.state.specialistDispatches].slice(
-      0,
-      MAX_SPECIALIST_DISPATCHES,
-    )
-    await this.save()
-    return this.specialistDispatches(dispatch.specialistId)
-  }
-
-  async removeSpecialistDispatch(id: string): Promise<void> {
-    this.state.specialistDispatches = this.state.specialistDispatches.filter(
-      (entry) => entry.id !== id,
-    )
-    await this.save()
-  }
-
-  async clearSpecialistDispatches(specialistId: string): Promise<void> {
-    this.state.specialistDispatches = this.state.specialistDispatches.filter(
-      (entry) => entry.specialistId !== specialistId,
-    )
-    await this.save()
-  }
-
-  /**
-   * 把一条排队中的派单标记成「已经投出去了」：写上真正的落点会话。
-   *
-   * 排队与投递拆成两步，是因为槽位不足时根本不该去选工作区/开会话——那会在
-   * 磁盘上留下一条没有任务语境的空会话。所以先记 `pending`，等腾出槽位再补上
-   * 落点。`createdAt` 一并改成投递时刻：看板按它排序才看得出「刚派出去」。
-   */
-  async deliverSpecialistDispatch(
-    id: string,
-    patch: { sessionId: string; workspacePath: string; targetName: string },
-  ): Promise<void> {
-    const index = this.state.specialistDispatches.findIndex((entry) => entry.id === id)
-    if (index < 0) return
-    const current = this.state.specialistDispatches[index]
-    if (!current) return
-    const next: SpecialistDispatch = {
-      ...current,
-      sessionId: patch.sessionId,
-      workspacePath: patch.workspacePath,
-      targetName: patch.targetName,
-      createdAt: new Date().toISOString(),
-    }
-    delete next.pending
-    this.state.specialistDispatches[index] = next
-    await this.save()
-  }
-
-  /**
-   * 给派单打上「结果已回报给专员」的时间戳。
-   *
-   * 只做幂等标记，不发消息：发什么、发给谁由 runner 的派单监控决定。
-   * 返回 false 表示记录已经不在了（看板里被删），调用方不用再发。
-   */
-  async markSpecialistDispatchReported(id: string, at = new Date().toISOString()): Promise<boolean> {
-    const index = this.state.specialistDispatches.findIndex((entry) => entry.id === id)
-    if (index < 0) return false
-    const current = this.state.specialistDispatches[index]
-    if (!current) return false
-    this.state.specialistDispatches[index] = { ...current, reportedAt: at }
-    await this.save()
-    return true
-  }
-
-  /**
-   * 远程派单结算：写下结论（remoteOutcome / remoteSettledAt）并标为已回报（reportedAt）。
-   *
-   * 三件事一起写：只写结论不标回报，下一轮轮询还会再查再投；只标回报不写结论，
-   * 看板就永远停在「远程执行」。记录已经不在了（看板里被删）时返回 false。
-   */
-  async settleSpecialistDispatchRemote(
-    id: string,
-    outcome: RemoteDispatchOutcome,
-    at = new Date().toISOString(),
-  ): Promise<boolean> {
-    const index = this.state.specialistDispatches.findIndex((entry) => entry.id === id)
-    if (index < 0) return false
-    const current = this.state.specialistDispatches[index]
-    if (!current) return false
-    this.state.specialistDispatches[index] = {
-      ...current,
-      remoteOutcome: outcome,
-      remoteSettledAt: at,
-      reportedAt: current.reportedAt || at,
-    }
-    await this.save()
-    return true
-  }
-
-  /**
-   * 取消一条派单：记录上打 `reportedAt`，看板不再把它当「未回报」。
-   *
-   * 停掉落点会话的 run 是调用方（runner / IPC）的事：store 只碰记录。
-   * 记录已不存在时返回 false，不抛错。
-   */
-  async cancelSpecialistDispatch(id: string): Promise<boolean> {
-    return this.markSpecialistDispatchReported(id)
-  }
-
-  /**
-   * 按原内容与专员重新登记一条派单，投到新选定的落点会话。
-   *
-   * 原记录保留不动（那是历史），新的一条不带 `reportedAt` / `remoteOutcome` /
-   * `pending`：它是全新发出的一单，等结果回来再结算。
-   */
-  async redispatchSpecialistDispatch(
-    id: string,
-    target: { sessionId: string; workspacePath: string; targetName: string },
-  ): Promise<SpecialistDispatch[]> {
-    const source = this.state.specialistDispatches.find((entry) => entry.id === id)
-    if (!source) throw new Error('派单记录不存在，可能已被清理')
-    const dispatch = sanitizeSpecialistDispatch({
-      specialistId: source.specialistId,
-      sessionId: target.sessionId,
-      workspacePath: target.workspacePath,
-      hostId: '',
-      targetName: target.targetName || source.targetName,
-      content: source.content,
-      source: source.source,
-      id: randomUUID(),
-      createdAt: new Date().toISOString(),
-    })
-    if (!dispatch) throw new Error('派单记录不完整：缺少专员或会话')
-    this.state.specialistDispatches = [dispatch, ...this.state.specialistDispatches].slice(
-      0,
-      MAX_SPECIALIST_DISPATCHES,
-    )
-    await this.save()
-    return this.specialistDispatches(source.specialistId)
-  }
-
-  /**
-   * 清理遗留派单：本地落点会话已经不存在的（看板一直显示 missing），或已回报
-   * 超过 7 天的。排队中的不删（它还没选落点），远程派单也不算会话丢失
-   * （落点在对方机器上，本机查不到不代表没了）。
-   *
-   * 返回删掉的条数；没有可删的不写盘。
-   */
-  async cleanupSpecialistDispatches(
-    specialistId?: string,
-    now: number = Date.now(),
-  ): Promise<number> {
-    const key = (specialistId ?? '').trim()
-    const shouldDrop = (entry: SpecialistDispatch): boolean => {
-      if (key && entry.specialistId !== key) return false
-      if (entry.pending === true) return false
-      if (!entry.hostId && !this.session(entry.sessionId)) return true
-      if (entry.reportedAt) {
-        const at = Date.parse(entry.reportedAt)
-        if (Number.isFinite(at) && now - at > SPECIALIST_DISPATCH_RETENTION_MS) return true
-      }
-      return false
-    }
-    const next = this.state.specialistDispatches.filter((entry) => !shouldDrop(entry))
-    const removed = this.state.specialistDispatches.length - next.length
-    if (removed === 0) return 0
-    this.state.specialistDispatches = next
-    await this.save()
-    return removed
-  }
-
-  /** 某个专员派生出来的直接下属；提示词与 list 用它展示组织关系。 */
-  specialistChildren(parentId: string): Specialist[] {
-    return this.specialists().filter((specialist) => specialist.parentId === parentId)
-  }
-
-  /**
-   * 派生层级：顶层专员为 0，它派生的是 1，依此类推。沿 parentId 上溯，遇到环
-   * （旧存档/手改文件）就在已见集合处停下，不报错也不死循环。
-   */
-  specialistDepth(id: string): number {
-    const seen = new Set<string>([id])
-    let depth = 0
-    let current = this.state.specialists.find((entry) => entry.id === id)
-    while (current?.parentId && !seen.has(current.parentId) && depth < MAX_SPECIALIST_DEPTH + 5) {
-      seen.add(current.parentId)
-      current = this.state.specialists.find((entry) => entry.id === current?.parentId)
-      if (!current) break
-      depth += 1
-    }
-    return depth
-  }
-
-  specialist(id: string): Specialist | undefined {
-    return this.specialists().find((specialist) => specialist.id === id)
-  }
-
-  /** 会话绑定的专员（提示词注入用）；没绑定返回 undefined。 */
-  specialistForSession(sessionId: string): Specialist | undefined {
-    const session = this.state.sessions.find((entry) => entry.id === sessionId)
-    const id = session?.specialistId
-    return id ? this.specialist(id) : undefined
-  }
-
-  /**
-   * 新建或更新一条专员记录。`id` 不存在就新建；存在就按传入字段合并，
-   * 没传的字段保持原值（模型只改阶段时不该把目标清空）。
-   */
-  async saveSpecialist(input: SpecialistInput): Promise<Specialist> {
-    const existing = input.id ? this.state.specialists.find((entry) => entry.id === input.id) : undefined
-    if (!existing && this.state.specialists.length >= MAX_SPECIALISTS) {
-      throw new Error(`最多 ${MAX_SPECIALISTS} 个专员`)
-    }
-    const merged = sanitizeSpecialist({
-      ...(existing ?? {}),
-      ...input,
-      id: existing?.id ?? input.id ?? `sp-${randomUUID()}`,
-      updatedAt: now(),
-    })
-    if (!merged) throw new Error('专员的名称必填（主仓库可留空，留空即无归属的全能员工）')
-    this.state.specialists = existing
-      ? this.state.specialists.map((entry) => (entry.id === merged.id ? merged : entry))
-      : [merged, ...this.state.specialists]
-    await this.save()
-    return { ...merged }
-  }
-
-  async removeSpecialist(id: string): Promise<void> {
-    this.state.specialists = this.state.specialists.filter((entry) => entry.id !== id)
-    // 会话上的引用一并清掉，否则提示词还会去找一条不存在的专员。
-    for (const session of this.state.sessions) {
-      if (session.specialistId === id) delete session.specialistId
-    }
-    // 派单历史同样跟着走：看板按 specialistId 查，留着就是一批永远点不开的孤儿。
-    this.state.specialistDispatches = this.state.specialistDispatches.filter(
-      (entry) => entry.specialistId !== id,
-    )
-    await this.save()
-  }
-
-  /**
-   * 把专员挂到一条会话上（一个专员一个工作台，一个工作台只服务一个专员）。
-   * 传空串解绑。双向写：专员记 sessionId，会话记 specialistId，两边之一丢了
-   * 都还能从另一边恢复。
-   */
-  async bindSpecialist(specialistId: string, sessionId: string): Promise<Specialist> {
-    const specialist = this.state.specialists.find((entry) => entry.id === specialistId)
-    if (!specialist) throw new Error('专员不存在')
-    if (sessionId && !this.state.sessions.some((entry) => entry.id === sessionId)) {
-      throw new Error('会话不存在')
-    }
-    // 这条会话原本服务的另一个专员先解绑，避免两人共用一条会话记录。
-    for (const other of this.state.specialists) {
-      if (other.id !== specialistId && other.sessionId === sessionId && sessionId) {
-        other.sessionId = ''
-      }
-    }
-    for (const session of this.state.sessions) {
-      if (session.id === sessionId) {
-        if (sessionId) session.specialistId = specialistId
-        else delete session.specialistId
-      }
-    }
-    specialist.sessionId = sessionId
-    specialist.updatedAt = now()
-    await this.save()
-    return { ...specialist }
-  }
-
-  /**
-   * 这条会话是不是某个专员的常驻会话。专员的待办与定时任务按它落归属：
-   * 普通工作区会话（含派单开的执行会话）一律没有主人，工作台也不会显示它们的项。
-   * 要求专员当前就坐在这条会话上，换过工作台的旧会话不跟着认领。
-   */
-  private specialistOfSession(sessionId: string): string | undefined {
-    const session = this.state.sessions.find((entry) => entry.id === sessionId)
-    const id = session?.specialistId
-    if (!id) return undefined
-    return this.state.specialists.find((entry) => entry.id === id && entry.sessionId === sessionId)
-      ?.id
-  }
-
   scheduledTasks(sessionId: string): ScheduledTask[] {
     return this.state.scheduled
       .filter((task) => task.sessionId === sessionId)
@@ -3689,36 +3438,11 @@ export class Store {
     }
   }
 
-  /**
-   * 派单落点：给了专员就改到它的常驻会话执行，没给就留在调用方会话。
-   *
-   * 专员不存在 / 还没绑会话 / 绑的会话已被删都直接报错。静默回退到当前
-   * 会话会让用户以为任务已经派下去，明天到点才发现是另一个会话在干。
-   */
-  private resolveScheduleTarget(
-    sessionId: string,
-    specialistRef?: string,
-  ): { sessionId: string; specialistId?: string } {
-    const ref = typeof specialistRef === 'string' ? specialistRef.trim() : ''
-    if (!ref) return { sessionId }
-    const specialist = this.state.specialists.find(
-      (entry) => entry.id === ref || entry.name === ref,
-    )
-    if (!specialist) throw new Error(`专员不存在：${ref}`)
-    if (!specialist.sessionId) {
-      throw new Error(`专员「${specialist.name}」还没有常驻会话，先给它建一个再派任务`)
-    }
-    if (!this.state.sessions.some((entry) => entry.id === specialist.sessionId)) {
-      throw new Error(`专员「${specialist.name}」的会话已不存在，重新绑定后再派任务`)
-    }
-    return { sessionId: specialist.sessionId, specialistId: specialist.id }
-  }
-
   async addScheduledTask(
     sessionId: string,
     input: ScheduledTaskInput,
   ): Promise<ScheduledTask> {
-    const target = this.resolveScheduleTarget(sessionId, input.specialistId)
+    const target = { sessionId }
     const session = this.state.sessions.find((entry) => entry.id === target.sessionId)
     if (!session) throw new Error('Session not found')
     const content = input.content.replace(/\s+/g, ' ').trim().slice(0, 4_000)
@@ -3735,12 +3459,9 @@ export class Store {
       throw new Error('文件变化触发需要填一个工作区内的相对路径，例如 src/index.ts 或 src')
     }
     const schedule = this.scheduleNext(kind, input)
-    // 派给某专员时用那个专员；在专员自己的会话里建的，也算它的活。
-    const ownerId = target.specialistId ?? this.specialistOfSession(target.sessionId)
     const task: ScheduledTask = {
       id: randomUUID(),
       sessionId: target.sessionId,
-      ...(ownerId ? { specialistId: ownerId } : {}),
       content,
       kind,
       ...(schedule.cron ? { cron: schedule.cron } : {}),
@@ -3777,15 +3498,6 @@ export class Store {
       const content = input.content.replace(/\s+/g, ' ').trim().slice(0, 4_000)
       if (!content) throw new Error('定时任务内容不能为空')
       task.content = content
-    }
-    // 改派：给了专员就换到它的会话，传空串就收回「当前会话自己干」。
-    if (input.specialistId !== undefined) {
-      const target = this.resolveScheduleTarget(sessionId, input.specialistId)
-      task.sessionId = target.sessionId
-      // 收回派单后若落点本身就是专员的常驻会话，它仍然是那个专员的活。
-      const ownerId = target.specialistId ?? this.specialistOfSession(target.sessionId)
-      if (ownerId) task.specialistId = ownerId
-      else delete task.specialistId
     }
     const nextKind: ScheduleKind =
       input.kind === 'interval' ||

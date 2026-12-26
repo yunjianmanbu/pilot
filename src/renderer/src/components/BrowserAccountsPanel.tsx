@@ -149,6 +149,16 @@ function leasedElsewhere(account: BrowserAccountView, sessionId: string): boolea
 }
 
 /**
+ * 「打开」按钮此刻该说什么。
+ *
+ * 左下角统一账号入口不属于任何一个会话：点「打开」只把窗口拉起来，不查会话租约、
+ * 也不把账号绑到当前会话，所以按钮只看窗口开没开，不看谁在用。
+ */
+export function openActionFor(account: BrowserAccountView): { label: string } {
+  return { label: account.running ? t('切到窗口') : t('打开') }
+}
+
+/**
  * 登录态徽标文案。
  *
  * 刻意不跟 `unknown` 含糊成「未知」：探针只在真的读到页面时才给结论。但「没查过」
@@ -419,21 +429,15 @@ export function BrowserAccountsPanel({
 
   const openAccount = useCallback(
     (account: BrowserAccountView) => {
+      // 统一入口只负责把窗口拉起来：不传 bindSessionId、不带 takeOver。
+      // 主进程收到不带会话的 open 走 service.open，不查租约也不绑定当前会话。
       void run(
         `open:${account.id}`,
-        () =>
-          window.pilot.browserAccounts.open(
-            account.id,
-            sessionId ? { bindSessionId: sessionId } : undefined,
-          ),
-        (result) =>
-          replacedNotice(
-            result,
-            t('「{v1}」的浏览器已拉起，登录一次就长期有效。', { v1: account.label }),
-          ),
+        () => window.pilot.browserAccounts.open(account.id),
+        t('「{v1}」的浏览器已拉起，登录一次就长期有效。', { v1: account.label }),
       )
     },
-    [run, sessionId],
+    [run],
   )
 
   const toggleBind = useCallback(
@@ -449,26 +453,6 @@ export function BrowserAccountsPanel({
           if (!bound) return t('「{v1}」已从本会话解绑。', { v1: account.label })
           return replacedNotice(result, t('「{v1}」已绑定到本会话。', { v1: account.label }))
         },
-      )
-    },
-    [onError, run, sessionId],
-  )
-
-  /** 窗口被别的会话占着时接管：用户明确点了才算同意，否则两边会互相打断。 */
-  const takeOverAccount = useCallback(
-    (account: BrowserAccountView) => {
-      if (!sessionId) {
-        onError(t('先打开一个会话，再决定这个账号归它用。'))
-        return
-      }
-      void run(
-        `take:${account.id}`,
-        () =>
-          window.pilot.browserAccounts.open(account.id, {
-            bindSessionId: sessionId,
-            takeOver: true,
-          }),
-        t('已接管「{v1}」的窗口，原会话再来操作时会先看到占用提示。', { v1: account.label }),
       )
     },
     [onError, run, sessionId],
@@ -555,24 +539,19 @@ export function BrowserAccountsPanel({
             label: name,
             profileDir: candidate.profileDir,
           })
-          const imported =
+          // 导入也只登记入账号库：不自动绑定到当前会话，要用哪个号由用户自己决定。
+          return (
             next.accounts.find((item) => item.profileDir.replace(/\\/g, '/').toLowerCase() === normalized) ??
             null
-          if (imported && sessionId) {
-            await window.pilot.browserAccounts.bind(sessionId, imported.id, true)
-          }
-          return imported
+          )
         },
         (result) =>
           result
-            ? t('已导入「{v1}」{v2}，登录态直接从原目录继承，不用重新扫码。', {
-                v1: name,
-                v2: sessionId ? t('并绑定到本会话') : '',
-              })
+            ? t('已导入「{v1}」，登录态直接从原目录继承，不用重新扫码。', { v1: name })
             : t('已导入「{v1}」。', { v1: name }),
       )
     },
-    [run, sessionId],
+    [run],
   )
 
   if (!snap) {
@@ -776,7 +755,7 @@ export function BrowserAccountsPanel({
                     ) : (
                       <PlusIcon width={14} height={14} />
                     )}
-                    {sessionId ? t('导入并绑定本会话') : t('导入这个账号')}
+                    {t('导入这个账号')}
                   </button>
                 </div>
               </article>
@@ -906,7 +885,7 @@ export function BrowserAccountsPanel({
                           ) : (
                             <PlayIcon width={14} height={14} />
                           )}
-                          {account.running ? t('切到窗口') : t('打开')}
+                          {openActionFor(account).label}
                         </button>
                         <button
                           type="button"
@@ -998,16 +977,6 @@ export function BrowserAccountsPanel({
                             disabled={busy === `keep:${account.id}`}
                           >
                             {t('本会话只用这个')}
-                          </button>
-                        ) : null}
-                        {busyElsewhere ? (
-                          <button
-                            type="button"
-                            className="button small ghost"
-                            onClick={() => takeOverAccount(account)}
-                            disabled={busy === `take:${account.id}`}
-                          >
-                            {t('接管这个窗口')}
                           </button>
                         ) : null}
                         {account.running && !account.owned ? (

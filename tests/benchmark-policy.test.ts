@@ -94,7 +94,7 @@ describe('benchmark tool policy', () => {
     const workspacePath = join(root, 'run')
     await mkdir(workspacePath, { recursive: true })
     try {
-      const listing = { name: 'list_directory', arguments: { path: '.' } }
+      const listing = { name: 'read_file', arguments: { path: '.' } }
       const { client } = scripted(Array.from({ length: 12 }, () => listing))
       const runner = createBenchmarkTaskRunner({ client, addendumFor: () => '', shellMode: true })
       const result = await runner({

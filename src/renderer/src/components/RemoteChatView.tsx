@@ -9,15 +9,29 @@
  * 同一次运行在本机和远程看起来像两个产品。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import type { RemoteHostView, Session } from '../../../shared/types'
-import { buildTranscript, type UIMessage } from '../ui'
+import type { RemoteHostView, RunEvent, Session } from '../../../shared/types'
+import { buildTranscript, liveAnswerText, liveProcess, type UIMessage } from '../ui'
 import { AssistantMessageRow, UserMessageRow } from './chat/message-rows'
+import { Markdown } from './Markdown'
 import { ProcessBox } from './ProcessBox'
-import { SendIcon, StopIcon } from '../icons'
+import { ThinkingIndicator } from './chat/panels'
+import { InfoIcon, PilotMark, SendIcon, StopIcon } from '../icons'
 import { t } from '../i18n'
+import {
+  emptyRemoteLive,
+  readCachedRemoteSession,
+  reduceRemoteLive,
+  settleRemoteLive,
+  writeCachedRemoteSession,
+  type RemoteLiveState,
+} from '../remote-session-live'
 
-/** 远程会话在跑时的刷新间隔：比本机的流式事件粗，但一次请求只取一页历史。 */
+/** 兜底轮询：事件断流（对端旧版本不发事件、或连接抖动）时的刷新间隔。 */
 const POLL_MS = 2500
+/** 事件链路还活着时，低频兜底（只防止极端漏事件，不参与流式渲染）。 */
+const EVENT_FALLBACK_POLL_MS = 12000
+/** 超过这么久没有收到本会话事件，就当作事件断流，退回定时拉整包。 */
+const EVENT_ALIVE_MS = 8000
 
 /**
  * 中继只保证「这是一个 JSON 对象」，类型收窄要在这里做。
@@ -38,6 +52,10 @@ interface RemoteChatViewProps {
   host: RemoteHostView
   sessionId: string
   onError: (message: string) => void
+  /** 订阅被控端推来的运行事件（App.tsx 把 `remote.event` 交到这里）。 */
+  subscribeEvents?: (sink: (hostId: string, event: RunEvent) => void) => () => void
+  /** 执行过程里是否显示思考步骤（本机设置，默认关）。 */
+  showReasoning?: boolean
 }
 
 function errorMessage(error: unknown): string {
@@ -48,52 +66,184 @@ export function RemoteChatView({
   host,
   sessionId,
   onError,
+  subscribeEvents,
+  showReasoning = false,
 }: RemoteChatViewProps): ReactElement {
-  const [session, setSession] = useState<Session | null>(null)
+  const [session, setSession] = useState<Session | null>(() =>
+    readCachedRemoteSession(host.id, sessionId),
+  )
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
+  const [liveState, setLiveState] = useState<RemoteLiveState>(() => emptyRemoteLive(sessionId))
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickToBottom = useRef(true)
+  /** 事件归约的最新状态：sink 在回调里直接读写，不依赖渲染时的闭包值。 */
+  const liveRef = useRef<RemoteLiveState>(liveState)
+  /** 增量按帧合并：一段回复常常一帧里来十几条 `message.delta`。 */
+  const pendingDeltas = useRef<{ runId: string; text: string; reasoning: string } | null>(null)
+  const deltaFrame = useRef<number | null>(null)
 
-  const load = useCallback(async (): Promise<void> => {
+  const load = useCallback(async (): Promise<boolean> => {
     try {
       const raw = await window.pilot.openRemoteSession(host.id, sessionId)
       const next = pickRemoteSession(raw)
-      if (next) setSession(next)
+      if (next) {
+        writeCachedRemoteSession(host.id, sessionId, next)
+        setSession(next)
+        // 落盘状态已经是「没在跑」，但本地 live 还挂着 running，且事件已经断流：
+        // 说明 run.completed 丢了（旧版被控端不发事件、或连接抖动），清掉 live
+        // 让落盘结果接管；事件还活着时不动，避免把刚起步的一轮误清。
+        const stale = Date.now() - liveRef.current.lastEventAt > EVENT_ALIVE_MS
+        if (!next.running && stale && liveRef.current.live?.status === 'running') {
+          const settled: RemoteLiveState = { ...liveRef.current, live: null, reload: false }
+          liveRef.current = settled
+          setLiveState(settled)
+        }
+      }
       setLoadError('')
+      return next !== null
     } catch (error) {
       setLoadError(errorMessage(error))
+      return false
     } finally {
       setLoading(false)
     }
   }, [host.id, sessionId])
 
   useEffect(() => {
-    setLoading(true)
-    setSession(null)
+    // 切会话时先拆掉上一会话挂着的增量帧，免得旧会话的文本落到新会话的 live 上。
+    if (deltaFrame.current !== null) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(deltaFrame.current)
+      else window.clearTimeout(deltaFrame.current)
+      deltaFrame.current = null
+    }
+    pendingDeltas.current = null
+    const cached = readCachedRemoteSession(host.id, sessionId)
+    setLoading(!cached)
+    setSession(cached)
+    setLoadError('')
     stickToBottom.current = true
+    const initial = emptyRemoteLive(sessionId)
+    liveRef.current = initial
+    pendingDeltas.current = null
+    setLiveState(initial)
     void load()
-  }, [load])
+  }, [host.id, sessionId, load])
 
-  // 会话在跑的时候才轮询：跑完就停，空闲的远程会话不产生任何流量。
+  const flushDeltas = useCallback((): void => {
+    deltaFrame.current = null
+    const pending = pendingDeltas.current
+    pendingDeltas.current = null
+    if (!pending) return
+    const now = Date.now()
+    let next = liveRef.current
+    if (pending.text) {
+      next = reduceRemoteLive(
+        next,
+        { type: 'message.delta', sessionId, runId: pending.runId, text: pending.text },
+        now,
+      )
+    }
+    if (pending.reasoning) {
+      next = reduceRemoteLive(
+        next,
+        { type: 'reasoning.delta', sessionId, runId: pending.runId, text: pending.reasoning },
+        now,
+      )
+    }
+    liveRef.current = next
+    setLiveState(next)
+  }, [sessionId])
+
+  const onRemoteEvent = useCallback(
+    (hostId: string, event: RunEvent): void => {
+      if (hostId !== host.id || !event || typeof event !== 'object') return
+      const eventSessionId = 'sessionId' in event ? event.sessionId : ''
+      if (eventSessionId !== sessionId) return
+      if (event.type === 'message.delta' || event.type === 'reasoning.delta') {
+        let pending = pendingDeltas.current
+        if (pending && pending.runId !== event.runId) {
+          // 换了一轮：先把上一轮攒下的增量落下去，再从新一轮开始攒。
+          flushDeltas()
+          pending = null
+        }
+        const entry = pending ?? { runId: event.runId, text: '', reasoning: '' }
+        if (event.type === 'message.delta') entry.text += event.text
+        else entry.reasoning += event.text
+        pendingDeltas.current = entry
+        if (deltaFrame.current === null) {
+          deltaFrame.current =
+            typeof requestAnimationFrame === 'function'
+              ? requestAnimationFrame(() => flushDeltas())
+              : window.setTimeout(() => flushDeltas(), 16)
+        }
+        return
+      }
+      // 非增量事件先同步落掉前面攒的文本，再归约，顺序与到达顺序一致。
+      flushDeltas()
+      const next = reduceRemoteLive(liveRef.current, event)
+      if (next === liveRef.current) return
+      liveRef.current = next
+      setLiveState(next)
+    },
+    [host.id, sessionId, flushDeltas],
+  )
+
   useEffect(() => {
-    if (!session?.running) return
-    const timer = window.setTimeout(() => void load(), POLL_MS)
+    if (!subscribeEvents) return
+    return subscribeEvents(onRemoteEvent)
+  }, [subscribeEvents, onRemoteEvent])
+
+  // 本轮结束（或失败）：拉一次完整历史，再清掉 live 视图，由落盘结果接管。
+  useEffect(() => {
+    if (!liveState.reload) return
+    let cancelled = false
+    void (async () => {
+      const ok = await load()
+      if (cancelled) return
+      const settled = ok
+        ? settleRemoteLive(liveRef.current)
+        : { ...liveRef.current, reload: false }
+      liveRef.current = settled
+      setLiveState(settled)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [liveState.reload, load])
+
+  const running = Boolean(session?.running) || liveState.live?.status === 'running'
+  const ready = host.state === 'online'
+
+  // 事件链路还活着时，只做低频兜底；断流时退回 2.5 秒拉一次整包。
+  useEffect(() => {
+    if (!ready || !running) return
+    const alive = Date.now() - liveState.lastEventAt < EVENT_ALIVE_MS
+    const timer = window.setTimeout(
+      () => void load(),
+      alive ? EVENT_FALLBACK_POLL_MS : POLL_MS,
+    )
     return () => window.clearTimeout(timer)
-  }, [session, load])
+  }, [ready, running, liveState.lastEventAt, load])
 
   const rows = useMemo(
     () => (session ? buildTranscript(session.messages) : []),
     [session],
   )
+  const live = liveState.live
+  const liveBox = useMemo(
+    () => (live ? liveProcess(live, showReasoning) : null),
+    [live, showReasoning],
+  )
+  const liveAnswer = live ? liveAnswerText(live) : ''
 
   useEffect(() => {
     const node = scrollRef.current
     if (!node || !stickToBottom.current) return
     node.scrollTop = node.scrollHeight
-  }, [rows])
+  }, [rows, live, liveAnswer])
 
   const send = async (): Promise<void> => {
     const text = draft.trim()
@@ -119,9 +269,6 @@ export function RemoteChatView({
       onError(errorMessage(error))
     }
   }
-
-  const running = Boolean(session?.running)
-  const ready = host.state === 'online'
 
   return (
     <div className="chat-view remote-chat">
@@ -151,14 +298,51 @@ export function RemoteChatView({
           <div className="remote-hint">
             <i className="spinner small" /> {t('正在读取远程会话…')}
           </div>
-        ) : loadError ? (
+        ) : loadError && !session ? (
           <div className="remote-hint is-error">{loadError}</div>
-        ) : rows.length === 0 ? (
+        ) : rows.length === 0 && !live ? (
           <div className="remote-hint">{t('这条会话还没有内容，在下面输入第一句。')}</div>
         ) : (
-          rows.map((row) => (
-            <RemoteRow key={row.id} row={row} running={Boolean(session?.running)} />
-          ))
+          <>
+            {rows.map((row) => (
+              <RemoteRow key={row.id} row={row} running={running} showReasoning={showReasoning} />
+            ))}
+            {/* 正在跑的这一轮直接画事件流，不等落盘：与本机 ChatView 同一套
+                过程盒与流式气泡，远端和本机的观感才一致。 */}
+            {liveBox ? (
+              <ProcessBox key={liveBox.id} process={liveBox} showReasoning={showReasoning} />
+            ) : null}
+            {live && liveAnswer.trim() ? (
+              <div className="message assistant-message live-message">
+                <div className="assistant-avatar live">
+                  <PilotMark width={18} height={18} />
+                </div>
+                <div className="assistant-content">
+                  <div className="message-head">
+                    <span className="message-author">Pilot</span>
+                    <span className="live-label">
+                      <i className="live-dot" />
+                      {t('回复中')}
+                    </span>
+                  </div>
+                  <Markdown content={liveAnswer} streaming />
+                  <span className="stream-caret" />
+                </div>
+              </div>
+            ) : null}
+            {running && !liveAnswer.trim() && !liveBox ? (
+              <ThinkingIndicator step={live?.step ?? 0} startedAt={live?.startedAt} />
+            ) : null}
+            {liveState.error ? (
+              <div className="run-error-card" role="alert">
+                <InfoIcon width={15} height={15} />
+                <div>
+                  <strong>{t('运行失败')}</strong>
+                  <span>{liveState.error}</span>
+                </div>
+              </div>
+            ) : null}
+          </>
         )}
         </div>
       </div>
@@ -246,7 +430,15 @@ export function RemoteChatView({
  * 另外不给 `run`、`files` 和反馈回调——它们背后都指向本机的落盘点，在远程
  * 会话里点了只会记到错误的机器上。
  */
-function RemoteRow({ row, running }: { row: UIMessage; running: boolean }): ReactElement {
+function RemoteRow({
+  row,
+  running,
+  showReasoning,
+}: {
+  row: UIMessage
+  running: boolean
+  showReasoning: boolean
+}): ReactElement {
   if (row.kind === 'user') {
     return (
       <UserMessageRow
@@ -273,5 +465,5 @@ function RemoteRow({ row, running }: { row: UIMessage; running: boolean }): Reac
       />
     )
   }
-  return <ProcessBox process={row} />
+  return <ProcessBox process={row} showReasoning={showReasoning} />
 }

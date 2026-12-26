@@ -62,7 +62,6 @@ describe('plan gate and read-only shell commands', () => {
       tools,
       maxSteps: 5,
       requirePlan: true,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => {
         executed.push(current.id)
@@ -92,7 +91,6 @@ describe('plan gate and read-only shell commands', () => {
       tools,
       maxSteps: 8,
       requirePlan: true,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => {
         executed.push(current.id)
@@ -110,7 +108,8 @@ describe('plan gate and read-only shell commands', () => {
     expect(notices.some((message) => message.includes('尚未建立任务计划'))).toBe(true)
   })
 
-  it('still gates the second state-changing call when no plan exists', async () => {
+  it('reminds instead of blocking the second state-changing call when no plan exists', async () => {
+    // 不再 ok:false 拒一次：第二次改动照常执行，提醒附在它的工具结果后面。
     const model = scripted([
       response('', [call('s1', 'run_shell', { command: 'pnpm test' })]),
       response('', [call('s2', 'write_file', { path: 'a.ts' })]),
@@ -125,7 +124,6 @@ describe('plan gate and read-only shell commands', () => {
       tools,
       maxSteps: 8,
       requirePlan: true,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => {
         executed.push(current.id)
@@ -134,8 +132,9 @@ describe('plan gate and read-only shell commands', () => {
     })
 
     expect(result.status).toBe('completed')
-    expect(executed).toEqual(['s1', 'p1', 's3'])
+    expect(executed).toEqual(['s1', 's2', 'p1', 's3'])
     expect(gateMessages(result)).toHaveLength(1)
+    expect(gateMessages(result)[0]).toContain('update_plan')
   })
 
   it('tells the user when a call was denied instead of failing in silence', async () => {
@@ -152,7 +151,6 @@ describe('plan gate and read-only shell commands', () => {
       messages: [{ role: 'user', content: 'Clean up' }],
       tools,
       maxSteps: 5,
-      verificationGate: false,
       policy: () => ({ decision: 'deny', reason: '命令指向受保护的配置文件路径' }),
       executeTool: async () => {
         throw new Error('must not execute a denied call')

@@ -149,8 +149,6 @@ export async function runDrive(
       hints,
       {
         canScreenshot: Boolean(options.captureScreenshot),
-        canCustom: Boolean(options.runDynamicTool),
-        canTool: Boolean(options.runDynamicTool),
       },
       options.signal,
     ))
@@ -171,7 +169,7 @@ export async function runDrive(
       ? options.surfaceOrder
       : (recipe?.surfaceOrder ?? detected.recommendation.fallbackOrder),
   )
-  if (surfaceOrder.length === 0) surfaceOrder.push('custom')
+  if (surfaceOrder.length === 0) surfaceOrder.push('screenshot')
 
   const context: AdapterContext = {
     root,
@@ -180,7 +178,6 @@ export async function runDrive(
     signal: options.signal,
     ...(options.screenshotDir ? { screenshotDir: options.screenshotDir } : {}),
     ...(options.captureScreenshot ? { captureScreenshot: options.captureScreenshot } : {}),
-    ...(options.runDynamicTool ? { runDynamicTool: options.runDynamicTool } : {}),
     state,
   }
 

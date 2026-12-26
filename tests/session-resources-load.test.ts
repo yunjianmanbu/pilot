@@ -48,10 +48,6 @@ function installPilot(): void {
       calls.push(`tools:${sessionId}`)
       return []
     },
-    listTools: async (workspacePath: string) => {
-      calls.push(`dynamic:${workspacePath}`)
-      return []
-    },
     knowledgePairs: async (sessionId: string) => {
       calls.push(`knowledge:${sessionId}`)
       return { pairs: [], total: 7 }
@@ -127,7 +123,7 @@ describe('session resource loading', () => {
     await Promise.resolve()
     await Promise.resolve()
     await Promise.resolve()
-    expect(calls.sort()).toEqual(['artifacts:s1', 'dynamic:w1', 'knowledge:s1', 'links:s1', 'tools:s1'])
+    expect(calls.sort()).toEqual(['artifacts:s1', 'knowledge:s1', 'links:s1', 'tools:s1'])
     calls.length = 0
     prefetchSessionResources(ctx)
     await Promise.resolve()

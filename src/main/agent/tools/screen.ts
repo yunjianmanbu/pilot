@@ -173,7 +173,7 @@ export const screenTools: AgentToolDefinition[] = [
 {
     name: DRIVE_RUN,
     description:
-      'Drive and verify any app through a generic surface router instead of one fixed tool per app kind. Give steps (or a saved recipe); the router probes the app, picks the recommended surface, keeps using the surface that worked, and on a specific failure signature (debug port gone, selector missing, timeout, target closed) switches to the next surface that supports that step. Surfaces: cdp (Chromium/Electron/WebView2 via DevTools), http (requests/assertions), cli (stdout/exit code), uia (Windows UI Automation by control name), adb (Android dump/tap/text/shell), screenshot (visual observation), custom (a registered dynamic tool for an interface none of these cover). Step kinds: evaluate, click, type, press, wait, screenshot, console, assertText, assertValue, http, cli, uia, adb, tool. Every step reports ok/fail and every surface switch is reported with its failure signature. Assertion failures stop the run: they describe app state, not a broken surface. Use drive_probe first when unsure; use saveAs only after a run that actually passed. If no surface fits, write a dynamic tool (toolsmith) and use a tool step: this is how an unseen app variant gets supported without a new built-in tool. Templates ${port}, ${url}, ${root}, ${windowTitle}, ${command} are substituted into string fields. Requires approval in manual modes: steps can execute code, commands and clicks.',
+      'Drive and verify any app through a generic surface router instead of one fixed tool per app kind. Give steps (or a saved recipe); the router probes the app, picks the recommended surface, keeps using the surface that worked, and on a specific failure signature (debug port gone, selector missing, timeout, target closed) switches to the next surface that supports that step. Surfaces: cdp (Chromium/Electron/WebView2 via DevTools), http (requests/assertions), cli (stdout/exit code), uia (Windows UI Automation by control name), adb (Android dump/tap/text/shell), screenshot (visual observation). Step kinds: evaluate, click, type, press, wait, screenshot, console, assertText, assertValue, http, cli, uia, adb. Every step reports ok/fail and every surface switch is reported with its failure signature. Assertion failures stop the run: they describe app state, not a broken surface. Use drive_probe first when unsure; use saveAs only after a run that actually passed. If no surface fits, say so in the report instead of forcing a pass. Templates ${port}, ${url}, ${root}, ${windowTitle}, ${command} are substituted into string fields. Requires approval in manual modes: steps can execute code, commands and clicks.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -187,7 +187,7 @@ export const screenTools: AgentToolDefinition[] = [
           type: 'array',
           items: {
             type: 'string',
-            enum: ['cdp', 'http', 'cli', 'uia', 'adb', 'screenshot', 'custom'],
+            enum: ['cdp', 'http', 'cli', 'uia', 'adb', 'screenshot'],
           },
           description: 'Force the surface order. Default: the recipe order, else the probe recommendation.',
         },
@@ -382,8 +382,6 @@ export async function runScreenTool(
           hints,
           {
             canScreenshot: Boolean(host.screenshot),
-            canCustom: Boolean(host.toolRegistry),
-            canTool: Boolean(host.toolRegistry),
             deep: args['deep'] !== false,
           },
           signal,
@@ -401,9 +399,6 @@ export async function runScreenTool(
           if (report.enableHint) lines.push(`    enable: ${report.enableHint}`)
         }
         lines.push(`Recommendation: ${probe.recommendation.reason}`)
-        if (probe.recommendation.selfExtend) {
-          lines.push(`Self-extend: ${probe.recommendation.selfExtend}`)
-        }
         if (probe.recipes.length > 0) {
           lines.push('Recipes:')
           for (const recipe of probe.recipes) {
@@ -453,7 +448,7 @@ export async function runScreenTool(
         const steps: DriveStep[] | undefined =
           rawSteps === undefined ? undefined : validateSteps(rawSteps)
         if (!steps && !recipeName) throw new Error('drive_run needs steps or a recipe name')
-        const surfaces: DriveSurface[] = ['cdp', 'http', 'cli', 'uia', 'adb', 'screenshot', 'custom']
+        const surfaces: DriveSurface[] = ['cdp', 'http', 'cli', 'uia', 'adb', 'screenshot']
         const requestedOrder = Array.isArray(args['surfaceOrder'])
           ? args['surfaceOrder'].filter(
               (surface): surface is DriveSurface =>
@@ -461,7 +456,6 @@ export async function runScreenTool(
             )
           : []
         const screenshot = host.screenshot
-        const dynamicRun = host.toolRegistry
         const outcome = await runDrive({
           root: host.root,
           ...(steps ? { steps } : {}),
@@ -507,18 +501,6 @@ export async function runScreenTool(
                     ok: result.ok,
                     output: result.output,
                     ...(result.metadata ? { metadata: result.metadata } : {}),
-                  }
-                },
-              }
-            : {}),
-          ...(dynamicRun
-            ? {
-                runDynamicTool: async (nameLocal: string, toolArgs: Record<string, unknown>) => {
-                  const result = await dynamicRun.run(nameLocal, toolArgs)
-                  return {
-                    ok: result.ok,
-                    output: result.output,
-                    ...(result.error ? { error: result.error } : {}),
                   }
                 },
               }

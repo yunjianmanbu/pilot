@@ -73,7 +73,6 @@ async function run(script: ModelResponse[]): Promise<{ requests: ModelRequest[];
     messages: [{ role: 'user', content: '把整个项目落地' }],
     tools,
     maxSteps: 10,
-    verificationGate: false,
     policy: () => 'auto',
     executeTool: async () => ({ ok: true, output: 'ok' }),
   })
@@ -115,6 +114,7 @@ describe('plan item limit notice', () => {
     const messages = requests[1]?.messages as AgentMessage[]
     const index = messages.findIndex((message) => message.content.includes('[计划条数上限]'))
     expect(index).toBeGreaterThan(0)
-    expect(messages[index - 1]?.role).toBe('tool')
+    // 提醒现在贴在这次 update_plan 的工具结果末尾，而不是另起一条 user 消息。
+    expect(messages[index]?.role).toBe('tool')
   })
 })

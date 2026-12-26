@@ -194,6 +194,10 @@ export function RunningProcessBar({
                     aria-hidden
                   />
                   <span className="running-process-name">{process.label}</span>
+                  {/* 芯片行直接露出命令行：只给标签时，用户无从确认跑的是哪条命令。 */}
+                  <span className="running-process-command mono" title={commandLine}>
+                    {commandLine}
+                  </span>
                   <span className="running-process-meta">
                     {process.pid ? `PID ${process.pid}` : ''}
                     {process.pid && elapsed ? ' · ' : ''}

@@ -9,9 +9,7 @@ import type {
   ProfileBenchmarkRuler,
   RunEvent,
 } from '../shared/types'
-import { loadMcpConfig } from './agent/mcp'
 import type { BenchmarkRun } from './agent/profile-benchmark'
-import { DynamicToolRegistry } from './agent/toolsmith'
 import { approvalAuditEntry, crashEntry, toolAuditEntry, toolFailureEntry } from './app-audit'
 import type { AppLogEntry } from './app-log'
 import { onRunFinished, onRunSettled } from './checkpoint-maintenance'
@@ -182,21 +180,9 @@ function auditEvent(event: RunEvent): void {
   }
 }
 
-/** 解析一个已存在的工作区目录，再建工具注册表；路径越界会被 `resolveExisting` 拒。 */export async function toolRegistryFor(path: string): Promise<DynamicToolRegistry> {
-  await resolveExisting(path, '.')
-  const settings = appState.store.settings()
-  return new DynamicToolRegistry({
-    workspacePath: path,
-    userDataDir: app.getPath('userData'),
-    testTargets: settings.testTargets,
-    testCaptchaMode: settings.testCaptchaMode,
-    testCaptcha: appState.store.getTestCaptcha(),
-  })
-}
-
 /**
  * 内视：只读 Pilot 自己的服务实例，不接受工作区路径参数。
- * 工作区相关模块（自写工具、MCP、插件）只读当前打开的那一个；
+ * 工作区相关模块（如插件）只读当前打开的那一个；
  * 没打开就报“未启用”，不去猜路径。
  *
  * 桌面 IPC 与手机（companion）都调这一份，避免两端采样出不同结果。
@@ -225,9 +211,7 @@ export async function collectSelfCheck() {
     update: () => appState.updater.stateSnapshot(),
     systemInfo: () => systemInfo(app.getPath('userData')),
     feedback: appState.feedback,
-    dynamicTools: async () => (workspace ? (await toolRegistryFor(workspace)).list() : []),
     plugins: (path: string) => pluginOverview(path),
-    mcpServers: async (path: string) => loadMcpConfig(path),
   })
   // 内视只探查状态：这里记录结果摘要，但不建会话、不改任何文件。
   log({

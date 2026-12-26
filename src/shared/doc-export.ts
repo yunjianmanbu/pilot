@@ -12,6 +12,8 @@
  *   3. 把文档块交给 `docx.ts` 变成 Word 部件。
  */
 
+import type { DocAlign, DocListFormat, DocParagraphFormat } from './doc-model'
+
 /** 导出格式。Word 走真正的 `.docx`（OOXML），不是改了扩展名的 HTML。 */
 export type DocExportFormat = 'pdf' | 'docx'
 
@@ -20,12 +22,37 @@ export interface DocRun {
   text: string
   bold?: boolean
   italic?: boolean
+  underline?: boolean
   code?: boolean
   strike?: boolean
+  sup?: boolean
+  sub?: boolean
+  /** 文字颜色，`#RRGGBB`。 */
+  color?: string
+  /** 高亮底色，取 OOXML `w:highlight` 的预设名（yellow / green / ...）。 */
+  highlight?: string
+  /** 字号（磅），写进 `w:sz`（半磅单位）；缺省时由段落样式/文档默认值决定。 */
+  size?: number
   href?: string
 }
 
 export type DocCell = DocRun[]
+
+/** 带合并范围的单元格：从文档模型来的表格走这条（Markdown 路径仍用纯 `DocCell`）。 */
+export interface DocSpanCell {
+  runs: DocRun[]
+  colSpan?: number
+  rowSpan?: number
+  /** 单元格底纹（`#RRGGBB`）。 */
+  shade?: string
+  /** 单元格内容的水平对齐（左对齐时省略）。 */
+  align?: DocAlign
+}
+
+export interface DocGridRow {
+  header?: boolean
+  cells: DocSpanCell[]
+}
 
 export interface DocTable {
   head: DocCell[]
@@ -33,13 +60,22 @@ export interface DocTable {
 }
 
 export type DocBlock =
-  | { type: 'heading'; level: number; runs: DocRun[] }
-  | { type: 'paragraph'; runs: DocRun[] }
-  /** 每项是块数组，所以 `li` 里的段落与嵌套列表都留得住。 */
-  | { type: 'list'; ordered: boolean; items: DocBlock[][] }
+  | { type: 'heading'; level: number; runs: DocRun[]; align?: DocAlign; format?: DocParagraphFormat }
+  | { type: 'paragraph'; runs: DocRun[]; align?: DocAlign; format?: DocParagraphFormat }
+  /** 每项是块数组，所以 `li` 里的段落与嵌套列表都留得住。`autoNumber` 时走 Word 自动编号。 */
+  | {
+      type: 'list'
+      ordered: boolean
+      items: DocBlock[][]
+      start?: number
+      format?: DocListFormat
+      autoNumber?: boolean
+    }
   | { type: 'code'; text: string; language?: string }
   | { type: 'quote'; blocks: DocBlock[] }
   | { type: 'table'; table: DocTable }
+  /** 带表头标记、合并范围、列宽与底纹的表格行（文档模型的表格走这条）。 */
+  | { type: 'grid'; rows: DocGridRow[]; widths?: number[] }
   | { type: 'hr' }
   /** 图片只在 PDF 里落地；Word 里降级成 alt 文本，见 `docx.ts` 的说明。 */
   | { type: 'image'; src: string; alt: string }
@@ -471,11 +507,16 @@ export function escapeHtml(text: string): string {
 function runsHtml(runs: DocRun[]): string {
   let out = ''
   for (const run of runs) {
-    let piece = escapeHtml(run.text).replace(/\n/g, '<br>')
+    let piece = escapeHtml(run.text).replace(/\n/g, '<br>').replace(/\t/g, '<span style="white-space:pre">\t</span>')
     if (run.code) piece = `<code>${piece}</code>`
     if (run.bold) piece = `<strong>${piece}</strong>`
     if (run.italic) piece = `<em>${piece}</em>`
+    if (run.underline) piece = `<u>${piece}</u>`
     if (run.strike) piece = `<del>${piece}</del>`
+    if (run.sup) piece = `<sup>${piece}</sup>`
+    if (run.sub) piece = `<sub>${piece}</sub>`
+    if (run.highlight && /^[a-zA-Z]+$/.test(run.highlight)) piece = `<mark class="hl-${run.highlight}">${piece}</mark>`
+    if (run.color && /^#[0-9A-Fa-f]{6}$/.test(run.color)) piece = `<span style="color:${run.color}">${piece}</span>`
     if (run.href) piece = `<a href="${escapeHtml(run.href)}">${piece}</a>`
     out += piece
   }
@@ -490,6 +531,35 @@ function blocksHtml(blocks: DocBlock[], depth = 0): string {
   const pad = depth > 0 ? ` style="margin-left:${Math.min(depth, 4) * 18}px"` : ''
   let out = ''
   for (const block of blocks) {
+    if (block.type === 'grid') {
+      // 列宽（模型里的相对比例）→ colgroup 百分比 + 固定布局；底纹与对齐写到单元格 style
+      const widths = block.widths?.filter((value) => typeof value === 'number' && Number.isFinite(value) && value > 0) ?? []
+      const widthTotal = widths.reduce((sum, value) => sum + value, 0)
+      const colgroup =
+        widths.length > 0 && widthTotal > 0
+          ? `<colgroup>${widths.map((value) => `<col style="width:${Math.round((value / widthTotal) * 10000) / 100}%">`).join('')}</colgroup>`
+          : ''
+      const rows = block.rows
+        .map((row) => {
+          const tag = row.header ? 'th' : 'td'
+          const cells = row.cells
+            .map((cell) => {
+              const span =
+                (cell.colSpan && cell.colSpan > 1 ? ` colspan="${cell.colSpan}"` : '') +
+                (cell.rowSpan && cell.rowSpan > 1 ? ` rowspan="${cell.rowSpan}"` : '')
+              const css: string[] = []
+              if (cell.shade && /^#[0-9A-F]{6}$/.test(cell.shade)) css.push(`background-color:${cell.shade}`)
+              if (cell.align === 'center' || cell.align === 'right' || cell.align === 'justify') css.push(`text-align:${cell.align}`)
+              const style = css.length > 0 ? ` style="${css.join(';')}"` : ''
+              return `<${tag}${span}${style}>${runsHtml(cell.runs)}</${tag}>`
+            })
+            .join('')
+          return `<tr>${cells}</tr>`
+        })
+        .join('')
+      out += `<table${colgroup ? ' class="fixed"' : ''}>${colgroup}${rows}</table>`
+      continue
+    }
     switch (block.type) {
       case 'heading': {
         const level = Math.min(Math.max(block.level, 1), 6)
@@ -597,6 +667,7 @@ const PRINT_CSS = `
     color: #4a525c;
   }
   table { border-collapse: collapse; width: 100%; margin: .7em 0; font-size: .95em; }
+  table.fixed { table-layout: fixed; }
   th, td { border: 1px solid #d7dde4; padding: 5px 8px; text-align: left; vertical-align: top; }
   th { background: #f2f4f7; font-weight: 600; }
   tr { break-inside: avoid; }

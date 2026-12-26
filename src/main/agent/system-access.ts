@@ -490,13 +490,6 @@ export interface StrategyContext {
   workspacePath: string
   settings: SettingsView
   skills: Array<{ name: string; description: string; whenToUse?: string }>
-  dynamicTools: Array<{
-    name: string
-    description: string
-    enabled: boolean
-    approved: boolean
-    risk: string
-  }>
   globalInstructions: Array<{ name: string }>
   projectInstructions: Array<{ name: string }>
 }
@@ -559,7 +552,7 @@ export function buildSystemStrategyReport(
       '[Run limits]',
       `maxSteps=${settings.maxSteps}; maxContextTokens=${settings.maxContextTokens}; maxOutputTokens=${settings.maxOutputTokens}`,
       `autoReflect=${settings.autoReflect}; autoEvolve=${settings.autoEvolve}; autoContinue=${settings.autoContinue}(${settings.autoContinueLimit}); screenshotFeedback=${settings.screenshotFeedback}`,
-      `shellMode=${settings.shellMode}; shellInterpreter=${settings.shellInterpreter}; hooksEnabled=${settings.hooksEnabled}; mcpEnabled=${settings.mcpEnabled}`,
+      `shellMode=${settings.shellMode}; shellInterpreter=${settings.shellInterpreter}; hooksEnabled=${settings.hooksEnabled}`,
     )
   }
   if (sections.has('approval')) {
@@ -650,17 +643,6 @@ export function buildSystemStrategyReport(
             `- ${clip(skill.name, 80)}: ${clip(skill.description, 200)}${
               skill.whenToUse ? ` (when: ${clip(skill.whenToUse, 160)})` : ''
             }`,
-        ),
-    )
-  }
-  if (sections.has('tools')) {
-    lines.push('', `[Dynamic tools] ${input.dynamicTools.length}`)
-    lines.push(
-      ...input.dynamicTools
-        .slice(0, 20)
-        .map(
-          (tool) =>
-            `- ${clip(tool.name, 80)} [${tool.risk}] enabled=${tool.enabled} approved=${tool.approved}: ${clip(tool.description, 200)}`,
         ),
     )
   }

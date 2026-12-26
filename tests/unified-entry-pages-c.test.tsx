@@ -60,6 +60,7 @@ const settings = {
   modelResources: [resource('r1')],
   sessionModelId: 'r1',
   reviewModelId: '',
+  observerModelId: '',
   evaluationModelIds: ['r1'],
 } as unknown as SettingsView
 
@@ -112,9 +113,11 @@ describe('左下角入口页 C：统一骨架', () => {
     )
     expect(html).toContain('page panel-page model-page unified-page')
     expect((html.match(/class="settings-section"/g) ?? []).length).toBeGreaterThanOrEqual(2)
-    // 删除卡片是破坏性操作，与主操作「保存这张卡片」区分
-    expect(html).toMatch(/class="button ghost small danger"[^>]*>[^<]*删除/)
-    expect(html).toContain('保存这张卡片')
+    // 卡片默认折叠（2026-12 统一风格改造），删除与保存按钮都在展开后的卡身里，
+    // 静态渲染拿不到展开态，因此改从源码断言：破坏性「删除」与主操作「保存这张卡片」仍分开。
+    const code = codeOf(sources.models)
+    expect(code).toMatch(/className="button ghost small danger"[\s\S]{0,200}?t\("删除"\)/)
+    expect(code).toContain('保存这张卡片')
   })
 
   it('模型页：错误行用公共 unified-error，不再用 settings-error', () => {

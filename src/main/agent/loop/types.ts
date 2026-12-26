@@ -166,6 +166,11 @@ export interface LoopOptions {
   requirePlan?: boolean
   /** Tool name that creates/updates the plan. Defaults to `update_plan`. */
   planToolName?: string
+  /**
+   * 测量阀门：本轮没有下发 update_plan / plan_batches（PILOT_NO_BOOKKEEPING=1）。
+   * 依赖计划条目的分项收口与轮换提醒随之关掉，否则会反复向模型要一个不存在的工具。
+   */
+  planningToolsOff?: boolean
   /** A plan carried over from an earlier run counts as already planned. */
   hasPlan?: boolean
   /**
@@ -228,6 +233,15 @@ export interface LoopOptions {
    */
   budgetWrapUp?: boolean
   /**
+   * 只读分析这一轮一旦真的写了工作区，改用这份普通任务预算继续跑。
+   *
+   * 意图判定把「有个问题：…」这类报障读成「只需排查」时，这一轮只剩 34 步的
+   * 分析额度，模型却已经在改文件：2026-12-24 那一轮改了 6 个文件、给出完整结论，
+   * 仍被 34 步切断，界面停在「达到步数上限」。写文件是比意图判定更硬的事实——
+   * 第一次写入就换成普通任务预算并关掉只读分析的按步收尾。未写入时原预算不变。
+   */
+  budgetAfterWrite?: StepBudget
+  /**
    * 步数耗尽时再调用一次禁用了工具的模型，让它把已有观察写成结论，而不是
    * 让一次完整的调查以空结果收场（历史数据里 22 次子智能体触顶，21 次没有
    * 任何结论）。默认开启；预算已经用完时不会调用。设为 false 关闭。
@@ -249,10 +263,6 @@ export interface LoopOptions {
    * Default true; off for endpoints that reject image content parts.
    */
   screenshotFeedback?: boolean
-  /** Ask once for a verification command when files changed but no check ran. */
-  verificationGate?: boolean
-  /** Concrete check commands suggested by the verification gate. */
-  verificationHint?: string
   /**
    * Workspace root, used to name the project's own entry points when a command
    * fails with "not found". Without it the hint stays off; the failure itself
@@ -266,11 +276,6 @@ export interface LoopOptions {
   reflectionAfterFailures?: number
   /** Maximum in-run reflection prompts per run (default 2). */
   maxReflections?: number
-  /**
-   * Mention the toolsmith workflow once when repeated failures suggest a
-   * reusable capability is missing. Disabled for review and subagent runs.
-   */
-  toolsmith?: boolean
   /**
    * Stop re-executing a read-only tool call that already failed this many
    * times with the same name and arguments (default 2). 0 disables the guard.
@@ -406,6 +411,11 @@ export interface LoopResult {
   driftPeak: number
   /** In-run compaction and budget events worth attributing after the fact. */
   diagnostics: LoopDiagnostics
+  /**
+   * 这一轮因实际写入工作区，从只读分析预算换成了 `budgetAfterWrite`。调用方据此
+   * 不再把它当只读分析（例如撞上限时允许自动续跑）。
+   */
+  budgetEscalated?: boolean
   /**
    * Last model-written compaction summary, so the caller can persist it and
    * the next run does not have to re-derive the same conclusions from a

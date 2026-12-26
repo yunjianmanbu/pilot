@@ -420,7 +420,7 @@ export async function searchFiles(
       tree.files.length === 0
         ? tree.dirsPruned > 0
           ? ` Every directory under ${options.path ?? '.'} was excluded by ignore rules (${tree.dirsPruned} pruned); use path and glob to search inside one, set PILOT_SEARCH_NO_IGNORE=1 to skip the rules, or edit ${SEARCH_IGNORE_FILE}.`
-          : ` No readable text file was found under ${options.path ?? '.'}; check the path or use list_directory first.`
+          : ` No readable text file was found under ${options.path ?? '.'}; check the path or read_file with a directory path first.`
         : globMatched === 0
           ? ` The glob ${JSON.stringify(options.glob)} selected no file paths under ${options.path ?? '.'}.`
           : ''

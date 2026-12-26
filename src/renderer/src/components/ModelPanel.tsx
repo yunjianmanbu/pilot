@@ -13,9 +13,20 @@ import {
   modelOptionLabel,
   normalizeModelTag,
 } from '../../../shared/model-label'
-import { BrainIcon, CheckIcon, EyeIcon, EyeOffIcon, RefreshIcon, XIcon } from '../icons'
+import { rechargeUrlFor } from '../../../shared/recharge-links'
+import {
+  ArrowUpRightIcon,
+  BrainIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronIcon,
+  EyeIcon,
+  EyeOffIcon,
+  RefreshIcon,
+  XIcon,
+} from '../icons'
 import { t } from '../i18n'
-import { BillingPanel, balanceSummary } from './BillingPanel'
+import { BillingPanel, balanceRowText, balanceSummary } from './BillingPanel'
 import { Field } from './form-fields'
 import { ModelNameField } from './ModelNameField'
 import { SelectMenu } from './SelectMenu'
@@ -34,6 +45,8 @@ interface ResourceDraft extends JudgeProvider {
   clearKey: boolean
   /** 盘上有密文但这台机器解不开（主进程汇报），重填一次即可恢复。 */
   keyUnreadable?: boolean
+  /** 进入模型页时是否自动查这张卡片的余额。每张卡片自己的开关。 */
+  autoRefreshBalance: boolean
 }
 
 const EVALUATION_LABELS = [
@@ -57,6 +70,7 @@ hasKey: false,
 keyHint: '',
 apiKey: '',
 clearKey: false,
+autoRefreshBalance: true,
   }
 }
 
@@ -86,6 +100,7 @@ function savedResourceInput(
     model: resource.model,
     tag: resource.tag,
     enabled: resource.enabled,
+    autoRefreshBalance: resource.autoRefreshBalance !== false,
   }
 }
 
@@ -115,6 +130,7 @@ export function resourceSaveInputs(
         model: resource.model.trim(),
         tag: resource.tag.trim(),
         enabled: resource.enabled,
+        autoRefreshBalance: resource.autoRefreshBalance !== false,
         ...(resource.clearKey
           ? { apiKey: null }
           : resource.apiKey.trim()
@@ -123,6 +139,23 @@ export function resourceSaveInputs(
       },
     ]
   })
+}
+
+/**
+ * 把单张卡片的「自动刷新余额」开关值写进待提交载荷。
+ *
+ * 单点开关是「先 setState 再落盘」，而 setState 要到下一次渲染才生效，
+ * 所以提交时读到的 resources 还是点之前的值；不在这里显式覆盖，选的「关」
+ * 会被旧值「开」覆盖掉，下次进入页面又自动查询。
+ */
+export function applyAutoRefresh(
+  inputs: ModelResourceInput[],
+  id: string,
+  next: boolean,
+): ModelResourceInput[] {
+  return inputs.map((entry) =>
+    entry.id === id ? { ...entry, autoRefreshBalance: next } : entry,
+  )
 }
 
 /**
@@ -154,6 +187,8 @@ export function ModelPanel({
   const [resources, setResources] = useState<ResourceDraft[]>(() =>
 settings.modelResources.map((resource) => ({
   ...resource,
+  // 主进程给的是可选字段；进界面统一收窄成显式 boolean（缺省 = 开）。
+  autoRefreshBalance: resource.autoRefreshBalance !== false,
   apiKey: '',
   clearKey: false,
 })),
@@ -163,16 +198,29 @@ settings.modelResources.map((resource) => ({
     evaluationDraft(settings.evaluationModelIds, settings.modelResources),
   )
   const [reviewModelId, setReviewModelId] = useState(settings.reviewModelId)
+  const [observerModelId, setObserverModelId] = useState(settings.observerModelId ?? '')
   const [resourceTesting, setResourceTesting] = useState('')
   const [resourceResults, setResourceResults] = useState<
 Record<string, ConnectionTestResult | null>
   >({})
-  const [resourceBalanceTesting, setResourceBalanceTesting] = useState('')
+  const [resourceBalanceTesting, setResourceBalanceTesting] = useState<string[]>([])
   const [resourceBalances, setResourceBalances] = useState<
 Record<string, ModelBalanceState | null>
   >({})
   const [autoReflect, setAutoReflect] = useState(settings.autoReflect)
   const [newResourceId, setNewResourceId] = useState('')
+  /**
+   * 哪些卡片正展开着编辑表单。默认全收起（一行摘要），只有点「编辑」或点
+   * 「添加模型资源」才展开：模型是轮换着用的一条条线路，一次看全所有输入框
+   * 只会让人找不到当前在用哪一条。
+   */
+  const [expandedIds, setExpandedIds] = useState<string[]>([])
+  const toggleExpanded = (id: string) =>
+    setExpandedIds((list) =>
+      list.includes(id) ? list.filter((item) => item !== id) : [...list, id],
+    )
+  const expandResource = (id: string) =>
+    setExpandedIds((list) => (list.includes(id) ? list : [...list, id]))
 /**
  * 哪些卡片的密钥正在以明文显示（按资源 id，一张卡片各自一把钥匙）。
  *
@@ -195,13 +243,18 @@ const toggleKeyReveal = (id: string) =>
   useEffect(() => {
 const id = pendingResourceFocus.current
 if (!id) return
+/* 折叠态没有输入框：先把这一行展开，下一轮渲染后再聚焦。 */
+if (!expandedIds.includes(id)) {
+  expandResource(id)
+  return
+}
 pendingResourceFocus.current = ''
 const body = pageRef.current
 const row = body?.querySelector<HTMLElement>(`[data-resource-id="${id}"]`)
 if (!body || !row) return
 body.scrollTo({ top: 0 })
 row.querySelector('input')?.focus({ preventScroll: true })
-  }, [resources])
+  }, [resources, expandedIds])
 
   const sessionResource =
 resources.find((resource) => resource.id === sessionModelId) ?? resources[0]
@@ -215,18 +268,26 @@ resources.find((resource) => resource.id === sessionModelId) ?? resources[0]
    */
   useEffect(() => {
 if (!focusMissingKeyAt || handledFocusAt.current === focusMissingKeyAt) return
-handledFocusAt.current = focusMissingKeyAt
 const body = pageRef.current
 if (!body) return
 const lacking = resources.find(
   (resource) => !resource.hasKey && !resource.apiKey.trim(),
 )
-if (!lacking) return
+if (!lacking) {
+  handledFocusAt.current = focusMissingKeyAt
+  return
+}
+/* 缺密钥的那一行如果收着，先展开它，等它渲染出来再聚焦输入框。 */
+if (!expandedIds.includes(lacking.id)) {
+  expandResource(lacking.id)
+  return
+}
+handledFocusAt.current = focusMissingKeyAt
 const row = body.querySelector<HTMLElement>(`[data-resource-id="${lacking.id}"]`)
 if (!row) return
 row.scrollIntoView({ block: 'center' })
 row.querySelector<HTMLInputElement>('[data-key-input]')?.focus({ preventScroll: true })
-  }, [focusMissingKeyAt, resources])
+  }, [focusMissingKeyAt, resources, expandedIds])
   const sessionModel = sessionResource?.model.trim() || ''
   const effectiveHasKey = sessionResource
 ? sessionResource.hasKey || Boolean(sessionResource.apiKey.trim())
@@ -261,6 +322,9 @@ row.querySelector<HTMLInputElement>('[data-key-input]')?.focus({ preventScroll: 
     const exists = (id: string) => view.modelResources.some((item) => item.id === id)
     setSessionModelId((current) => (exists(current) ? current : view.sessionModelId))
     setReviewModelId((current) => (current && !exists(current) ? view.reviewModelId : current))
+    setObserverModelId((current) =>
+      current && !exists(current) ? (view.observerModelId ?? '') : current,
+    )
     setEvaluationIds((current) =>
       evaluationDraft(
         current.filter((id) => !id || exists(id)),
@@ -319,6 +383,7 @@ row.querySelector<HTMLInputElement>('[data-key-input]')?.focus({ preventScroll: 
                 hasKey: stored.hasKey,
                 keyHint: stored.keyHint,
                 keyUnreadable: stored.keyUnreadable,
+                autoRefreshBalance: stored.autoRefreshBalance !== false,
                 apiKey: '',
                 clearKey: false,
               }
@@ -326,7 +391,14 @@ row.querySelector<HTMLInputElement>('[data-key-input]')?.focus({ preventScroll: 
         ),
       )
     } else {
-      setResources(view.modelResources.map((item) => ({ ...item, apiKey: '', clearKey: false })))
+      setResources(
+        view.modelResources.map((item) => ({
+          ...item,
+          autoRefreshBalance: item.autoRefreshBalance !== false,
+          apiKey: '',
+          clearKey: false,
+        })),
+      )
     }
     setResourceResults((current) => {
       const next = { ...current }
@@ -339,13 +411,20 @@ row.querySelector<HTMLInputElement>('[data-key-input]')?.focus({ preventScroll: 
       return next
     })
     if (newResourceId === draft.id) setNewResourceId('')
+    /* 保存后收起成一行摘要，并立刻重查一次余额（新的密钥/地址刚生效）。 */
+    setExpandedIds((list) => list.filter((id) => id !== draft.id))
     syncSelection(view)
+    if (stored && stored.autoRefreshBalance !== false) {
+      void checkResourceBalance({ ...draft, ...stored, apiKey: '', clearKey: false })
+    }
     onNotice?.(t("这张卡片已保存。"))
   }
 
-  /** 会话与复盘只是引用关系，单独提交，不重写资源列表。 */
+  /** 会话、复盘与观察者只是引用关系，单独提交，不重写资源列表。 */
   const saveSelection = async () => {
-    const missing = [sessionModelId, reviewModelId].find((id) => id && !persistedById.has(id))
+    const missing = [sessionModelId, reviewModelId, observerModelId].find(
+      (id) => id && !persistedById.has(id),
+    )
     if (missing) {
       setError(t("请先保存这张模型卡片，再选择它。"))
       return
@@ -355,13 +434,14 @@ row.querySelector<HTMLInputElement>('[data-key-input]')?.focus({ preventScroll: 
       {
         sessionModelId,
         reviewModelId,
+        observerModelId,
         ...(session ? { classifierModel: session.model } : {}),
       },
       'selection',
     )
     if (!view) return
     syncSelection(view)
-    onNotice?.(t("会话与复盘已保存。"))
+    onNotice?.(t("会话、复盘与观察者已保存。"))
   }
 
   const saveEvaluation = async () => {
@@ -393,6 +473,8 @@ if (resources.length >= MAX_MODEL_RESOURCES) return
 const draft = newResourceDraft()
 pendingResourceFocus.current = draft.id
 setNewResourceId(draft.id)
+/* 新增的卡片直接展开：空卡片收成一行没东西可看。 */
+expandResource(draft.id)
 setResources((list) => (list.length >= MAX_MODEL_RESOURCES ? list : [draft, ...list]))
   }
 
@@ -425,9 +507,11 @@ setResources((list) => (list.length >= MAX_MODEL_RESOURCES ? list : [draft, ...l
       return next
     })
     if (newResourceId === id) setNewResourceId('')
+    setExpandedIds((list) => list.filter((item) => item !== id))
     const fallback = rest[0]?.id ?? ''
     setSessionModelId((current) => (current === id ? fallback : current))
     setReviewModelId((current) => (current === id ? '' : current))
+    setObserverModelId((current) => (current === id ? '' : current))
     setEvaluationIds((current) => current.map((value) => (value === id ? '' : value)))
   }
 
@@ -454,7 +538,9 @@ try {
   }
 
   const checkResourceBalance = async (resource: ResourceDraft) => {
-setResourceBalanceTesting(resource.id)
+setResourceBalanceTesting((list) =>
+  list.includes(resource.id) ? list : [...list, resource.id],
+)
 setResourceBalances((current) => ({ ...current, [resource.id]: null }))
 try {
   const result = await window.pilot.judgeBalance({
@@ -478,9 +564,62 @@ try {
     },
   }))
 } finally {
-  setResourceBalanceTesting('')
+  setResourceBalanceTesting((list) => list.filter((item) => item !== resource.id))
 }
   }
+
+  /**
+   * 单张卡片的「自动刷新余额」开关：只影响进入模型页与保存这张卡片后要不要
+   * 自动查余额，不改它的启用状态，也不影响其它卡片。已落盘的卡片点击即保存。
+   */
+  const toggleResourceAutoRefresh = async (resource: ResourceDraft, next: boolean) => {
+    patchResource(resource.id, { autoRefreshBalance: next })
+    if (!persistedById.has(resource.id)) return
+    // resourceInputs 读的是本次渲染的 resources（点之前的值），setState 不会立刻
+    // 改掉它：不显式覆盖的话提交的仍是旧开关，落盘后下次进来又变回开。
+    const inputs = applyAutoRefresh(
+      resourceInputs(new Set([resource.id])),
+      resource.id,
+      next,
+    )
+    const view = await persist(
+      { modelResources: inputs },
+      `resource-auto-refresh:${resource.id}`,
+    )
+    if (!view) {
+      patchResource(resource.id, { autoRefreshBalance: !next })
+      return
+    }
+    if (!next) {
+      // 关掉后不再自动查，列表里残留的旧结果也一并清掉；行内刷新仍可手动查。
+      setResourceBalances((current) => {
+        const kept = { ...current }
+        delete kept[resource.id]
+        return kept
+      })
+      setResourceBalanceTesting((list) => list.filter((item) => item !== resource.id))
+    }
+  }
+
+  /**
+   * 进入页面时把开启了自动刷新的资源余额拉一次：摘要行直接就能看到余额或套餐
+   * 剩余（GLM Coding Plan 的 5 小时 / 每周额度），不用先展开每一张卡片。行内
+   * 的「刷新余额」按钮随时可以再查一次。
+   */
+  useEffect(() => {
+    for (const resource of resources) {
+      // 每张卡片各自的开关：关掉的跳过，行内「刷新余额」仍可手动查。
+      if (resource.autoRefreshBalance === false) continue
+      if (!resource.hasKey || !resource.baseUrl.trim()) continue
+      void checkResourceBalance(resource)
+    }
+    // 只在进入页面时跑一次：resources 后续的每一次改动都对应一次显式操作。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // 页面每次切进来都会重新挂载，所以上面这个 effect 就是「进入模型页默认刷新余额」
+  // 的入口：每张已保存的卡片都会立刻查一次余额（GLM 套餐读到的是 5 小时 / 每周
+  // 剩余），加载中摘要行写「查询中…」，不需要用户先点刷新。
 
   const setEvaluationAt = (index: number, id: string) => {
 setEvaluationIds((list) => list.map((value, at) => (at === index ? id : value)))
@@ -538,24 +677,123 @@ disabled: !resource.enabled,
           </button>
         </div>
 
+        <p className="model-resource-hint">
+          {t("每张卡片右侧的开关决定进入模型页时是否自动查询它的余额；关闭后仍可用行内刷新按钮手动查询。")}
+        </p>
+
         <div className="judge-list">
-          {resources.map((resource) => (
+          {resources.map((resource) => {
+            const expanded = expandedIds.includes(resource.id)
+            const hasKey = Boolean(resource.hasKey || resource.apiKey)
+            const balance = resourceBalances[resource.id]
+            const balanceTesting = resourceBalanceTesting.includes(resource.id)
+            const inUse = resource.id === sessionModelId
+            // 官方服务商按接口地址推充值页；自建/中转地址推不出来就不显示入口。
+            const rechargeUrl = rechargeUrlFor(resource.baseUrl)
+            return (
             <div
-              className={`judge-row${resource.id === newResourceId ? ' is-new' : ''}`}
+              className={`judge-row${resource.id === newResourceId ? ' is-new' : ''}${expanded ? ' is-expanded' : ' is-collapsed'}`}
               key={resource.id}
               data-resource-id={resource.id}
+              data-expanded={expanded ? 'true' : 'false'}
             >
               <div className="model-resource-head">
-                <strong>{resourceTitle(resource)}</strong>
-                <span className={`key-state${resource.hasKey || resource.apiKey ? ' ok' : ''}`}>
-                  <i className="key-dot" />
-                  {resource.hasKey || resource.apiKey
-                    ? t("已配置密钥")
-                    : resource.keyUnreadable
-                      ? t("密钥无法解密")
-                      : t("缺少密钥")}
-                </span>
+                <div className="model-resource-title">
+                  <strong>{resourceTitle(resource)}</strong>
+                  {resource.tag ? <span className="model-resource-tag">{resource.tag}</span> : null}
+                  <span className="model-resource-sub">
+                    {resource.model.trim() || t("未配置模型")}
+                    {resource.enabled ? '' : ` · ${t("已停用")}`}
+                  </span>
+                </div>
+                <div className="model-resource-side">
+                  {/* 折叠态把余额/套餐剩余直接写在行里，省得为了看余额展开整张卡。 */}
+                  {!expanded && balanceTesting ? (
+                    <span className="model-resource-balance pending">{t("查询中…")}</span>
+                  ) : !expanded && balance ? (
+                    <span
+                      className={`model-resource-balance${balance.ok ? ' ok' : ' failed'}`}
+                      title={balance.errorDetail ?? balance.source}
+                    >
+                      {balanceRowText(balance)}
+                    </span>
+                  ) : null}
+                  {rechargeUrl ? (
+                    <button
+                      type="button"
+                      className="model-resource-recharge"
+                      title={t("打开充值入口：{v1}", { v1: rechargeUrl })}
+                      onClick={() => void window.pilot.openLink(rechargeUrl, true).catch(() => undefined)}
+                    >
+                      {t("充值")}
+                      <ArrowUpRightIcon width={11} height={11} />
+                    </button>
+                  ) : null}
+                  {inUse ? (
+                    <span className="model-resource-inuse">
+                      <i className="key-dot" />
+                      {t("使用中")}
+                    </span>
+                  ) : null}
+                  <span className={`key-state${hasKey ? ' ok' : ''}`}>
+                    <i className="key-dot" />
+                    {hasKey
+                      ? t("已配置密钥")
+                      : resource.keyUnreadable
+                        ? t("密钥无法解密")
+                        : t("缺少密钥")}
+                  </span>
+                  <button
+                    type="button"
+                    className={`model-refresh-switch${resource.autoRefreshBalance === false ? '' : ' is-on'}`}
+                    role="switch"
+                    aria-checked={resource.autoRefreshBalance !== false}
+                    aria-label={t("自动刷新余额")}
+                    title={
+                      resource.autoRefreshBalance === false
+                        ? t("自动刷新余额：关")
+                        : t("自动刷新余额：开")
+                    }
+                    onClick={() =>
+                      void toggleResourceAutoRefresh(
+                        resource,
+                        resource.autoRefreshBalance === false,
+                      )
+                    }
+                  >
+                    <i />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={balanceTesting ? t("查询中…") : t("刷新余额")}
+                    title={balanceTesting ? t("查询中…") : t("刷新余额")}
+                    onClick={() => void checkResourceBalance(resource)}
+                    disabled={balanceTesting || !resource.baseUrl.trim() || !hasKey}
+                  >
+                    {balanceTesting ? (
+                      <i className="spinner" />
+                    ) : (
+                      <RefreshIcon width={15} height={15} />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="button ghost small model-resource-edit"
+                    aria-expanded={expanded}
+                    onClick={() => toggleExpanded(resource.id)}
+                  >
+                    {expanded ? (
+                      <ChevronDownIcon width={14} height={14} />
+                    ) : (
+                      <ChevronIcon width={14} height={14} />
+                    )}
+                    {expanded ? t("收起") : t("编辑")}
+                  </button>
+                </div>
               </div>
+              {expanded ? (
+              <>
               <div className="field-grid three">
                 <Field label={t("名称")} hint={t("只在本机显示")}>
                   <input
@@ -705,17 +943,17 @@ disabled: !resource.enabled,
                   className="button ghost small"
                   onClick={() => void checkResourceBalance(resource)}
                   disabled={
-                    resourceBalanceTesting === resource.id ||
+                    resourceBalanceTesting.includes(resource.id) ||
                     !resource.baseUrl.trim() ||
                     (!resource.hasKey && !resource.apiKey.trim())
                   }
                 >
-                  {resourceBalanceTesting === resource.id ? (
+                  {resourceBalanceTesting.includes(resource.id) ? (
                     <i className="spinner" />
                   ) : (
                     <RefreshIcon width={15} height={15} />
                   )}
-                  {resourceBalanceTesting === resource.id ? t("查询中…") : t("查询余额")}
+                  {resourceBalanceTesting.includes(resource.id) ? t("查询中…") : t("查询余额")}
                 </button>
                 <label className="judge-toggle">
                   <input
@@ -732,6 +970,7 @@ disabled: !resource.enabled,
                           if (fallback) setSessionModelId(fallback.id)
                         }
                         if (reviewModelId === resource.id) setReviewModelId('')
+                        if (observerModelId === resource.id) setObserverModelId('')
                         setEvaluationIds((list) =>
                           list.map((value) => (value === resource.id ? '' : value)),
                         )
@@ -791,13 +1030,18 @@ disabled: !resource.enabled,
                   </span>
                 ) : null}
               </div>
+              </>
+              ) : null}
             </div>
-          ))}
+            )
+          })}
         </div>
 
         <div className="settings-subhead">
-          <strong>{t("会话与复盘")}</strong>
-          <span>{t("会话模型用于普通对话与工具调用；复盘模型只在评审会话里使用。")}</span>
+          <strong>{t("会话、复盘与观察者")}</strong>
+          <span>
+            {t("会话模型用于普通对话与工具调用；复盘模型只在评审会话里使用；观察者模型只在观察者面板问答时使用。")}
+          </span>
         </div>
         <div className="field-grid">
           <Field label={t("会话模型")} hint={t("普通会话、分析和工具调用使用这个资源。")}>
@@ -821,6 +1065,21 @@ disabled: !resource.enabled,
               maxListWidth={360}
             />
           </Field>
+          <Field
+            label={t("观察者模型")}
+            hint={t("观察者面板回答问题使用；跟随会话模型时不需要单独配置。")}
+          >
+            <SelectMenu
+              value={observerModelId}
+              options={[
+                { value: '', label: t("跟随会话模型") },
+                ...modelSelectOptions,
+              ]}
+              onChange={setObserverModelId}
+              ariaLabel={t("观察者模型")}
+              maxListWidth={360}
+            />
+          </Field>
         </div>
         <div className="settings-actions">
           <button
@@ -830,7 +1089,7 @@ disabled: !resource.enabled,
             disabled={savingTarget === 'selection'}
           >
             {savingTarget === 'selection' ? <i className="spinner" /> : null}
-            {t("保存会话与复盘")}
+            {t("保存会话、复盘与观察者")}
           </button>
         </div>
 
@@ -896,6 +1155,7 @@ disabled: !resource.enabled,
       <BillingPanel
         hasKey={effectiveHasKey}
         model={sessionModel || settings.model}
+        autoRefresh={sessionResource?.autoRefreshBalance !== false}
       />
     </div>
   )

@@ -122,10 +122,10 @@ describe('remote hosts group reuses the local workspace group', () => {
     )
   }
 
-  it('专员/执行中筛选下段头与组头不禁用，用户能自己收起远程分组', () => {
-    // 远程机器不属于任何本地工作区，所以本地那套筛选对它没有意义。此前
-    // 传的是 `forceExpanded`（含专员/执行中筛选），一进专员 tab 就把折叠
-    // 按钮全部 disabled，点了没反应——用户看到的就是「远程分组收不起来」。
+  it('本地筛选生效时远程分组不禁用，用户能自己收起远程分组', () => {
+    // 远程机器不属于任何本地工作区，所以本地那套筛选（搜索词 / 按工作区 / 只看执行中）
+    // 对它没有意义。`forceExpand` 一旦把折叠按钮全部 disabled，点了没反应——
+    // 用户看到的就是「远程分组收不起来」。
     const html = renderGroup({ 'host-1': [remote()] }, {}, false)
     expect(html).not.toContain('disabled')
     expect(html).toContain('aria-expanded="true"')

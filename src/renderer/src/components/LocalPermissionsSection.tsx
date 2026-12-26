@@ -63,6 +63,14 @@ function permissionCopy(id: LocalPermissionId): PermissionCopy {
         ),
         action: t('打开启动项设置'),
       }
+    case 'session-proxy':
+      return {
+        title: t('登录窗口会话代理（锁屏抓屏与解锁）'),
+        impact: t(
+          '没安装时，这台 mac 锁屏或停在登录窗口时抓不到画面、也送不进解锁密码；安装时要输入一次这台 mac 的管理员密码（代理跟着 Pilot 一起跑，不另装别的程序）。',
+        ),
+        action: t('安装会话代理'),
+      }
   }
 }
 

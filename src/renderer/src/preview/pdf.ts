@@ -15,7 +15,8 @@
  */
 
 import * as pdfjsLib from 'pdfjs-dist'
-import type { PDFDocumentProxy } from 'pdfjs-dist'
+import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist'
+import { TextLayerBuilder } from 'pdfjs-dist/web/pdf_viewer.mjs'
 import workerSource from 'pdfjs-dist/build/pdf.worker.min.mjs?raw'
 
 let workerConfigured = false
@@ -89,6 +90,63 @@ export class PdfRenderCancelled extends Error {
   }
 }
 
+/** A selectable text overlay in flight, sized to the canvas it lies on. */
+export interface PdfTextLayer {
+  /** Settles once the text is laid out and appended; rejects when cancelled. */
+  promise: Promise<void>
+  /** Drops the layer and its DOM; safe to call more than once. */
+  cancel(): void
+}
+
+/**
+ * Paint PDF.js's own text layer over the canvas, the way its viewer does.
+ *
+ * Without it the page is only pixels: nothing can be selected, copied or read
+ * aloud. `TextLayerBuilder` owns the selection boundaries and copy
+ * normalisation, and the spans it appends are transparent — the visible glyphs
+ * stay on the canvas underneath, so the two layers cannot drift apart.
+ *
+ * The viewport must already be in CSS pixels (`scale = cssWidth / pageWidth`):
+ * PDF.js positions every span with `--total-scale-factor`, which we set to that
+ * viewport's scale, so the host needs `width`/`height` set to the canvas's CSS
+ * box before the layer is appended.
+ */
+function paintTextLayer(
+  host: HTMLDivElement,
+  page: PDFPageProxy,
+  viewport: PageViewport,
+  width: number,
+  height: number,
+): PdfTextLayer {
+  let cancelled = false
+  host.replaceChildren()
+  host.style.width = `${width}px`
+  host.style.height = `${height}px`
+  const layer = new TextLayerBuilder({
+    pdfPage: page,
+    onAppend: (container: HTMLDivElement) => {
+      // A cancel between the text finishing and this callback cannot stop the
+      // builder's continuation, so dispose the layer here instead of appending it.
+      if (cancelled) layer.cancel()
+      else host.append(container)
+    },
+  })
+  const container = layer.div
+  container.style.setProperty('--total-scale-factor', String(viewport.scale * viewport.userUnit))
+  container.style.setProperty('--scale-round-x', '1px')
+  container.style.setProperty('--scale-round-y', '1px')
+  return {
+    // PDF.js 6 types images as required, yet the viewer itself renders text-only layers without them.
+    promise: layer.render({ viewport } as Parameters<TextLayerBuilder['render']>[0]),
+    cancel() {
+      if (cancelled) return
+      cancelled = true
+      layer.cancel()
+      container.remove()
+    },
+  }
+}
+
 /**
  * Draw one page into a canvas, sized for the device pixel ratio so text stays
  * crisp on HiDPI screens.
@@ -98,29 +156,47 @@ export function renderPdfPage(
   pageNumber: number,
   canvas: HTMLCanvasElement,
   cssWidth: number,
+  /** Overlay host for the selectable text layer; omitted leaves the page as pixels only. */
+  textHost?: HTMLDivElement | null,
 ): PageRender {
   let cancelled = false
   let task: { cancel(): void; promise: Promise<void> } | null = null
+  let text: PdfTextLayer | null = null
 
   const done = (async (): Promise<RenderedPage> => {
     const page = await doc.getPage(pageNumber)
     try {
       if (cancelled) throw new PdfRenderCancelled()
       const unscaled = page.getViewport({ scale: 1 })
-      const ratio = Math.min(2, Math.max(1, window.devicePixelRatio || 1))
       const width = Math.max(120, Math.round(cssWidth))
-      const scale = (width / unscaled.width) * ratio
+      // Sharpen for high-density screens, but never past a 1800 CSS px wide
+      // bitmap: at a large zoom a full-density canvas costs hundreds of MB.
+      const ratio = Math.max(1, Math.min(2, window.devicePixelRatio || 1, 1800 / width))
+      const cssScale = width / unscaled.width
+      const scale = cssScale * ratio
       const viewport = page.getViewport({ scale })
+      const height = Math.round(viewport.height / ratio)
       canvas.width = Math.max(1, Math.floor(viewport.width))
       canvas.height = Math.max(1, Math.floor(viewport.height))
       canvas.style.width = `${width}px`
-      canvas.style.height = `${Math.round(viewport.height / ratio)}px`
+      canvas.style.height = `${height}px`
       const context = canvas.getContext('2d')
       if (!context) throw new Error('画布不可用')
+      if (textHost) {
+        // The overlay shares the CSS-pixel viewport, not the device-pixel one the
+        // canvas is painted at, so a HiDPI screen does not double the text size.
+        text = paintTextLayer(
+          textHost,
+          page,
+          ratio === 1 ? viewport : page.getViewport({ scale: cssScale }),
+          width,
+          height,
+        )
+      }
       task = page.render({ canvas, canvasContext: context, viewport })
-      await task.promise
+      await Promise.all([task.promise, text?.promise])
       if (cancelled) throw new PdfRenderCancelled()
-      return { width, height: Math.round(viewport.height / ratio) }
+      return { width, height }
     } finally {
       page.cleanup()
     }
@@ -131,6 +207,7 @@ export function renderPdfPage(
     cancel() {
       cancelled = true
       task?.cancel()
+      text?.cancel()
     },
   }
 }

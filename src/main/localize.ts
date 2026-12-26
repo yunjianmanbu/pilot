@@ -47,6 +47,11 @@ const en: Record<string, string> = {
     'Install cancelled: click “Yes” in the Windows permission prompt to continue.',
   '安装包 SHA-256 校验失败，请重试。': 'Installer SHA-256 verification failed. Try again.',
   '复盘至少需要一个可读取的目录': 'A review needs at least one readable folder.',
+  '会话不存在': 'Session not found.',
+  '请输入要问的问题': 'Type a question for the observer first.',
+  '还没有可用的模型 API Key，请先在「模型」页配置':
+    'No model API key is configured yet. Add one on the Models page first.',
+  '观察者没有返回内容，请再问一次': 'The observer returned nothing. Ask again.',
   '复盘需要一个主工作区': 'A review needs a primary workspace.',
   '请先打开主工作区，再创建复盘会话': 'Open the primary workspace before starting a review.',
   '手机连接尚未初始化': 'Phone connection is not initialized yet.',

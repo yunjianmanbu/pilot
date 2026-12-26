@@ -185,6 +185,7 @@ async function createServer(
     sessionModelId: 'primary',
     evaluationModelIds: [] as string[],
     reviewModelId: '',
+    observerModelId: '',
   }
   let learningSettings = { learningMode: false, learningHosts: [] as string[] }
   const store = {

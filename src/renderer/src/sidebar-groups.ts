@@ -50,32 +50,12 @@ export function groupPathOf(session: SessionSummary): string {
 }
 
 /**
- * 会话类别：专员工位会话，还是普通工作区会话。
+ * 本地工作区段「锁定展开」的判据：只跟搜索词和按工作区筛选走。
  *
- * 侧栏要靠它把「专员」和「干活的会话」分开看：专员一多，普通会话就被顶到
- * 下面去了。判定不给这里做——归属只有主进程知道，调用方传 id 进来。
+ * 筛选不锁折叠——筛完还得能点工作区条收拢。
  */
-export type SessionKindFilter = 'all' | 'specialist' | 'normal'
-
-/** 侧栏类别 tab 的固定顺序；方向键回绕、按钮排列都读这一份。 */
-export const SESSION_KIND_TABS: readonly SessionKindFilter[] = ['all', 'specialist', 'normal']
-
-/**
- * 类别 tab 的方向键落点。
- *
- * 三档视图在侧栏是 tab（`role="tablist"`），既然声明了 tab 语义就得支持左右
- * 方向键在组内移动并同时选中。返回 `null` 表示这个按键不归它管，调用方应当
- * 放行给浏览器默认行为（比如 Tab 键跳出整组）。
- */
-export function nextSessionKind(
-  current: SessionKindFilter,
-  key: string,
-): SessionKindFilter | null {
-  if (key !== 'ArrowLeft' && key !== 'ArrowRight') return null
-  const at = SESSION_KIND_TABS.indexOf(current)
-  const from = at < 0 ? 0 : at
-  const step = key === 'ArrowRight' ? 1 : SESSION_KIND_TABS.length - 1
-  return SESSION_KIND_TABS[(from + step) % SESSION_KIND_TABS.length] ?? null
+export function localSectionLockedOpen(activeProject: string, query: string): boolean {
+  return Boolean(query.trim() || activeProject)
 }
 
 /**
@@ -126,10 +106,6 @@ export interface BuildSessionGroupsInput {
   query?: string
   runningOnly?: boolean
   sort?: GroupSort
-  /** 按会话类别筛选；`all` 与不传等价。 */
-  kind?: SessionKindFilter
-  /** 专员工位会话 id；与 `kind` 配合，缺省视为没有专员会话。 */
-  specialistSessionIds?: ReadonlySet<string>
 }
 
 export function buildSessionGroups(input: BuildSessionGroupsInput): SessionGroup[] {
@@ -140,8 +116,6 @@ export function buildSessionGroups(input: BuildSessionGroupsInput): SessionGroup
     query = '',
     runningOnly = false,
     sort = 'updated',
-    kind = 'all',
-    specialistSessionIds,
   } = input
   const needle = query.trim().toLowerCase()
   const projectKey = project ? workspaceKey(project) : ''
@@ -150,11 +124,6 @@ export function buildSessionGroups(input: BuildSessionGroupsInput): SessionGroup
   )
 
   const filtered = sessions.filter((session) => {
-    if (kind !== 'all') {
-      const isSpecialist = specialistSessionIds?.has(session.id) ?? false
-      if (kind === 'specialist' && !isSpecialist) return false
-      if (kind === 'normal' && isSpecialist) return false
-    }
     if (projectKey && workspaceKey(groupPathOf(session)) !== projectKey) return false
     if (runningOnly && !session.running) return false
     if (!needle) return true
@@ -196,9 +165,7 @@ export function buildSessionGroups(input: BuildSessionGroupsInput): SessionGroup
   // 没有会话的工作区也要占一行：它可能刚被添加、或会话全删了。侧栏若完全由
   // 会话派生，这类工作区看着就像「没加载出来」。任务目录不算项目（它们挂在父
   // 工作区的分组里）；「只看运行中」时也不该凭空多出空组。
-  // 只看专员时不补空组：那些空组全是普通工作区，补进来就成了「专员筛选里列出
-  // 一堆没有专员会话的项目」，用户会以为筛选没生效。
-  if (!runningOnly && kind !== 'specialist') {
+  if (!runningOnly) {
     for (const workspace of missingWorkspaceGroups(
       new Set(map.keys()),
       workspaces,

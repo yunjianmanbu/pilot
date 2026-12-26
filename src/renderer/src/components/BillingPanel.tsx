@@ -6,7 +6,12 @@ import {
   formatCostAmount,
   priceForModel,
 } from '../../../shared/billing'
-import type { ModelBalanceState, ModelBillingReport, ModelBalanceError } from '../../../shared/types'
+import type {
+  ModelBalanceState,
+  ModelBalanceError,
+  ModelBillingReport,
+  ModelQuotaWindow,
+} from '../../../shared/types'
 import { RefreshIcon } from '../icons'
 import { getLocale, t } from '../i18n'
 
@@ -43,8 +48,58 @@ export function balanceAmount(value: string, currency: string): string {
   return `${symbol}${numeric.toFixed(2)}`
 }
 
+/** The window name as people say it: rolling five hours or the weekly cap. */
+export function planWindowName(window: ModelQuotaWindow['window']): string {
+  return window === 'five_hour' ? t("5 小时") : t("每周")
+}
+
+/** Share of the window still available, 0–100, rounded to a whole percent. */
+export function planRemainingPercent(usedPercent: number): number {
+  const used = Number.isFinite(usedPercent) ? usedPercent : 0
+  return Math.max(0, Math.min(100, 100 - Math.round(used)))
+}
+
+/** "5 小时剩余 100%" or "每周已用完" for one plan window. */
+export function planWindowSummary(window: ModelQuotaWindow): string {
+  const name = planWindowName(window.window)
+  const remaining = planRemainingPercent(window.usedPercent)
+  return remaining > 0
+    ? t("{v1}剩余 {v2}%", { v1: name, v2: remaining })
+    : t("{v1}已用完", { v1: name })
+}
+
+function durationText(ms: number): string {
+  const totalMinutes = Math.max(1, Math.ceil(ms / 60_000))
+  if (totalMinutes < 60) return t("{v1} 分钟", { v1: totalMinutes })
+  const hours = Math.floor(totalMinutes / 60)
+  if (hours < 24) {
+    const minutes = totalMinutes % 60
+    return minutes > 0
+      ? t("{v1} 小时 {v2} 分钟", { v1: hours, v2: minutes })
+      : t("{v1} 小时", { v1: hours })
+  }
+  const days = Math.floor(hours / 24)
+  const rest = hours % 24
+  return rest > 0
+    ? t("{v1} 天 {v2} 小时", { v1: days, v2: rest })
+    : t("{v1} 天", { v1: days })
+}
+
+/** How long until a plan window resets, when the provider reported a time. */
+export function planResetText(window: ModelQuotaWindow, now = Date.now()): string {
+  if (!window.resetsAt) return ''
+  const at = new Date(window.resetsAt).getTime()
+  if (!Number.isFinite(at)) return ''
+  const ms = at - now
+  if (ms <= 0) return t("即将重置")
+  return t("{v1}后重置", { v1: durationText(ms) })
+}
+
 /** One-line balance for a compact row; falls back to the translated error. */
 export function balanceSummary(balance: ModelBalanceState): string {
+  if (balance.ok && balance.plan && balance.plan.windows.length > 0) {
+    return balance.plan.windows.map((window) => planWindowSummary(window)).join(' · ')
+  }
   if (!balance.ok || balance.entries.length === 0) {
     const base = balanceErrorText(balance)
     // An unsupported provider carries the actionable explanation (for example
@@ -61,6 +116,18 @@ export function balanceSummary(balance: ModelBalanceState): string {
 }
 
 /**
+ * 折叠行内的一句余额状态：成功用摘要，失败只给原因本身，不带服务商返回的长解释
+ * （完整解释留在行的 title 悬停里），免得一句报错把整张卡片的标题行撑开。
+ */
+export function balanceRowText(balance: ModelBalanceState): string {
+  if (balance.ok) return balanceSummary(balance)
+  if (balance.error === 'unsupported') return t("不支持余额查询")
+  if (balance.error === 'network') return t("网络错误")
+  if (balance.error === 'error') return t("余额查询失败")
+  return balanceErrorText(balance)
+}
+
+/**
  * Provider balance for the saved key plus a local cost estimate.
  *
  * The balance is authoritative (the provider answers it); the cost is an
@@ -71,14 +138,19 @@ export function BillingPanel({
   hasKey,
   model,
   hidden,
+  autoRefresh = true,
+  onToggleAutoRefresh,
 }: {
   hasKey: boolean
   model: string
   /** The settings sheet shows one group at a time; this card belongs to models. */
   hidden?: boolean
+  /** 自动刷新余额：关闭后进入页面不查询，只保留手动刷新按钮。 */
+  autoRefresh?: boolean
+  onToggleAutoRefresh?: (next: boolean) => void
 }) {
   const [report, setReport] = useState<ModelBillingReport | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(autoRefresh)
   const [error, setError] = useState('')
 
   // Pricing is quoted in USD; Chinese shows it in RMB, English in USD.
@@ -97,9 +169,11 @@ export function BillingPanel({
   }
 
   useEffect(() => {
-    // The key and endpoint this report describes are fixed while the dialog is
-    // open; a changed key is applied on save, which reopens the dialog.
-    void load(false)
+    // 进入模型页就刷新一次余额：缓存的余额可能是很久以前的，用户打开这页
+    // 就是想看当前还剩多少。页面每次切进来都会重新挂载，所以这里只跑一次。
+    // 自动刷新余额关闭时不主动查，头部的手动刷新按钮仍可用。
+    if (autoRefresh) void load(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const usage = report?.usage
@@ -114,22 +188,53 @@ export function BillingPanel({
             {t("余额来自当前 API Key 所属账户；费用按本机记录的 token 用量估算，仅供参考。")}
           </p>
         </div>
-        <button
-          type="button"
-          className="button ghost small"
-          onClick={() => void load(true)}
-          disabled={loading}
-        >
-          {loading ? <i className="spinner" /> : <RefreshIcon width={14} height={14} />}
-          {loading ? t("读取中…") : t("刷新")}
-        </button>
+        <div className="runtime-log-actions">
+          {onToggleAutoRefresh ? (
+            <button
+              type="button"
+              className={`button ghost small${autoRefresh ? ' is-active' : ''}`}
+              aria-pressed={autoRefresh}
+              title={t("进入模型页时自动查询余额；关闭后只保留手动刷新。")}
+              onClick={() => onToggleAutoRefresh(!autoRefresh)}
+            >
+              {autoRefresh ? t("自动刷新余额：开") : t("自动刷新余额：关")}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="button ghost small"
+            onClick={() => void load(true)}
+            disabled={loading}
+          >
+            {loading ? <i className="spinner" /> : <RefreshIcon width={14} height={14} />}
+            {loading ? t("读取中…") : t("刷新")}
+          </button>
+        </div>
       </div>
 
       <div className="billing-grid">
         <div className="billing-card">
-          <span className="billing-label">{t("可用余额")}</span>
+          <span className="billing-label">
+            {balance?.ok && balance.plan && balance.plan.windows.length > 0
+              ? t("套餐额度")
+              : t("可用余额")}
+          </span>
           {!report ? (
             <strong className="billing-value">—</strong>
+          ) : balance && balance.ok && balance.plan && balance.plan.windows.length > 0 ? (
+            <>
+              {balance.plan.windows.map((window) => (
+                <div className="billing-plan-window" key={window.window}>
+                  <strong className="billing-value">{planWindowSummary(window)}</strong>
+                  {planResetText(window) ? (
+                    <span className="billing-note">{planResetText(window)}</span>
+                  ) : null}
+                </div>
+              ))}
+              {balance.available ? null : (
+                <span className="billing-warn">{t("额度已用完，服务商会拒绝新的请求。")}</span>
+              )}
+            </>
           ) : balance && balance.ok && balance.entries.length > 0 ? (
             <>
               <strong className="billing-value">

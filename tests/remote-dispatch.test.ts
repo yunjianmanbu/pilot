@@ -91,8 +91,6 @@ function fakeRemote(options: {
   detail?: unknown
   /** 给了就注入 recentDispatch（null 表示「台账里没有记录」）；不给就不注入，模拟旧宿主。 */
   recent?: { sessionId: string; workspacePath?: string } | null
-  /** 给了就当作本次 run 所属的专员；不给 = 普通会话。 */
-  specialistId?: string
   /**
    * `host.probe` 的回包。不给 = 一台已配好模型的新版对端；
    * 传 null = 探测抛错（旧版对端不认识这个方法，或这一轮网络不通）。
@@ -102,12 +100,10 @@ function fakeRemote(options: {
   host: ToolHost
   calls: Array<{ hostId: string; method: string; params: Record<string, unknown> }>
   recorded: Array<Record<string, unknown>>
-  specialistDispatches: Array<Record<string, unknown>>
   recentQueries: Array<{ hostId: string; workspacePath?: string }>
 } {
   const calls: Array<{ hostId: string; method: string; params: Record<string, unknown> }> = []
   const recorded: Array<Record<string, unknown>> = []
-  const specialistDispatches: Array<Record<string, unknown>> = []
   const recentQueries: Array<{ hostId: string; workspacePath?: string }> = []
   const port: RemotePilotHost = {
     hosts: () => options.hosts,
@@ -115,10 +111,6 @@ function fakeRemote(options: {
     recordDispatch: async (input) => {
       recorded.push({ ...input })
       return { ok: true }
-    },
-    recordSpecialistDispatch: async (input) => {
-      specialistDispatches.push({ ...input })
-      return []
     },
     ...(options.recent !== undefined
       ? {
@@ -196,24 +188,14 @@ function fakeRemote(options: {
       return { ok: true }
     },
   }
-  // 这个工具只读 remotePilots（与可选的 specialist）；其余必填宿主字段在这几条用例里用不到。
+  // 这个工具只读 remotePilots；其余必填宿主字段在这几条用例里用不到。
   return {
     host: {
       root: '.',
       remotePilots: port,
-      ...(options.specialistId
-        ? {
-            specialist: () =>
-              ({
-                id: options.specialistId,
-                capabilities: ['remote'],
-              }) as never,
-          }
-        : {}),
     } as unknown as ToolHost,
     calls,
     recorded,
-    specialistDispatches,
     recentQueries,
   }
 }
@@ -845,74 +827,6 @@ describe('远程派单闭环：status / stop / 会话复用 / 派单台账', () 
       'sessions.create',
       'chat.send',
     ])
-  })
-})
-
-describe('专员派到远程的活要进专员派单台账', () => {
-  it('专员调 remote_pilot 派出去：远程台账与专员台账各记一笔', async () => {
-    const { host, recorded, specialistDispatches } = fakeRemote({
-      hosts: [online('h1', 'mac-mini-dev')],
-      load: { activeRuns: 3, queuedMessages: 2 },
-      recent: null,
-      specialistId: 'sp-001',
-    })
-    const result = await runRemotePilotTool(
-      'remote_pilot',
-      { action: 'dispatch', content: '把构建脚本改好' },
-      host,
-    )
-    expect(result?.metadata).toMatchObject({ assigned: true, hostId: 'h1' })
-    // 远程台账照旧记（复用会话、重启后还能看）
-    expect(recorded).toHaveLength(1)
-    // 工作台看板读的是专员台账：不记这一笔，派出去的单在工作台上看不到
-    expect(specialistDispatches).toEqual([
-      {
-        specialistId: 'sp-001',
-        sessionId: 'remote-session-1',
-        workspacePath: 'E:/work/demo',
-        hostId: 'h1',
-        targetName: 'mac-mini-dev',
-        content: '把构建脚本改好',
-        source: 'agent',
-      },
-    ])
-  })
-
-  it('普通会话（没有专员）派到远程时不写专员台账', async () => {
-    const { host, recorded, specialistDispatches } = fakeRemote({
-      hosts: [online('h1', 'mac-mini-dev')],
-      load: { activeRuns: 3, queuedMessages: 2 },
-      recent: null,
-    })
-    const result = await runRemotePilotTool(
-      'remote_pilot',
-      { action: 'dispatch', content: '把构建脚本改好' },
-      host,
-    )
-    expect(result?.metadata?.assigned).toBe(true)
-    expect(recorded).toHaveLength(1)
-    expect(specialistDispatches).toEqual([])
-  })
-
-  it('专员台账写失败不影响这次派单已经发出去', async () => {
-    const { host, calls } = fakeRemote({
-      hosts: [online('h1', 'mac-mini-dev')],
-      load: { activeRuns: 3, queuedMessages: 2 },
-      recent: null,
-      specialistId: 'sp-001',
-    })
-    const port = host.remotePilots as unknown as Record<string, unknown>
-    port['recordSpecialistDispatch'] = async () => {
-      throw new Error('disk full')
-    }
-    const result = await runRemotePilotTool(
-      'remote_pilot',
-      { action: 'dispatch', content: '把构建脚本改好' },
-      host,
-    )
-    expect(result?.ok).toBe(true)
-    expect(result?.metadata?.assigned).toBe(true)
-    expect(calls.some((call) => call.method === 'chat.send')).toBe(true)
   })
 })
 

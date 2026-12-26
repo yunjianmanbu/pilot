@@ -311,6 +311,29 @@ describe.skipIf(!CONNECTOR)('remote pilot link over the relay', () => {
     expect(listed.workspaces[0]).toMatchObject({ name: WORKSPACE.name })
   }, 40_000)
 
+  it('A 端能收到 B 端推送的运行事件（与手机端同源的 event 帧）', async () => {
+    const { url: relayUrl } = await startConnector()
+    const host = await createHostServer(relayUrl)
+    const pairing = await host.createPairing()
+    const credentials = await pairRemoteDesktop(parseRemotePairingText(pairing.url))
+    const events: Array<{ type: string; text?: string; sessionId?: string }> = []
+    const link = new RemotePilotLink(credentials, {
+      onAgentEvent: (event) => events.push(event as { type: string; text?: string; sessionId?: string }),
+    })
+    cleanups.push(() => link.close())
+    await link.connect()
+    // 先确认链路可用（握手完成、sessions.list 有应答），再让 B 端推送。
+    await link.request('sessions.list')
+    host.notify({ type: 'message.delta', sessionId: SESSION.id, runId: 'run-x', text: '你好' })
+    host.notify({ type: 'run.completed', sessionId: SESSION.id, runId: 'run-x', status: 'completed', steps: 1, usage: {} as never, durationMs: 1 })
+    for (let attempt = 0; attempt < 100 && events.length < 2; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    expect(events.map((event) => event.type)).toContain('message.delta')
+    expect(events[0]).toMatchObject({ type: 'message.delta', sessionId: SESSION.id, text: '你好' })
+    expect(events.map((event) => event.type)).toContain('run.completed')
+  }, 40_000)
+
   it('A 端心跳在真实链路上被回答，不会被误判成断线', async () => {
     const { url: relayUrl } = await startConnector()
     const host = await createHostServer(relayUrl)

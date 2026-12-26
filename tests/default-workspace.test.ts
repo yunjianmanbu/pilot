@@ -122,7 +122,8 @@ describe('默认工作区', () => {
 
     expect(seeded).toBe(await realpath(systemDir))
     expect(upgraded.settings().defaultWorkspacePath).toBe(await realpath(systemDir))
-    expect((await upgraded.createSession('')).workspacePath).toBe(await realpath(systemDir))
+    // 系统默认工作区下默认每个任务一个文件夹，落点是它下面的 TASK-*。
+    expect((await upgraded.createSession('')).workspacePath.startsWith(await realpath(systemDir))).toBe(true)
   })
 
   it('多个工作区时，默认值不跟列表顺序、也不跟当前打开的工作区跑', async () => {
@@ -146,7 +147,7 @@ describe('默认工作区', () => {
     expect(store.defaultWorkspacePath()).toBe(systemReal)
     // 当前打开的目录不被抢走：默认工作区只是新建任务的落点。
     expect(store.activeWorkspace()).toBe(currentReal)
-    expect((await store.createSession('')).workspacePath).toBe(systemReal)
+    expect((await store.createSession('')).workspacePath.startsWith(systemReal)).toBe(true)
   })
 
   it('用户指定的默认工作区被删掉后，退回 Pilot 目录而不是顺手接管别的工作区', async () => {
@@ -187,19 +188,17 @@ describe('默认工作区', () => {
 
     expect(seeded).toBe(systemReal)
     expect(reopened.settings().defaultWorkspacePath).toBe(systemReal)
-    expect((await reopened.createSession('')).workspacePath).toBe(systemReal)
+    expect((await reopened.createSession('')).workspacePath.startsWith(systemReal)).toBe(true)
   })
 
-  it('新建任务不给路径时落到默认工作区；开关打开后落到 TASK-* 子目录', async () => {
+  it('系统默认工作区下默认每个任务一个文件夹，任务落到 TASK-* 子目录并归属主工作区', async () => {
     const seeded = join(root, 'Documents', 'Pilot')
     const store = new Store()
     await store.load()
     const parent = (await store.ensureDefaultWorkspace(seeded))!
 
-    const plain = await store.createSession('')
-    expect(plain.workspacePath).toBe(parent)
-
-    await store.updateSettings({ taskFolderMode: true })
+    // 系统默认工作区是大家共用的工作台：没亲手设过开关时默认开。
+    expect(store.settingsView().taskFolderMode).toBe(true)
     const task = await store.createSession(parent, { title: '整理资料' })
     // 会话自己的目录是 TASK-<时间戳>-<标题>，仍归属主工作区。
     expect(task.workspacePath.startsWith(parent)).toBe(true)
@@ -211,9 +210,63 @@ describe('默认工作区', () => {
     expect(store.sessions(parent).some((entry) => entry.id === task.id)).toBe(true)
 
     const reopened = await restart()
-    expect(reopened.settings().taskFolderMode).toBe(true)
+    expect(reopened.settingsView().taskFolderMode).toBe(true)
     const restored = reopened.session(task.id)
     expect(restored?.workspacePath).toBe(task.workspacePath)
+  })
+
+  it('亲手关掉「每个任务一个文件夹」后落回默认工作区本身，重启后仍常关', async () => {
+    const seeded = join(root, 'Documents', 'Pilot')
+    const store = new Store()
+    await store.load()
+    const parent = (await store.ensureDefaultWorkspace(seeded))!
+
+    await store.updateSettings({ taskFolderMode: false })
+    expect(store.settingsView().taskFolderMode).toBe(false)
+    expect((await store.createSession('')).workspacePath).toBe(parent)
+
+    const reopened = await restart()
+    expect(reopened.settingsView().taskFolderMode).toBe(false)
+    expect((await reopened.createSession('')).workspacePath).toBe(parent)
+  })
+
+  it('旧版存下的 taskFolderMode:false 没有「亲手改过」标记时，系统默认工作区下升级后仍默认勾选', async () => {
+    const seeded = join(root, 'Documents', 'Pilot')
+    const store = new Store()
+    await store.load()
+    const parent = (await store.ensureDefaultWorkspace(seeded))!
+    // 旧版设置页保存时会把当时显示的 false 一起写进盘里（那时还没有 pinned 标记）。
+    await store.updateSettings({ taskFolderMode: true })
+    const core = JSON.parse(await coreText()) as { settings: Record<string, unknown> }
+    core.settings['taskFolderMode'] = false
+    delete core.settings['taskFolderModePinned']
+    await writeFile(join(userDataDir, 'pilot-core.json'), JSON.stringify(core, null, 2), 'utf8')
+
+    const reopened = await restart()
+    expect(reopened.settingsView().taskFolderMode).toBe(true)
+    const task = await reopened.createSession(parent, { title: '旧状态升级' })
+    expect(task.workspacePath.startsWith(`${parent}`)).toBe(true)
+    expect(task.workspacePath).not.toBe(parent)
+  })
+
+  it('用户自己指定的默认工作区不默认勾选；未亲手设过开关时跟随默认工作区类型', async () => {
+    const seeded = join(root, 'Documents', 'Pilot')
+    const own = join(root, 'my-project')
+    await mkdir(own, { recursive: true })
+    const store = new Store()
+    await store.load()
+    await store.ensureDefaultWorkspace(seeded)
+    await store.addWorkspace(own)
+
+    // 保存别的设置时界面会把当前显示的 true 一起带上：不算亲手改过开关。
+    await store.updateSettings({ taskFolderMode: true })
+    expect(store.settingsView().taskFolderMode).toBe(true)
+
+    // 换成自己指定的默认工作区后，开关回到默认（关），任务落在目录本身。
+    await store.updateSettings({ defaultWorkspacePath: own })
+    const ownReal = await realpath(own)
+    expect(store.settingsView().taskFolderMode).toBe(false)
+    expect((await store.createSession('')).workspacePath).toBe(ownReal)
   })
 
   it('换位置先复制并校对，设置与任务目录一起搬，旧目录留着', async () => {
@@ -310,8 +363,8 @@ describe('默认工作区', () => {
     // 没指定过默认位置的人，开机就该停在昨天那个项目，而不是被拉去空目录。
     expect(await store.alignStartupWorkspace()).toBeNull()
     expect(store.activeWorkspace()).toBe(await realpath(project))
-    // 但「新建任务」仍然落到默认工作区。
-    expect((await store.createSession('')).workspacePath).toBe(await realpath(systemDir))
+    // 但「新建任务」仍然落到默认工作区（默认每个任务一个文件夹，所以是它下面的 TASK-*）。
+    expect((await store.createSession('')).workspacePath.startsWith(await realpath(systemDir))).toBe(true)
   })
 
   it('默认工作区与任务目录开关能真落盘并在重启后回显', async () => {

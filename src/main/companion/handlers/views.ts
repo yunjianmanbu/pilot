@@ -15,12 +15,10 @@ import type {
   WorkspaceSummary,
 } from '../../../shared/types'
 import { resolveLearningPolicy } from '../../agent/learning'
-import { DynamicToolRegistry } from '../../agent/toolsmith'
 import { filterLearningTools, pilotTools, RUN_SHELL } from '../../agent/tools'
-import { loadMcpConfig } from '../../agent/mcp'
 import { buildToolCatalog } from '../../../shared/tools-catalog'
 import { collectSessionLinks } from '../../../shared/session-links'
-import { dialoguePage, sessionPage } from '../../session-page'
+import { dialoguePage, dialogueWindowWants, sessionPage } from '../../session-page'
 import type { AgentRunner } from '../../agent/runner'
 import { buildKnowledgePairs, clipKnowledgePair } from '../../search'
 import { assertInside } from '../../workspace'
@@ -85,8 +83,6 @@ export function getSession(
     workspaceName: string
   } {
   const sessionId = requireString(params['sessionId'], '会话', 80)
-  const session = host.options.store.session(sessionId)
-  if (!session) throw new Error('会话不存在')
   const limit = clampInt(params['limit'], 120, 1, 300)
   const around = typeof params['around'] === 'string' ? params['around'] : ''
   const before = typeof params['before'] === 'string' ? params['before'] : ''
@@ -94,18 +90,39 @@ export function getSession(
   // 原始消息里绝大多数是工具调用与工具结果（实测正文只占 1–17%），按条数切页
   // 会让一次点击常常翻不回任何正文，用户要连点很多次才看到上一轮问答。
   const conversation = params['conversation'] === true && !around
+  // 手机端轮询队列、补工作区路径时只读会话元数据（queue/cwd/todos），不需要正文。
+  // 以前这类 limit:1 的请求也会走 `store.session()` 把整份转写读进内存（223 MB 的
+  // 会话实测 2.2 s），正好和定时轮询叠在一起。现在回 `messages: []`，只读元数据分片。
+  const metaOnly = params['messages'] === false && !around
+  // 正文没加载过的会话，手机翻页不应该把它整个读进内存：30–210 MB 的转写实测
+  // 要 0.85–2 s（同步读盘 + parse + 清洗），期间 Electron 主进程连其它手机请求
+  // 一起卡住。正文分页只需要文件尾部那一页，其余路径（拉整段/定位命中）保持原样。
+  const store = host.options.store
+  const session = conversation || metaOnly ? store.sessionHead(sessionId) : store.session(sessionId)
+  if (!session) throw new Error('会话不存在')
   let slice: StoredMessage[]
   let hasMore: boolean
   let hasNewer = false
-  if (conversation) {
-    const page = dialoguePage(session, before || undefined, limit)
+  let messageCount = session.messages.length
+  if (metaOnly) {
+    slice = []
+    hasMore = false
+    messageCount = session.messageCount
+  } else if (conversation) {
+    const window = store.tailMessages(sessionId, dialogueWindowWants(limit, before || undefined))
+    if (!window) throw new Error('会话不存在')
+    const page = dialoguePage({ ...session, messages: window.messages }, before || undefined, limit)
     const rows = page.session.messages
-    hasMore = page.hasMore
+    // 窗口读完整个转写（或正文本来就在内存里）时 hasMore 就是全文口径；
+    // 只读到尾部则一定还有更早的正文。
+    hasMore = window.atStart ? page.hasMore : true
     hasNewer = Boolean(before)
     // 首屏（没有 before）除了这一页正文，还要把最后一条正文之后的原始消息带上：
     // 手机端靠它们显示最新一轮的执行过程，否则打开会话只看得到文字，看不到还在跑的步骤。
     // 「加载更早」只给正文，避免一页把中间几十条工具消息一起拖回来。
-    slice = before ? rows : withTailSteps(session.messages, rows, limit)
+    slice = before ? rows : withTailSteps(window.messages, rows, limit)
+    // 只读了尾部时总条数用索引里记的（索引在每次保存时同步写）；读到全文时用实际条数。
+    messageCount = window.atStart ? window.messages.length : session.messageCount
   } else if (around) {
     // 知识库检索命中较旧的消息时，返回以命中项为中心的窗口。
     let start = Math.max(0, session.messages.length - limit)
@@ -126,7 +143,7 @@ export function getSession(
     hasNewer = Boolean(before)
   }
   const messages = host.phoneSafeMessages(slice)
-  const workspace = host.options.store
+  const workspace = store
     .workspaces()
     .find((entry) => entry.path === (session.parentWorkspacePath || session.workspacePath))
   return {
@@ -134,7 +151,7 @@ export function getSession(
       ...session,
       messages,
       running: host.options.runner.isRunning(session.id),
-      messageCount: session.messages.length,
+      messageCount,
       queueCount: session.queue.length,
     },
     hasMore,
@@ -149,11 +166,35 @@ export function getSession(
  * 首屏一侧最多带多少条最新执行步骤。
  *
  * 正在跑的一轮可能有几百步（每步一条工具调用 + 一条工具结果），全塞进首屏会让手机
- * 一次收到上 MB。手机端一轮只展示最近 5 项步骤，所以超过这个数就只留最后一段：
- * 预算按 240 条原始消息算，足够覆盖最近几轮工具调用，又不至于把长会话拖慢。
+ * 一次收到上 MB。手机端一轮只展示最近 5 项步骤，所以超过这个数就只留最后一段。
  */
 const FIRST_PAGE_TAIL_LIMIT = 240
 
+/**
+ * 首屏尾部步骤的字节预算（实测 240 条可达 800 KB）。
+ *
+ * 手机端一轮只显示最近 5 项步骤，带回去的却常常是整轮几十万字符的思考与工具输出；
+ * 再叠上正文里的图片预算（300 KB），一帧就可能越过中继 1 MiB 的上限被整帧丢掉，
+ * 手机看到的是「刷新会话失败」。所以尾部按字节收口：只留最近几组调用，
+ * 更早的执行过程跟着「加载更早」走，不在首屏里一次带全。
+ */
+const FIRST_PAGE_TAIL_BYTES = 64_000
+
+/** 从尾部往前留到预算用完，不要把「工具结果」和它的调用切开。 */
+function tailWithinBudget(tail: StoredMessage[], budget = FIRST_PAGE_TAIL_BYTES): StoredMessage[] {
+  let used = 0
+  let start = tail.length
+  for (let index = tail.length - 1; index >= 0; index -= 1) {
+    const size = Buffer.byteLength(JSON.stringify(tail[index]), 'utf8')
+    // 最后一条无论多大都留着：空尾部会让手机看不到正在跑的那一步。
+    if (start < tail.length && used + size > budget) break
+    used += size
+    start = index
+  }
+  // 只剩工具结果、它的调用已被切掉时，手机端会画成一条孤立的「结果」，整组丢掉。
+  while (start < tail.length && tail[start]!.role === 'tool') start += 1
+  return tail.slice(start)
+}
 /**
  * 正文页后面接着最新一轮的原始步骤（工具调用与工具结果）。
  *
@@ -175,7 +216,7 @@ export function withTailSteps(
   const tail = all.slice(index + 1)
   if (tail.length === 0) return rows
   const capped = tail.length > FIRST_PAGE_TAIL_LIMIT ? tail.slice(-FIRST_PAGE_TAIL_LIMIT) : tail
-  return [...rows, ...capped]
+  return [...rows, ...tailWithinBudget(capped)]
 }
 
 export function phoneSafeMessages(
@@ -302,7 +343,6 @@ export async function sessionTools(
     }>
     total: number
     hasMore: boolean
-    mcpEnabled: boolean
   }> {
   const sessionId = requireString(params['sessionId'], '会话', 80)
   const session = host.options.store.session(sessionId)
@@ -314,13 +354,8 @@ export async function sessionTools(
       : pilotTools.filter((tool) => tool.name !== RUN_SHELL),
     resolveLearningPolicy(settings).enabled,
   )
-  const servers = await loadMcpConfig(session.workspacePath).catch(() => ({}))
-  const registry = await host.toolRegistry(session.workspacePath)
   const catalog = buildToolCatalog({
     builtin,
-    dynamic: await registry.list().catch(() => []),
-    mcpServers: Object.keys(servers),
-    mcpEnabled: settings.mcpEnabled === true,
   })
   const tools = catalog.slice(0, PHONE_TOOL_LIMIT).map((tool) => ({
     name: tool.name,
@@ -334,29 +369,12 @@ export async function sessionTools(
     source: tool.source,
     // 内置工具没有 enabled 字段，出现即代表可用。
     enabled: tool.enabled !== false,
-    ...(tool.approved === undefined ? {} : { approved: tool.approved }),
-    ...(tool.version === undefined ? {} : { version: tool.version }),
   }))
   return {
     tools,
     total: catalog.length,
     hasMore: catalog.length > tools.length,
-    mcpEnabled: settings.mcpEnabled === true,
   }
-}
-
-export async function toolRegistry(
-  host: CompanionServer,
-  workspacePath: string,
-): Promise<DynamicToolRegistry> {
-  const settings = host.options.store.settings()
-  return new DynamicToolRegistry({
-    workspacePath,
-    userDataDir: host.options.dataDir,
-    testTargets: settings.testTargets,
-    testCaptchaMode: settings.testCaptchaMode,
-    testCaptcha: host.options.store.getTestCaptcha(),
-  })
 }
 
 export async function phoneDirectory(

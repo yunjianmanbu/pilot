@@ -105,9 +105,13 @@
   color: var(--green);
 }
 
+/* 8px 这一档在 100/125/150/175/200% 缩放下都正好落在整数设备像素上（8/10/12/14/16），
+   6px 在 125% 会变成 7.5 个像素，横竖各自取整后画出来是 8x7 的扁圆。改尺寸前先算这一步。 */
 .plan-circle {
-  width: 6px;
-  height: 6px;
+  display: block;
+  flex: none;
+  width: 8px;
+  height: 8px;
   background: var(--faint);
   border-radius: 50%;
 }

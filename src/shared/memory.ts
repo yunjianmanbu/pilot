@@ -34,6 +34,12 @@ export const MEMORY_INJECT_LIMIT = 25
 export const MEMORY_STORE_LIMIT = 120
 /** Target length of a single entry: the whole block must stay a small prompt. */
 export const MEMORY_ENTRY_MAX_CHARS = 240
+/**
+ * 注入进系统提示的记忆整行总字符预算（含分类前缀与年龄标记）。
+ * 25 条 × 每条约 280 字符最坏可到 7,000 字符（约 1,700 token/步），
+ * 这里按渲染后的长度截断，保留排名靠前的若干条。
+ */
+export const MEMORY_INJECT_CHARS = 2_000
 
 const NEGATIVE =
   /(没有|不存在|找不到|不支持|不能用|无法|不要|别用|避免|不能|禁止|no such|does not exist|not supported|cannot|can't|don't use|never|missing)/i

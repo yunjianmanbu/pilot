@@ -19,6 +19,7 @@ import {
   tokenProof,
 } from '../companion/crypto'
 import { PUBLIC_KEY_RE } from '../companion/constants'
+import type { RunEvent } from '../../shared/types'
 import type { RemotePairingTarget } from './remote-pairing'
 
 const CONNECT_TIMEOUT_MS = 15_000
@@ -508,6 +509,12 @@ export interface RemoteLinkOptions {
    * 上层据此把 `welcome.lan` 回写到主机记录，下次直接从局域网起连。
    */
   onWelcome?: (info: { transport: RemoteTransport; lan: string[] }) => void
+  /**
+   * 被控端推来的运行事件，与手机端收到的 `{ type: 'event', data }` 是同一份载荷：
+   * 正文/推理增量、工具调用与结果、运行结束等。控制端据此做实时渲染，
+   * 不必再靠定时拉整份历史来发现变化。
+   */
+  onAgentEvent?: (event: RunEvent) => void
 }
 
 export class RemotePilotLink {
@@ -727,6 +734,20 @@ export class RemotePilotLink {
       void this.answerReverseRequest(id, method, params).catch(() => {
         // 回包失败由对端的请求超时兜底；这里只保证没有未处理的 rejection。
       })
+      return
+    }
+    // 事件推送：被控端把本机运行事件推给每个已连接设备（手机端正是靠它做实时
+    // 流式渲染）。桌面控制端以前在这里丢掉这一帧，只能轮询历史。
+    if (record['type'] === 'event') {
+      const data = record['data']
+      if (!data || typeof data !== 'object') return
+      const type = (data as Record<string, unknown>)['type']
+      if (typeof type !== 'string' || !type) return
+      try {
+        this.handlers.onAgentEvent?.(data as RunEvent)
+      } catch {
+        // 界面订阅方自己的异常不能打断这条链路。
+      }
       return
     }
     if (record['type'] !== 'response') return

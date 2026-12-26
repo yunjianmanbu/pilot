@@ -587,8 +587,28 @@ export function stripSummaryFraming(content: string): string {
  */
 export const REPLAY_VERBATIM_TURNS = 2
 
-/** Per-turn budget inside the collapsed digest, in characters. */
-const DIGEST_TURN_CHARS = 320
+/** Characters kept from the request and from the conclusion of a full digest block. */
+const DIGEST_BLOCK_CHARS = 64
+
+/** Closed turns that keep a request/conclusion block instead of a one-line title. */
+const DIGEST_FULL_TURNS = 8
+
+/** Characters kept from the request of a turn that only gets a title line. */
+const DIGEST_TITLE_CHARS = 24
+
+/** Cap on the "related files" footer that points files back at their last turn. */
+const DIGEST_FOOTER_CHARS = 1_000
+
+/**
+ * Weight of the owned-file count when ranking closed turns by heat. The turn's
+ * own position is the base score (newer turns first, the old behaviour); owning
+ * a file that no later turn touched adds to it, because that is the turn the run
+ * is most likely to have to come back to.
+ */
+const DIGEST_HEAT_WEIGHT = 2
+
+/** Tools whose arguments name the file a call read or changed. */
+const DIGEST_FILE_TOOLS = new Set(['read_file', 'get_file_info', 'write_file', 'apply_patch'])
 
 /**
  * Default character cap for the folded-turns digest. It used to be 1_200, which
@@ -604,21 +624,83 @@ function clipForDigest(text: string, limit: number): string {
   return flat.length > limit ? `${cutAt(flat, limit)}…` : flat
 }
 
+/** One closed turn: what was asked, how it ended, and which files it touched. */
+interface ClosedTurn {
+  /** Request, flattened and clipped to DIGEST_BLOCK_CHARS. */
+  asked: string
+  /** Last assistant conclusion, flattened and clipped; empty when there was none. */
+  answered: string
+  /** Files this turn read or edited, normalized. Feeds the heat ranking only. */
+  files: Set<string>
+}
+
+function normalizeDigestPath(raw: string): string {
+  return raw.replace(/\\/g, '/').replace(/^\.\//, '')
+}
+
+/** File names a turn touched through the file tools; empty when it only ran shell. */
+function filesTouchedBy(messages: AgentMessage[]): Set<string> {
+  const files = new Set<string>()
+  for (const message of messages) {
+    for (const call of message.toolCalls ?? []) {
+      if (!DIGEST_FILE_TOOLS.has(call.name)) continue
+      const args = call.arguments ?? {}
+      const single = args['path']
+      if (typeof single === 'string' && single) files.add(normalizeDigestPath(single))
+      const batch = args['paths']
+      if (Array.isArray(batch)) {
+        for (const one of batch) {
+          if (typeof one === 'string' && one) files.add(normalizeDigestPath(one))
+        }
+      }
+      const many = args['files']
+      if (Array.isArray(many)) {
+        for (const one of many) {
+          const nested = (one as { path?: unknown } | null)?.path
+          if (typeof nested === 'string' && nested) files.add(normalizeDigestPath(nested))
+        }
+      }
+    }
+  }
+  return files
+}
+
 /**
  * One earlier turn as two lines: what was asked, and how it ended. The tool
  * calls and their results are deliberately dropped: they are re-readable, and
- * they were the bulk of what made finished turns outweigh the live one.
+ * they were the bulk of what made finished turns outweigh the live one. Only the
+ * file names survive, as heat for the digest's ordering.
  */
-function summarizeTurnForDigest(messages: AgentMessage[]): string {
+function summarizeTurnForDigest(messages: AgentMessage[]): ClosedTurn | null {
   const asked = messages.find((message) => isUserTaskTurn(message) && message.content.trim())
   let answered = ''
   for (const message of messages) {
     if (message.role === 'assistant' && message.content.trim()) answered = message.content
   }
-  if (!asked && !answered) return ''
-  const lines = [`请求：${clipForDigest(asked?.content ?? '(未记录)', DIGEST_TURN_CHARS)}`]
-  if (answered) lines.push(`结论：${clipForDigest(answered, DIGEST_TURN_CHARS)}`)
-  return lines.join('\n')
+  if (!asked && !answered) return null
+  return {
+    asked: clipForDigest(asked?.content ?? '(未记录)', DIGEST_BLOCK_CHARS),
+    answered: answered ? clipForDigest(answered, DIGEST_BLOCK_CHARS) : '',
+    files: filesTouchedBy(messages),
+  }
+}
+
+/** Base name of a digest file path, the form the footer prints. */
+function digestBaseName(file: string): string {
+  const parts = file.split('/')
+  return parts[parts.length - 1] ?? file
+}
+
+/** Files the first replayed turn (still shown verbatim) already puts in the prompt. */
+function replayedHeadFiles(tail: AgentMessage[]): Set<string> {
+  let end = tail.length
+  for (let index = 1; index < tail.length; index += 1) {
+    if (isUserTaskTurn(tail[index])) {
+      end = index
+      break
+    }
+  }
+  return filesTouchedBy(tail.slice(0, end))
 }
 
 export interface CollapseResult {
@@ -650,7 +732,7 @@ export function collapseCompletedTurns(
   const tail = messages.slice(cutoff)
 
   const pinned: AgentMessage[] = []
-  const turns: string[] = []
+  const turns: ClosedTurn[] = []
   let segment: AgentMessage[] = []
   const flush = (): void => {
     if (segment.length > 0) {
@@ -675,27 +757,94 @@ export function collapseCompletedTurns(
 
   if (turns.length === 0) return unchanged
 
-  // Fill from the turn that closed most recently. Filling oldest-first spent
-  // the whole cap on the session's first requests and dropped the turns that
-  // had just ended, so the digest opened with the very task this fold exists to
-  // get out of the way while hiding what the run had actually been doing.
-  const body: string[] = []
-  let used = 0
-  let omitted = 0
-  for (let index = turns.length - 1; index >= 0; index -= 1) {
-    const block = `回合 ${index + 1}\n${turns[index]}`
-    if (body.length > 0 && used + block.length + 2 > maxDigestChars) {
-      omitted = index + 1
-      break
-    }
-    body.unshift(block)
-    used += block.length + 2
+  // Rank by heat: a turn's own position (newer first, as before) plus how many
+  // files it still owns — files no later closed turn touched, and that the
+  // verbatim tail does not already show. Those are the turns the run keeps
+  // coming back to; filling purely by recency spent the cap on turns that were
+  // never opened again while hiding the one that still owned the file under
+  // discussion. Everything here is derived from the transcript in hand, so the
+  // ranking needs no stored field.
+  const lastOwner = new Map<string, number>()
+  turns.forEach((turn, index) => {
+    for (const file of turn.files) lastOwner.set(file, index)
+  })
+  const shownVerbatim = replayedHeadFiles(tail)
+  const owned = turns.map(() => 0)
+  for (const [file, owner] of lastOwner) {
+    if (!shownVerbatim.has(file)) owned[owner] = (owned[owner] ?? 0) + 1
   }
+  const score = (index: number): number => index + DIGEST_HEAT_WEIGHT * (owned[index] ?? 0)
+  const order = turns.map((_, index) => index).sort((a, b) => score(b) - score(a) || b - a)
+
+  // The hottest turns keep a request/conclusion block; every other closed turn
+  // keeps a one-line title, so the model can still see that it happened and ask
+  // for it by number instead of losing the whole stretch.
+  const lines: { index: number; text: string }[] = []
+  const named = new Set<number>()
+  let used = 0
+  for (const index of order) {
+    if (named.size >= DIGEST_FULL_TURNS) break
+    const turn = turns[index]!
+    const askLine = `回合 ${index + 1}\n请求：${turn.asked}`
+    const block = turn.answered ? `${askLine}\n结论：${turn.answered}` : askLine
+    const cost = block.length + 2
+    if (used + cost > maxDigestChars) continue
+    named.add(index)
+    used += cost
+    lines.push({ index, text: block })
+  }
+
+  // Pointers, not content: `file@N` sends the model to the turn that last
+  // touched a file, which is where the detail it wants was produced. Spent from
+  // what is left of the cap once the full blocks are placed.
+  const footerRoom = Math.min(DIGEST_FOOTER_CHARS, maxDigestChars - used - 1)
+  let footer = ''
+  if (footerRoom > 30) {
+    const byName = new Map<string, number[]>()
+    for (const [file, owner] of lastOwner) {
+      if (shownVerbatim.has(file)) continue
+      const name = digestBaseName(file)
+      const owners = byName.get(name) ?? []
+      owners.push(owner)
+      byName.set(name, owners)
+    }
+    const entries = [...byName.entries()]
+      .map(([name, owners]) => ({ name, owners: owners.sort((a, b) => a - b) }))
+      .sort(
+        (a, b) =>
+          b.owners[b.owners.length - 1]! - a.owners[a.owners.length - 1]! ||
+          a.name.localeCompare(b.name),
+      )
+    let text = '相关文件：'
+    for (const { name, owners } of entries) {
+      const segment = `${name}@${owners[owners.length - 1]! + 1}、`
+      if (text.length + segment.length > footerRoom) break
+      text += segment
+    }
+    if (text.length > '相关文件：'.length) {
+      footer = text.replace(/[、,]$/, '')
+      used += footer.length + 1
+    }
+  }
+
+  // Whatever room is left names the remaining turns by title, in heat order so
+  // the ones most likely to matter get named first, then shown in time order.
+  for (const index of order) {
+    if (named.has(index)) continue
+    const title = `回合 ${index + 1} · ${turns[index]!.asked.slice(0, DIGEST_TITLE_CHARS)}`
+    if (used + title.length + 1 > maxDigestChars) continue
+    named.add(index)
+    used += title.length + 1
+    lines.push({ index, text: title })
+  }
+  lines.sort((a, b) => a.index - b.index)
+  const omitted = turns.length - named.size
   const digest = [
     EARLIER_TASK_HEADER,
-    `以下 ${turns.length} 个更早轮次已结束，只保留任务与结论；要用其中的细节，请用工具重新读取。`,
-    ...(omitted > 0 ? [`（另有 ${omitted} 个更早轮次未列出，越早越先省略）`] : []),
-    ...body,
+    `以下 ${turns.length} 个更早轮次已结束：较常被用到的回合保留任务与结论，其余只列标题；相关文件在末尾，name@N 指最近改动它的回合。要用其中的细节，请用工具重新读取。`,
+    ...(omitted > 0 ? [`（另有 ${omitted} 个更早轮次未列出）`] : []),
+    ...lines.map((line) => line.text),
+    ...(footer ? [footer] : []),
   ].join('\n')
   const digestMessage: AgentMessage = { role: 'user', content: digest, earlierWork: true }
 

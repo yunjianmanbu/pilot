@@ -129,7 +129,7 @@ export function ApprovalDock({
             {request.tool === 'pilot_app' && request.arguments['action'] === 'delete-workspace' ? (
               <div className="approval-shell-warning">
                 {request.arguments['deleteFiles'] === true
-                  ? t("这个操作会把工作区「{v1}」从 Pilot 移除，并且删除磁盘上的该目录，无法撤销；该工作区的会话、运行记录与专员范围会一并移除。", { v1: workspaceLabel(String(request.arguments['workspacePath'] ?? ''), workspaces) })
+                  ? t("这个操作会把工作区「{v1}」从 Pilot 移除，并且删除磁盘上的该目录，无法撤销；该工作区的会话与运行记录会一并移除。", { v1: workspaceLabel(String(request.arguments['workspacePath'] ?? ''), workspaces) })
                   : t("这个操作只会把工作区「{v1}」从 Pilot 移除（会话与运行记录一并移除），不会删除磁盘上的目录。", { v1: workspaceLabel(String(request.arguments['workspacePath'] ?? ''), workspaces) })}
               </div>
             ) : null}

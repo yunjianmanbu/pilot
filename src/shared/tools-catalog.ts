@@ -1,6 +1,5 @@
 import type {
   AgentToolDefinition,
-  DynamicToolInfo,
   StoredMessage,
   ToolCatalogEntry,
   ToolCatalogSource,
@@ -14,12 +13,6 @@ export interface ToolCatalogInput {
    * listing every tool that exists in code.
    */
   builtin: AgentToolDefinition[]
-  /** Agent-written tools of this workspace, approved or not. */
-  dynamic: DynamicToolInfo[]
-  /** Server names from `.pilot/mcp.json`; their tools only exist after connect. */
-  mcpServers: string[]
-  /** MCP is off by default; when off the servers are listed as disabled. */
-  mcpEnabled: boolean
   /**
    * Tools of the plugins enabled in this workspace. They are named
    * `plugin__<id>__<tool>`, so they cannot collide with the entries above.
@@ -45,13 +38,12 @@ export interface ToolCatalogInputPlugin {
 /**
  * 工具名 → 一句中文说明。工具定义里的 description 是写给模型看的英文长句，
  * 面板里直接铺出来既看不懂又占地方，所以清单另带一份中文；名字对不上
- * （自写工具、新加的内置工具）时面板回落到原 description，不留空。
+ * （新加的内置工具）时面板回落到原 description，不留空。
  */
 export const TOOL_DESCRIPTIONS_ZH: Record<string, string> = {
   // 文件与检索
-  list_directory: '列出工作区里的目录与文件，可指定递归深度，先看清结构再读文件。',
   project_map: '一次给出项目全貌：按目录与扩展名的文件统计、清单、入口、关键源码与测试布局。',
-  read_file: '读取工作区里的文本文件，可指定行区间；一条调用可用 paths 一次读多个文件，改文件前先读一遍。',
+  read_file: '读取工作区里的文本文件或列出目录（传目录可指定递归深度），PDF 直接读，可指定行区间或一次读多个文件。',
   write_file: '新建文件或整体重写，适合新文件与全文替换。',
   apply_patch: '对已有文件做定点修改，一次可提交多处改动。',
   search_files: '在工作区里搜文本或正则，返回文件名、行号与预览。',
@@ -79,19 +71,11 @@ export const TOOL_DESCRIPTIONS_ZH: Record<string, string> = {
   pilot_app:
     '操作 Pilot 本身：改名 / 新建 / 切换会话，搜索会话，开工作区，切深色浅色，读铃铛里的通知，导入工作区包；改完界面会跟着刷新。',
   // 工具与技能
-  list_tools: '列出本工作区已写的工具、批准状态与运行统计。',
-  enable_tools: '按组解锁本会话暂未下发的工具（app-drive 驱动界面 / desk 专员与定时），解锁后从下一步起可调用。',
-  register_tool: '校验并注册 `.pilot/tools/<name>/` 下的工具，跑通它的自测。',
-  rollback_tool: '把工具回退到之前已批准的版本，并重跑自测。',
-  promote_tool: '把工作区工具提升为全局默认工具，之后每个工作区都有。',
-  run_tool: '用 JSON 参数运行一个已注册的工作区工具。',
+  enable_tools: '按组解锁本会话暂未下发的工具（app-drive 驱动界面 / remote 远程与浏览器账号 / desk 定时任务等），解锁后从下一步起可调用。',
   use_skill: '载入工作区技能（SKILL.md）的完整说明。',
   create_skill: '把可复用的多步流程写成工作区技能。',
-  create_mcp_server: '把一个本地命令注册成 MCP 服务器，它的工具随后以 mcp__ 前缀出现。',
   // 版本与历史
-  git_status: '查看当前分支与所有未提交改动。',
-  git_diff: '查看未提交的补丁，可以只看某个路径。',
-  git_log: '查看最近的提交，可以限定到某个文件。',
+  git: '只读 git：分支与未提交改动、补丁、最近提交，可用 repo 指向其他仓库。',
   // 协作与任务
   explore: '把「哪里用到 X」这类大范围只读调查交给子代理，只回结论与文件行号。',
   subagent: '把一段聚焦的任务交给隔离子代理，它可以读、可以改，并自己跑白名单检查。',
@@ -101,7 +85,6 @@ export const TOOL_DESCRIPTIONS_ZH: Record<string, string> = {
   add_todo: '把待办追加到本次会话的待办面板，留到之后的新消息里做。',
   plan_batches: '把一个大任务拆成按顺序执行的批次（每批一次独立运行），一批跑完主进程自动接下一批。',
   schedule_task: '用对话创建、查看、暂停或删除定时任务，到点后在本会话自动执行。',
-  specialist: '维护自己的专员职责记录：目标、判据、阶段与已有证据；也能先给任务匹配一位专员。',
   remote_pilot: '把一段任务派给受控的另一台 Pilot：列在线主机、看它的会话、在它上面开会话或直接发过去；本地忙不过来时用它并行。',
   remote_ssh: '在受控的另一台 Pilot 上执行一条 shell 命令：先尝试 SSH 隧道，隧道连接层不通时自动回落到 companion 中继；每个任务第一次调用会先请你授权，批准后同一次任务内不再重复询问。',
   propose_self_update: '生成一份自我改进草稿，需要用户启用才会生效。',
@@ -126,9 +109,7 @@ export function toolDescriptionZh(name: string): string | undefined {
 }
 
 /**
- * 统计一段会话里每个工具被调用的次数。MCP 工具在运行时叫
- * `mcp__<server>__<tool>`，而清单里只列 server 名，所以这里把这两层都记：
- * 精确工具名一份，`mcp__<server>` 前缀累加一份。
+ * 统计一段会话里每个工具被调用的次数。
  */
 export function countToolCalls(messages: StoredMessage[]): Record<string, number> {
   const counts: Record<string, number> = {}
@@ -138,30 +119,22 @@ export function countToolCalls(messages: StoredMessage[]): Record<string, number
       const name = call.name
       if (!name) continue
       counts[name] = (counts[name] ?? 0) + 1
-      const mcp = /^mcp__([^_]+(?:_[^_]+)*)__/.exec(name)
-      if (mcp?.[1]) {
-        const key = `mcp__${mcp[1]}`
-        counts[key] = (counts[key] ?? 0) + 1
-      }
     }
   }
   return counts
 }
 
-/** 一个清单条目的调用次数：自写/内置用名字，MCP 用服务器前缀。 */
+/** 一个清单条目的调用次数：按运行时工具名直接取。 */
 function callsFor(
-  entry: Pick<ToolCatalogEntry, 'source' | 'name' | 'server'>,
+  entry: Pick<ToolCatalogEntry, 'name'>,
   calls: Record<string, number>,
 ): number {
-  if (entry.source === 'mcp') return calls[`mcp__${entry.server ?? entry.name}`] ?? 0
-  // Plugin entries already carry the runtime name, so they need no prefix rule.
   return calls[entry.name] ?? 0
 }
 
 /**
- * One flat list for the "available tools" preview: builtin, control, MCP and
- * agent-written tools in a single shape. Nothing here reads a secret — MCP env
- * vars never leave the main process, only the server name does.
+ * One flat list for the "available tools" preview: builtin, control and plugin
+ * tools in a single shape.
  */
 export function buildToolCatalog(input: ToolCatalogInput): ToolCatalogEntry[] {
   const entries: ToolCatalogEntry[] = []
@@ -173,38 +146,6 @@ export function buildToolCatalog(input: ToolCatalogInput): ToolCatalogEntry[] {
       descriptionZh: toolDescriptionZh(tool.name),
       risk: tool.risk,
       source,
-    })
-  }
-  for (const server of input.mcpServers) {
-    entries.push({
-      name: server,
-      // The per-tool list only exists after the server connects, so the catalog
-      // names the server instead of pretending to know its tools.
-      description: input.mcpEnabled
-        ? 'MCP server: its own tools are added after the server connects at run start.'
-        : 'MCP server: skipped because MCP is turned off in Settings.',
-      descriptionZh: input.mcpEnabled
-        ? 'MCP 服务器：运行开始连上之后，才会列出它自己的工具。'
-        : 'MCP 服务器：设置里关闭了 MCP，运行时跳过它。',
-      risk: 'exec',
-      source: 'mcp',
-      server,
-      enabled: input.mcpEnabled,
-    })
-  }
-  for (const tool of input.dynamic) {
-    entries.push({
-      name: tool.name,
-      description: tool.description,
-      // 自写工具的说明由 Agent 自己写，没有单独的译文，面板回落原 description。
-      descriptionZh: toolDescriptionZh(tool.name),
-      risk: tool.risk,
-      source: 'dynamic',
-      enabled: tool.enabled,
-      approved: tool.approved,
-      version: tool.version,
-      targets: tool.targets,
-      inputSchema: tool.inputSchema,
     })
   }
   for (const tool of input.plugins ?? []) {

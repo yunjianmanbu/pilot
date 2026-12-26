@@ -46,9 +46,6 @@ describe('buildToolCatalog 的插件行', () => {
   it('lists a plugin tool under its runtime name and says whose it is', () => {
     const catalog = buildToolCatalog({
       builtin: [],
-      dynamic: [],
-      mcpServers: [],
-      mcpEnabled: false,
       plugins: [
         {
           id: 'worklog',
@@ -77,9 +74,6 @@ describe('buildToolCatalog 的插件行', () => {
   it('counts plugin calls by full name, without prefix tricks', () => {
     const catalog = buildToolCatalog({
       builtin: [],
-      dynamic: [],
-      mcpServers: [],
-      mcpEnabled: false,
       plugins: [
         {
           id: 'healthcheck',

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import type {
   ApprovalMode,
@@ -14,7 +14,6 @@ import type {
   ShellInterpreter,
   SettingsView,
   SystemInfo,
-  TestCaptchaMode,
   ThemeMode,
   UiMode,
   WorkspaceSummary,
@@ -52,7 +51,7 @@ import { settingsNavTarget } from "../settings-nav-keys";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { UserProfilePanel } from "./UserProfilePanel";
 import { CheckpointScopeSummary } from "./CheckpointScopeSummary";
-import { EvolutionHub, type EvolutionTab } from "./EvolutionHub";
+import type { EvolutionTab } from "./EvolutionHub";
 import { Field, Toggle } from "./form-fields";
 import { HookRulesPanel } from "./HookRulesPanel";
 import {
@@ -75,6 +74,14 @@ import { SuperPilotSettings } from "./SuperPilotSettings";
 import { SelectMenu } from "./SelectMenu";
 import { STEP_LIMIT_MIN, StepLimitField } from "./step-limit-field";
 import { useEscapeClose } from "./useEscapeClose";
+
+/**
+ * 进化页的统一入口按需加载：它只在开发版、且「进化」这一节真的渲染时才出现，
+ * 静态 import 会把整棵进化页签树拉进首屏包。
+ */
+const EvolutionHub = lazy(() =>
+  import("./EvolutionHub").then((module) => ({ default: module.EvolutionHub })),
+);
 
 /** 授权记录要带日期：只给时分的话，跨天之后就分不清哪条是今天的。 */
 function grantedAtLabel(iso: string): string {
@@ -254,6 +261,10 @@ export function SettingsDialog({
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(
     settings.reasoningEffort,
   );
+  const [showReasoning, setShowReasoning] = useState(settings.showReasoning);
+  const [forceThinkingLocale, setForceThinkingLocale] = useState(
+    settings.forceThinkingLocale,
+  );
   const [autoReflect, setAutoReflect] = useState(settings.autoReflect);
   const [autoEvolve, setAutoEvolve] = useState(settings.autoEvolve);
   const [autoContinue, setAutoContinue] = useState(settings.autoContinue);
@@ -269,14 +280,6 @@ export function SettingsDialog({
   const [scheduledSkipMissed, setScheduledSkipMissed] = useState(
     settings.scheduledSkipMissed,
   );
-  const [testTargets, setTestTargets] = useState(
-    settings.testTargets.join("\n"),
-  );
-  const [testCaptchaMode, setTestCaptchaMode] = useState<TestCaptchaMode>(
-    settings.testCaptchaMode,
-  );
-  const [testCaptcha, setTestCaptcha] = useState("");
-  const [clearTestCaptcha, setClearTestCaptcha] = useState(false);
   const [approvalTimeoutSec, setApprovalTimeoutSec] = useState(
     String(settings.approvalTimeoutSec),
   );
@@ -312,6 +315,12 @@ export function SettingsDialog({
   );
   /** 每个任务一个文件夹：开启后在默认工作区下建 TASK-* 目录。 */
   const [taskFolderMode, setTaskFolderMode] = useState(settings.taskFolderMode);
+  // 默认工作区是在本弹窗里改的（「更换位置…」「用这个做默认」）
+  // 主进程按新工作区类型重算了有效值，这里要跟上；否则旧开关状态会在
+  // 保存其它设置时被当成「用户亲手改过」钉死。
+  useEffect(() => {
+    setTaskFolderMode(settings.taskFolderMode);
+  }, [settings.taskFolderMode]);
   const [migratingWorkspace, setMigratingWorkspace] = useState(false);
   const [workspaceNotice, setWorkspaceNotice] = useState("");
   const [fullAutonomy, setFullAutonomy] = useState(settings.fullAutonomy);
@@ -379,7 +388,6 @@ export function SettingsDialog({
   const [snapshotPreviewError, setSnapshotPreviewError] = useState("");
   const [snapshotPreviewBusy, setSnapshotPreviewBusy] = useState(false);
   const [hooksEnabled, setHooksEnabled] = useState(settings.hooksEnabled);
-  const [mcpEnabled, setMcpEnabled] = useState(settings.mcpEnabled);
   const [openingGlobal, setOpeningGlobal] = useState(false);
   const [sandbox, setSandbox] = useState<SandboxStatus | null>(null);
   const [envInfo, setEnvInfo] = useState<SystemInfo | null>(null);
@@ -868,35 +876,6 @@ export function SettingsDialog({
     // 表现成「没绑邮箱就开不了网页服务」。现在降级为本次不启用邮件通知，其余
     // 字段照常保存，保存后再把原因提示出来。
     const mailPlan = notifyToggleForSave(mail);
-    const targetLines = testTargets
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
-    if (targetLines.length > 20) {
-      setError(t("测试目标最多 20 个。"));
-      return;
-    }
-    for (const line of targetLines) {
-      try {
-        const url = new URL(line);
-        if (
-          (url.protocol !== "http:" && url.protocol !== "https:") ||
-          url.username ||
-          url.password
-        ) {
-          throw new Error("invalid");
-        }
-      } catch {
-        setError(
-          t(
-            "测试目标必须是 http:// 或 https:// 地址，且不能包含用户名或密码：{v1}",
-            { v1: line },
-          ),
-        );
-        return;
-      }
-    }
-
     const input: SettingsUpdate = {
       maxSteps: Math.round(steps),
       maxTokens: Math.round(budget),
@@ -904,6 +883,8 @@ export function SettingsDialog({
       maxOutputTokens: Math.round(output),
       temperature: temp,
       reasoningEffort,
+      showReasoning,
+      forceThinkingLocale,
       autoReflect,
       autoEvolve,
       autoContinue,
@@ -911,13 +892,6 @@ export function SettingsDialog({
       screenshotFeedback,
       requireExplicitBind,
       scheduledSkipMissed,
-      testTargets: targetLines,
-      testCaptchaMode,
-      ...(clearTestCaptcha
-        ? { testCaptcha: null }
-        : testCaptcha.trim()
-          ? { testCaptcha: testCaptcha.trim() }
-          : {}),
       approvalTimeoutSec: Math.round(approvalTimeout),
       shellMode,
       shellInterpreter,
@@ -959,7 +933,6 @@ export function SettingsDialog({
         .map((line) => line.trim())
         .filter((line) => line.length > 0),
       hooksEnabled,
-      mcpEnabled,
       notifyDesktop,
       openAtLogin,
       reapSessionProcesses,
@@ -1359,7 +1332,7 @@ export function SettingsDialog({
                   onChange={setTaskFolderMode}
                   label={t("每个任务一个文件夹")}
                   description={t(
-                    "开启后每次新建任务都在默认工作区下建一个 TASK-日期时间 目录，文件、回退点与会话都落在里面，多个任务互不干扰。关着时所有任务共用默认工作区（默认关）。",
+                    "开启后每次新建任务都在默认工作区下建一个 TASK-日期时间 目录，文件、回退点与会话都落在里面，多个任务互不干扰。关着时所有任务共用默认工作区（系统默认工作区下默认开启）。",
                   )}
                 />
               </div>
@@ -1522,6 +1495,23 @@ export function SettingsDialog({
 
               <div className="toggle-list">
                 <Toggle
+                  checked={showReasoning}
+                  onChange={setShowReasoning}
+                  label={t("执行过程显示思考")}
+                  description={t(
+                    "默认关闭：执行过程里不显示模型的思考步骤。开启后每一步思考都会出现在步骤列表里，可以点开看全文，筛选条也会多出「思考」一类。思考内容仍会照常记录，回答里的正文与结论不受影响。",
+                  )}
+                />
+                <Toggle
+                  checked={forceThinkingLocale}
+                  onChange={setForceThinkingLocale}
+                  disabled={!showReasoning}
+                  label={t("思考强制用界面语言")}
+                  description={t(
+                    "默认关闭：思考用哪种语言由模型自己决定，这是实测最省的执行策略。开启后每一步思考都固定用界面语言（中文界面用中文、英文界面用英文），思考面板读起来统一，但消耗会明显上升：实测输出 token 约翻倍、单次成本约增加 55%，判分没有提高。仅在打开「执行过程显示思考」时生效；思考不显示时按最优策略执行，不强制语言。",
+                  )}
+                />
+                <Toggle
                   checked={verificationWindow}
                   onChange={setVerificationWindow}
                   label={t("验证页面时显示浏览器窗口")}
@@ -1661,93 +1651,13 @@ export function SettingsDialog({
             >
               <div className="settings-section-head">
                 <div>
-                  <h3>{t("测试环境与动态工具")}</h3>
+                  <h3>{t("测试与工具")}</h3>
                   <p>
                     {t(
-                      "Pilot 可以为自己编写工具，但只能访问 localhost 或下面登记的测试目标。测试验证码只用于你自己的测试环境：值保存在系统安全存储中，运行时通过环境变量注入，不写进代码或日志。Pilot 不会训练或绕过未授权的验证码。",
+                      "工作区 hooks 只在下面显式开启后运行：命令使用 argv、不经过 shell，cwd 限制在工作区。开启等同于信任该工作区的 .pilot/hooks.json。",
                     )}
                   </p>
                 </div>
-              </div>
-
-              <div className="field-grid">
-                <Field
-                  label={t("授权测试目标")}
-                  hint={t(
-                    "每行一个 http/https 地址，最多 20 个；localhost 始终允许",
-                  )}
-                  wide
-                >
-                  <textarea
-                    className="text-input mono settings-textarea"
-                    value={testTargets}
-                    rows={3}
-                    placeholder={
-                      "https://test.example.com\nhttp://localhost:3000"
-                    }
-                    spellCheck={false}
-                    onChange={(event) => setTestTargets(event.target.value)}
-                  />
-                </Field>
-              </div>
-
-              <div className="field-grid">
-                <Field
-                  label={t("测试验证码方式")}
-                  hint={t(
-                    "fixture 注入固定测试码；header 额外给出建议的请求头名",
-                  )}
-                >
-                  <SelectMenu
-                    value={testCaptchaMode}
-                    options={[
-                      { value: "off", label: t("关闭") },
-                      { value: "fixture", label: t("固定测试码（fixture）") },
-                      { value: "header", label: t("测试请求头（header）") },
-                    ]}
-                    onChange={(value) =>
-                      setTestCaptchaMode(value as TestCaptchaMode)
-                    }
-                    ariaLabel={t("测试验证码方式")}
-                  />
-                </Field>
-                {testCaptchaMode !== "off" ? (
-                  <Field
-                    label={t("测试验证码固定值")}
-                    hint={
-                      settings.hasTestCaptcha
-                        ? t("已保存；留空保持原值")
-                        : t("只填写测试环境接受的固定值")
-                    }
-                  >
-                    <div className="settings-inline">
-                      <input
-                        className="text-input mono"
-                        type="password"
-                        value={testCaptcha}
-                        placeholder={settings.hasTestCaptcha ? "••••••••" : ""}
-                        autoComplete="off"
-                        spellCheck={false}
-                        onChange={(event) => {
-                          setTestCaptcha(event.target.value);
-                          setClearTestCaptcha(false);
-                        }}
-                      />
-                      {settings.hasTestCaptcha || testCaptcha ? (
-                        <button
-                          type="button"
-                          className="button ghost"
-                          onClick={() => {
-                            setTestCaptcha("");
-                            setClearTestCaptcha(true);
-                          }}
-                        >
-                          {t("清除")}
-                        </button>
-                      ) : null}
-                    </div>
-                  </Field>
-                ) : null}
               </div>
 
               <HookRulesPanel workspacePath={workspacePath ?? ""} />
@@ -2122,14 +2032,6 @@ export function SettingsDialog({
                     "启用后运行 .pilot/hooks.json 中定义的 pre_tool / post_edit / stop 命令。Hook 使用参数数组执行、不经过 shell，但仍会以你的用户权限运行；只在你信任该工作区时开启。",
                   )}
                 />
-                <Toggle
-                  checked={mcpEnabled}
-                  onChange={setMcpEnabled}
-                  label={t("MCP 服务器")}
-                  description={t(
-                    "启用后从 .pilot/mcp.json 启动 stdio MCP 服务器，并把它们的工具提供给智能体。每个 MCP 工具调用仍然逐次审批；只在你信任该配置时开启。",
-                  )}
-                />
               </div>
             </section>
 
@@ -2151,26 +2053,28 @@ export function SettingsDialog({
               产品版根本没有「进化」索引项，所以这一节整体不渲染。
             */}
               {evolutionEnabled && evolutionTabs ? (
-                <EvolutionHub
-                  initialTab={focusSection === "selfHeal" ? "self-heal" : undefined}
-                  tabs={[
-                    ...evolutionTabs({
-                      openNotify: () => setActiveSection("notify"),
-                    }),
-                    {
-                      id: "review",
-                      label: t("复盘评估"),
-                      hint: t("只读审查会话与代码，产出带分值的报告"),
-                      content: reviewTab,
-                    },
-                    {
-                      id: "learning",
-                      label: t("自动与学习"),
-                      hint: t("自动复盘、自动进化、探索学习与质量闸门"),
-                      content: learningTab,
-                    },
-                  ]}
-                />
+                <Suspense fallback={null}>
+                  <EvolutionHub
+                    initialTab={focusSection === "selfHeal" ? "self-heal" : undefined}
+                    tabs={[
+                      ...evolutionTabs({
+                        openNotify: () => setActiveSection("notify"),
+                      }),
+                      {
+                        id: "review",
+                        label: t("复盘评估"),
+                        hint: t("只读审查会话与代码，产出带分值的报告"),
+                        content: reviewTab,
+                      },
+                      {
+                        id: "learning",
+                        label: t("自动与学习"),
+                        hint: t("自动复盘、自动进化、探索学习与质量闸门"),
+                        content: learningTab,
+                      },
+                    ]}
+                  />
+                </Suspense>
               ) : null}
             </section>
 

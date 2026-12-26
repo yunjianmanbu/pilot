@@ -45,7 +45,7 @@ function tool(name: string): AgentToolDefinition {
 function evaluate(
   args: Record<string, unknown>,
   rules: PermissionRules = { allow: [], ask: [], deny: [] },
-  options: { mode?: ApprovalMode; fullAutonomy?: boolean; privatesOpen?: boolean } = {},
+  options: { mode?: ApprovalMode; fullAutonomy?: boolean } = {},
 ) {
   const call: ToolCall = { id: 'call-1', name: APPLY_PATCH, arguments: args }
   return evaluatePermission({
@@ -57,7 +57,6 @@ function evaluate(
     sandboxed: false,
     sandboxAutoAllow: true,
     fullAutonomy: options.fullAutonomy === true,
-    ...(options.privatesOpen === true ? { privatesOpen: true } : {}),
   })
 }
 

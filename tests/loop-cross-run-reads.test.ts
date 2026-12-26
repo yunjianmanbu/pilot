@@ -82,7 +82,6 @@ async function run(previousContent: string, output: string, isError = false) {
     messages: history(previousContent, isError),
     tools,
     maxSteps: 5,
-    verificationGate: false,
     policy: () => 'auto',
     executeTool: async () => {
       executions += 1
@@ -115,7 +114,6 @@ describe('same-run read dedupe visibility', () => {
       // Two newer tool results push the first read out of the working set, so
       // "use the result above" would point at content that is no longer sent.
       keepRecentToolResults: 2,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => ({ ok: true, output: `${current.id}: a.ts` }),
     })
@@ -136,7 +134,6 @@ describe('same-run read dedupe visibility', () => {
       messages: [{ role: 'user', content: 'read a.ts twice' }],
       tools,
       maxSteps: 6,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => ({ ok: true, output: `${current.id}: a.ts` }),
     })
@@ -193,5 +190,60 @@ describe('cross-run read dedupe', () => {
     const toolMessage = producedToolMessage(result.produced, 'new1')
     expect(toolMessage?.content).toContain('const one = 1')
     expect(toolMessage?.content).not.toContain('[重复读取已省略]')
+  })
+})
+
+describe('identical shell command repeated back to back', () => {
+  const execTools = [tool('run_shell', 'exec'), tool('write_file', 'write')]
+
+  it('runs once and replays the first output with a hint', async () => {
+    const model = scripted([
+      response('', [call('c1', 'run_shell', { command: 'node --test' })]),
+      response('', [call('c2', 'run_shell', { command: 'node --test' })]),
+      response('done'),
+    ])
+    let executions = 0
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'run the tests twice' }],
+      tools: execTools,
+      maxSteps: 6,
+      policy: () => 'auto',
+      executeTool: async () => {
+        executions += 1
+        return { ok: false, output: 'not ok 1 - replay', error: 'exit code 1' }
+      },
+    })
+
+    expect(executions).toBe(1)
+    const second = producedToolMessage(result.produced, 'c2')
+    expect(second?.content).toContain('not ok 1 - replay')
+    expect(second?.content).toContain('[重复命令已省略]')
+    expect(second?.isError).toBe(true)
+  })
+
+  it('runs again after a write in between', async () => {
+    const model = scripted([
+      response('', [call('c1', 'run_shell', { command: 'node --test' })]),
+      response('', [call('w1', 'write_file', { path: 'a.js', content: 'x' })]),
+      response('', [call('c2', 'run_shell', { command: 'node --test' })]),
+      response('done'),
+    ])
+    const ran: string[] = []
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'run, patch, run' }],
+      tools: execTools,
+      maxSteps: 8,
+      policy: () => 'auto',
+      executeTool: async ({ call: current }) => {
+        ran.push(current.id)
+        return { ok: true, output: `${current.id} output` }
+      },
+    })
+
+    expect(ran).toEqual(['c1', 'w1', 'c2'])
+    expect(producedToolMessage(result.produced, 'c2')?.content).toContain('c2 output')
+    expect(producedToolMessage(result.produced, 'c2')?.content).not.toContain('[重复命令已省略]')
   })
 })

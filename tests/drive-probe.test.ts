@@ -22,7 +22,7 @@ async function fixture(files: Record<string, string>): Promise<string> {
 }
 
 const signal = new AbortController().signal
-const ctx = { canScreenshot: true, canCustom: true, canTool: true }
+const ctx = { canScreenshot: true }
 
 class FakeCdp {
   private server: Server | null = null

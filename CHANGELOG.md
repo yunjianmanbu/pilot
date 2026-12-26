@@ -11,13 +11,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [2.8.0] - 2026-12-22
 
-2.8.0 closes the two gaps you feel most: the desktop controller renders a remote session from the same event stream the phone uses instead of refetching the whole history every 2.5 seconds, with polling only as a fallback when events stop and the last 8 remote sessions cached in memory so switching back shows content at once; read_file reads the text layer of PDFs directly (up to 32MB and 200 pages); the model panel shows the GLM Coding Plan five-hour and weekly remaining quota with reset times; the browser account entry at the bottom left just brings the window up instead of binding the account to the current session; with the tools tier on, the specialist desk can read and write files and run commands itself; one folder per task now follows the default workspace type; new structured ask_user questions, async subagents, background pre-summarization and prompt-cache breakpoints; selected states use a solid accent colour and the title bar right padding follows the real width of the window buttons. Windows, macOS (arm64 / x64) and Linux (x64 / arm64) share version 2.8.0 in this release; the macOS build is signed with Developer ID and notarized by Apple and opens with a double-click.
+2.8.0 closes the two gaps you feel most: the desktop controller renders a remote session from the same event stream the phone uses instead of refetching the whole history every 2.5 seconds, with polling only as a fallback when events stop and the last 8 remote sessions cached in memory so switching back shows content at once; read_file reads the text layer of PDFs directly (up to 32MB and 200 pages); the model panel shows the GLM Coding Plan five-hour and weekly remaining quota with reset times; the browser account entry at the bottom left just brings the window up instead of binding the account to the current session; one folder per task now follows the default workspace type; new structured ask_user questions, async subagents, background pre-summarization and prompt-cache breakpoints; selected states use a solid accent colour and the title bar right padding follows the real width of the window buttons. Windows, macOS (arm64 / x64) and Linux (x64 / arm64) share version 2.8.0 in this release; the macOS build is signed with Developer ID and notarized by Apple and opens with a double-click.
 
 - Remote sessions render from the event stream; polling is only the fallback
 - read_file reads PDF text layers directly (≤32MB, 200 pages)
 - Model panel shows plan quota and reset times
 - Browser account entry only opens the window, no session binding
-- Specialist desk can read/write files and run commands with the tools tier on
 - One folder per task follows the default workspace type
 - Structured ask_user, background pre-summary, prompt-cache breakpoints
 

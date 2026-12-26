@@ -7,7 +7,7 @@ import {
   type ModelRequest,
   type ModelResponse,
 } from '../src/main/agent/loop'
-import { MAX_VERIFICATION_REMINDERS, type StepBudget } from '../src/shared/step-budget'
+import { type StepBudget } from '../src/shared/step-budget'
 
 function tool(name: string, risk: AgentToolDefinition['risk']): AgentToolDefinition {
   return { name, description: name, inputSchema: { type: 'object', properties: {} }, risk }
@@ -62,7 +62,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 2,
       stepBudget: budget({ initial: 2, ceiling: 6, extension: 2, stallAfter: 0 }),
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         events.push(event)
@@ -101,7 +100,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 3,
       stepBudget: budget({ initial: 3, ceiling: 9, extension: 3, stallAfter: 4 }),
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         events.push(event)
@@ -142,7 +140,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 4,
       stepBudget: budget({ initial: 4, ceiling: 20, extension: 2, stallAfter: 0 }),
-      verificationGate: false,
       policy: () => 'auto',
       emit: () => {},
       executeTool: async (execution) => ({
@@ -184,7 +181,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 4,
       stepBudget: budget({ initial: 4, ceiling: 20, extension: 2, stallAfter: 0 }),
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         events.push(event)
@@ -227,7 +223,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 4,
       stepBudget: budget({ initial: 4, ceiling: 8, extension: 2, stallAfter: 1 }),
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         events.push(event)
@@ -257,7 +252,6 @@ describe('run loop dynamic step budget', () => {
       maxSteps: 2,
       stepBudget: budget({ initial: 2, ceiling: 4, extension: 2, stallAfter: 0 }),
       budgetWrapUp: true,
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         events.push(event)
@@ -290,7 +284,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 4,
       stepBudget: budget({ initial: 6, ceiling: 12, extension: 2, stallAfter: 2 }),
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         events.push(event)
@@ -313,6 +306,29 @@ describe('run loop dynamic step budget', () => {
     expect(told).toBe(true)
   })
 
+  it('planningToolsOff 时不催模型用 update_plan，避免它先去解锁 plan 组', async () => {
+    const model = scripted([response('done')])
+    await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: '1、做 A\n2、做 B\n3、做 C' }],
+      tools,
+      maxSteps: 10,
+      stepBudget: budget({ initial: 10, ceiling: 10, extension: 0, stallAfter: 0, taskCount: 3 }),
+      planningToolsOff: true,
+      policy: () => 'auto',
+      executeTool: async () => ({ ok: true, output: 'ok' }),
+    })
+
+    const first = model.requests[0]?.messages ?? []
+    const guidance = first.find(
+      (message: AgentMessage) =>
+        typeof message.content === 'string' && message.content.includes('[分批执行]'),
+    )
+    expect(guidance).toBeDefined()
+    expect(String(guidance?.content)).not.toContain('用 update_plan 为每一项列一条')
+    expect(String(guidance?.content)).toContain('不要为了列清单去解锁计划工具')
+  })
+
   it('asks a multi-task instruction to work one item at a time', async () => {
     const model = scripted([response('done')])
     await runAgentLoop({
@@ -321,7 +337,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 10,
       stepBudget: budget({ initial: 10, ceiling: 10, extension: 0, stallAfter: 0, taskCount: 3 }),
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'ok' }),
     })
@@ -343,7 +358,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 10,
       stepBudget: budget({ initial: 10, ceiling: 10, extension: 0, stallAfter: 0, taskCount: 1 }),
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'ok' }),
     })
@@ -357,109 +371,7 @@ describe('run loop dynamic step budget', () => {
     ).toBe(false)
   })
 
-  it('re-arms the verification gate for each task item in a batch', async () => {
-    const batchTools = [
-      tool('write_file', 'write'),
-      tool('run_command', 'exec'),
-      tool('update_plan', 'control'),
-    ]
-    const model = scripted([
-      response('', [call('w1', 'write_file', { path: 'a.ts' })]),
-      response('first item done, moving on'),
-      response('', [call('c1', 'run_command', { command: 'npx', args: ['vitest', 'run'] })]),
-      response('', [call('w2', 'write_file', { path: 'b.ts' })]),
-      response('second item done'),
-      response('', [call('c2', 'run_command', { command: 'npx', args: ['vitest', 'run'] })]),
-      response('all done'),
-    ])
-    const events: LoopEvent[] = []
-    const result = await runAgentLoop({
-      model,
-      messages: [{ role: 'user', content: '1、改 A\n2、改 B' }],
-      tools: batchTools,
-      maxSteps: 10,
-      stepBudget: budget({ initial: 10, ceiling: 10, extension: 0, stallAfter: 0, taskCount: 2 }),
-      policy: () => 'auto',
-      emit: (event: LoopEvent) => {
-        events.push(event)
-      },
-      executeTool: async () => ({ ok: true, output: 'ok' }),
-    })
-
-    expect(result.status).toBe('completed')
-    expect(result.checked).toBe(true)
-    // Count the emitted reminders, not the requests: an internal message stays in
-    // the transcript, so every later request would also "contain" it.
-    const asks = events.filter(
-      (event) => event.type === 'notice' && event.message.includes('已提醒模型运行检查'),
-    )
-    expect(asks.length).toBe(2)
-  })
-
-  it('keeps a single verification reminder for a one-item request', async () => {
-    const batchTools = [tool('write_file', 'write'), tool('update_plan', 'control')]
-    const model = scripted([
-      response('', [call('w1', 'write_file', { path: 'a.ts' })]),
-      response('done once'),
-      response('done twice'),
-    ])
-    const events: LoopEvent[] = []
-    await runAgentLoop({
-      model,
-      messages: [{ role: 'user', content: '改 A' }],
-      tools: batchTools,
-      maxSteps: 10,
-      stepBudget: budget({ initial: 10, ceiling: 10, extension: 0, stallAfter: 0, taskCount: 1 }),
-      policy: () => 'auto',
-      emit: (event: LoopEvent) => {
-        events.push(event)
-      },
-      executeTool: async () => ({ ok: true, output: 'ok' }),
-    })
-
-    const asks = events.filter(
-      (event) => event.type === 'notice' && event.message.includes('已提醒模型运行检查'),
-    )
-    expect(asks.length).toBe(1)
-  })
-
-  it('caps verification reminders for a large batch instead of asking once per item', async () => {
-    const batchTools = [
-      tool('write_file', 'write'),
-      tool('run_command', 'exec'),
-      tool('update_plan', 'control'),
-    ]
-    // Six edits, each followed by an answer before any check ran. One reminder
-    // per item would spend six extra model requests on the same question; the
-    // per-item behaviour stays for realistic batches and stops scaling with the
-    // size of the instruction.
-    const model = scripted(
-      Array.from({ length: MAX_VERIFICATION_REMINDERS + 1 }, (_, index) => [
-        response('', [call(`w${index}`, 'write_file', { path: `f${index}.ts` })]),
-        response(`item ${index + 1} done`),
-      ]).flat(),
-    )
-    const events: LoopEvent[] = []
-    await runAgentLoop({
-      model,
-      messages: [{ role: 'user', content: '1、A\n2、B\n3、C\n4、D\n5、E\n6、F' }],
-      tools: batchTools,
-      maxSteps: 60,
-      stepBudget: budget({ initial: 60, ceiling: 60, extension: 0, stallAfter: 0, taskCount: 6 }),
-      policy: () => 'auto',
-      emit: (event: LoopEvent) => {
-        events.push(event)
-      },
-      executeTool: async () => ({ ok: true, output: 'ok' }),
-    })
-
-    const asks = events.filter(
-      (event) => event.type === 'notice' && event.message.includes('已提醒模型运行检查'),
-    )
-    expect(asks.length).toBe(MAX_VERIFICATION_REMINDERS)
-  })
-
-  it('asks for missing plan items when the plan covers fewer tasks than the instruction', async () => {
+   it('asks for missing plan items when the plan covers fewer tasks than the instruction', async () => {
     const model = scripted([
       response('', [
         call('p1', 'update_plan', {
@@ -488,7 +400,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 10,
       stepBudget: budget({ initial: 10, ceiling: 10, extension: 0, stallAfter: 0, taskCount: 3 }),
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         events.push(event)
@@ -540,7 +451,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 10,
       stepBudget: budget({ initial: 10, ceiling: 10, extension: 0, stallAfter: 0, taskCount: 2 }),
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         events.push(event)
@@ -603,7 +513,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 9,
       stepBudget: budget({ initial: 9, ceiling: 9, extension: 0, stallAfter: 0, taskCount: 3 }),
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         events.push(event)
@@ -650,7 +559,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 10,
       stepBudget: budget({ initial: 10, ceiling: 10, extension: 0, stallAfter: 0, taskCount: 2 }),
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         events.push(event)
@@ -682,7 +590,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 10,
       stepBudget: budget({ initial: 10, ceiling: 10, extension: 0, stallAfter: 0, taskCount: 1 }),
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         events.push(event)
@@ -734,7 +641,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 10,
       stepBudget: budget({ initial: 10, ceiling: 10, extension: 0, stallAfter: 0, taskCount: 1 }),
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         events.push(event)
@@ -768,7 +674,6 @@ describe('run loop dynamic step budget', () => {
       messages: [{ role: 'user', content: 'keep going' }],
       tools,
       maxSteps: 2,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async (execution) => {
         executed.push(execution.call.id)
@@ -828,7 +733,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 40,
       stepBudget: budget({ initial: 40, ceiling: 40, extension: 0, stallAfter: 0, taskCount: 3 }),
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         if (event.type === 'notice') notices.push(event.message)
@@ -874,7 +778,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 40,
       stepBudget: budget({ initial: 40, ceiling: 40, extension: 0, stallAfter: 0, taskCount: 3 }),
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         if (event.type === 'notice') notices.push(event.message)
@@ -895,7 +798,8 @@ describe('run loop dynamic step budget', () => {
       async complete(request: ModelRequest): Promise<ModelResponse> {
         for (const message of request.messages) {
           const text = String(message.content ?? '')
-          if (message.role === 'user' && text.includes('收尾检查点') && !seen.has(text)) {
+          // 提醒现在贴在上一步 tool 结果的末尾（pushNote），不一定另起 user 消息
+          if (text.includes('收尾检查点') && !seen.has(text)) {
             seen.add(text)
             messages.push(text)
           }
@@ -912,7 +816,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 8,
       stepBudget: budget({ initial: 4, ceiling: 8, extension: 4, stallAfter: 0, soft: 2 }),
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         if (event.type === 'notice') notices.push(event.message)
@@ -934,7 +837,7 @@ describe('run loop dynamic step budget', () => {
     let turn = 0
     const model: ModelClient = {
       async complete(request: ModelRequest): Promise<ModelResponse> {
-        if (request.messages.some((m) => m.role === 'user' && String(m.content).includes('收尾检查点'))) {
+        if (request.messages.some((m) => String(m.content).includes('收尾检查点'))) {
           sawNudge = true
         }
         turn += 1
@@ -947,7 +850,6 @@ describe('run loop dynamic step budget', () => {
       messages: [{ role: 'user', content: 'fix one file' }],
       tools,
       maxSteps: 8,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'content' }),
     })
@@ -961,7 +863,7 @@ describe('run loop dynamic step budget', () => {
     let turn = 0
     const model: ModelClient = {
       async complete(request: ModelRequest): Promise<ModelResponse> {
-        if (request.messages.some((m) => m.role === 'user' && String(m.content).includes('收尾检查点'))) {
+        if (request.messages.some((m) => String(m.content).includes('收尾检查点'))) {
           sawNudge = true
         }
         turn += 1
@@ -975,7 +877,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 8,
       budgetWrapUp: false,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'content' }),
     })
@@ -991,7 +892,7 @@ describe('run loop dynamic step budget', () => {
     let turn = 0
     const model: ModelClient = {
       async complete(request: ModelRequest): Promise<ModelResponse> {
-        if (request.messages.some((m) => m.role === 'user' && String(m.content).includes('收尾检查点'))) {
+        if (request.messages.some((m) => String(m.content).includes('收尾检查点'))) {
           sawNudge = true
         }
         turn += 1
@@ -1006,7 +907,6 @@ describe('run loop dynamic step budget', () => {
       tools,
       maxSteps: 20,
       stepBudget: budget({ initial: 6, ceiling: 20, extension: 4, stallAfter: 0, soft: 3 }),
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async (execution) => {
         const args = execution.call.arguments as { path?: string }
@@ -1048,7 +948,6 @@ describe('run loop dynamic step budget', () => {
       maxSteps: 4,
       stepBudget: budget({ initial: 4, ceiling: 8, extension: 2, stallAfter: 0 }),
       wrapUpAt: 2,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async (execution) => ({
         ok: true,
@@ -1065,6 +964,70 @@ describe('run loop dynamic step budget', () => {
   })
 })
 
+describe('analysis budget that writes', () => {
+  it('switches to the normal budget after a write and runs past the analysis ceiling', async () => {
+    // 真实事故（2026-12-24）：意图判定把「有个问题：…」读成只读分析，这一轮只拿到
+    // 34 步；模型改了 6 个文件、给出完整结论，仍被分析额度切成「达到步数上限」。
+    // 写文件是比意图判定更硬的事实：第一次写入就换成普通任务预算。
+    const model = scripted([
+      response('', [call('r1', 'read_file', { path: 'a.ts' })]),
+      response('', [call('w1', 'apply_patch', { path: 'src/a.ts' })]),
+      ...['b', 'c', 'd', 'e', 'f'].map((path) =>
+        response('', [call(`r-${path}`, 'read_file', { path: `${path}.ts` })]),
+      ),
+      response('fixed'),
+    ])
+    const events: LoopEvent[] = []
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: '有个问题：子目录工作区访问自己目录时会触发跨工作区授权' }],
+      tools,
+      maxSteps: 4,
+      stepBudget: budget({ initial: 3, ceiling: 4, extension: 2, stallAfter: 0 }),
+      budgetAfterWrite: budget({ initial: 3, ceiling: 9, extension: 3, stallAfter: 0 }),
+      wrapUpAt: 2,
+      policy: () => 'auto',
+      emit: (event: LoopEvent) => {
+        events.push(event)
+      },
+      executeTool: async (execution) => ({ ok: true, output: `result ${execution.call.id}` }),
+    })
+
+    expect(result.budgetEscalated).toBe(true)
+    expect(result.status).toBe('completed')
+    // 分析预算的 ceiling 是 4：没有换预算的话最多第 4 步就停。
+    expect(result.steps).toBe(8)
+    expect(
+      events.some((event) => event.type === 'notice' && event.message.includes('不再按只读分析处理')),
+    ).toBe(true)
+  })
+
+  it('stays on the analysis budget when the run never writes', async () => {
+    const model = scripted([
+      ...['a', 'b', 'c', 'd'].map((path) =>
+        response('', [call(`r-${path}`, 'read_file', { path: `${path}.ts` })]),
+      ),
+      response('只读结论'),
+    ])
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: '分析一下这个模块为什么慢' }],
+      tools,
+      maxSteps: 4,
+      stepBudget: budget({ initial: 3, ceiling: 4, extension: 2, stallAfter: 0 }),
+      budgetAfterWrite: budget({ initial: 3, ceiling: 9, extension: 3, stallAfter: 0 }),
+      wrapUpAt: 2,
+      policy: () => 'auto',
+      executeTool: async (execution) => ({ ok: true, output: `result ${execution.call.id}` }),
+    })
+
+    expect(result.budgetEscalated).toBeUndefined()
+    expect(result.status).toBe('max_steps')
+    // 4 步撞到分析预算的 ceiling，第 5 步是不带工具的收尾调用。
+    expect(result.steps).toBe(5)
+  })
+})
+
 describe('step-limit close-out', () => {
   it('asks once for a conclusion without tools when the step cap is reached', async () => {
     const model = scripted([
@@ -1077,7 +1040,6 @@ describe('step-limit close-out', () => {
       messages: [{ role: 'user', content: 'inspect everything' }],
       tools,
       maxSteps: 2,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'ok' }),
     })
@@ -1112,7 +1074,6 @@ describe('step-limit close-out', () => {
       messages: [{ role: 'user', content: 'inspect everything' }],
       tools,
       maxSteps: 2,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'ok' }),
     })
@@ -1133,7 +1094,6 @@ describe('step-limit close-out', () => {
       tools,
       maxSteps: 2,
       closeOutOnStepLimit: false,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'ok' }),
     })

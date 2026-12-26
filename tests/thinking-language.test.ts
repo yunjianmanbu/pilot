@@ -31,64 +31,71 @@ describe('thinkingLanguageGuard', () => {
   })
 })
 
+/**
+ * 思考语言强制现在是设置项「思考强制用界面语言」，默认关、由模型自选。
+ * 关时四处提示词都不下发任何思考语言规则（实测强制会多花约 55% 成本且判分不变，
+ * 见 `tmp/bench/summary-gap-review.md` §5）；打开时四处都要带上同一条加固子句。
+ */
 describe('every prompt that can show a thinking block', () => {
   const guard = thinkingLanguageGuard('zh-CN')
+  const base = {
+    root: '/repo',
+    topLevel: 'src',
+    memory: [],
+    profile: null,
+    globalProfile: null,
+    globalInstructions: [],
+    locale: 'zh-CN' as const,
+    projectInstructions: [],
+    skills: [],
+    plan: null,
+    selfUpdate: false,
+  }
+  const reviewInput = {
+    scope: { roots: [{ name: 'primary', path: '/repo' }], sessions: 'workspace' as const },
+    primaryRoot: '/repo',
+    topLevel: 'src',
+    plan: null,
+    locale: 'zh-CN' as const,
+  }
 
-  it('carries the guard in the main run prompt', () => {
-    const prompt = buildSystemPrompt({
-      root: '/repo',
-      topLevel: 'src',
-      memory: [],
-      profile: null,
-      globalProfile: null,
-      globalInstructions: [],
-      locale: 'zh-CN',
-      projectInstructions: [],
-      skills: [],
-      dynamicTools: [],
-      plan: null,
-      selfUpdate: false,
-    })
+  it('sends no thinking-language rule by default, so the model picks its own language', () => {
+    const prompt = buildSystemPrompt(base)
+    expect(prompt).not.toContain(guard)
+    expect(prompt).not.toContain('reasoning/thinking block')
+    expect(prompt).not.toContain("this turn's thinking stays in")
+    expect(buildSubagentPrompt('explore', '/repo', 'look', undefined, false, 'zh-CN')).not.toContain(
+      guard,
+    )
+    expect(buildExplorePrompt('/repo', 'find tests', undefined, 'zh-CN')).not.toContain(guard)
+    expect(buildReviewSystemPrompt(reviewInput)).not.toContain(guard)
+  })
+
+  it('carries the guard in the main run prompt when forced', () => {
+    const prompt = buildSystemPrompt({ ...base, forceThinkingLocale: true })
     expect(prompt).toContain(guard)
   })
 
-  it('repeats the thinking language at the end of the prompt', () => {
+  it('repeats the thinking language at the end of the prompt when forced', () => {
     // 规则在开头，但模型跑到十几步后会漂移；末尾再收一次，位置最靠近下一步。
-    const prompt = buildSystemPrompt({
-      root: '/repo',
-      topLevel: 'src',
-      memory: [],
-      profile: null,
-      globalProfile: null,
-      globalInstructions: [],
-      locale: 'zh-CN',
-      projectInstructions: [],
-      skills: [],
-      dynamicTools: [],
-      plan: null,
-      selfUpdate: false,
-    })
+    const prompt = buildSystemPrompt({ ...base, forceThinkingLocale: true })
     expect(prompt.trimEnd().endsWith('this turn\'s thinking stays in Simplified Chinese.')).toBe(true)
   })
 
-  it('carries the guard in the subagent prompt', () => {
-    expect(buildSubagentPrompt('explore', '/repo', 'look', undefined, false, 'zh-CN')).toContain(
-      guard,
-    )
+  it('carries the guard in the subagent prompt when forced', () => {
+    expect(
+      buildSubagentPrompt('explore', '/repo', 'look', undefined, false, 'zh-CN', false, false, true),
+    ).toContain(guard)
   })
 
-  it('carries the guard in the explore prompt', () => {
-    expect(buildExplorePrompt('/repo', 'find tests', undefined, 'zh-CN')).toContain(guard)
+  it('carries the guard in the explore prompt when forced', () => {
+    expect(
+      buildExplorePrompt('/repo', 'find tests', undefined, 'zh-CN', false, false, true),
+    ).toContain(guard)
   })
 
-  it('carries the guard in the review prompt', () => {
-    const prompt = buildReviewSystemPrompt({
-      scope: { roots: [{ name: 'primary', path: '/repo' }], sessions: 'workspace' },
-      primaryRoot: '/repo',
-      topLevel: 'src',
-      plan: null,
-      locale: 'zh-CN',
-    })
+  it('carries the guard in the review prompt when forced', () => {
+    const prompt = buildReviewSystemPrompt({ ...reviewInput, forceThinkingLocale: true })
     expect(prompt).toContain(guard)
   })
 })

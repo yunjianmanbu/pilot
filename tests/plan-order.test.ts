@@ -108,7 +108,6 @@ describe('plan ordering discipline', () => {
       tools: batchTools,
       maxSteps: 10,
       stepBudget: budget({ taskCount: 2 }),
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         events.push(event)
@@ -140,7 +139,6 @@ describe('plan ordering discipline', () => {
       tools: [tool('update_plan', 'control')],
       maxSteps: 10,
       stepBudget: budget({ taskCount: 1 }),
-      verificationGate: false,
       policy: () => 'auto',
       emit: () => undefined,
       executeTool: async () => ({ ok: true, output: 'ok' }),

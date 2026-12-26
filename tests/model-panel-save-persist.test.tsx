@@ -60,8 +60,14 @@ function draftOf(resource: {
   enabled: boolean
   hasKey: boolean
   keyHint: string
+  autoRefreshBalance: boolean
 }) {
-  return { ...resource, apiKey: '', clearKey: false }
+  return {
+    ...resource,
+    apiKey: '',
+    clearKey: false,
+    autoRefreshBalance: resource.autoRefreshBalance !== false,
+  }
 }
 
 describe('单张卡片保存落盘', () => {
@@ -190,6 +196,7 @@ describe('单张卡片保存落盘', () => {
       keyHint: '',
       apiKey: 'sk-new',
       clearKey: false,
+      autoRefreshBalance: true,
     }
     const inputs = resourceSaveInputs(
       [{ ...existing, label: '没保存的改名' }, newDraft],
@@ -209,5 +216,60 @@ describe('单张卡片保存落盘', () => {
     const raw = await readFile(join(root, 'user-data', 'pilot-core.json'), 'utf8')
     expect(raw).toContain('kimi-k2')
     expect(raw).not.toContain('没保存的改名')
+  })
+
+  it('每张卡片的自动刷新余额开关：写 false 落盘，重启读回仍是 false', async () => {
+    const { store, root } = await setup()
+    await store.updateSettings({
+      modelResources: [
+        {
+          id: 'res-main',
+          label: '主模型',
+          baseUrl: 'https://api.deepseek.com',
+          model: 'deepseek-chat',
+          tag: '个人',
+          enabled: true,
+          apiKey: 'sk-primary',
+        },
+        {
+          id: 'res-quiet',
+          label: '不查余额',
+          baseUrl: 'https://api.anthropic.com',
+          model: 'claude-sonnet',
+          tag: '公司A',
+          enabled: true,
+          apiKey: 'sk-quiet',
+          autoRefreshBalance: false,
+        },
+      ],
+    })
+
+    const raw = await readFile(join(root, 'user-data', 'pilot-core.json'), 'utf8')
+    expect(raw).toContain('"autoRefreshBalance":false')
+
+    const reloaded = new Store()
+    await reloaded.load()
+    const resources = reloaded.settingsView().modelResources
+    expect(resources.find((item) => item.id === 'res-main')?.autoRefreshBalance).toBe(true)
+    expect(resources.find((item) => item.id === 'res-quiet')?.autoRefreshBalance).toBe(false)
+
+    // 之后只改这张卡片的名字、不传开关字段：盘上的 false 不能被重置回开。
+    const view = reloaded.settingsView()
+    const inputs = resourceSaveInputs(
+      view.modelResources.map((item) => {
+        const draft = draftOf(item)
+        return item.id === 'res-quiet' ? { ...draft, label: '不查余额-改名' } : draft
+      }),
+      new Set(['res-quiet']),
+      view.modelResources,
+    )
+    for (const input of inputs) delete input.autoRefreshBalance
+    await reloaded.updateSettings({ modelResources: inputs })
+
+    const again = new Store()
+    await again.load()
+    expect(
+      again.settingsView().modelResources.find((item) => item.id === 'res-quiet')?.autoRefreshBalance,
+    ).toBe(false)
   })
 })

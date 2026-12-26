@@ -104,11 +104,11 @@ const MARKDOWN_EXTENSIONS = new Set(['md', 'markdown', 'mdx'])
 
 const PDF_EXTENSIONS = new Set(['pdf'])
 
-const DOCX_EXTENSIONS = new Set(['docx'])
+const DOCX_EXTENSIONS = new Set(['docx', 'docm', 'dotx', 'dotm'])
 
 const XLSX_EXTENSIONS = new Set(['xlsx', 'xlsm'])
 
-const PPTX_EXTENSIONS = new Set(['pptx', 'pptm'])
+const PPTX_EXTENSIONS = new Set(['pptx', 'pptm', 'ppsx', 'potx', 'potm'])
 
 /**
  * Office and e-book formats we recognise but do not render in-app.
@@ -121,8 +121,12 @@ const PPTX_EXTENSIONS = new Set(['pptx', 'pptm'])
  */
 const OFFICE_EXTENSIONS = new Set([
   'doc',
+  'dot',
   'xls',
+  'xlsb',
   'ppt',
+  'pps',
+  'pot',
   'rtf',
   'odt',
   'ods',
@@ -131,6 +135,16 @@ const OFFICE_EXTENSIONS = new Set([
   'numbers',
   'key',
 ])
+
+/**
+ * Legacy Office formats the office engine lays out as PDF before anything can
+ * be shown or read: they are binary containers, not OOXML zips, so neither the
+ * renderer nor `read_file` can open them on their own. The families match
+ * `FAMILY_BY_EXTENSION` in `src/main/office-render.ts`.
+ */
+const LEGACY_WORD_EXTENSIONS = new Set(['doc', 'dot', 'rtf', 'odt'])
+const LEGACY_EXCEL_EXTENSIONS = new Set(['xls', 'xlsb', 'ods'])
+const LEGACY_SLIDES_EXTENSIONS = new Set(['ppt', 'pps', 'odp'])
 
 const CONTENT_TYPES: Record<string, string> = {
   html: 'text/html; charset=utf-8',
@@ -210,6 +224,21 @@ export function isDocumentKind(kind: PreviewKind): boolean {
 /** True when the file can be shown by an <img>, <video> or <audio> tag. */
 export function isMediaKind(kind: PreviewKind): boolean {
   return kind === 'image' || kind === 'video' || kind === 'audio'
+}
+
+export type LegacyOfficeFamily = 'word' | 'excel' | 'ppt'
+
+/**
+ * Which office family a legacy document belongs to; null for everything else.
+ * Used on both sides: the preview asks the office engine to lay it out, and
+ * `read_file` asks the same engine for a PDF whose text layer it can extract.
+ */
+export function legacyOfficeFamilyOf(name: string): LegacyOfficeFamily | null {
+  const ext = extensionOf(name)
+  if (LEGACY_WORD_EXTENSIONS.has(ext)) return 'word'
+  if (LEGACY_EXCEL_EXTENSIONS.has(ext)) return 'excel'
+  if (LEGACY_SLIDES_EXTENSIONS.has(ext)) return 'ppt'
+  return null
 }
 
 export function contentTypeFor(name: string): string {

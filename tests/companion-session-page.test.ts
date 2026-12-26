@@ -81,7 +81,16 @@ function sessionOf(messages: StoredMessage[]): Session {
 function hostOf(session: Session): CompanionServer {
   return {
     options: {
-      store: { session: () => session, workspaces: () => [] },
+      store: {
+        session: () => session,
+        // 正文在内存里的会话：sessionHead 与 session 等价，尾部读取直接给全文。
+        sessionHead: () => session,
+        tailMessages: (_id: string, _wants: (messages: StoredMessage[]) => boolean) => ({
+          messages: session.messages,
+          atStart: true,
+        }),
+        workspaces: () => [],
+      },
       runner: {
         isRunning: () => false,
         pendingApprovalList: () => [],
@@ -101,6 +110,43 @@ describe('sessions.get paging for the phone', () => {
     expect(data.session.messages).toHaveLength(8)
     expect(data.session.messages.some((message) => message.role === 'tool')).toBe(true)
     expect(data.hasMore).toBe(true)
+  })
+
+  it('serves queue and metadata without reading the transcript when messages is false', () => {
+    const session = sessionOf([...turn(1), ...turn(2)])
+    const head = {
+      ...session,
+      messages: [],
+      queue: [{ id: 'q1', text: '下一条' }],
+      messageCount: 8,
+    } as unknown as Session
+    const host = {
+      options: {
+        store: {
+          session: () => {
+            throw new Error('metadata-only request must not hydrate the transcript')
+          },
+          sessionHead: () => head,
+          tailMessages: () => {
+            throw new Error('metadata-only request must not read the transcript tail')
+          },
+          workspaces: () => [],
+        },
+        runner: {
+          isRunning: () => false,
+          pendingApprovalList: () => [],
+          activeRun: () => null,
+        },
+      },
+      phoneSafeMessages: (messages: StoredMessage[]) => messages,
+    } as unknown as CompanionServer
+
+    const data = getSession(host, { sessionId: 'session-1', limit: 1, messages: false })
+
+    expect(data.session.messages).toEqual([])
+    expect(data.session.queue).toHaveLength(1)
+    expect(data.session.messageCount).toBe(8)
+    expect(data.hasMore).toBe(false)
   })
 
   it('counts a conversation page in dialogue messages, not raw rows', () => {
@@ -192,6 +238,47 @@ describe('sessions.get paging for the phone', () => {
     expect(ids).toContain('u4')
     expect(ids.slice(-2)).toEqual(['c4', 't4'])
     expect(data.session.messages.some((message) => message.role === 'tool')).toBe(true)
+  })
+
+  it('does not ship a whole running turn on the first page: only the newest steps that fit the budget', () => {
+    // 实测一轮 240 条原始步骤可达 800 KB，叠上正文图片就顶破中继 1 MiB 的上限，
+    // 手机端看到的是「刷新会话失败」。首屏只带手机真正显示的最近几组步骤。
+    const big = 'x'.repeat(20_000)
+    const steps: StoredMessage[] = []
+    for (let index = 0; index < 40; index += 1) {
+      steps.push(
+        {
+          id: `s${index}-call`,
+          role: 'assistant',
+          content: '',
+          reasoning: big,
+          createdAt: '2026-01-01T00:00:00.500Z',
+          runId: 'run-4',
+          toolCalls: [{ id: `call-s${index}`, name: 'read_file', arguments: { path: 'a.ts' } }],
+        } as StoredMessage,
+        {
+          id: `s${index}-result`,
+          role: 'tool',
+          content: big,
+          createdAt: '2026-01-01T00:00:00.700Z',
+          runId: 'run-4',
+          toolCallId: `call-s${index}`,
+        } as StoredMessage,
+      )
+    }
+    const data = getSession(hostOf(sessionOf([...turn(1), ...turn(2), user('u4'), ...steps])), {
+      sessionId: 'session-1',
+      limit: 4,
+      conversation: true,
+    })
+    const tail = data.session.messages.filter((message) => message.runId === 'run-4')
+
+    // 40 组步骤里只留最近一组：预算装不下第二组，孤立的工具结果（调用已被切掉）整组丢掉。
+    expect(tail.map((message) => message.id)).toEqual(['s39-call', 's39-result'])
+    expect(tail[0]!.role).toBe('assistant')
+    expect(Buffer.byteLength(JSON.stringify(tail), 'utf8')).toBeLessThanOrEqual(64_000)
+    // 正文页照旧在，不能因为收紧步骤把首屏问答挤没。
+    expect(data.session.messages.some((message) => message.id === 'u4')).toBe(true)
   })
 
   it('does not open a raw first page in the middle of a run', () => {

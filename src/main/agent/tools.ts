@@ -1,11 +1,10 @@
 import type { AgentToolDefinition } from '../../shared/types'
 import type { ToolHost } from './tools/spec'
-import { REVIEW_TOOL_ALLOWLIST, RUN_SHELL, RUN_SHELL_DESCRIPTION, LEARNING_RESEARCH, LEARNING_LOG, READ_FILE, LIST_DIRECTORY, SEARCH_FILES, GET_FILE_INFO, PROJECT_MAP } from './tools/spec'
+import { REVIEW_TOOL_ALLOWLIST, RUN_SHELL, RUN_SHELL_DESCRIPTION, LEARNING_RESEARCH, LEARNING_LOG, READ_FILE, SEARCH_FILES, GET_FILE_INFO, PROJECT_MAP } from './tools/spec'
 import { runFileTool, fileTools } from './tools/files'
 import { runCodeIntelTool, codeIntelTools } from './tools/code-intel'
 import { runShellTool, shellTools } from './tools/shell'
 import { runScreenTool, screenTools } from './tools/screen'
-import { runToolsmithTool, toolsmithTools } from './tools/toolsmith'
 import { runGitTool, gitTools } from './tools/git'
 import { runDelegateTool, runLearningTool, delegateTools, learningTools } from './tools/delegate'
 import { runPlanTool, planTools } from './tools/plan'
@@ -19,6 +18,9 @@ import { systemAccessTools } from './system-access'
 export * from './tools/spec'
 export { formatLearningSummary, withReferenceRoots } from './tools/host'
 export {
+  PLAN_GROUP_ID,
+  PLUGIN_GROUP_HINT,
+  PLUGIN_GROUP_ID,
   TOOL_GROUPS,
   deferredToolNames,
   filterDeferredTools,
@@ -36,7 +38,6 @@ export const pilotTools: AgentToolDefinition[] = [
   ...codeIntelTools,
   ...shellTools,
   ...screenTools,
-  ...toolsmithTools,
   ...gitTools,
   ...delegateTools,
   ...planTools,
@@ -63,7 +64,7 @@ export function withShellDescription(
     tool.name === RUN_SHELL
       ? {
           ...tool,
-          description: `${RUN_SHELL_DESCRIPTION} The shell on this machine is ${shellLabel}. Write commands for that shell; when it is bash, use POSIX commands and do not wrap them in powershell.exe or cmd /c unless bash has no equivalent tool.`,
+          description: `${RUN_SHELL_DESCRIPTION} The shell on this machine is ${shellLabel}. Write commands for it; when bash, use POSIX commands and never wrap them in powershell.exe or cmd /c unless bash has no equivalent.`,
         }
       : tool,
   )
@@ -81,7 +82,6 @@ export function filterLearningTools(
 /** 完全自主档下可以接受工作区外绝对路径的读类工具。 */
 const OPEN_READ_TOOLS = new Set([
   READ_FILE,
-  LIST_DIRECTORY,
   SEARCH_FILES,
   GET_FILE_INFO,
   PROJECT_MAP,
@@ -89,21 +89,15 @@ const OPEN_READ_TOOLS = new Set([
 
 /**
  * 放开档位生效时给读类工具补一句实话：路径可以是工作区外的绝对路径。
- * 两档都会走到这里——完全自主档，以及受托伙伴会话（`privatesOpen`，即使没达到
- * 自主档的预算门槛）。都不生效时原描述保持不变，普通会话仍按工作区相对路径理解。
+ * 不生效时原描述保持不变，普通会话仍按工作区相对路径理解。
  */
 export function withAutonomyAccess(
   tools: AgentToolDefinition[],
   fullAutonomy: boolean,
-  privatesOpen = false,
 ): AgentToolDefinition[] {
-  if (!fullAutonomy && !privatesOpen) return tools
-  const privacy = privatesOpen
-    ? 'credential, private-key, browser-session and password-store paths may be read in this trusted-partner session, but their contents must never be sent to an outside host'
-    : 'credential, private-key, browser-session and password-store paths stay denied'
-  const scope = fullAutonomy
-    ? 'FULL-AUTONOMY MODE: path may also be an absolute path outside the workspace'
-    : 'TRUSTED-PARTNER MODE: path may also be an absolute path outside the workspace'
+  if (!fullAutonomy) return tools
+  const privacy = 'credential, private-key, browser-session and password-store paths stay denied'
+  const scope = 'FULL-AUTONOMY MODE: path may also be an absolute path outside the workspace'
   return tools.map((tool) =>
     OPEN_READ_TOOLS.has(tool.name)
       ? {
@@ -119,7 +113,6 @@ const TOOL_HANDLERS = [
   runCodeIntelTool,
   runShellTool,
   runScreenTool,
-  runToolsmithTool,
   runGitTool,
   runDelegateTool,
   runLearningTool,

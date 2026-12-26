@@ -121,6 +121,18 @@ describe('applyPatch', () => {
     expect(await readFile(join(root, 'a.ts'), 'utf8')).toBe('hello\n')
   })
 
+  it('explains how to insert when oldText is empty', async () => {
+    const root = await makeRoot({ 'a.ts': 'const b = 2\n' })
+    const failure = (await applyPatch(root, {
+      path: 'a.ts',
+      edits: [{ oldText: '', newText: 'const c = 3' }],
+    }).catch((error: unknown) => ({ message: (error as Error).message }))) as { message: string }
+    expect(failure.message).toContain('oldText cannot be empty')
+    expect(failure.message).toContain('no insert or append mode')
+    expect(failure.message).toContain('repeat it in newText')
+    expect(await readFile(join(root, 'a.ts'), 'utf8')).toBe('const b = 2\n')
+  })
+
   it('quotes the real lines around a near-miss so one retry is enough', async () => {
     const root = await makeRoot({
       'a.ts': 'function outer() {\n  if (ready) {\n    run(task)\n  }\n}\n',
@@ -198,6 +210,23 @@ describe('readFileSlice', () => {
     expect(second.output).toContain('2001| line 2001')
     expect(second.output).not.toContain('more lines available')
   })
+
+  it('returns a directory listing when the path is a directory', async () => {
+    // 列目录与读文件共用一个入口：path 指向目录时返回列表，depth 控制递归层数。
+    const root = await makeRoot({ 'src/a.ts': 'a', 'src/sub/b.ts': 'b' })
+    const result = await readFileSlice(root, 'src', undefined, undefined)
+    expect(result.metadata['directory']).toBe(true)
+    expect(result.metadata['path']).toBe('src')
+    expect(result.metadata['depth']).toBe(1)
+    expect(result.output).toContain('a.ts')
+    expect(result.output).not.toContain('b.ts')
+    const deep = await readFileSlice(root, 'src', undefined, undefined, 2)
+    expect(deep.metadata['depth']).toBe(2)
+    expect(deep.output).toContain('b.ts')
+    // 超出上限的深度收在 4，避免一次列出整棵目录树。
+    const capped = await readFileSlice(root, 'src', undefined, undefined, 99)
+    expect(capped.metadata['depth']).toBe(4)
+  })
 })
 
 describe('resolveExisting', () => {
@@ -230,6 +259,16 @@ describe('runCommand', () => {
     )
     expect(result.ok).toBe(true)
     expect(result.output.trim()).toBe('outside-ok')
+  })
+
+  it('runs a plain command line handed over as one string', async () => {
+    // 真实轨迹：run_command { command: "ls -la src" } / { command: "node --test" }
+    // 曾直接 ENOENT；无 shell 元字符的整行按空白切 argv 后照跑。
+    const root = await makeRoot()
+    const controller = new AbortController()
+    const result = await runCommand(root, { command: 'node --version' }, controller.signal)
+    expect(result.ok).toBe(true)
+    expect(result.output.trim()).toMatch(/^v\d/)
   })
 
   it('reports a non-zero exit code along with the command output', async () => {
@@ -325,6 +364,22 @@ describe('runShell', () => {
     expect(result.ok).toBe(false)
     expect(result.metadata?.timedOut).toBe(true)
     expect(result.error).toContain('timed out')
+  })
+
+  it('runs a command line past the ~8 KB Windows argv cut-off to its last character', async () => {
+    // Git Bash 的 `bash -c <整条命令行>` 在 Windows 上到 ~8,187 字符就静默截断（cov17：
+    // 9.4KB 的 heredoc 被砍掉尾巴）。超过阈值时 runShell 改走临时脚本文件，
+    // 所以行尾的标记必须真的被打出来。
+    const root = await makeRoot()
+    const controller = new AbortController()
+    const padding = 'x'.repeat(9_000)
+    const result = await runShell(
+      root,
+      { command: `echo ${padding} > padded.txt && echo tail-marker` },
+      controller.signal,
+    )
+    expect(result.ok).toBe(true)
+    expect(result.output).toContain('tail-marker')
   })
 })
 

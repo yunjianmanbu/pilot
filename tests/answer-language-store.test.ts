@@ -47,6 +47,7 @@ function systemFor(store: Store): string {
     selfUpdate: false,
     locale: store.uiLocale(),
     localePinned: store.localePinned(),
+    forceThinkingLocale: store.thinkingLocaleForced(),
   })
 }
 
@@ -118,11 +119,37 @@ describe('pinned app language', () => {
     expect(answerLanguageLine(reopened.uiLocale(), reopened.localePinned())).toContain(
       'Answer in the language the user writes in',
     )
-    // 自动模式下回答仍跟随提问语言，只有思考语言跟着界面走。
+    // 自动模式下回答仍跟随提问语言；思考语言默认由模型自选，不下发规则。
     const system = systemFor(reopened)
     expect(system).not.toContain('the user pinned the app language')
+    expect(system).not.toContain('Thinking is different')
+    expect(reopened.thinkingLocaleForced()).toBe(false)
+    // 没固定语言且不强制思考时，末位提醒整条为空（不把任何语言锁死）。
+    expect(finalLanguageReminder('zh-CN', false)).toBe('')
+  })
+
+  it('forces the thinking language only when both 「思考强制用界面语言」 and 「显示思考」 are on', async () => {
+    const store = await restart()
+    await store.updateSettings({ forceThinkingLocale: true })
+    // 显示思考默认关：思考不可见，语言看不见，走最优策略不强制。
+    expect(store.thinkingLocaleForced()).toBe(false)
+
+    await store.updateSettings({ showReasoning: true })
+    expect(store.thinkingLocaleForced()).toBe(true)
+    const system = systemFor(store)
     expect(system).toContain('Thinking is different')
-    // 没固定语言时末位提醒只提思考语言，不把回答锁到某个语言上。
-    expect(finalLanguageReminder('zh-CN', false)).not.toContain('must be written in')
+    expect(system).toContain(
+      'Write every reasoning/thinking block in Simplified Chinese',
+    )
+
+    // 关掉显示思考后强制立即失效。
+    await store.updateSettings({ showReasoning: false })
+    expect(store.thinkingLocaleForced()).toBe(false)
+    expect(systemFor(store)).not.toContain('reasoning/thinking block')
+
+    // 再开回显示思考并关掉强制：回到模型自选。
+    await store.updateSettings({ showReasoning: true, forceThinkingLocale: false })
+    expect(store.thinkingLocaleForced()).toBe(false)
+    expect(systemFor(store)).not.toContain('reasoning/thinking block')
   })
 })

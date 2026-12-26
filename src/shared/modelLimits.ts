@@ -65,8 +65,17 @@ export const DEFAULT_CONTEXT_TOKENS = SETTING_CONTEXT_MAX
  * 34% of all output tokens and one epic task ended 11 steps in with 18/19
  * assertions. The ask is still clamped per model by `effectiveOutputTokens`,
  * so an endpoint with an 8K ceiling pays nothing for this.
+ *
+ * 16_384 (2.4.18–2.9.x) was still hit by long reasoning turns: on the epic set
+ * `reserve-ledger` spent 3 steps at exactly 16,384 output tokens with zero
+ * tool calls, the reasoning was dropped and the model re-planned from scratch
+ * (49,152 output tokens, 22% of that set's output). Raising the ask to 256,000
+ * cut the same six paired epic runs from 0.1515 to 0.1078 yuan (-29%) with no
+ * step over 16,820. 65,536 keeps that headroom at a quarter of the 256K opencode
+ * sends, stays under what the DeepSeek V4 endpoint accepts (384K), and is still
+ * clamped per model so smaller endpoints pay nothing.
  */
-export const DEFAULT_OUTPUT_TOKENS = 16_384
+export const DEFAULT_OUTPUT_TOKENS = 65_536
 
 const MODEL_TABLE: ReadonlyArray<{ pattern: RegExp; limits: ModelLimits }> = [
   { pattern: /claude|anthropic/i, limits: CLAUDE_LIMITS },

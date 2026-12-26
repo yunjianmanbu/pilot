@@ -6,28 +6,22 @@ import { runAgentLoop, type ModelClient } from './loop'
 import { answerLanguageLine, finalLanguageReminder } from './prompt'
 import {
   executePilotTool,
-  LIST_DIRECTORY,
   PROJECT_MAP,
   pilotTools,
   READ_FILE,
   SEARCH_FILES,
   GET_FILE_INFO,
-  GIT_DIFF,
-  GIT_LOG,
-  GIT_STATUS,
+  GIT,
   type ToolHost,
 } from './tools'
 
 /** The only tools a read-only explorer may use. Writes and exec are absent. */
 export const EXPLORE_TOOL_NAMES = [
-  LIST_DIRECTORY,
   PROJECT_MAP,
   READ_FILE,
   GET_FILE_INFO,
   SEARCH_FILES,
-  GIT_STATUS,
-  GIT_DIFF,
-  GIT_LOG,
+  GIT,
 ] as const
 
 const ALLOWED = new Set<string>(EXPLORE_TOOL_NAMES)
@@ -44,6 +38,8 @@ export function buildExplorePrompt(
   fullAutonomy = false,
   /** 用户在设置里固定了界面语言：此时探索结论也跟随该语言。 */
   localePinned = false,
+  /** 设置里打开了「思考强制用界面语言」：思考语言固定为界面语言，默认由模型自选。 */
+  forceThinking = false,
 ): string {
   return [
     'You are Pilot Explore, a read-only research subagent.',
@@ -58,7 +54,7 @@ export function buildExplorePrompt(
     '- Read the smallest set of files that answers the task. Prefer search_files with a narrow glob and read_file slices over whole-file dumps.',
     '- Return concise findings with exact relative paths and line ranges. Separate verified facts from guesses, and say explicitly when something could not be determined.',
     '- Do not modify anything and do not propose shell commands that would change the workspace.',
-    answerLanguageLine(locale, localePinned),
+    answerLanguageLine(locale, localePinned, forceThinking),
     '',
     `Task: ${task}`,
   ]
@@ -77,6 +73,8 @@ export interface ExploreOptions {
   locale?: AppLocale
   /** True when Settings pins the app language; the explorer answers in it too. */
   localePinned?: boolean
+  /** True when Settings forces thinking into the UI language (`Store.thinkingLocaleForced()`). */
+  forceThinkingLocale?: boolean
   /** 完全自主档生效时，只读工具接受工作区外的绝对路径（隐私路径仍拒）。 */
   fullAutonomy?: boolean
   signal?: AbortSignal
@@ -126,6 +124,7 @@ export async function runExploreSubagent(options: ExploreOptions): Promise<Explo
           options.locale,
           options.fullAutonomy === true,
           options.localePinned === true,
+          options.forceThinkingLocale === true,
         ),
       },
       { role: 'user', content: options.task },
@@ -147,7 +146,11 @@ export async function runExploreSubagent(options: ExploreOptions): Promise<Explo
     maxToolOutputChars,
     temperature: 0.1,
     // 与 subagent 同理：固定了界面语言时，这条规则要贴在任务消息旁边。
-    languageReminder: finalLanguageReminder(options.locale, options.localePinned === true),
+    languageReminder: finalLanguageReminder(
+      options.locale,
+      options.localePinned === true,
+      options.forceThinkingLocale === true,
+    ),
     workspaceRoot: options.workspacePath,
     ...(options.signal ? { signal: options.signal } : {}),
     policy: (tool) => {

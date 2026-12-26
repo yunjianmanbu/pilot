@@ -7,7 +7,6 @@ import {
   type ModelResponse,
 } from '../src/main/agent/loop'
 import { isVerificationCommand, looksLikeTestOutput } from '../src/main/agent/checks'
-import { isDeliverableText } from '../src/shared/deliverable'
 
 function tool(name: string, risk: AgentToolDefinition['risk']): AgentToolDefinition {
   return {
@@ -70,7 +69,6 @@ describe('agent loop token budget', () => {
       tools,
       maxSteps: 10,
       maxTokens: 500,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'x' }),
     })
@@ -92,7 +90,6 @@ describe('agent loop token budget', () => {
       tools,
       maxSteps: 10,
       maxTokens: 0,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'x' }),
     })
@@ -123,7 +120,6 @@ describe('agent loop plan gate', () => {
       tools,
       maxSteps: 10,
       requirePlan: true,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => {
         executed.push(current.id)
@@ -139,16 +135,18 @@ describe('agent loop plan gate', () => {
     expect(gateMessage).toBeUndefined()
   })
 
-  it('gates the second mutating call when still no plan exists', async () => {
+  it('reminds once instead of blocking the second mutating call when still no plan exists', async () => {
+    // 计划门原来在第二次改动时 ok:false 拒一次，等于多一个完整往返；现在放行
+    // 并在该调用的工具结果后附一句「计划门提醒」，每轮只附一次。
     const model = scripted([
       response('', [call('w1', 'write_file', { path: 'src/a.ts', content: 'x' })]),
       response('', [call('w2', 'write_file', { path: 'src/b.ts', content: 'y' })]),
+      response('', [call('w3', 'write_file', { path: 'src/c.ts', content: 'z' })]),
       response('', [
         call('p1', 'update_plan', {
           items: [{ text: 'Implement', status: 'in_progress' }],
         }),
       ]),
-      response('', [call('w3', 'write_file', { path: 'src/b.ts', content: 'y' })]),
       response('done'),
     ])
     const executed: string[] = []
@@ -158,7 +156,6 @@ describe('agent loop plan gate', () => {
       tools,
       maxSteps: 10,
       requirePlan: true,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => {
         executed.push(current.id)
@@ -167,11 +164,13 @@ describe('agent loop plan gate', () => {
     })
 
     expect(result.status).toBe('completed')
-    expect(executed).toEqual(['w1', 'p1', 'w3'])
-    const gateMessage = result.produced.find(
+    expect(executed).toEqual(['w1', 'w2', 'w3', 'p1'])
+    const reminders = result.produced.filter(
       (message) => message.role === 'tool' && message.content.includes('计划门'),
     )
-    expect(gateMessage).toBeTruthy()
+    expect(reminders).toHaveLength(1)
+    expect(reminders[0]?.toolCallId).toBe('w2')
+    expect(reminders[0]?.content).toContain('update_plan')
   })
 
   it('does not gate when a plan already exists', async () => {
@@ -187,7 +186,6 @@ describe('agent loop plan gate', () => {
       maxSteps: 5,
       requirePlan: true,
       hasPlan: true,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => {
         executed.push(current.id)
@@ -321,7 +319,6 @@ describe('agent loop parallel reads', () => {
       messages: [{ role: 'user', content: 'update a file' }],
       tools,
       maxSteps: 5,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => {
         order.push(current.id)
@@ -330,6 +327,148 @@ describe('agent loop parallel reads', () => {
     })
     expect(result.status).toBe('completed')
     expect(order).toEqual(['r1', 'w1', 'r2'])
+  })
+
+  it('runs writes to different files concurrently and keeps message order', async () => {
+    const model = scripted([
+      response('', [
+        call('w1', 'write_file', { path: 'src/a.ts', content: '1' }),
+        call('w2', 'write_file', { path: 'src/b.ts', content: '2' }),
+        call('w3', 'apply_patch', { path: 'src/c.ts', edits: [{ oldText: 'x', newText: 'y' }] }),
+      ]),
+      response('done'),
+    ])
+    let active = 0
+    let peak = 0
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'write three files' }],
+      tools: [...tools, tool('apply_patch', 'write')],
+      maxSteps: 5,
+      policy: () => 'auto',
+      executeTool: async ({ call: current }) => {
+        active += 1
+        peak = Math.max(peak, active)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        active -= 1
+        return { ok: true, output: `written:${current.id}` }
+      },
+    })
+    expect(result.status).toBe('completed')
+    expect(peak).toBeGreaterThanOrEqual(2)
+    const toolMessages = result.produced.filter(
+      (message): message is AgentMessage & { role: 'tool' } => message.role === 'tool',
+    )
+    expect(toolMessages.map((message) => message.content)).toEqual([
+      'written:w1',
+      'written:w2',
+      'written:w3',
+    ])
+  })
+
+  it('falls back to sequential when two writes target the same file', async () => {
+    const model = scripted([
+      response('', [
+        call('w1', 'write_file', { path: 'src/a.ts', content: '1' }),
+        call('w2', 'write_file', { path: './src/a.ts', content: '2' }),
+      ]),
+      response('done'),
+    ])
+    let active = 0
+    let peak = 0
+    const order: string[] = []
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'rewrite one file twice' }],
+      tools,
+      maxSteps: 5,
+      policy: () => 'auto',
+      executeTool: async ({ call: current }) => {
+        active += 1
+        peak = Math.max(peak, active)
+        order.push(current.id)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        active -= 1
+        return { ok: true, output: current.id }
+      },
+    })
+    expect(result.status).toBe('completed')
+    expect(peak).toBe(1)
+    expect(order).toEqual(['w1', 'w2'])
+  })
+
+  it('keeps a write batch serial until a plan exists, then reminds', async () => {
+    const model = scripted([
+      response('', [
+        call('w1', 'write_file', { path: 'src/a.ts', content: '1' }),
+        call('w2', 'write_file', { path: 'src/b.ts', content: '2' }),
+      ]),
+      response('done'),
+    ])
+    const order: string[] = []
+    let active = 0
+    let peak = 0
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'write two files without a plan' }],
+      tools,
+      maxSteps: 5,
+      requirePlan: true,
+      policy: () => 'auto',
+      executeTool: async ({ call: current }) => {
+        active += 1
+        peak = Math.max(peak, active)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        active -= 1
+        order.push(current.id)
+        return { ok: true, output: current.id }
+      },
+    })
+    expect(result.status).toBe('completed')
+    // 没有计划时不并行：两条都执行（不再被拦），第二条结果附计划提醒。
+    expect(peak).toBe(1)
+    expect(order).toEqual(['w1', 'w2'])
+    const reminder = result.produced.find(
+      (message) => message.role === 'tool' && message.content.includes('计划门'),
+    )
+    expect(reminder?.toolCallId).toBe('w2')
+  })
+
+  it('re-reads a file after a parallel write batch instead of reusing the cached read', async () => {
+    const model = scripted([
+      response('', [call('r1', 'read_file', { path: 'src/a.ts' })]),
+      response('', [
+        call('w1', 'write_file', { path: 'src/a.ts', content: '1' }),
+        call('w2', 'write_file', { path: 'src/b.ts', content: '2' }),
+      ]),
+      response('', [call('r2', 'read_file', { path: 'src/a.ts' })]),
+      response('done'),
+    ])
+    let reads = 0
+    let activeWrites = 0
+    let peakWrites = 0
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: 'read, rewrite, read again' }],
+      tools,
+      maxSteps: 6,
+      policy: () => 'auto',
+      executeTool: async ({ call: current }) => {
+        if (current.name === 'read_file') {
+          reads += 1
+          return { ok: true, output: `version:${reads}` }
+        }
+        activeWrites += 1
+        peakWrites = Math.max(peakWrites, activeWrites)
+        await new Promise((resolve) => setTimeout(resolve, 15))
+        activeWrites -= 1
+        return { ok: true, output: 'written' }
+      },
+    })
+    expect(result.status).toBe('completed')
+    expect(peakWrites).toBeGreaterThanOrEqual(2)
+    // 并行写批推进了 mutationSeq，批后的读必须重新执行而不是命中重复读取。
+    expect(reads).toBe(2)
   })
 })
 
@@ -592,243 +731,50 @@ describe('agent loop context summary', () => {
   })
 })
 
-describe('agent loop verification gate', () => {
-  it('asks once for a check after a write, then allows completion', async () => {
+describe('agent loop inline verification', () => {
+  it('counts a one-off inline assertion as the check that proves a change', async () => {
     const model = scripted([
       response('', [call('w1', 'write_file', { path: 'src/a.ts', content: 'x' })]),
-      response('done without check'),
-      response('done after reminder'),
+      response('', [
+        call('c1', 'run_command', {
+          command: 'node',
+          args: ['--input-type=module', '-e', "import assert from 'node:assert/strict'; assert.equal(1, 1)"],
+        }),
+      ]),
+      response('done'),
     ])
     const result = await runAgentLoop({
       model,
       messages: [{ role: 'user', content: 'change the file' }],
       tools,
       maxSteps: 6,
-      verificationGate: true,
-      verificationHint: 'pnpm test',
-      policy: () => 'auto',
-      executeTool: async () => {
-        // Keep a margin over the assertion below: CI runners jitter around the
-        // timer, and a 15ms sleep was measured as 14ms there.
-        await new Promise((resolve) => setTimeout(resolve, 50))
-        return { ok: true, output: 'ok' }
-      },
-    })
-
-    expect(result.status).toBe('completed')
-    expect(result.steps).toBe(3)
-    expect(result.timings.modelMs).toBeGreaterThanOrEqual(0)
-    expect(result.timings.toolMs).toBeGreaterThanOrEqual(30)
-    expect(result.timings.approvalMs).toBe(0)
-    expect(messagesFor(model.requests[2]!)).toContain('验证检查')
-    expect(messagesFor(model.requests[2]!)).toContain('pnpm test')
-  })
-
-  it('narrows the project check list and asks for one merged launch for visual work', async () => {
-    // `pnpm typecheck；pnpm test` is what the repo defines, but a renderer edit
-    // is proven by a typecheck plus a single look at the running window. Replaying
-    // the whole chain after every tweak is what made runs spend minutes on checks.
-    const model = scripted([
-      response('', [call('w1', 'write_file', { path: 'src/renderer/src/App.tsx', content: 'x' })]),
-      response('done without check'),
-      response('done after reminder'),
-    ])
-    await runAgentLoop({
-      model,
-      messages: [{ role: 'user', content: 'change the layout' }],
-      tools,
-      maxSteps: 6,
-      verificationGate: true,
-      verificationHint: 'pnpm typecheck；pnpm test',
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'ok' }),
     })
 
-    const reminder = messagesFor(model.requests[2]!)
-    expect(reminder).toContain('建议运行的检查：pnpm typecheck')
-    expect(reminder).not.toContain('pnpm test')
-    expect(reminder).toContain('合并一次启动验收')
+    expect(result.status).toBe('completed')
+    expect(result.steps).toBe(3)
+    expect(result.checked).toBe(true)
   })
 
-  it('does not re-ask once the answer is already a delivered report', async () => {
-    // Recorded case (xiaofang-workspace, run 8990a3cd): the run wrote a 4.5KB
-    // report, the gate then asked for a check, and the model answered again with
-    // a 1.8KB verification recap. Both blocks were headed and tabulated, so the
-    // reader saw two conclusions and could not tell which one was the result.
-    // The report is already the deliverable: the gate stops asking, and the
-    // close-out notice still records the change as unverified.
-    const report = [
-      '## 结果',
-      '',
-      '按只读方式完成探查，没有修改任何文件，也没有重启服务。',
-      '',
-      '| 检查项 | 实测值 | 结论 |',
-      '| --- | --- | --- |',
-      '| 盘点总数 | 350 | 一致 |',
-      '| 已实现 | 177 | 一致 |',
-      '| 未实现 | 173 | 一致 |',
-      '',
-      ...Array.from({ length: 8 }, (_, index) => `- 第 ${index + 1} 条补充说明：依据见上表，取数与盘点表逐条对齐，未做任何推断。`),
-      '',
-      '本轮只读取了盘点点表与招标文件，没有创建、修改或删除工作区外的任何文件；',
-      '所有数字均来自 `_extract/pdd_records.json`，可用 `node group.mjs` 重跑复现。',
-      '',
-      '以上均为本轮实测结果，未做任何变更。',
-    ].join('\n')
+  it('does not inject a check reminder after an edit', async () => {
     const model = scripted([
       response('', [call('w1', 'write_file', { path: 'src/a.ts', content: 'x' })]),
-      response(report),
-      response('## 结果\n\n再次校验通过，结论未变。'),
+      response('done'),
     ])
-    const notices: Array<{ level: string; message: string }> = []
     const result = await runAgentLoop({
       model,
-      messages: [{ role: 'user', content: '调研这个项目' }],
+      messages: [{ role: 'user', content: 'change the file' }],
       tools,
       maxSteps: 6,
-      verificationGate: true,
-      verificationHint: 'pnpm test',
       policy: () => 'auto',
-      emit: (event) => {
-        if (event.type === 'notice') notices.push({ level: event.level, message: event.message })
-      },
-      executeTool: async () => ({ ok: true, output: 'written' }),
+      executeTool: async () => ({ ok: true, output: 'ok' }),
     })
 
     expect(result.status).toBe('completed')
-    // Two model calls: the write, then the report. No third call from the gate.
-    expect(isDeliverableText(report)).toBe(true)
-    expect(model.requests).toHaveLength(2)
+    expect(result.steps).toBe(2)
     expect(result.checked).toBe(false)
-    // The gap stays visible instead of being asked about a second time.
-    expect(notices.some((notice) => notice.message.includes('未验证'))).toBe(true)
-  })
-
-  it('asks again when the model keeps editing after its report', async () => {
-    // The gate must not be silenced by an earlier report: a change made after it
-    // is still unverified, and that is exactly the case the gate exists for.
-    const report = [
-      '## 结果',
-      '',
-      '第一次收尾，改动已完成但还没有跑检查。',
-      '',
-      '| 检查项 | 状态 |',
-      '| --- | --- |',
-      '| 写入 src/a.ts | 完成 |',
-      '| 跑测试 | 未跑 |',
-      '',
-      ...Array.from({ length: 8 }, (_, index) => `- 补充说明 ${index + 1}：这一条只是把上下文写全。`),
-      '',
-      '接下来还需要再改一处。',
-    ].join('\n')
-    const model = scripted([
-      response('', [call('w1', 'write_file', { path: 'src/a.ts', content: 'x' })]),
-      response(report),
-      response('', [call('w2', 'write_file', { path: 'src/b.ts', content: 'y' })]),
-      response('done without check'),
-      response('done after reminder'),
-    ])
-    const notices: Array<{ level: string; message: string }> = []
-    const result = await runAgentLoop({
-      model,
-      messages: [{ role: 'user', content: '改两个文件' }],
-      tools,
-      maxSteps: 8,
-      verificationGate: true,
-      verificationHint: 'pnpm test',
-      policy: () => 'auto',
-      emit: (event) => {
-        if (event.type === 'notice') notices.push({ level: event.level, message: event.message })
-      },
-      executeTool: async () => ({ ok: true, output: 'written' }),
-    })
-
-    expect(result.status).toBe('completed')
-    expect(result.filesChanged).toBe(2)
-    expect(notices.some((notice) => notice.message.includes('改动尚未验证'))).toBe(true)
-  })
-
-  it('does not ask when a check ran after the edit', async () => {
-    const model = scripted([
-      response('', [call('w1', 'write_file', { path: 'src/a.ts', content: 'x' })]),
-      response('', [call('c1', 'run_command', { command: 'pnpm', args: ['test'] })]),
-      response('done'),
-    ])
-    const result = await runAgentLoop({
-      model,
-      messages: [{ role: 'user', content: 'change the file' }],
-      tools,
-      maxSteps: 6,
-      verificationGate: true,
-      policy: () => 'auto',
-      executeTool: async () => ({ ok: true, output: 'ok' }),
-    })
-    expect(result.status).toBe('completed')
-    expect(result.steps).toBe(3)
-    expect(messagesFor(model.requests[2]!)).not.toContain('验证检查')
-  })
-
-  it('accepts the repository test script without a second ask', async () => {
-    // The recorded SWE-bench runs spent one extra model call per task on the
-    // gate because `./run-tests.sh` was not recognised as a check.
-    const model = scripted([
-      response('', [call('w1', 'write_file', { path: 'src/a.ts', content: 'x' })]),
-      response('', [call('c1', 'run_shell', { command: './run-tests.sh -q' })]),
-      response('done'),
-    ])
-    const result = await runAgentLoop({
-      model,
-      messages: [{ role: 'user', content: 'fix it' }],
-      tools,
-      maxSteps: 6,
-      verificationGate: true,
-      policy: () => 'auto',
-      executeTool: async () => ({ ok: true, output: 'Ran 12 tests in 3.4s\n\nOK' }),
-    })
-    expect(result.status).toBe('completed')
-    expect(result.steps).toBe(3)
-    expect(messagesFor(model.requests[2]!)).not.toContain('验证检查')
-  })
-
-  it('accepts a wrapper command when the output carries a runner summary', async () => {
-    const model = scripted([
-      response('', [call('w1', 'write_file', { path: 'src/a.ts', content: 'x' })]),
-      response('', [call('c1', 'run_command', { command: 'make', args: ['-C', 'build', 'check'] })]),
-      response('done'),
-    ])
-    const result = await runAgentLoop({
-      model,
-      messages: [{ role: 'user', content: 'fix it' }],
-      tools,
-      maxSteps: 6,
-      verificationGate: true,
-      policy: () => 'auto',
-      executeTool: async () => ({ ok: true, output: ' Tests  3 passed (3)' }),
-    })
-    expect(result.status).toBe('completed')
-    expect(result.steps).toBe(3)
-    expect(messagesFor(model.requests[2]!)).not.toContain('验证检查')
-  })
-
-  it('still asks when the exec only inspected files', async () => {
-    const model = scripted([
-      response('', [call('w1', 'write_file', { path: 'src/a.ts', content: 'x' })]),
-      response('', [call('c1', 'run_shell', { command: 'cat run-tests.sh' })]),
-      response('done without check'),
-      response('done after reminder'),
-    ])
-    const result = await runAgentLoop({
-      model,
-      messages: [{ role: 'user', content: 'fix it' }],
-      tools,
-      maxSteps: 6,
-      verificationGate: true,
-      policy: () => 'auto',
-      executeTool: async () => ({ ok: true, output: '#!/bin/sh\npython -m pytest\n' }),
-    })
-    expect(result.status).toBe('completed')
-    expect(result.steps).toBe(4)
-    expect(messagesFor(model.requests[3]!)).toContain('验证检查')
+    expect(messagesFor(model.requests[1]!)).not.toContain('[验证检查]')
   })
 })
 
@@ -853,7 +799,6 @@ describe('agent loop screenshot observations', () => {
       messages: [{ role: 'user', content: 'check the UI' }],
       tools: screenshotTools,
       maxSteps: 4,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => shot,
     })
@@ -878,7 +823,6 @@ describe('agent loop screenshot observations', () => {
       messages: [{ role: 'user', content: 'compare states' }],
       tools: screenshotTools,
       maxSteps: 6,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => shot,
     })
@@ -899,7 +843,6 @@ describe('agent loop screenshot observations', () => {
       messages: [{ role: 'user', content: 'check the UI' }],
       tools: screenshotTools,
       maxSteps: 4,
-      verificationGate: false,
       screenshotFeedback: false,
       policy: () => 'auto',
       executeTool: async () => shot,
@@ -923,7 +866,6 @@ describe('agent loop metadata verification', () => {
       messages: [{ role: 'user', content: 'change the UI' }],
       tools: e2eTools,
       maxSteps: 6,
-      verificationGate: true,
       policy: () => 'auto',
       executeTool: async ({ call: current }) =>
         current.name === 'run_e2e'
@@ -940,29 +882,20 @@ describe('agent loop delivery evidence', () => {
     const model = scripted([
       response('', [call('w1', 'write_file', { path: 'src/a.ts', content: 'x' })]),
       response('', [call('l1', 'run_command', { command: 'ls', args: ['src'] })]),
-      response('done without check'),
-      response('done after reminder'),
+      response('done'),
     ])
-    const notices: Array<{ level: string; message: string }> = []
     const result = await runAgentLoop({
       model,
       messages: [{ role: 'user', content: 'change the file' }],
       tools,
       maxSteps: 6,
-      verificationGate: true,
       policy: () => 'auto',
-      emit: (event) => {
-        if (event.type === 'notice') notices.push({ level: event.level, message: event.message })
-      },
       executeTool: async () => ({ ok: true, output: 'ok' }),
     })
 
     expect(result.status).toBe('completed')
     expect(result.filesChanged).toBe(1)
     expect(result.checked).toBe(false)
-    expect(notices.some((notice) => notice.level === 'warn' && notice.message.includes('未验证'))).toBe(
-      true,
-    )
   })
 
   it('counts changed files and marks the run verified after a real check', async () => {
@@ -979,7 +912,6 @@ describe('agent loop delivery evidence', () => {
       messages: [{ role: 'user', content: 'change two files' }],
       tools,
       maxSteps: 6,
-      verificationGate: true,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'ok' }),
     })
@@ -987,7 +919,6 @@ describe('agent loop delivery evidence', () => {
     expect(result.status).toBe('completed')
     expect(result.filesChanged).toBe(2)
     expect(result.checked).toBe(true)
-    expect(messagesFor(model.requests[2]!)).not.toContain('验证检查')
   })
 
   it('recognizes real checks and rejects unrelated commands', () => {
@@ -1014,6 +945,14 @@ describe('agent loop delivery evidence', () => {
       'pnpm exec wdio run',
       'pnpm test:e2e',
       'npm run e2e',
+      'node --input-type=module -e "import assert from \'node:assert/strict\'; assert.equal(1, 1)"',
+      // print-only probes read the workspace's own module, so they are a check too
+      'node --input-type=module -e "import { total } from \'./src/total.js\'; console.log(JSON.stringify(total([1, 2])))"',
+      'node -e "const m = require(\'./src/x.js\'); console.log(m.f(1))"',
+      'node -e "assert.equal(1, 1)"',
+      'python -c "assert 1 == 1"',
+      'python3 -c "import math; assert abs(math.pi - 3.14) < 0.01"',
+      'ruby -e "raise RuntimeError, \'boom\' unless 1 == 1"',
     ]) {
       expect(isVerificationCommand(command), command).toBe(true)
     }
@@ -1025,6 +964,10 @@ describe('agent loop delivery evidence', () => {
       'pnpm test:watch',
       'node --version',
       'node -e "console.log(1)"',
+      'node -e "require(\'fs\').readdirSync(\'.\')"',
+      'node --input-type=module -e "import path from \'node:path\'; console.log(path.sep)"',
+      'python -c "print(1)"',
+      'echo assert',
       'npm install',
       'echo done',
       'ls e2e',
@@ -1112,7 +1055,6 @@ describe('agent loop analysis wrap-up', () => {
       tools,
       maxSteps: 8,
       wrapUpAt: 2,
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event) => {
         if (event.type === 'notice') notices.push(event.message)
@@ -1139,7 +1081,6 @@ describe('agent loop analysis wrap-up', () => {
       tools,
       maxSteps: 2,
       wrapUpAt: 2,
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event) => {
         if (event.type === 'notice') notices.push(event.message)
@@ -1169,7 +1110,6 @@ describe('agent loop budget wrap-up', () => {
       tools,
       maxSteps: 6,
       budgetWrapUp: true,
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event) => {
         if (event.type === 'notice') notices.push(event.message)
@@ -1202,7 +1142,6 @@ describe('agent loop budget wrap-up', () => {
       messages: [{ role: 'user', content: 'fix the failing test' }],
       tools,
       maxSteps: 6,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'ok' }),
     })
@@ -1221,7 +1160,6 @@ describe('agent loop budget wrap-up', () => {
       tools,
       maxSteps: 2,
       budgetWrapUp: true,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'ok' }),
     })
@@ -1242,7 +1180,6 @@ describe('agent loop budget wrap-up', () => {
       maxSteps: 8,
       wrapUpAt: 2,
       budgetWrapUp: true,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'ok' }),
     })
@@ -1272,7 +1209,6 @@ describe('agent loop budget wrap-up', () => {
       maxSteps: 8,
       maxTokens: 1_000,
       budgetWrapUp: true,
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event) => {
         if (event.type === 'notice') notices.push(event.message)
@@ -1314,7 +1250,6 @@ describe('agent loop budget wrap-up', () => {
       maxSteps: 6,
       maxTokens: 1_000,
       budgetWrapUp: true,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'ok' }),
     })
@@ -1340,7 +1275,6 @@ describe('agent loop budget wrap-up', () => {
       tools,
       maxSteps: 8,
       maxTokens: 1_000,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'ok' }),
     })
@@ -1360,7 +1294,6 @@ describe('per-step usage telemetry', () => {
       messages: [{ role: 'user', content: 'look at src/a.ts' }],
       tools,
       maxSteps: 4,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'file body '.repeat(50) }),
     })

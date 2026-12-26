@@ -226,7 +226,6 @@ export const SPLIT_SCAN: readonly SplitScanFact[] = [
     signature: 'EvolutionService=1279 META_OPTIMIZER_SYSTEM=27',
   },
   { path: 'src/main/agent/loop.ts', lines: 1483, verdict: 'METHOD', signature: 'runAgentLoop=1240 toolMessage=26' },
-  { path: 'src/main/agent/toolsmith.ts', lines: 1436, verdict: 'SHARED', signature: 'DynamicToolRegistry=841 runChild=72' },
   {
     path: 'src/renderer/src/components/SessionResourcesPanel.tsx',
     lines: 1422,

@@ -17,6 +17,7 @@ import { handleSelfHealRequest } from './self-heal'
 import { handleRemoteRequest } from './enroll'
 import { handleAppRequest } from './app-control'
 import { handleSuperPilotRequest } from './super-pilot'
+import { handleObserverRequest } from './observer'
 import { handleAppsRequest } from './apps'
 import { handleAsrRequest } from './asr'
 import { handleRemoteDesktopRequest } from './remote-desktop'
@@ -69,6 +70,7 @@ const byDomain: Record<string, RequestHandler> = {
   reverse: handleReverseRequest,
   app: handleAppRequest,
   super: handleSuperPilotRequest,
+  observer: handleObserverRequest,
   ping: handleSettingsRequest,
 }
 

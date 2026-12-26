@@ -29,8 +29,6 @@ export type MainView =
   | 'favorites'
   /** 浏览器多账号登录态：每个账号一份独立 profile 加一个固定调试端口。 */
   | 'accounts'
-  /** 专员：职责记录 + 每个专员一条独立工作台会话，面板里新建/编辑/进入。 */
-  | 'specialists'
   /** 远程 Pilot 管理：接入、连接、反控开关与远程会话入口。 */
   | 'remote'
 
@@ -160,10 +158,11 @@ export interface LiveRun {
 }
 
 const READ_TOOLS = new Set([
-  'list_directory',
   'read_file',
   'get_file_info',
   'search_files',
+  'git',
+  // 旧名保留：历史会话记录里的 git_status / git_diff / git_log 仍按只读展示。
   'git_status',
   'git_diff',
   'git_log',
@@ -200,6 +199,12 @@ export function summarizeTool(tool: ToolView): string {
   const args = tool.args
   const text = (value: unknown): string =>
     typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value)
+  // argv 形式的工具：command + args 拼成一行完整命令行，否则只显示可执行名。
+  const commandLine = (): string => {
+    const base = text(args['command'])
+    const extra = Array.isArray(args['args']) ? args['args'].map((one) => String(one)) : []
+    return [base, ...extra].filter(Boolean).join(' ')
+  }
   switch (tool.name) {
     case 'read_file': {
       const batch = Array.isArray(args['paths'])
@@ -214,15 +219,59 @@ export function summarizeTool(tool: ToolView): string {
       const edits = Array.isArray(args['edits']) ? args['edits'].length : 0
       return t("{v1}{v2}", { v1: text(args['path']), v2: edits ? t(" · {v1} 处修改", { v1: edits }) : '' })
     }
-    case 'list_directory':
-      return text(args['path']) || '.'
     case 'search_files':
       return `"${text(args['pattern'])}"${args['path'] ? ` · ${text(args['path'])}` : ''}`
     case 'explore':
       return t("只读探索：{v1}", { v1: text(args['task']) })
     case 'run_command':
+      return commandLine()
     case 'run_shell':
       return text(args['command'])
+    case 'start_process': {
+      // 命令本身就是读者要看的摘要：拼成一行命令行，别把参数表 JSON 化。
+      const command = commandLine()
+      const label = text(args['label'])
+      return label && command ? `${label} · ${command}` : label || command
+    }
+    case 'remote_ssh': {
+      const host = text(args['hostId'])
+      const command = text(args['command'])
+      return host && command ? t("远程终端 {v1} · {v2}", { v1: host, v2: command }) : command || host
+    }
+    case 'run_e2e': {
+      const file = text(args['file'])
+      const grep = text(args['grep'])
+      const target = [file, grep ? `"${grep}"` : ''].filter(Boolean).join(' · ')
+      return target ? t("端到端测试 · {v1}", { v1: target }) : t("端到端测试")
+    }
+    case 'drive_run': {
+      const recipe = text(args['recipe'])
+      if (recipe) return recipe
+      const steps = Array.isArray(args['steps']) ? args['steps'].length : 0
+      return steps > 0 ? t("{v1} 项步骤", { v1: steps }) : commandLine() || t("调用工具")
+    }
+    case 'drive_probe': {
+      const target =
+        text(args['url']) ||
+        text(args['command']) ||
+        text(args['processName']) ||
+        (args['port'] !== undefined ? `:${text(args['port'])}` : '')
+      return target || t("调用工具")
+    }
+    case 'read_process_output':
+      return t("读取进程输出 · {v1}", { v1: text(args['id']) })
+    case 'stop_process':
+      return t("停止进程 · {v1}", { v1: text(args['id']) })
+    case 'list_processes':
+      return t("列出长驻进程")
+    case 'git': {
+      const action = text(args['action']) || 'status'
+      if (action === 'diff') {
+        return text(args['path']) || (args['staged'] ? t("已暂存改动") : t("未暂存改动"))
+      }
+      if (action === 'log') return t("最近 {v1} 条提交", { v1: text(args['limit']) || 10 })
+      return t("工作区状态")
+    }
     case 'git_status':
       return t("工作区状态")
     case 'git_diff':
@@ -497,7 +546,9 @@ export function buildTranscript(messages: StoredMessage[]): UIMessage[] {
       tools = new Map()
       const images = message.images ?? []
       const references = message.references ?? []
-      if (message.content.trim() || images.length > 0) {
+      // 只发了文件、正文为空的指令也是用户说过的一句话：带 references 的就要显示，
+      // 否则会在会话里整条消失。
+      if (message.content.trim() || images.length > 0 || references.length > 0) {
         out.push({
           kind: 'user',
           id: message.id,
@@ -1103,16 +1154,22 @@ export function emptyLiveRun(sessionId: string): LiveRun {
   }
 }
 
-export function liveProcess(live: LiveRun | undefined): Extract<UIMessage, { kind: 'process' }> | null {
+export function liveProcess(
+  live: LiveRun | undefined,
+  showReasoning = true,
+): Extract<UIMessage, { kind: 'process' }> | null {
   if (!live) return null
   const hasTools = live.tools.length > 0
   const hasText = live.processText.some((part) => part.trim())
   // Thinking that has not yet been claimed by a tool call lives only in the
   // parts (and in `reasoning`), so the box has to open on it: the reader asked
   // to see thinking inside the step box, not in a separate block that flickers.
+  // 设置里关掉思考显示时，思考不算「让过程盒出现」的内容：否则会先闪出一个
+  // 只有思考、又被过滤成空白的盒子。
   const hasReasoning =
-    live.processReasoning.some((part) => part.trim()) ||
-    (live.parts ?? []).some((part) => part.kind === 'reasoning' && part.text.trim())
+    showReasoning &&
+    (live.processReasoning.some((part) => part.trim()) ||
+      (live.parts ?? []).some((part) => part.kind === 'reasoning' && part.text.trim()))
   if (!hasTools && !hasText && !hasReasoning && !live.compacted && !live.error) return null
   return {
     kind: 'process',
@@ -1136,8 +1193,10 @@ export function liveProcess(live: LiveRun | undefined): Extract<UIMessage, { kin
 export function recentProcessParts(
   process: Extract<UIMessage, { kind: 'process' }>,
   limit: number,
+  /** 已经按显示开关筛过的步骤；缺省用整轮步骤。 */
+  source?: ProcessPart[],
 ): { parts: ProcessPart[]; hidden: number } {
-  const all = processParts(process)
+  const all = source ?? processParts(process)
   const hidden = Math.max(0, all.length - Math.max(0, limit))
   return { parts: hidden > 0 ? all.slice(hidden) : all, hidden }
 }

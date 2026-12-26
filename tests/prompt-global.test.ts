@@ -181,17 +181,24 @@ describe('buildSystemPrompt thinking language', () => {
     selfUpdate: false,
   }
 
-  it('pins the thinking language to the app language, not to the user language', () => {
-    const chinese = buildSystemPrompt({ ...base, locale: 'zh-CN' })
+  it('leaves the thinking language to the model by default and pins it only when forced', () => {
+    // 默认关（设置项「思考强制用界面语言」）：不下发任何思考语言规则，模型自选最省。
+    const free = buildSystemPrompt({ ...base, locale: 'zh-CN' })
+    expect(free).not.toContain('Thinking is different')
+    expect(free).not.toContain('reasoning/thinking block')
+    expect(free).toContain('Answer in the language the user writes in')
+
+    // 打开后思考固定到界面语言，不是用户提问的语言。
+    const chinese = buildSystemPrompt({ ...base, locale: 'zh-CN', forceThinkingLocale: true })
     expect(chinese).toContain('Thinking is different')
     expect(chinese).toContain(
       'Write every reasoning/thinking block in Simplified Chinese, the language the app UI and system use',
     )
     // The answer still follows whoever is writing; thinking is the part that
-    // changes with the system language.
+    // is pinned to the app language.
     expect(chinese).toContain('Answer in the language the user writes in')
 
-    const english = buildSystemPrompt({ ...base, locale: 'en' })
+    const english = buildSystemPrompt({ ...base, locale: 'en', forceThinkingLocale: true })
     expect(english).toContain(
       'Write every reasoning/thinking block in English, the language the app UI and system use',
     )
@@ -213,7 +220,7 @@ describe('buildSystemPrompt thinking language', () => {
   })
 })
 
-describe('buildSystemPrompt learning mode', () => {
+describe('buildSystemPrompt 不注入学习模式说明', () => {
   const base = {
     root: 'E:\\work\\acme',
     topLevel: 'src',
@@ -223,43 +230,22 @@ describe('buildSystemPrompt learning mode', () => {
     selfUpdate: false,
   }
 
-  it('tells the model it may only read allowlisted hosts and nothing may leave', () => {
+  it('学习模式开启时，系统提示里也不含学习说明或账本摘要', () => {
     const summary = summarizeLearning([
       { at: '2026-01-01T00:00:00.000Z', kind: 'source', id: 's1', host: 'nodejs.org' },
       { at: '2026-01-01T00:01:00.000Z', kind: 'task', id: 't1', title: 'A' },
     ])
     const text = buildSystemPrompt({ ...base, learning: { hosts: ['nodejs.org'], summary } })
-    expect(text).toContain('Autonomous learning mode is ON')
-    expect(text).toContain('read-only GET/HEAD')
-    expect(text).toContain('Nothing leaves the workspace')
-    expect(text).toContain('never mark your own work approved')
-    expect(text).toContain('sources 1, tasks 1')
-    expect(text).toContain('Focus for this iteration')
+    expect(text).not.toContain('Autonomous learning mode is ON')
+    expect(text).not.toContain('read-only GET/HEAD')
+    expect(text).not.toContain('Learning ledger so far')
+    expect(text).not.toContain('Focus for this iteration')
     expect(text).not.toContain('Autonomous learning exploration is OFF')
   })
 
-  it('keeps task-session networking out of the learning rules', () => {
-    const summary = summarizeLearning([])
-    const text = buildSystemPrompt({ ...base, learning: { hosts: ['nodejs.org'], summary } })
-    expect(text).toContain('constrains learning_research only')
-    expect(text).toContain('keeps normal networking')
-    expect(text).toContain('as part of learning exploration')
-    expect(text).not.toContain('shell sandbox has no network')
-  })
-
-  it('names the shell cut only when the user isolated it', () => {
-    const summary = summarizeLearning([])
-    const text = buildSystemPrompt({
-      ...base,
-      learning: { hosts: ['nodejs.org'], summary, shellNetwork: false },
-    })
-    expect(text).toContain('run_shell has no network')
-  })
-
-  it('says the mode is off without forbidding task networking', () => {
+  it('学习模式关闭时也不再注入 OFF 说明，也不提网络限制', () => {
     const text = buildSystemPrompt(base)
-    expect(text).toContain('Autonomous learning exploration is OFF')
-    expect(text).toContain('This does not restrict networking')
+    expect(text).not.toContain('Autonomous learning exploration is OFF')
     expect(text).not.toContain('Autonomous learning mode is ON')
   })
 })
@@ -517,9 +503,24 @@ describe('temporary file convention', () => {
   it('ships a built-in rule that scratch output goes under tmp/', () => {
     // 内置在系统提示里而不是只写用户级 PILOT.md：新机器、新工作区默认就带。
     const text = buildSystemPrompt(base)
-    expect(text).toContain('Temporary files: put one-off scripts, logs, screenshots and probe output under the workspace `tmp/` directory')
+    expect(text).toContain('Temporary files: logs, screenshots and probe output go under the workspace `tmp/` directory')
     expect(text).toContain('never loose in the workspace root or named `.tmp_*`')
     expect(text).toContain('the root holds only real project files')
+  })
+
+  it('keeps one-off scripts out of the tmp/ rule and bounds the verification command', () => {
+    // 残留排查（2026-12-23）：模型把「one-off scripts 放 tmp/」当成写自检脚本的许可，
+    // 验证绕回写 tmp/check-*.mjs。这条规则只说日志/截图/探针。
+    // 同日复测：放过「超过几行落一个 tmp/ 文件」后，epic/reserve-ledger 又写了
+    // tmp/verify.mjs 并花 12 步改自己的断言（19 步收工，opencode 7 步），所以
+    // 自检脚本任何地方都不再允许，验证走仓库自带检查或短内联断言。
+    const text = buildSystemPrompt(base)
+    const rule = text.split('\n').find((line) => line.startsWith('Temporary files:'))
+    expect(rule).toBeDefined()
+    expect(rule).not.toContain('one-off scripts')
+    expect(rule).not.toContain('goes into a single file under `tmp/`')
+    expect(rule).toContain('Test and verification scripts are not temporary files')
+    expect(rule).toContain('short inline probe that prints')
   })
 })
 
@@ -538,9 +539,25 @@ describe('self-evolution prompt', () => {
     // 普通任务不能收到「去改进你自己」的指令。
     const plain = buildSystemPrompt(base)
     expect(plain).not.toContain('Self-evolution request')
+    expect(plain).not.toContain('propose_self_update')
+    expect(plain).not.toContain('Pilot self-diagnosis')
 
     const asked = buildSystemPrompt({ ...base, selfUpdate: true })
     expect(asked).toContain('Self-evolution request')
     expect(asked).toContain('propose_self_update')
+    expect(asked).toContain('Pilot self-diagnosis')
+    expect(asked).toContain('request_system_access')
+  })
+
+  it('puts the Workspace line at the end so the prompt prefix is stable across checkouts', () => {
+    // 同一项目在不同目录的克隆，路径行若在开头会让系统提示前缀在第一个换行处分叉，
+    // 评测里首步 cacheHit=0 就是这个原因。路径行移到近因提醒之前，仍在末尾。
+    const text = buildSystemPrompt(base)
+    const lines = text.split('\n')
+    const workspaceAt = lines.findIndex((line) => line.startsWith('Workspace: '))
+    expect(workspaceAt).toBeGreaterThan(0)
+    expect(workspaceAt).toBeGreaterThan(lines.length - 12)
+    expect(lines.slice(0, 5).join('\n')).not.toContain('Workspace: E:\\work\\acme')
+    expect(text).toContain('Workspace: E:\\work\\acme')
   })
 })

@@ -73,7 +73,6 @@ describe('batch gate', () => {
       maxSteps: 12,
       largeFromPrompt: true,
       batchToolName: 'plan_batches',
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => {
         executed.push(current.id)
@@ -95,7 +94,6 @@ describe('batch gate', () => {
       maxSteps: 8,
       largeFromPrompt: false,
       batchToolName: 'plan_batches',
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => {
         executed.push(current.id)
@@ -103,6 +101,54 @@ describe('batch gate', () => {
       },
     })
     expect(executed).toEqual(['w1'])
+  })
+
+  it('does not block writes when the task count is large but the prompt is not a whole-project request', async () => {
+    // 长任务对比：event-replay（约 5 个独立任务）、refund-audit（约 9 个）各被
+    // 「任务数 ≥ 5」这一支拦掉一次正常写文件，模型都没建批次计划，只多花 1 步。
+    const model = scripted([response('', [write('w1')]), response('done')])
+    const executed: string[] = []
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: '实现 allocate / reconcile / settle 并补测试' }],
+      tools: baseTools,
+      maxSteps: 8,
+      largeFromPrompt: false,
+      substantiveTasks: 9,
+      batchToolName: 'plan_batches',
+      policy: () => 'auto',
+      executeTool: async ({ call: current }) => {
+        executed.push(current.id)
+        return { ok: true, output: 'ok' }
+      },
+    })
+    expect(result.status).toBe('completed')
+    expect(executed).toEqual(['w1'])
+  })
+
+  it('does not block the ninth write for having changed eight files', async () => {
+    const model = scripted([
+      ...Array.from({ length: 9 }, (_, index) =>
+        response('', [call(`w${index + 1}`, 'write_file', { path: `src/f${index + 1}.ts`, content: 'x' })]),
+      ),
+      response('done'),
+    ])
+    const executed: string[] = []
+    const result = await runAgentLoop({
+      model,
+      messages: [{ role: 'user', content: '把这 9 个文件都改好' }],
+      tools: baseTools,
+      maxSteps: 14,
+      largeFromPrompt: false,
+      batchToolName: 'plan_batches',
+      policy: () => 'auto',
+      executeTool: async ({ call: current }) => {
+        executed.push(current.id)
+        return { ok: true, output: 'ok' }
+      },
+    })
+    expect(result.status).toBe('completed')
+    expect(executed).toHaveLength(9)
   })
 
   it('小任务新建分批计划：第一次被软门拦下并指向 update_plan，原样重试放行', async () => {
@@ -120,7 +166,6 @@ describe('batch gate', () => {
       maxSteps: 8,
       largeFromPrompt: false,
       batchToolName: 'plan_batches',
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => {
         executed.push(current.id)
@@ -145,7 +190,6 @@ describe('batch gate', () => {
       maxSteps: 8,
       largeFromPrompt: false,
       batchToolName: 'plan_batches',
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => {
         executed.push(current.id)
@@ -164,7 +208,6 @@ describe('batch gate', () => {
       tools: baseTools.filter((entry) => entry.name !== 'plan_batches'),
       maxSteps: 8,
       largeFromPrompt: true,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => {
         executed.push(current.id)
@@ -185,7 +228,6 @@ describe('batch gate', () => {
       largeFromPrompt: true,
       hasBatchPlan: true,
       batchToolName: 'plan_batches',
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => {
         executed.push(current.id)
@@ -210,7 +252,6 @@ describe('batch gate', () => {
       maxSteps: 8,
       largeFromPrompt: true,
       batchToolName: 'plan_batches',
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => {
         executed.push(current.id)
@@ -229,7 +270,6 @@ describe('batch gate', () => {
       maxSteps: 8,
       largeFromPrompt: true,
       batchToolName: 'plan_batches',
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'ok' }),
     })
@@ -271,7 +311,6 @@ describe('plan guard inside the loop', () => {
       messages: [{ role: 'user', content: '把原型整个项目落地' }],
       tools: baseTools,
       maxSteps: 10,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => {
         executed.push(current.id)
@@ -299,7 +338,6 @@ describe('plan guard inside the loop', () => {
       messages: [{ role: 'user', content: '把原型整个项目落地' }],
       tools: baseTools,
       maxSteps: 10,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => {
         executed.push(current.id)
@@ -326,7 +364,6 @@ describe('plan guard inside the loop', () => {
       messages: [{ role: 'user', content: '把原型整个项目落地' }],
       tools: baseTools,
       maxSteps: 10,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call: current }) => {
         executed.push(current.id)
@@ -355,7 +392,6 @@ describe('plan guard inside the loop', () => {
       messages: [{ role: 'user', content: '继续' }],
       tools: baseTools,
       maxSteps: 10,
-      verificationGate: false,
       policy: () => 'auto',
       planState: {
         goal: fullPlan.goal,
@@ -403,7 +439,6 @@ describe('plan guard inside the loop', () => {
       messages: [{ role: 'user', content: '继续' }],
       tools: baseTools,
       maxSteps: 12,
-      verificationGate: false,
       policy: () => 'auto',
       planState: {
         goal: fullPlan.goal,

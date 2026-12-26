@@ -1,5 +1,5 @@
 import { appendFile, mkdir, readdir, readFile, rename, unlink } from 'node:fs/promises'
-import { existsSync, readFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Session } from '../shared/types'
 import { writeFileAtomic } from './atomic-write'
@@ -32,6 +32,8 @@ export const SEARCH_INDEX_FILE = 'search.index.json'
 const FILE_MODE = 0o600
 const SHARD_EXT = '.json'
 const MESSAGES_EXT = '.messages.jsonl'
+/** 倒着读转写时每块的大小：真实会话里一页问答落在末端 3–10 MB，2 MB 一块够用又不至于白读。 */
+const TAIL_READ_CHUNK_BYTES = 2 * 1024 * 1024
 
 /** Everything a session list needs, minus the bulky transcript. */
 export type SessionIndexEntry = Omit<Session, 'messages' | 'queue' | 'todos' | 'changeComments'>
@@ -111,12 +113,6 @@ export function indexEntryFor(session: Session, counts: SessionCounts): SessionI
   // Carried in the index so a lazily loaded session knows what was already
   // compacted without reading its shard.
   if (session.summary) entry.summary = session.summary
-  // 专员的绑定关系也要进索引：提示词按它注入目标，而列表页不加载分片，
-  // 不进索引就等于重启后专员会话变成普通会话。
-  if (session.specialistId) entry.specialistId = session.specialistId
-  // 工作台记号同样只从索引读：会话分片是懒加载的，索引里没有它，重启后这条
-  // 老工作台就认不出来，也就不会被迁到专员的专属工位。
-  if (session.desk) entry.desk = true
   return entry
 }
 
@@ -258,6 +254,86 @@ export class SessionStorage {
       }
     }
     return out
+  }
+
+  /**
+   * 只读元数据分片（不含转写）。手机端翻页只要摘要、队列与待办，
+   * 写进 `readSessionSync` 会把整个 .messages.jsonl 一并解析，为了 25 条问答读上百 MB。
+   */
+  readShardSync(id: string): unknown {
+    return JSON.parse(readFileSync(this.sessionPath(id), 'utf8'))
+  }
+
+  /**
+   * 从转写文件尾部倒着分块读，读够就停。
+   *
+   * `parse` 把一行原始记录变成调用方要的形状（清洗），`wants` 说什么时候算够。
+   * 块的边界一律落在换行处：除文件尾（崩溃可能留半行，与 `readMessagesSync` 一样
+   * 丢掉）外，每一行都完整，多字节字符也不会被切成两半。
+   * 返回 null 表示转写文件不存在/打不开。
+   */
+  readMessagesTailSync<T>(
+    id: string,
+    parse: (raw: unknown) => T | null,
+    wants: (messages: T[]) => boolean,
+    chunkBytes = TAIL_READ_CHUNK_BYTES,
+  ): { messages: T[]; atStart: boolean } | null {
+    let fd: number
+    try {
+      fd = openSync(this.messagesPath(id), 'r')
+    } catch {
+      return null
+    }
+    try {
+      const size = fstatSync(fd).size
+      // `end` 永远落在行首（或文件尾）：初次是文件尾，之后是每块首个换行之后的位置。
+      let end = size
+      let bytes = chunkBytes
+      let messages: T[] = []
+      while (end > 0) {
+        const start = Math.max(0, end - bytes)
+        const buffer = Buffer.allocUnsafe(end - start)
+        const read = readSync(fd, buffer, 0, buffer.length, start)
+        if (read <= 0) break
+        let cut = 0
+        if (start > 0) {
+          const newline = buffer.subarray(0, read).indexOf(0x0a)
+          // 一块里连一个换行都没有：单行比块还长，把这一块再放大。
+          if (newline < 0) {
+            bytes *= 2
+            continue
+          }
+          cut = newline + 1
+        }
+        const added: T[] = []
+        for (const line of buffer.subarray(cut, read).toString('utf8').split('\n')) {
+          const trimmed = line.trim()
+          if (!trimmed) continue
+          let raw: unknown
+          try {
+            raw = JSON.parse(trimmed)
+          } catch {
+            // 崩溃留下的半行：前面已经读到的消息依然有效。
+            continue
+          }
+          const parsed = parse(raw)
+          if (parsed !== null) added.push(parsed)
+        }
+        if (added.length) messages = added.concat(messages)
+        const previousEnd = end
+        end = start + cut
+        // 换行恰好落在块尾：这一块里没有多出完整的行，扩大一块再读，
+        // 不然 end 不变，下一轮读回同一段。
+        if (end === previousEnd) {
+          bytes *= 2
+          continue
+        }
+        if (wants(messages)) return { messages, atStart: end === 0 }
+      }
+      return { messages, atStart: true }
+    } finally {
+      closeSync(fd)
+    }
   }
 
   /**

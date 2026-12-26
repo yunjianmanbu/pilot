@@ -9,8 +9,7 @@ import { readAppSpec } from './app-spec'
 /**
  * Plugins that travel inside the release package.
  *
- * `builtin-tools` ships *tools* the agent adopts into its global registry;
- * this bundle is the plugin counterpart: complete plugin directories
+ * This bundle ships complete plugin directories
  * (`plugin.json` + `index.mjs`) sitting next to the app, which a workspace can
  * install with one click. Nothing is copied into a workspace at launch — a
  * plugin runs as a child process with the permissions the user grants, so
@@ -33,8 +32,8 @@ const MAX_BUILTIN_PLUGINS = 16
  * (`<repo>/pilot/pilot/builtin-plugins`).
  *
  * Each candidate is the bundle directory itself, the one holding one
- * subdirectory per plugin - the same convention `builtin-tools` uses for the
- * tool bundle, so `findBuiltinPluginsRoot` never has to append the name again.
+ * subdirectory per plugin, so `findBuiltinPluginsRoot` never has to append
+ * the name again.
  */
 export function builtinPluginsRootCandidates(
   input: {

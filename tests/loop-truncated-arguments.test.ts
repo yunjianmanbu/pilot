@@ -6,6 +6,7 @@ import {
   type ModelRequest,
   type ModelResponse,
 } from '../src/main/agent/loop'
+import { parseToolArguments, looksTruncatedJson } from '../src/main/agent/tool-arguments'
 
 // 2026-12-09 江南金租「系统优化02」的一次运行：模型一次写 7 批计划，参数在输出
 // 上限处被切成半截 JSON，parseArguments 解析失败，工具只回「items 至少一条」，
@@ -68,7 +69,6 @@ describe('truncated tool arguments', () => {
       messages: [{ role: 'user', content: '继续把剩下的批次做完' }],
       tools: baseTools,
       maxSteps: 6,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call }) => {
         executed.push(call.id)
@@ -88,8 +88,8 @@ describe('truncated tool arguments', () => {
 
   it('escalates on the second truncation of the same tool', async () => {
     const model = scripted([
-      response('', [truncated('t1', '{"items":[{"title":"第1批'.repeat(5))]),
-      response('', [truncated('t2', '{"items":[{"title":"第1批'.repeat(9))]),
+      response('', [truncated('t1', '{"items":[{"title":"第1批' + 'x'.repeat(300))]),
+      response('', [truncated('t2', '{"items":[{"title":"第1批' + 'x'.repeat(900))]),
       response('done'),
     ])
     const executed: string[] = []
@@ -98,7 +98,6 @@ describe('truncated tool arguments', () => {
       messages: [{ role: 'user', content: '继续把剩下的批次做完' }],
       tools: baseTools,
       maxSteps: 6,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call }) => {
         executed.push(call.id)
@@ -131,7 +130,6 @@ describe('truncated tool arguments', () => {
       maxSteps: 6,
       // 拆成几批属于大任务；小任务软门（loop.ts）不应在这里拦下 parse 成功的调用
       largeFromPrompt: true,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call }) => {
         executed.push(call.id)
@@ -139,5 +137,33 @@ describe('truncated tool arguments', () => {
       },
     })
     expect(executed).toEqual(['p1'])
+  })
+})
+
+describe('malformed (not truncated) arguments', () => {
+  it('repairs one stray closing bracket but leaves real truncation unparsed', () => {
+    // 真实形式（cov10 sku-merge / ledger-reconcile）：最后一个字符串之后多了一个 `}` 或 `)`。
+    const strayBrace = '{"command":"node","args":["-e","x()"' + '}' + ']}'
+    const strayParen = '{"command":"node","args":["-e","x()"' + ')' + ']}'
+    for (const raw of [strayBrace, strayParen]) {
+      expect(looksTruncatedJson(raw)).toBe(false)
+      expect(parseToolArguments(raw)).toEqual({ command: 'node', args: ['-e', 'x()'] })
+    }
+    const cut = '{"items":[{"title":"abc'
+    expect(looksTruncatedJson(cut)).toBe(true)
+    expect(parseToolArguments(cut)).toHaveProperty('_raw')
+  })
+
+  it('drops a tail of stray closing brackets after a complete object', () => {
+    // 真实形式（cov13 event-replay）：对象已经写完，后面又多了 `}}`。
+    const raw = '{"path":"src/order.js","edits":[{"oldText":"a","newText":"b"}]' + '}}'
+    expect(looksTruncatedJson(raw)).toBe(false)
+    expect(parseToolArguments(raw)).toEqual({
+      path: 'src/order.js',
+      edits: [{ oldText: 'a', newText: 'b' }],
+    })
+    // 尾巴不是纯闭括号就不猜：宁可当未解析报错。
+    const junk = '{"path":"a.js"} and more'
+    expect(parseToolArguments(junk)).toHaveProperty('_raw')
   })
 })

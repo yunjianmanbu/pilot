@@ -374,15 +374,20 @@ describe('buildReviewSystemPrompt thinking language', () => {
     plan: null,
   }
 
-  it('follows the app language instead of the language of the work', () => {
-    expect(buildReviewSystemPrompt({ ...input, locale: 'en' })).toContain(
-      'write every reasoning/thinking block in English',
+  it('leaves thinking free by default and pins it to the app language only when forced', () => {
+    expect(buildReviewSystemPrompt({ ...input, locale: 'en' })).not.toContain(
+      'reasoning/thinking block',
     )
-    expect(buildReviewSystemPrompt({ ...input, locale: 'zh-CN' })).toContain(
-      'write every reasoning/thinking block in Simplified Chinese',
-    )
+    expect(
+      buildReviewSystemPrompt({ ...input, locale: 'en', forceThinkingLocale: true }),
+    ).toContain('write every reasoning/thinking block in English')
+    expect(
+      buildReviewSystemPrompt({ ...input, locale: 'zh-CN', forceThinkingLocale: true }),
+    ).toContain('write every reasoning/thinking block in Simplified Chinese')
     // The read-only boundary must survive the extra line.
-    expect(buildReviewSystemPrompt({ ...input, locale: 'en' })).toContain('READ-ONLY BOUNDARY:')
+    expect(
+      buildReviewSystemPrompt({ ...input, locale: 'en', forceThinkingLocale: true }),
+    ).toContain('READ-ONLY BOUNDARY:')
   })
 })
 

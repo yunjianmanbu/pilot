@@ -95,11 +95,16 @@ describe('pinned answer language is re-stated in the newest user message', () =>
     expect(history.at(-1)?.content).toBe('再确认下完整路径')
   })
 
-  it('auto mode (no pin) states the thinking language without locking the answer', () => {
-    const auto = finalLanguageReminder('zh-CN', false)
-    expect(auto).not.toContain('must be written in')
-    expect(auto).toContain("this turn's thinking stays in Simplified Chinese")
-    const sent = withLanguageReminder(chineseHistory(), auto)
-    expect(sent.at(-1)?.content.endsWith(auto)).toBe(true)
+  it('auto mode with thinking left free sends no reminder at all', () => {
+    // 默认（不强制思考语言）时 auto 模式没有要提醒的：回答跟随提问，思考由模型自选。
+    expect(finalLanguageReminder('zh-CN', false)).toBe('')
+    expect(withLanguageReminder(chineseHistory(), '')).toEqual(chineseHistory())
+
+    // 设置里打开「思考强制用界面语言」后只收紧思考，仍不锁回答语言。
+    const forced = finalLanguageReminder('zh-CN', false, true)
+    expect(forced).not.toContain('must be written in')
+    expect(forced).toContain("this turn's thinking stays in Simplified Chinese")
+    const sent = withLanguageReminder(chineseHistory(), forced)
+    expect(sent.at(-1)?.content.endsWith(forced)).toBe(true)
   })
 })

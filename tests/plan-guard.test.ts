@@ -339,4 +339,14 @@ describe('shouldRequirePlan on whole-project wording', () => {
   it('keeps short one-shot commands frictionless', () => {
     expect(shouldRequirePlan('运行 pnpm test')).toBe(false)
   })
+
+  it('treats 然后 / 接着 / 最后 / 同时 as single-task narration, not a scale word', () => {
+    // 5 任务评测里每条提示都因这些自然连接词命中计划门（20/20，空转 15 步），
+    // 它们表达先后顺序而非多步规模；长度与多行兜底仍在。
+    expect(shouldRequirePlan('先看下代码然后修好它')).toBe(false)
+    expect(shouldRequirePlan('把导入功能修复，接着补一个测试')).toBe(false)
+    expect(shouldRequirePlan('改完导出，最后跑一遍测试')).toBe(false)
+    expect(shouldRequirePlan('把两个问题同时修掉')).toBe(false)
+    expect(shouldRequirePlan('改完然后跑测试'.repeat(30))).toBe(true)
+  })
 })

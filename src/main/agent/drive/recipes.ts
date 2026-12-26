@@ -31,7 +31,6 @@ const SURFACES: DriveSurface[] = [
   'uia',
   'adb',
   'screenshot',
-  'custom',
 ]
 const STEP_KINDS = new Set([
   'evaluate',
@@ -47,7 +46,6 @@ const STEP_KINDS = new Set([
   'cli',
   'uia',
   'adb',
-  'tool',
 ])
 const KINDS: DriveKind[] = ['electron', 'tauri', 'web', 'native', 'android', 'http', 'unknown']
 const UIA_ACTIONS = new Set<string>([
@@ -120,7 +118,6 @@ function asStep(value: unknown, index: number): DriveStep {
     'expectText',
     'command',
     'expectOutput',
-    'tool',
     'name',
     'automationId',
     'value',
@@ -164,12 +161,6 @@ function asStep(value: unknown, index: number): DriveStep {
       headers[header] = asString(headerValue, `steps[${index}].headers.${header}`, 1_000)
     }
     step.headers = headers
-  }
-  if (record['toolArgs'] !== undefined) {
-    if (!record['toolArgs'] || typeof record['toolArgs'] !== 'object' || Array.isArray(record['toolArgs'])) {
-      throw new Error(`steps[${index}].toolArgs must be an object`)
-    }
-    step.toolArgs = record['toolArgs'] as Record<string, unknown>
   }
   if (record['uiaAction'] !== undefined) {
     const action = record['uiaAction']

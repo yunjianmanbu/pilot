@@ -16,6 +16,7 @@ import {
   ChevronDownIcon,
   ClockIcon,
   DownloadIcon,
+  EyeIcon,
   FeedbackIcon,
   FilesIcon,
   StarIcon,
@@ -28,7 +29,6 @@ import {
   SearchIcon,
   TodoIcon,
   TrashIcon,
-  UsersIcon,
   WrenchIcon,
 } from '../icons'
 import { formatRelative, type MainView } from '../ui'
@@ -44,13 +44,11 @@ import {
   buildSessionGroups,
   groupPathOf,
   keyboardSessionOrder,
+  localSectionLockedOpen,
   nextSessionId,
-  nextSessionKind,
   projectName,
-  SESSION_KIND_TABS,
   stamp,
   type SessionGroup,
-  type SessionKindFilter,
 } from '../sidebar-groups'
 
 // PlanMarks 住在会话行里（本地与远程共用那一行），这里只保留旧的导出路径：
@@ -91,6 +89,10 @@ interface SidebarProps {
   /** 顶部「N 个任务已完成」那条提示被点击：跳到那个待查看的会话。 */
   onOpenUnreadSession: (session: SessionSummary) => void
   onDeleteSession: (session: SessionSummary) => void
+  /** 带开这条正在运行的会话的观察者面板（旁路只读，不打断执行）。 */
+  onObserveSession?: (session: SessionSummary) => void
+  /** 右键某个工作区 → 「问答」：以整个工作区为范围打开观察者面板。 */
+  onAskWorkspace?: (workspace: { path: string; name: string }) => void
   onOpenSearchHit: (hit: MessageSearchHit) => void
   onView: (view: MainView) => void
   onOpenFeedback: () => void
@@ -111,13 +113,6 @@ interface SidebarProps {
   /** 「改默认工作区…」：关掉菜单并跳到设置 → 工作区。 */
   onOpenWorkspaceSettings: () => void
   memoryCount: number
-  /**
-   * 专员工位会话的 id。侧栏只做一件事：让用户把「跟专员说话」和「干活的工作区
-   * 会话」分开看。归属判定在主进程，这里只吃 id，不自己猜。
-   */
-  specialistSessionIds: string[]
-  /** 专员功能是否开放：产品版暂时隐藏底栏的「专员」入口。 */
-  specialistsEnabled?: boolean
   /** 所有会话里还没发送的待办总数，显示在左下角「待办」按钮上。 */
   todoCount: number
   /** 所有会话里启用中的定时任务总数，显示在左下角「定时」按钮上。 */
@@ -433,6 +428,8 @@ export function Sidebar({
   onNewSession,
   onSelectSession,
   onDeleteSession,
+  onObserveSession,
+  onAskWorkspace,
   onOpenSearchHit,
   onView,
   onOpenFeedback,
@@ -464,18 +461,12 @@ export function Sidebar({
   onSelectRemoteSession,
   onDeleteRemoteSession,
   onOpenUnreadSession,
-  specialistSessionIds,
-  specialistsEnabled = true,
 }: SidebarProps) {
   const [query, setQuery] = useState('')
   const [project, setProject] = useState('')
   const [collapsed, setCollapsed] = useState<Set<string>>(readCollapsed)
   const [localCollapsed, setLocalCollapsed] = useState(readLocalSectionCollapsed)
   const [runningOnly, setRunningOnly] = useState(false)
-  const [kind, setKind] = useState<SessionKindFilter>('all')
-  const specialistIds = useMemo(() => new Set(specialistSessionIds), [specialistSessionIds])
-  // 一个专员都没有时不显示这排按钮：三个选项里有两个永远筛出空列表。
-  const kindNow: SessionKindFilter = specialistIds.size > 0 ? kind : 'all'
   const [hits, setHits] = useState<MessageSearchHit[]>([])
   const [searching, setSearching] = useState(false)
   /** 整块底部菜单的展开态：收起后只剩版本行，把高度还给会话列表。 */
@@ -601,8 +592,10 @@ export function Sidebar({
   const activeProject = projectOptions.some((option) => pathKey(option.path) === pathKey(project))
     ? project
     : ''
-  // 按类别筛选也要展开：收起来的时候筛「专员」会得到一片空白，看起来像没生效。
-  const forceExpanded = Boolean(query.trim() || activeProject || kindNow !== 'all')
+  // 搜索或按工作区筛选必须展开：否则搜到了却看不见结果。
+  // 类别筛选不在这里锁折叠：点了「标准」还得能点工作区条收拢，切换类别时
+  // 由下面的 effect 把本地段自动展开一次，避免收着筛出空白像筛选没生效。
+  const forceExpanded = localSectionLockedOpen(activeProject, query)
   // 渲染期要用同一个归一化后的查询词：过滤在 groups 的 useMemo 里做，行内高亮
   // 和「这一行为什么被留下」的判断要跟它一致。
   const searchNeedle = query.trim().toLowerCase()
@@ -615,10 +608,8 @@ export function Sidebar({
         project: activeProject,
         query,
         runningOnly,
-        kind: kindNow,
-        specialistSessionIds: specialistIds,
       }),
-    [activeProject, kindNow, query, runningOnly, sessions, specialistIds, workspaceByKey, workspaces],
+    [activeProject, query, runningOnly, sessions, workspaceByKey, workspaces],
   )
 
   /**
@@ -812,18 +803,6 @@ export function Sidebar({
       icon: <GlobeIcon width={16} height={16} />,
       onClick: () => onView('accounts'),
     },
-    ...(specialistsEnabled
-      ? [
-          {
-            key: 'specialists',
-            label: t("专员"),
-            title: t("专员：每个专员一份职责记录和一条独立的工作台会话"),
-            active: view === 'specialists',
-            icon: <UsersIcon width={16} height={16} />,
-            onClick: () => onView('specialists'),
-          },
-        ]
-      : []),
     {
       key: 'remote',
       label: t("远程"),
@@ -946,53 +925,6 @@ export function Sidebar({
             {running > 0 ? running : t("执行中")}
           </button>
         </div>
-
-        {/*
-         * 类别筛选单独占一行：上面那一行已经放了工作区下拉与「执行中」，
-         * 侧栏 300px 再塞按钮会把工作区名挤成省略号。只在真的有专员会话时
-         * 出现——没有专员时这一行全是废按钮。
-         * 三档是互斥视图，所以按 tab 组织（选中项底下有指示条），不再是按钮组。
-         */}
-        {specialistIds.size > 0 ? (
-          <div
-            className="filter-kinds"
-            role="tablist"
-            aria-label={t("按类别筛选")}
-            /* 既然按 tab 语义声明了，就得支持左右方向键：ARIA 的 tablist 约定
-               方向键在当前这组 tab 之间移动并同时选中，Tab 键则是整组进出一次
-               （roving tabindex 在下面的按钮上）。 */
-            onKeyDown={(event) => {
-              const next = nextSessionKind(kindNow, event.key)
-              if (!next) return
-              event.preventDefault()
-              setKind(next)
-              event.currentTarget
-                .querySelectorAll<HTMLButtonElement>('[role="tab"]')
-                [SESSION_KIND_TABS.indexOf(next)]?.focus()
-            }}
-          >
-            {(
-              [
-                ['all', t("全部")],
-                ['specialist', t("专员")],
-                ['normal', t("标准")],
-              ] as const
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                role="tab"
-                className={`filter-kind${kindNow === value ? ' is-active' : ''}`}
-                onClick={() => setKind(value)}
-                aria-selected={kindNow === value}
-                tabIndex={kindNow === value ? 0 : -1}
-                title={t("只看{name}会话", { name: label })}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        ) : null}
       </div>
 
       <div className="session-list" ref={listRef} onScroll={trackScroll} onKeyDown={onSessionListKeyDown}>
@@ -1133,6 +1065,9 @@ export function Sidebar({
                         onView('chat')
                       }}
                       onDelete={() => onDeleteSession(session)}
+                      onObserve={
+                        onObserveSession ? () => onObserveSession(session) : undefined
+                      }
                     />
                   ))}
                 </div>
@@ -1151,10 +1086,10 @@ export function Sidebar({
             sessions={remoteSessions}
             active={activeRemote}
             busyId={remoteBusyId}
-            /* 远程机器不属于任何一个本地工作区，所以「只执行中 / 专员」这类筛选
-               对它没有意义：远程段的会话不参与本地筛选。此时不该像本地组那样
-               强制展开——那样会把段头和设备行的开关全部 disabled，用户点了没
-               反应，也就收不起来。只在搜索时强制展开，让命中行可见。 */
+            /* 远程机器不属于任何一个本地工作区，所以「只执行中」这类筛选对它
+               没有意义：远程段的会话不参与本地筛选。此时不该像本地组那样强制
+               展开——那样会把段头和设备行的开关全部 disabled，用户点了没反应，
+               也就收不起来。只在搜索时强制展开，让命中行可见。 */
             forceExpand={Boolean(query.trim())}
             query={query}
             onPair={onPairRemote}
@@ -1250,6 +1185,15 @@ export function Sidebar({
                 }
               : undefined
           }
+          onAsk={
+            onAskWorkspace
+              ? () => {
+                  const target = { path: workspaceMenu.path, name: workspaceMenu.name }
+                  setWorkspaceMenu(null)
+                  onAskWorkspace(target)
+                }
+              : undefined
+          }
         />
       ) : null}
     </aside>
@@ -1271,6 +1215,7 @@ export function WorkspaceContextMenu({
   onReveal,
   onRemove,
   onExport,
+  onAsk,
 }: {
   path: string
   x: number
@@ -1282,6 +1227,8 @@ export function WorkspaceContextMenu({
   onRemove: () => void
   /** 打开导出对话框（范围勾选 + 预估大小），不必先把这个工作区切过去。 */
   onExport?: () => void
+  /** 打开观察者面板，基于整个工作区问答（旁路只读，不打断任何任务）。 */
+  onAsk?: () => void
 }) {
   return (
     <div
@@ -1304,6 +1251,18 @@ export function WorkspaceContextMenu({
         <FolderIcon width={13} height={13} />
         {t("在文件夹中打开")}
       </button>
+      {onAsk ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="sidebar-context-item"
+          title={t("打开观察者，基于整个工作区问答")}
+          onClick={onAsk}
+        >
+          <EyeIcon width={13} height={13} />
+          {t("问答")}
+        </button>
+      ) : null}
       {onExport ? (
         <button
           type="button"

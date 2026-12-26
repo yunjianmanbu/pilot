@@ -1,8 +1,15 @@
 import './locale-zh.mjs'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { ModelPanel, resourceSaveInputs } from '../src/renderer/src/components/ModelPanel'
 import type { ModelResource, SettingsView } from '../src/shared/types'
+
+const SOURCE = readFileSync(
+  join(__dirname, '../src/renderer/src/components/ModelPanel.tsx'),
+  'utf8',
+)
 
 /**
  * 模型页的保存粒度：每张配置卡片自己保存，页顶那个统一保存按钮已经去掉。
@@ -31,6 +38,7 @@ const settings = {
   modelResources: [resource('r1'), resource('r2', { label: '备用', enabled: false })],
   sessionModelId: 'r1',
   reviewModelId: '',
+  observerModelId: '',
   evaluationModelIds: ['r1', 'r2'],
 } as unknown as SettingsView
 
@@ -48,9 +56,50 @@ function render(): string {
 describe('模型页按卡片保存', () => {
   const html = render()
 
-  it('每张卡片都有自己的保存按钮', () => {
-    const buttons = html.match(/保存这张卡片/g) ?? []
-    expect(buttons).toHaveLength(settings.modelResources.length)
+  it('每张卡片默认收成一行摘要，保存按钮只在展开后才出现', () => {
+    // 默认折叠：每张卡片只有摘要行与「编辑」入口，没有输入框，也没有保存按钮。
+    expect(html.match(/data-expanded="false"/g) ?? []).toHaveLength(
+      settings.modelResources.length,
+    )
+    expect(html.match(/>编辑</g) ?? []).toHaveLength(settings.modelResources.length)
+    expect(html).not.toContain('保存这张卡片')
+    expect(html).not.toContain('data-key-input')
+    // 展开后的编辑表单里仍是一张卡片一个保存按钮（仓库没有 jsdom，用源码守卫）。
+    expect(SOURCE).toContain('{t("保存这张卡片")}')
+    expect(SOURCE).toContain('className="button primary small"')
+  })
+
+  it('折叠态摘要行带刷新余额按钮，编辑与新增才展开', () => {
+    // 每张卡片行内一个刷新余额按钮（可访问名固定，便于读屏与测试定位）。
+    expect(html.match(/aria-label="刷新余额"/g) ?? []).toHaveLength(
+      settings.modelResources.length,
+    )
+    // 默认全部收起，用户点「编辑」才展开。
+    expect(SOURCE).toContain('const [expandedIds, setExpandedIds] = useState<string[]>([])')
+    // 新增的卡片直接展开并聚焦。
+    expect(SOURCE).toMatch(/const addResource = \(\) => \{[\s\S]*?expandResource\(draft\.id\)/)
+    // 保存后收起回摘要行。
+    expect(SOURCE).toMatch(
+      /setExpandedIds\(\(list\) => list\.filter\(\(id\) => id !== draft\.id\)\)/,
+    )
+    // 摘要行的刷新按钮走同一个 checkResourceBalance，不受列表 TTL 缓存限制。
+    expect(SOURCE).toMatch(
+      /aria-label=\{balanceTesting \? t\("查询中…"\) : t\("刷新余额"\)\}/,
+    )
+  })
+
+  it('进入模型页就自动刷新开启了自动刷新的卡片余额，下方余额卡片也走强制刷新', () => {
+    // 挂载时每张卡片按自己的开关决定要不要查余额。
+    expect(SOURCE).toMatch(
+      /useEffect\(\(\) => \{[\s\S]{0,300}?for \(const resource of resources\) \{[\s\S]{0,200}?if \(resource\.autoRefreshBalance === false\) continue\s*if \(!resource\.hasKey \|\| !resource\.baseUrl\.trim\(\)\) continue\s*void checkResourceBalance\(resource\)/,
+    )
+    // 下方的「余额与费用」卡片同样在进入页面时强制刷新（绕过 TTL 缓存）。
+    const billing = readFileSync(
+      join(__dirname, '../src/renderer/src/components/BillingPanel.tsx'),
+      'utf8',
+    )
+    expect(billing).toContain('void load(true)')
+    expect(billing).not.toContain('void load(false)')
   })
 
   it('页顶不再有统一保存按钮', () => {
@@ -60,39 +109,50 @@ describe('模型页按卡片保存', () => {
     expect(html).not.toContain('page-head-actions')
   })
 
-  it('会话/复盘与评估各自有保存入口', () => {
-    expect(html).toContain('保存会话与复盘')
+  it('会话/复盘/观察者与评估各自有保存入口', () => {
+    expect(html).toContain('保存会话、复盘与观察者')
     expect(html).toContain('保存评估模型')
+  })
+
+  it('观察者模型可选，默认跟随会话模型，并随角色选择一起提交', () => {
+    expect(html).toContain('观察者模型')
+    expect(html).toContain('观察者面板回答问题使用；跟随会话模型时不需要单独配置。')
+    expect(SOURCE).toContain("const [observerModelId, setObserverModelId] = useState(settings.observerModelId ?? '')")
+    // 默认项的空值就是「跟随会话模型」。
+    expect(SOURCE).toContain("{ value: '', label: t(\"跟随会话模型\") }")
+    // observerModelId 与会话/复盘一起进入保存载荷。
+    expect(SOURCE).toMatch(/sessionModelId,\s*reviewModelId,\s*observerModelId,/)
   })
 })
 
 describe('API Key 小眼睛', () => {
   const html = render()
+  /** 展开后的编辑表单从这里开始；密钥输入与明文切换只能出现在它后面。 */
+  const formAt = SOURCE.indexOf('<div className="field-grid three">')
 
-  it('每张卡片的密钥默认仍是密文，定位钩子不依赖 type', () => {
-    /* 默认必须是 password：明文只能由用户点开，不能因为写错初始值就常驻可见。 */
-    expect(html.match(/data-key-input=""/g) ?? []).toHaveLength(
-      settings.modelResources.length,
-    )
-    expect(html.match(/type="password"/g) ?? []).toHaveLength(settings.modelResources.length)
-    expect(html).not.toContain('type="text"')
+  it('折叠态不渲染密钥输入框', () => {
+    expect(html).not.toContain('data-key-input')
+    expect(html).not.toContain('key-reveal')
+    expect(html).not.toContain('type="password"')
   })
 
-  it('每张卡片各有一个可访问名的切换按钮，初始为未按下', () => {
-    expect(html.match(/aria-label="密钥明文可见性"/g) ?? []).toHaveLength(
-      settings.modelResources.length,
-    )
-    expect(html.match(/aria-pressed="false"/g) ?? []).toHaveLength(
-      settings.modelResources.length,
-    )
+  it('展开的表单里密钥默认仍是密文，定位钩子不依赖 type', () => {
+    /* 默认必须是 password：明文只能由用户点开，不能因为写错初始值就常驻可见。 */
+    expect(formAt).toBeGreaterThan(-1)
+    expect(SOURCE.indexOf('data-key-input=""')).toBeGreaterThan(formAt)
+    expect(SOURCE.indexOf('key-reveal')).toBeGreaterThan(formAt)
+    expect(SOURCE).toContain("type={revealedKeys.includes(resource.id) ? 'text' : 'password'}")
+    expect(SOURCE).toContain('const [revealedKeys, setRevealedKeys] = useState<string[]>([])')
+  })
+
+  it('每个密钥输入框配一个明文切换按钮，初始为未按下', () => {
+    expect(SOURCE).toContain('aria-label={t("密钥明文可见性")}')
+    expect(SOURCE).toContain('aria-pressed={revealedKeys.includes(resource.id)}')
   })
 
   it('没有草稿值时按钮禁用（已存密钥不回显，点开也没有内容）', () => {
-    /* 草稿 apiKey 初始为空，所以每张卡片的眼睛都应不可点；页面上其他按钮也带
-       disabled（测试连接、查询余额），所以只统计带 key-reveal 的那几个。 */
-    expect(html.split('key-reveal').length - 1).toBe(settings.modelResources.length)
-    expect(html.match(/<button[^>]*key-reveal[^>]*disabled/g) ?? []).toHaveLength(
-      settings.modelResources.length,
+    expect(SOURCE).toMatch(
+      /className=\{`icon-button key-reveal[^`]*`\}[\s\S]{0,500}?disabled=\{!resource\.apiKey\}/,
     )
   })
 })

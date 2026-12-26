@@ -35,6 +35,7 @@ import type {
   RemoteHostView,
 } from '../../../shared/types'
 import { nextPollDelay, nextPollQuality } from '../../../shared/remote-desktop-poll'
+import { isScreenLockedFailure } from '../../../shared/remote-desktop-lock'
 import { RemoteDesktopCompositor, type CanvasLike } from '../remote-desktop-compositor'
 import { XIcon } from '../icons'
 import { t } from '../i18n'
@@ -85,6 +86,8 @@ const MOVE_THROTTLE_MS = 50
 const WHEEL_COALESCE_MS = 40
 /** 单次拉帧超过这个时间视为超时：记一次失败、退避重试，不让画面永久卡在「上一帧」。 */
 const FRAME_TIMEOUT_MS = 12_000
+/** 锁屏解锁：密码敲完后等这么久再回车，给被控端逐字注入留出时间。 */
+const UNLOCK_ENTER_DELAY_MS = 400
 
 const KEY_NAMES: Record<string, string> = {
   Enter: 'enter',
@@ -281,6 +284,8 @@ export function RemoteDesktopView({
   const [paused, setPaused] = useState(false)
   const [hidden, setHidden] = useState(false)
   const [typed, setTyped] = useState('')
+  const [unlockPassword, setUnlockPassword] = useState('')
+  const [unlocking, setUnlocking] = useState(false)
   const [quality, setQuality] = useState<RemoteDesktopQuality>('balanced')
   const [needWidth, setNeedWidth] = useState(STAGE_MIN_NEED_WIDTH)
   const [fps, setFps] = useState(0)
@@ -642,6 +647,26 @@ export function RemoteDesktopView({
     stageRef.current?.focus()
   }
 
+  /** 抓屏失败的原因是不是锁屏：只有锁屏才给输入锁屏密码的入口。 */
+  const lockedNow = isScreenLockedFailure(frameError)
+
+  /**
+   * 锁屏解锁：密码按现有输入注入逐字敲进被控端，停一下再回车。发完立刻清空输入框，
+   * 密码不在窗口里多留；解锁后主动拉一帧，不等自动重试的退避间隔。
+   */
+  const sendUnlock = (): void => {
+    if (unlocking || !unlockPassword) return
+    const password = unlockPassword
+    setUnlockPassword('')
+    setUnlocking(true)
+    sendInput({ action: 'type', text: password })
+    window.setTimeout(() => {
+      sendInput({ action: 'key', key: 'enter' })
+      setUnlocking(false)
+      setFrameAttempt((value) => value + 1)
+    }, UNLOCK_ENTER_DELAY_MS)
+  }
+
   return (
     <div
       className={standalone ? 'remote-desktop-window standalone' : 'remote-desktop-window'}
@@ -796,6 +821,44 @@ export function RemoteDesktopView({
                 >
                   {t('重试')}
                 </button>
+                {lockedNow ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <input
+                      type="password"
+                      value={unlockPassword}
+                      disabled={unlocking}
+                      autoComplete="off"
+                      aria-label={t('锁屏密码')}
+                      placeholder={t('锁屏密码')}
+                      style={{
+                        width: 170,
+                        padding: '4px 8px',
+                        borderRadius: 6,
+                        border: '1px solid rgba(255, 255, 255, 0.18)',
+                        background: 'transparent',
+                        color: 'inherit',
+                        fontSize: 13,
+                      }}
+                      onChange={(event) => setUnlockPassword(event.target.value)}
+                      onKeyDown={(event) => {
+                        // 输入框在舞台里面，按键不能冒泡成「远程按键」。
+                        event.stopPropagation()
+                        if (event.key === 'Enter') {
+                          event.preventDefault()
+                          sendUnlock()
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      style={BUTTON_STYLE}
+                      disabled={unlocking || !unlockPassword}
+                      onClick={sendUnlock}
+                    >
+                      {unlocking ? t('正在解锁…') : t('发送密码解锁')}
+                    </button>
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </div>

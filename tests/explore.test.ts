@@ -46,12 +46,16 @@ describe('buildExplorePrompt', () => {
     )
   })
 
-  it('writes the thinking text in the app language', () => {
-    expect(buildExplorePrompt('/repo', 'find tests', undefined, 'en')).toContain(
-      'reasoning/thinking block in English',
+  it('writes the thinking text in the app language only when forced', () => {
+    // 默认由模型自选：提示里没有任何思考语言规则。
+    expect(buildExplorePrompt('/repo', 'find tests', undefined, 'en')).not.toContain(
+      'reasoning/thinking block',
     )
-    expect(buildExplorePrompt('/repo', 'find tests', undefined, 'zh-CN')).toContain(
-      'reasoning/thinking block in Simplified Chinese',
-    )
+    expect(
+      buildExplorePrompt('/repo', 'find tests', undefined, 'en', false, false, true),
+    ).toContain('reasoning/thinking block in English')
+    expect(
+      buildExplorePrompt('/repo', 'find tests', undefined, 'zh-CN', false, false, true),
+    ).toContain('reasoning/thinking block in Simplified Chinese')
   })
 })

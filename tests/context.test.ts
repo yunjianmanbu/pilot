@@ -345,7 +345,7 @@ describe('collapseCompletedTurns', () => {
     expect(digest).toContain('请求：request 28')
     expect(digest).toContain('结论：answer 28')
     expect(digest).not.toContain('结论：answer 1\n')
-    expect(digest).toContain('越早越先省略')
+    expect(digest).toContain('个更早轮次未列出')
     // Replayed tail is still the live turns, unchanged.
     expect(result.messages.slice(1)).toEqual([...turn(29), ...turn(30)])
   })
@@ -450,17 +450,88 @@ describe('collapseCompletedTurns', () => {
 
   it('caps the digest instead of letting a long session become the prompt', () => {
     const messages: AgentMessage[] = []
-    for (let index = 0; index < 40; index += 1) {
+    for (let index = 0; index < 120; index += 1) {
       messages.push({ role: 'user', content: `request ${index} ${'r'.repeat(300)}` })
       messages.push({ role: 'assistant', content: `answer ${index} ${'a'.repeat(300)}` })
     }
     const digest = collapseCompletedTurns(messages).messages[0]?.content ?? ''
     // The cap is DIGEST_MAX_CHARS (4k) plus the fixed header lines. It has to be
-    // far below the 24k chars of transcript it replaces, and large enough to
-    // name a dozen closed turns instead of only the last one or two.
+    // far below the 36k chars of transcript it replaces, and large enough to
+    // name the closed turns by title instead of only listing the last few.
     expect(digest.length).toBeLessThan(DIGEST_MAX_CHARS + 600)
     expect(digest.length).toBeGreaterThan(2_000)
     expect(digest).toContain('个更早轮次未列出')
+    // Titles still cover most of the session: the cap spends on naming turns,
+    // not only on the eight blocks that keep their conclusion.
+    expect(digest.match(/^回合 /gm)?.length ?? 0).toBeGreaterThan(30)
+  })
+
+  it('names every closed turn by title while the default cap still has room', () => {
+    const messages: AgentMessage[] = []
+    for (let index = 1; index <= 60; index += 1) messages.push(...turn(index))
+    const digest = collapseCompletedTurns(messages).messages[0]?.content ?? ''
+    // 58 closed turns: the newest eight keep request and conclusion, the rest
+    // are still listed as `回合 N · request` so none of them disappears.
+    expect(digest).toContain('回合 58\n请求：request 58\n结论：answer 58')
+    expect(digest).toContain('回合 1 · request 1')
+    expect(digest).not.toContain('个更早轮次未列出')
+    // Chronological on the page, whatever order heat ranked them in.
+    expect(digest.indexOf('回合 1 · request 1')).toBeLessThan(digest.indexOf('回合 58'))
+  })
+
+  it('keeps the turn that still owns untouched files even when it is the oldest', () => {
+    const owned = ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts']
+    const messages: AgentMessage[] = []
+    for (let index = 1; index <= 12; index += 1) {
+      messages.push({ role: 'user', content: `request ${index}` })
+      messages.push({
+        role: 'assistant',
+        content: `answer ${index}`,
+        ...(index === 2
+          ? {
+              toolCalls: owned.map((path, n) => ({
+                id: `c${n}`,
+                name: 'read_file',
+                arguments: { path: `src/${path}` },
+              })),
+            }
+          : {}),
+      })
+    }
+    // The cap only fits eight blocks, and ten turns are closed: recency alone
+    // would keep turns 3-10 and drop turn 2, the one turn that still owns the
+    // files no later turn touched.
+    const digest = collapseCompletedTurns(messages, 2, 400).messages[0]?.content ?? ''
+    expect(digest).toContain('回合 2\n请求：request 2\n结论：answer 2')
+    expect(digest).toContain('相关文件：')
+    expect(digest).toContain('a.ts@2')
+  })
+
+  it('does not point at a file the replayed tail already shows', () => {
+    const messages: AgentMessage[] = []
+    for (let index = 1; index <= 12; index += 1) {
+      messages.push({ role: 'user', content: `request ${index}` })
+      messages.push({
+        role: 'assistant',
+        content: `answer ${index}`,
+        ...(index === 2
+          ? {
+              toolCalls: [
+                { id: 'c1', name: 'apply_patch', arguments: { path: 'src/hot.ts', edits: [] } },
+                { id: 'c2', name: 'read_file', arguments: { path: 'src/late.ts' } },
+              ],
+            }
+          : index === 11
+            ? { toolCalls: [{ id: 'c3', name: 'read_file', arguments: { path: 'src/late.ts' } }] }
+            : {}),
+      })
+    }
+    const digest = collapseCompletedTurns(messages, 2, 400).messages[0]?.content ?? ''
+    // Turn 11 is replayed verbatim, so `late.ts` is already in the prompt in
+    // full; pointing back at turn 2 for it would spend the footer on a file the
+    // model can see right below.
+    expect(digest).toContain('hot.ts@2')
+    expect(digest).not.toContain('late.ts')
   })
 })
 

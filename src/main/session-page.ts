@@ -25,7 +25,11 @@ export function pageLimit(limit?: number): number {
 /** A message the conversation shows on its own, without the execution box. */
 export function isDialogueMessage(message: StoredMessage): boolean {
   if (message.role === 'user') {
-    return Boolean(message.content.trim()) || Boolean(message.images?.length)
+    return (
+      Boolean(message.content.trim()) ||
+      Boolean(message.images?.length) ||
+      Boolean(message.references?.length)
+    )
   }
   if (message.role === 'assistant') {
     // A tool-call turn is an execution step even when it carries a short note.
@@ -73,6 +77,41 @@ export function dialoguePage(session: Session, before?: string, limit?: number):
     },
     hasMore: session.messages.slice(0, start).some(isDialogueMessage),
     ...(processes.length > 0 ? { processes } : {}),
+  }
+}
+
+/**
+ * 「读到哪儿算够一页」的停机条件，给从转写文件尾部倒着读的调用方用。
+ *
+ * 比 `dialoguePage` 多要一条正文（limit + 1）：多出来的那条在分页起点之前，用来
+ * 回答 hasMore。不带 before 时数到末尾的 limit + 1 条正文即可；带 before 时先要找到
+ * 那条消息，再在它前面数够 limit + 1 条。只数正文，不数执行步骤，所以 `dialoguePage`
+ * 的边界回退（不能切在一个 run 中间）在窗口里看到的切点与全文一致。
+ */
+export function dialogueWindowWants(
+  limit?: number,
+  before?: string,
+): (messages: StoredMessage[]) => boolean {
+  const need = pageLimit(limit) + 1
+  return (messages) => {
+    let bound = messages.length
+    if (before) {
+      bound = -1
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        if (messages[index]!.id === before) {
+          bound = index
+          break
+        }
+      }
+      if (bound < 0) return false
+    }
+    let count = 0
+    for (let index = bound - 1; index >= 0; index -= 1) {
+      if (!isDialogueMessage(messages[index]!)) continue
+      count += 1
+      if (count >= need) return true
+    }
+    return false
   }
 }
 

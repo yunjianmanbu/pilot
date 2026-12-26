@@ -29,8 +29,11 @@ describe('toolKind', () => {
     expect(toolKind('apply_patch')).toBe('write')
     expect(toolKind('read_file')).toBe('read')
     expect(toolKind('search_files')).toBe('search')
-    expect(toolKind('list_directory')).toBe('list')
+    expect(toolKind('project_map')).toBe('list')
+    expect(toolKind('git')).toBe('git')
+    // 三合一之前的旧名仍归「git」，历史会话记录不会绑错图标。
     expect(toolKind('git_status')).toBe('git')
+    expect(toolKind('git_diff')).toBe('git')
     expect(toolKind('fetch_url')).toBe('net')
     expect(toolKind('screenshot')).toBe('image')
     expect(toolKind('app_control')).toBe('drive')
@@ -41,19 +44,11 @@ describe('toolKind', () => {
     expect(toolKind('remember')).toBe('memory')
     expect(toolKind('schedule_task')).toBe('schedule')
     expect(toolKind('propose_self_update')).toBe('evolve')
-    expect(toolKind('mcp__github__create_issue')).toBe('tool')
+    expect(toolKind('plugin__demo__run')).toBe('tool')
   })
 
-  /** 工具管理类（查看 / 注册 / 跑一个工具）本来就该是扳手，不进别的类别。 */
-  const TOOL_MANAGEMENT = new Set([
-    'list_tools',
-    'enable_tools',
-    'register_tool',
-    'run_tool',
-    'rollback_tool',
-    'promote_tool',
-    'create_mcp_server',
-  ])
+  /** 按组解锁工具本来就是扳手，不进别的类别。 */
+  const TOOL_MANAGEMENT = new Set(['enable_tools'])
 
   it('gives every built-in tool a kind of its own, not the wrench fallback', () => {
     // 内置工具清单从 spec.ts 读：加了一个新工具却忘了分类，这里先红，
@@ -76,7 +71,7 @@ describe('toolKind', () => {
   })
 
   it('does not confuse a read with a listing', () => {
-    expect(toolKind('read_file')).not.toBe(toolKind('list_directory'))
+    expect(toolKind('read_file')).not.toBe(toolKind('project_map'))
     expect(toolKind('search_files')).not.toBe(toolKind('read_file'))
   })
 

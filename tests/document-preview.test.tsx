@@ -5,6 +5,7 @@ import {
   encodeMediaPath,
   decodeMediaPath,
   joinMediaPath,
+  legacyOfficeFamilyOf,
   mediaDirUrlFor,
   mediaFileUrlFor,
   mediaPathFromUrl,
@@ -21,8 +22,11 @@ import {
 import { FilePreviewBody } from '../src/renderer/src/components/FilePreviewBody'
 import { Markdown } from '../src/renderer/src/components/Markdown'
 import {
+  ConversionReportPanel,
+  DocumentPreview,
   renderEngineLabel,
   renderFallbackCopy,
+  unavailableCopy,
 } from '../src/renderer/src/components/DocumentPreview'
 import type { DocumentRender, FilePreview } from '../src/shared/types'
 import { setLocale } from '../src/renderer/src/i18n'
@@ -166,18 +170,58 @@ describe('preview zoom', () => {
   })
 })
 
+describe('legacy office documents', () => {
+  it('classifies the formats the office engine can lay out', () => {
+    expect(legacyOfficeFamilyOf('a/b/合同.doc')).toBe('word')
+    expect(legacyOfficeFamilyOf('a/b/预算.XLS')).toBe('excel')
+    expect(legacyOfficeFamilyOf('a/b/汇报.pps')).toBe('ppt')
+    expect(legacyOfficeFamilyOf('a/b/方案.odt')).toBe('word')
+    // 已经是 OOXML 或根本没有排版引擎能打开的：都不走旧格式那条路。
+    expect(legacyOfficeFamilyOf('a/b/方案.docx')).toBeNull()
+    expect(legacyOfficeFamilyOf('a/b/封面.pages')).toBeNull()
+  })
+
+  it('previews the other envelopes of every office family natively', () => {
+    expect(previewKindOf('a/宏.docm')).toBe('docx')
+    expect(previewKindOf('a/模板.dotx')).toBe('docx')
+    expect(previewKindOf('a/放映.ppsx')).toBe('pptx')
+    expect(previewKindOf('a/模板.potx')).toBe('pptx')
+    // 二进制旧格式没有内置解析器，只能等 LibreOffice 排版。
+    expect(previewKindOf('a/旧表.xlsb')).toBe('document')
+    expect(previewKindOf('a/旧片.pps')).toBe('document')
+  })
+
+  it('hands a legacy file to the office engine instead of refusing it', () => {
+    const legacy = preview({ path: 'docs/合同.doc', kind: 'document' })
+    const withRoot = renderToStaticMarkup(
+      <DocumentPreview preview={legacy} workspacePath={'E:\\proj'} />,
+    )
+    // 有了工作区，旧格式的第一步就是交给 LibreOffice 排版，不再是一句拒绝。
+    expect(withRoot).not.toContain('这类文档还不支持应用内预览')
+    expect(unavailableCopy('docs/合同.doc').title).toContain('要先由 LibreOffice 排版成 PDF 才能显示')
+  })
+
+  it('still refuses the Apple documents no engine can open', () => {
+    const copy = unavailableCopy('docs/封面.pages')
+    expect(copy.title).toBe('这类文档还不支持应用内预览')
+    expect(copy.detail).toContain('.pages')
+  })
+})
+
 describe('native layout note', () => {
   it('names the office application a user would recognise', () => {
     expect(renderEngineLabel('wps')).toBe('WPS')
     expect(renderEngineLabel('office')).toBe('Microsoft Office')
     expect(renderEngineLabel('libreoffice')).toBe('LibreOffice')
+    // The bundled engine and an installed one read as the same application.
+    expect(renderEngineLabel('libreoffice-kit')).toBe('LibreOffice')
     // No engine means no PDF was produced, so there is nothing to attribute.
     expect(renderEngineLabel(null)).toBe('')
   })
 
-  it('explains a missing engine by pointing at what to install', () => {
+  it('explains a missing engine by naming the bundled LibreOffice', () => {
     const copy = renderFallbackCopy({ engine: null, reason: 'no-engine' })
-    expect(copy.title).toContain('WPS')
+    expect(copy.title).toContain('LibreOffice')
     expect(copy.detail).toContain('内置解析')
   })
 
@@ -279,5 +323,52 @@ describe('FilePreviewBody', () => {
     // 图片先占位、尺寸到手才插 `<img>`（见 Markdown.tsx 的 MediaImage），
     // 所以首帧里能看到的是占位，引用本身记在 data-md-src 上。
     expect(html).toContain('data-md-src="img/shot.png"')
+  })
+})
+
+describe('conversion report panel', () => {
+  it('shows the counts and every degraded item with its reason', () => {
+    const html = renderToStaticMarkup(
+      <ConversionReportPanel
+        report={{
+          direction: 'import',
+          sourceFormat: 'docx',
+          targetFormat: 'model',
+          entries: [
+            { feature: '标题', fidelity: 'preserved', count: 3 },
+            {
+              feature: '表格样式（边框/底纹/列宽）',
+              fidelity: 'degraded',
+              count: 1,
+              detail: '只保留行列结构与表头，样式由渲染层决定',
+            },
+            { feature: '空段落', fidelity: 'dropped', count: 2, detail: '空段落只表示段间距，不写入模型' },
+          ],
+        }}
+      />,
+    )
+    expect(html).toContain('转换说明：降级 1 处 · 未带入 2 处（无损保留 3 处）')
+    expect(html).toContain('表格样式（边框/底纹/列宽）（1）')
+    expect(html).toContain('只保留行列结构与表头，样式由渲染层决定')
+    expect(html).toContain('空段落（2）')
+    expect(html).toContain('降级（1）')
+    expect(html).toContain('未带入（2）')
+    // 展开是用户主动的事：默认收着，不把预览页面顶掉
+    expect(html).toContain('<details')
+    expect(html).not.toContain('open=""')
+  })
+
+  it('stays out of the way when nothing was degraded or dropped', () => {
+    const html = renderToStaticMarkup(
+      <ConversionReportPanel
+        report={{
+          direction: 'import',
+          sourceFormat: 'docx',
+          targetFormat: 'model',
+          entries: [{ feature: '标题', fidelity: 'preserved', count: 3 }],
+        }}
+      />,
+    )
+    expect(html).toBe('')
   })
 })

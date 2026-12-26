@@ -24,6 +24,7 @@ import type {
   RemoteSshSettingsResult,
   RemoteSshTerminalResult,
   RemoteTerminalEvent,
+  RunEvent,
 } from '../../shared/types'
 import { parseRemoteDesktopTiles } from './remote-desktop-tiles'
 import type { Store } from '../store'
@@ -70,6 +71,11 @@ export interface RemoteTerminalDeps {
   publicKey?: () => string
   /** 终端事件（data / exit）回调：宿主接 broadcast 推给界面。 */
   onEvent?: (event: RemoteTerminalEvent) => void
+  /**
+   * 被控端推来的运行事件（与手机端同一份 `RunEvent`），附主机 id：
+   * 宿主把它转成 `remote.event` 广播给界面，界面按 hostId + sessionId 过滤。
+   */
+  onAgentEvent?: (hostId: string, event: RunEvent) => void
   /** 经中继每条命令的超时；默认 120s（对端 ssh.exec 自身上限 600s）。 */
   relayTimeoutMs?: number
 }
@@ -385,6 +391,14 @@ export class RemoteService {
       onRequest: (method, params) => this.handleReverseRequest(id, method, params),
       // 握手后回写实际传输方式与对端报的局域网地址。
       onWelcome: (info) => this.handleWelcome(id, info.transport, info.lan),
+      // 被控端推来的运行事件：透传给界面，会话控制走上增量渲染而不是轮询。
+      onAgentEvent: (event) => {
+        try {
+          this.terminalDeps.onAgentEvent?.(id, event)
+        } catch {
+          // 宿主广播失败不应影响这条链路。
+        }
+      },
     })
     const entry: LinkEntry = { link, state: 'connecting', retries: 0 }
     this.links.set(id, entry)

@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { applyEdit } from '../src/main/workspace/patch'
-import { spawnFailureHint, formatSpawnFailure } from '../src/main/workspace/commands'
+import { spawnFailureHint, formatSpawnFailure, shellLineHint, splitPlainCommandLine } from '../src/main/workspace/commands'
+import { resolveShimLaunch, shimSafeArguments } from '../src/main/workspace/windows-shim'
 import { executePilotTool, WRITE_FILE, type ToolHost } from '../src/main/agent/tools'
 
 const cleanups: string[] = []
@@ -76,10 +77,72 @@ describe('spawn failure hints', () => {
     if (process.platform === 'win32') expect(spawnFailureHint('ENOENT')).toContain('.cmd')
   })
 
+  it('names the shell for POSIX commands that have no .exe on Windows', () => {
+    // cov8 真实轨迹：run_command { command: "ls -R src test" } → 切出 `ls` → ENOENT，
+    // 提示却说 npm/.cmd 垫片，模型接着去找 ls.exe。
+    if (process.platform === 'win32') {
+      const hint = spawnFailureHint('ENOENT', 'ls')
+      expect(hint).toContain('run_shell')
+      expect(hint).toContain('ls')
+      expect(hint).not.toContain('.cmd')
+      // 真正的 .cmd 垫片仍按原口径提示。
+      expect(spawnFailureHint('ENOENT', 'npm')).toContain('.cmd')
+      expect(spawnFailureHint('ENOENT', 'C:/Program Files/nodejs/ls')).toContain('run_shell')
+    }
+    expect(spawnFailureHint('ENOENT', 'ls')).toContain('run_shell')
+    expect(spawnFailureHint('EACCES', 'ls')).toBe('')
+  })
+
   it('stays silent for failures that are not a missing executable', () => {
     // 权限、端口占用这类失败跟「换哪个工具」无关，多一句话只会干扰判断。
     expect(spawnFailureHint('EACCES')).toBe('')
     expect(spawnFailureHint(undefined)).toBe('')
+  })
+
+  it('names run_shell when a whole shell line was passed as command', () => {
+    // 真实轨迹：run_command { command: "ls -R src test" }，提示原来只讲 .cmd 垫片。
+    const line = shellLineHint('ls -R src test')
+    expect(line).toContain('run_shell')
+    expect(shellLineHint('C:/No Such Dir/node.exe')).toContain('run_shell')
+
+    // 只是可执行文件名或现存带空格路径时不加这句。
+    expect(shellLineHint('node')).toBe('')
+    expect(shellLineHint(process.execPath)).toBe('')
+  })
+
+  it('lets the shell-line hint win over the .cmd shim wording', () => {
+    const formatted = formatSpawnFailure(
+      'Failed to start "ls -R src test": spawn ls -R src test ENOENT',
+      'ENOENT',
+      shellLineHint('ls -R src test'),
+    )
+    expect(formatted.split('\n')[0]).toContain('run_shell')
+    expect(formatted.split('\n')[0]).not.toContain('.cmd')
+  })
+
+  it('splits a plain command line into argv and leaves shell syntax alone', () => {
+    // 真实轨迹：run_command { command: "ls -la src" } / { command: "node --test" }。
+    expect(splitPlainCommandLine('ls -la src', [])).toEqual({ command: 'ls', args: ['-la', 'src'] })
+    expect(splitPlainCommandLine('node --test', [])).toEqual({ command: 'node', args: ['--test'] })
+
+    // 引号里的载荷原样作为一个 argv（真实轨迹：run_command { command: 'node --input-type=module -e "…"' }）。
+    expect(splitPlainCommandLine('node --input-type=module -e "import x"', [])).toEqual({
+      command: 'node',
+      args: ['--input-type=module', '-e', 'import x'],
+    })
+    expect(splitPlainCommandLine("python -c 'print(1)'", [])).toEqual({ command: 'python', args: ['-c', 'print(1)'] })
+    expect(splitPlainCommandLine(String.raw`"C:\Program Files\nodejs\node.exe" -v`, [])).toEqual({
+      command: String.raw`C:\Program Files\nodejs\node.exe`,
+      args: ['-v'],
+    })
+
+    // 展开、转义、重定向、管道、换行、前置赋值、已经给了 args：一律不切，交回 shellLineHint。
+    expect(splitPlainCommandLine('node -e "console.log($HOME)"', [])).toBeNull()
+    expect(splitPlainCommandLine(String.raw`node -e "console.log(\"a\")"`, [])).toBeNull()
+    expect(splitPlainCommandLine('npm test && echo ok', [])).toBeNull()
+    expect(splitPlainCommandLine('FOO=1 node x', [])).toBeNull()
+    expect(splitPlainCommandLine('ls -la src', ['-x'])).toBeNull()
+    expect(splitPlainCommandLine('node', [])).toBeNull()
   })
 
   it('puts the hint on the first line, before the command line', () => {
@@ -90,6 +153,17 @@ describe('spawn failure hints', () => {
     expect(first).toContain('run_shell')
     expect(formatted).toContain('Failed to start "npm"')
     expect(formatSpawnFailure('boom', 'EACCES')).toBe('boom')
+  })
+})
+
+describe('Windows .cmd shim resolution', () => {
+  it('keeps quotes, percent signs and newlines out of the cmd.exe path', async () => {
+    expect(shimSafeArguments(['test', '--run'])).toBe(true)
+    expect(shimSafeArguments(['a%b'])).toBe(false)
+    expect(shimSafeArguments(['a"b'])).toBe(false)
+    expect(shimSafeArguments(['a\nb'])).toBe(false)
+    // 带分隔符的是显式路径，不走垫片解析（仍由 planCommand 做路径检查）。
+    expect(await resolveShimLaunch('C:/Program Files/nodejs/npm', ['test'])).toBeNull()
   })
 })
 

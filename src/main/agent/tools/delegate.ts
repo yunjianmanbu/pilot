@@ -1,10 +1,10 @@
-// 委派与扩展工具：子智能体、技能、MCP，以及学习探索。
+// 委派与扩展工具：子智能体、技能，以及学习探索。
 // 工具定义与执行放在一起：改一个工具只动这一个文件。
 import type { AgentToolDefinition, ToolResult } from '../../../shared/types'
 import { join } from 'node:path'
 import { checkEgress } from '../learning'
 import { evaluateSkill, formatSkillEval } from '../skill-eval'
-import { EXPLORE, SUBAGENT, USE_SKILL, CREATE_SKILL, CREATE_MCP_SERVER, LEARNING_RESEARCH, LEARNING_LOG } from './spec'
+import { EXPLORE, SUBAGENT, USE_SKILL, CREATE_SKILL, LEARNING_RESEARCH, LEARNING_LOG } from './spec'
 import type { ToolHost } from './spec'
 import { formatLearningSummary } from './host'
 
@@ -36,15 +36,15 @@ export const delegateTools: AgentToolDefinition[] = [
 {
     name: SUBAGENT,
     description:
-      'Delegate a focused task to an isolated subagent. mode "explore" is read-only and answers broad "where/how is X used" questions without burning parent steps. mode "general" may also edit files inside the workspace and prove the edit with its own whitelisted checks (run_check: argv only, no shell, test runner / type checker / linter / package script), but cannot run arbitrary commands, install anything or reach the network; use it for a well-scoped change in one area. mode "toolsmith" writes only under .pilot/tools/<name>/ and cannot run the test; call register_tool yourself afterwards. It returns a concise summary and the changed file list — treat that as a lead, and confirm anything it did not check. A general or toolsmith result also carries `VERIFY|` lines naming the checks to run: execute them with run_command unless the summary says its own run_check already passed, and hand a failure back to a new subagent instead of guessing. Nested agents cannot delegate again. Do not use it for trivial lookups.',
+      'Delegate a focused task to an isolated subagent. mode "explore" is read-only and answers broad "where/how is X used" questions without burning parent steps. mode "general" may also edit files inside the workspace and prove the edit with its own whitelisted checks (run_check: argv only, no shell, test runner / type checker / linter / package script), but cannot run arbitrary commands, install anything or reach the network; use it for a well-scoped change in one area. It returns a concise summary and the changed file list — treat that as a lead, and confirm anything it did not check. A general result also carries `VERIFY|` lines naming the checks to run: execute them with run_command unless the summary says its own run_check already passed, and hand a failure back to a new subagent instead of guessing. Nested agents cannot delegate again. Do not use it for trivial lookups.',
     inputSchema: {
       type: 'object',
       properties: {
         mode: {
           type: 'string',
-          enum: ['explore', 'general', 'toolsmith'],
+          enum: ['explore', 'general'],
           description:
-            'explore = read-only research; general = workspace edits plus whitelisted checks; toolsmith = write a tool under .pilot/tools only.',
+            'explore = read-only research; general = workspace edits plus whitelisted checks.',
         },
         task: {
           type: 'string',
@@ -116,54 +116,6 @@ export const delegateTools: AgentToolDefinition[] = [
     source: 'builtin',
     noVerification: true,
   },
-{
-    name: CREATE_MCP_SERVER,
-    description:
-      'Add a stdio MCP server to `.pilot/mcp.json` and connect it, so its tools appear as mcp__<server>__<tool> and can be called in this same session. Use it when the user asks to add an MCP server or to wrap a local command as MCP tools. Give the exact command and arguments the server starts with locally; every MCP tool call still needs per-call approval. Env values are written to .pilot/mcp.json in plaintext, so pass only variables the server needs and never echo them back to the user. An existing server name is kept unless overwrite=true.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        name: {
-          type: 'string',
-          description: 'Server name: letters, digits, - and _, up to 32 chars.',
-        },
-        command: { type: 'string', description: 'Executable to start, e.g. "npx" or "node".' },
-        args: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Arguments passed to the command, one per element.',
-        },
-        env: {
-          type: 'object',
-          additionalProperties: { type: 'string' },
-          description:
-            'Extra environment variables for the server process. Values are persisted in .pilot/mcp.json.',
-        },
-        cwd: { type: 'string', description: 'Optional working directory inside the workspace.' },
-        timeoutMs: {
-          type: 'number',
-          description: 'Per-call timeout in milliseconds, 1000-120000. Default 20000.',
-        },
-        overwrite: {
-          type: 'boolean',
-          description: 'Replace an existing server with the same name. Default false.',
-        },
-        enable: {
-          type: 'boolean',
-          description:
-            'Connect the server now and turn MCP on if it is off. Default true; pass false to only write the config.',
-        },
-      },
-      required: ['name', 'command'],
-      additionalProperties: false,
-    },
-    risk: 'write',
-    source: 'builtin',
-    noVerification: true,
-    // Starting a server process is an exec-class side effect even though the
-    // tool only writes config, so the fallback policy asks before it runs.
-    alwaysAsk: true,
-  },
 ]
 
 export const learningTools: AgentToolDefinition[] = [
@@ -210,7 +162,7 @@ export const learningTools: AgentToolDefinition[] = [
   },
 ]
 
-/** 委派与扩展工具：子智能体、技能、MCP，以及学习探索。 返回 null 表示本域没有这个工具。 */
+/** 委派与扩展工具：子智能体、技能，以及学习探索。 返回 null 表示本域没有这个工具。 */
 export async function runDelegateTool(
   name: string,
   args: Record<string, unknown>,
@@ -240,12 +192,7 @@ export async function runDelegateTool(
         if (!host.subagent) throw new Error('Subagent is not available in this context')
         const task = typeof args['task'] === 'string' ? args['task'].trim() : ''
         if (!task) throw new Error('task must be a non-empty string')
-        const mode =
-          args['mode'] === 'general'
-            ? 'general'
-            : args['mode'] === 'toolsmith'
-              ? 'toolsmith'
-              : 'explore'
+        const mode = args['mode'] === 'general' ? 'general' : 'explore'
         const output = await host.subagent(
           {
             mode,
@@ -304,70 +251,10 @@ export async function runDelegateTool(
         }
       }
   }
-  if (name === CREATE_MCP_SERVER) {
-  {
-        if (!host.createMcpServer) throw new Error('MCP servers are not available in this context')
-        const name = typeof args['name'] === 'string' ? args['name'].trim() : ''
-        const command = typeof args['command'] === 'string' ? args['command'].trim() : ''
-        if (!name) throw new Error('name must be a non-empty string')
-        if (!command) throw new Error('command must be a non-empty string')
-        const rawArgs = args['args']
-        const rawEnv = args['env']
-        const saved = await host.createMcpServer({
-          name,
-          command,
-          ...(Array.isArray(rawArgs) ? { args: rawArgs.map((item) => String(item)) } : {}),
-          ...(rawEnv && typeof rawEnv === 'object' && !Array.isArray(rawEnv)
-            ? {
-                env: Object.fromEntries(
-                  Object.entries(rawEnv as Record<string, unknown>).map(([key, value]) => [
-                    key,
-                    String(value),
-                  ]),
-                ),
-              }
-            : {}),
-          ...(typeof args['cwd'] === 'string' && args['cwd'].trim()
-            ? { cwd: args['cwd'].trim() }
-            : {}),
-          ...(typeof args['timeoutMs'] === 'number' ? { timeoutMs: args['timeoutMs'] } : {}),
-          ...(args['overwrite'] === true ? { overwrite: true } : {}),
-          ...(args['enable'] === false ? { enable: false } : {}),
-        })
-        const envKeys = Object.keys(
-          (args['env'] && typeof args['env'] === 'object' && !Array.isArray(args['env'])
-            ? (args['env'] as Record<string, unknown>)
-            : {}) as Record<string, unknown>,
-        )
-        const lines = [
-          `${saved.overwritten ? '已更新' : '已添加'} MCP 服务 ${saved.name}：${saved.path}`,
-          `配置中的服务：${saved.servers.join(', ')}`,
-          envKeys.length > 0 ? `环境变量：${envKeys.join(', ')}（值已写入文件，不回显）` : '',
-          saved.enabled
-            ? saved.tools.length > 0
-              ? `已连接，新增工具：${saved.tools.join(', ')}`
-              : '已连接，但该服务没有声明任何工具。'
-            : '未启用：配置已写入，MCP 开启后才会连接。',
-          saved.error ? `连接失败：${saved.error}` : '',
-        ].filter(Boolean)
-        return {
-          ok: true,
-          output: lines.join('\n'),
-          risk: 'write',
-          metadata: {
-            name: saved.name,
-            path: saved.path,
-            tools: saved.tools,
-            enabled: saved.enabled,
-            ...(saved.error ? { error: saved.error } : {}),
-          },
-        }
-      }
-  }
   return null
 }
 
-/** 委派与扩展工具：子智能体、技能、MCP，以及学习探索。 返回 null 表示本域没有这个工具。 */
+/** 委派与扩展工具：子智能体、技能，以及学习探索。 返回 null 表示本域没有这个工具。 */
 export async function runLearningTool(
   name: string,
   args: Record<string, unknown>,

@@ -3,6 +3,7 @@ import type { MemoryCategory, MemoryEntry } from '../src/shared/types'
 import {
   MEMORY_CATEGORIES,
   MEMORY_ENTRY_MAX_CHARS,
+  MEMORY_INJECT_CHARS,
   MEMORY_INJECT_LIMIT,
   inferMemoryCategory,
   isMemoryCategory,
@@ -122,6 +123,17 @@ describe('selectMemories', () => {
 
   it('ignores empty content', () => {
     expect(selectMemories([entry('   ')])).toHaveLength(0)
+  })
+
+  it('caps the whole injected block at the character budget, not just the entry count', () => {
+    const memory = Array.from({ length: 30 }, (_, index) =>
+      entry(`lesson ${index} ${'x'.repeat(200)}`),
+    )
+    const picked = selectMemories(memory)
+    const chars = picked.reduce((sum, item) => sum + memoryPromptLine(item).length, 0)
+    expect(picked.length).toBeGreaterThan(0)
+    expect(picked.length).toBeLessThan(MEMORY_INJECT_LIMIT)
+    expect(chars).toBeLessThanOrEqual(MEMORY_INJECT_CHARS)
   })
 })
 

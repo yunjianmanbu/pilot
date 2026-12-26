@@ -11,7 +11,8 @@ import {
 import { FilePreviewBody } from '../src/renderer/src/components/FilePreviewBody'
 import { tidyParserMessage } from '../src/renderer/src/components/DocumentPreview'
 import { setLocale } from '../src/renderer/src/i18n'
-import { columnLabel, formatCell, XLSX_LIMITS } from '../src/renderer/src/preview/xlsx'
+import ExcelJS from 'exceljs'
+import { formatCell, parseXlsx, XLSX_LIMITS } from '../src/renderer/src/preview/xlsx'
 import {
   decodeXmlText,
   parseRelationships,
@@ -87,15 +88,27 @@ describe('FilePreviewBody with a document', () => {
     expect(html).not.toContain('preview-code')
   })
 
-  it('explains a format it cannot parse and offers the system app', () => {
+  it('explains a legacy format it cannot lay out and offers the system app', () => {
+    // 没有工作区就没有排版引擎可用：旧版 .doc 走「交给 LibreOffice 排版」的说明，
+    // 而不是「这类文档不支持」那句笼统拒绝。
     const html = renderToStaticMarkup(
       <FilePreviewBody
         preview={preview({ path: 'docs/old.doc', kind: 'document', language: 'DOC' })}
         onOpenExternal={() => undefined}
       />,
     )
-    expect(html).toContain('这类文档还不支持应用内预览')
+    expect(html).toContain('这份旧版 Office 文档要先由 LibreOffice 排版成 PDF 才能显示')
     expect(html).toContain('用系统应用打开')
+  })
+
+  it('still refuses the Apple documents no engine opens', () => {
+    const html = renderToStaticMarkup(
+      <FilePreviewBody
+        preview={preview({ path: 'docs/cover.pages', kind: 'document' })}
+        onOpenExternal={() => undefined}
+      />,
+    )
+    expect(html).toContain('这类文档还不支持应用内预览')
   })
 
   it('hides the escape hatch when no workspace is open', () => {
@@ -122,30 +135,48 @@ describe('parser failure copy', () => {
   })
 })
 
-describe('spreadsheet formatting', () => {
-  it('labels columns like a spreadsheet', () => {
-    expect(columnLabel(0)).toBe('A')
-    expect(columnLabel(25)).toBe('Z')
-    expect(columnLabel(26)).toBe('AA')
-    expect(columnLabel(701)).toBe('ZZ')
+describe('spreadsheet preview', () => {
+  it('formats a number the way Excel does and keeps its type', () => {
+    expect(formatCell({ v: 1234.5 }, '#,##0.00')).toMatchObject({ m: '1,234.50', ht: 2 })
+    expect(formatCell({ v: '文本' }, 'General')).toMatchObject({ m: '文本', ht: 1 })
+    expect(formatCell({ v: true }, 'General')).toMatchObject({ m: 'true', ht: 0 })
   })
 
-  it('formats the values read-excel-file returns', () => {
-    expect(formatCell(null)).toBe('')
-    expect(formatCell(undefined)).toBe('')
-    expect(formatCell(12)).toBe('12')
-    expect(formatCell(true)).toBe('TRUE')
-    expect(formatCell(false)).toBe('FALSE')
-    expect(formatCell(Number.NaN)).toBe('')
-    expect(formatCell('文本')).toBe('文本')
-    expect(formatCell(new Date(Date.UTC(2024, 0, 5)))).toBe('2024-01-05')
-    expect(formatCell(new Date(Date.UTC(2024, 0, 5, 9, 30)))).toBe('2024-01-05 09:30')
+  it('turns a workbook into styled FortuneSheet sheets', async () => {
+    const book = new ExcelJS.Workbook()
+    const sheet = book.addWorksheet('明细')
+    sheet.getCell('A1').value = '名称'
+    sheet.getCell('A1').font = { bold: true, color: { argb: 'FF112233' } }
+    sheet.getCell('B1').value = 1234.5
+    sheet.getCell('B1').numFmt = '#,##0.00'
+    sheet.mergeCells('A2:B2')
+    sheet.getCell('A2').value = '合并'
+    sheet.getColumn(1).width = 20
+    book.addWorksheet('隐藏').state = 'hidden'
+
+    const preview = await parseXlsx(new Uint8Array(await book.xlsx.writeBuffer()))
+    expect(preview.sheets.map((entry) => entry.name)).toEqual(['明细', '隐藏'])
+    expect(preview.sheets[1]).toMatchObject({ hide: 1 })
+    const first = preview.sheets[0]
+    const cell = (r: number, c: number) => first?.celldata?.find((entry) => entry.r === r && entry.c === c)?.v
+    expect(cell(0, 0)).toMatchObject({ m: '名称', bl: 1, fc: '#112233' })
+    expect(cell(0, 1)).toMatchObject({ m: '1,234.50', ht: 2 })
+    expect(cell(1, 0)?.mc).toMatchObject({ r: 1, c: 0, rs: 1, cs: 2 })
+    expect(first?.config?.merge?.['1_0']).toMatchObject({ rs: 1, cs: 2 })
+    expect(first?.config?.columnlen?.[0]).toBeGreaterThan(100)
   })
 
-  it('caps the table so a huge export cannot freeze the drawer', () => {
-    expect(XLSX_LIMITS.rows).toBeGreaterThan(0)
-    expect(XLSX_LIMITS.cols).toBeGreaterThan(0)
-    expect(XLSX_LIMITS.rows * XLSX_LIMITS.cols).toBeLessThanOrEqual(20_000)
+  it('refuses a workbook that would freeze the pane', async () => {
+    expect(XLSX_LIMITS.maxCells).toBeGreaterThan(0)
+    expect(XLSX_LIMITS.maxBytes).toBeLessThanOrEqual(64 * 1024 * 1024)
+    const book = new ExcelJS.Workbook()
+    book.addWorksheet('表格').getCell('J20').value = '远'
+    const bytes = new Uint8Array(await book.xlsx.writeBuffer())
+    await expect(
+      parseXlsx(bytes, { maxBytes: 48 * 1024 * 1024, maxCells: 10, timeoutMs: 20_000 }),
+    ).rejects.toMatchObject({
+      code: 'too-large',
+    })
   })
 })
 

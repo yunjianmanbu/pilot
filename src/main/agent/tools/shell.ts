@@ -28,7 +28,7 @@ export const shellTools: AgentToolDefinition[] = [
 {
     name: RUN_COMMAND,
     description:
-      'Run a program inside the workspace without a shell. Pass argv separately, for example command "npm", args ["test"]. cwd defaults to the workspace root. The executable and the cwd may point outside the workspace (a system node, an EXCEL.EXE, another repository); private credential paths are still refused. Prefer the narrowest check that proves your change (one test file, tsc, a linter) over a full suite.',
+      'Run one program in the workspace without a shell; pass argv separately, e.g. command "node", args ["--test", "test/a.test.mjs"]. node --test takes no directory: pass ["--test"] alone or a file path. On Windows, package-manager .cmd shims (npm/pnpm/npx/yarn) are resolved for you, but POSIX-only commands (ls, cat, find, head, tail) are not programs there: put those in run_shell. cwd defaults to workspace root; executable and cwd may be outside it, private credential paths stay refused. Prefer the narrowest check, not a full suite. A full shell line — anything with a pipe, &&, ; or redirection — is a run_shell call: this tool spawns a single program, so it refuses such a line without running anything.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -151,7 +151,6 @@ export async function runShellTool(
         await guardCommand(host, args)
         const result = await runCommand(host.root, args, signal, {
           fullAutonomy: host.fullAutonomy === true,
-          privatesOpen: host.privatesOpen === true,
         })
         return {
           ok: result.ok,
@@ -172,7 +171,7 @@ export async function runShellTool(
           signal,
           host.sandbox ?? null,
           host.shellInterpreter ?? 'auto',
-          { fullAutonomy: host.fullAutonomy === true, privatesOpen: host.privatesOpen === true },
+          { fullAutonomy: host.fullAutonomy === true },
         )
         return {
           ok: result.ok,
@@ -191,7 +190,7 @@ export async function runShellTool(
         return host.processes.start(
           host.root,
           args,
-          { fullAutonomy: host.fullAutonomy === true, privatesOpen: host.privatesOpen === true },
+          { fullAutonomy: host.fullAutonomy === true },
           { sessionId: host.sessionId },
         )
       }

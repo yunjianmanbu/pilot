@@ -148,10 +148,10 @@ describe('composer panel visibility', () => {
     expect(html).toContain('title="隐藏待办面板"')
     expect(html).toContain('title="隐藏定时任务面板"')
     expect(html).toContain('title="隐藏分批任务面板"')
-    // 分批面板挂在上方：没有计划时也要显示「还没有分批计划」，
-    // 否则点开圆点是一片空白，用户以为坏了。
-    expect(html).toContain('batches-panel')
-    expect(html).toContain('还没有分批计划')
+    // 分批面板跟着创建它的那条指令走：这一轮没有建过分批计划时整块不渲染，
+    // 连「还没有分批计划」的空占位也不留。
+    expect(html).not.toContain('batches-panel')
+    expect(html).not.toContain('还没有分批计划')
   })
 
   it('hides the batches panel but keeps its dot when it is off', () => {

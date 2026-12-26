@@ -16,7 +16,7 @@ import { isLocaleSetting, LocaleSetting } from '../shared/i18n'
 import { isFontSizePreference, isThemeMode, isUiMode } from '../shared/theme'
 import { normalizeTodoPriority } from '../shared/todos'
 import { sanitizeBatchPlan } from '../shared/batches'
-import type { ApprovalMode, BatchPlan, ChangeComment, CheckpointGranularity, CheckpointScope, EvolutionCycle, EvolutionPolicy, EvolutionPolicyVersion, EvolutionStage, JudgeProviderInput, MemoryCategory, MemoryEntry, ModelResourceInput, PermissionRules, Plan, GlobalSynthesisReport, ProfileEvidence, ProfileExplanation, ProfileReview, ProfileVersion, QualityPublishTarget, QualityState, QuickCommand, ReviewEvidenceRef, ReviewFinding, ReviewReport, ReviewScope, ReviewScores, ReviewSessionScope, RunRecord, SandboxMode, ScheduleKind, ScheduledRunEntry, ScheduledTask, SelfSourceMode, Session, SessionKind, ShellInterpreter, RemoteDispatchOutcome, Specialist, SpecialistCapability, SpecialistDispatch, SpecialistEvidence, SpecialistGoal, SpecialistRemoteScope, SpecialistScope, StoredMessage, TestCaptchaMode, ThemeMode, FontSizePreference, UiMode } from '../shared/types'
+import type { ApprovalMode, BatchPlan, ChangeComment, CheckpointGranularity, CheckpointScope, EvolutionCycle, EvolutionPolicy, EvolutionPolicyVersion, EvolutionStage, JudgeProviderInput, MemoryCategory, MemoryEntry, ModelResourceInput, PermissionRules, Plan, GlobalSynthesisReport, ProfileEvidence, ProfileExplanation, ProfileReview, ProfileVersion, QualityPublishTarget, QualityState, QuickCommand, ReviewEvidenceRef, ReviewFinding, ReviewReport, ReviewScope, ReviewScores, ReviewSessionScope, RunRecord, SandboxMode, ScheduleKind, ScheduledRunEntry, ScheduledTask, SelfSourceMode, Session, SessionKind, ShellInterpreter, RemoteDispatchOutcome, StoredMessage, TestCaptchaMode, ThemeMode, FontSizePreference, UiMode } from '../shared/types'
 import type { FavoriteFile } from '../shared/types'
 import { DEFAULT_CONTEXT_TOKENS, DEFAULT_OUTPUT_TOKENS, SETTING_CONTEXT_MAX, SETTING_CONTEXT_MIN, SETTING_OUTPUT_MAX, SETTING_OUTPUT_MIN } from '../shared/modelLimits'
 import { normalizeRelayUrl } from '../shared/relay'
@@ -93,6 +93,8 @@ export interface PersistedModelResource {
   enabled: boolean
   keyCipher: string | null
   keyPlain: boolean
+  /** 进入模型页时是否自动查这张卡片的余额；缺省 = 开。 */
+  autoRefreshBalance: boolean
 }
 
 export interface PersistedSettings {
@@ -112,6 +114,16 @@ export interface PersistedSettings {
   reasoningEffort: ReasoningEffort
   autoReflect: boolean
   autoEvolve: boolean
+  /** 默认开；显式 false 才关。 */
+  autoRefreshBalance: boolean
+  /** 执行过程里是否显示模型的思考步骤；默认关，缺省即不显示。 */
+  showReasoning: boolean
+  /**
+   * 强制思考用界面语言；默认关，由模型自选。实测强制时输出 token 约翻倍、成本 +55%，
+   * 判分不变（`tmp/bench/summary-gap-review.md` §5）。只有 showReasoning 也打开时才生效，
+   * 见 `Store.thinkingLocaleForced()`。
+   */
+  forceThinkingLocale: boolean
   autoContinue: boolean
   autoContinueLimit: number
   screenshotFeedback: boolean
@@ -164,8 +176,16 @@ export interface PersistedSettings {
    * 默认位置，这个标记才清掉。
    */
   autoWorkspaceDeclined: boolean
-  /** 每个任务单独一个文件夹。默认关：多数人只想让模型在当前项目里干活。 */
+  /** 每个任务单独一个文件夹。是否生效见 `taskFolderModeEnabled()`：没亲手设过时跟随默认工作区类型。 */
   taskFolderMode: boolean
+  /**
+   * 用户亲手改过「每个任务一个文件夹」这个开关。
+   *
+   * false 表示还没选过：系统默认工作区（文档 / Pilot，大家共用的工作台）下
+   * 默认开，每个任务各占一个目录才不会互相覆盖；用户自己指定的默认工作区
+   * 本就是项目目录，保持关。用户亲手指过之后就以他的选择为准。
+   */
+  taskFolderModePinned: boolean
   /** Exact shell command lines the user approved with “always allow”. */
   trustedCommands: string[]
   classifierModel: string
@@ -179,6 +199,8 @@ export interface PersistedSettings {
   evaluationModelIds: string[]
   /** Resource used by review sessions; empty follows the session resource. */
   reviewModelId: string
+  /** Resource used by the observer panel; empty follows the session resource. */
+  observerModelId: string
   /** Legacy mirror of evaluation resources for older builds. */
   judgeProviders: PersistedJudgeProvider[]
   sandboxMode: SandboxMode
@@ -295,7 +317,6 @@ export interface PersistedSettings {
    */
   reapSessionProcesses: boolean
   hooksEnabled: boolean
-  mcpEnabled: boolean
   relayUrl: string
   /** 手机端可以在这些目录下新建工作区（已 realpath 的绝对路径）。 */
   phoneRoots: string[]
@@ -354,15 +375,6 @@ export interface PersistedState {
   quality: QualityState
   sessions: Session[]
   scheduled: ScheduledTask[]
-  /** 专员的职责记录；一条记录 + 它绑定的会话才是一个可长期负责的实体。 */
-  specialists: Specialist[]
-  /**
-   * 专员派出去的任务（新的在前，上限 MAX_SPECIALIST_DISPATCHES）。
-   *
-   * 单独成表而不是挂在 Specialist 上：派单每一次都写，而职责记录是低频编辑的，
-   * 混在一起会让「记一条派单」变成重写一份专员配置。
-   */
-  specialistDispatches: SpecialistDispatch[]
   /**
    * A 端派给远程 Pilot 的任务台账（新的在前，上限 MAX_REMOTE_DISPATCHES）。
    *
@@ -457,43 +469,6 @@ export function cleanTodoReferences(value: unknown): string[] {
   return references
 }
 
-export const MAX_SPECIALISTS = 20
-export const MAX_SPECIALIST_ROOTS = 16
-export const MAX_SPECIALIST_GOALS = 12
-export const MAX_SPECIALIST_EVIDENCE = 60
-export const MAX_SPECIALIST_PATH_CHARS = 1_024
-/** 派任务时用来匹配的业务词上限：词数与单词长度都要有上限，否则一次匹配会很慢。 */
-export const MAX_SPECIALIST_KEYWORDS = 24
-export const MAX_SPECIALIST_KEYWORD_CHARS = 40
-/**
- * 范围清单的上限。工作区与远程机器都是「用户手动勾的有限集合」，不是全量索引：
- * 一次 run 里判范围要遍历它，无上限就等于给了一条能拖慢每个工具调用的路。
- */
-export const MAX_SPECIALIST_WORKSPACE_PATHS = 32
-/** 与 `MAX_REMOTE_HOSTS` 对齐：远程主机上限提到 64 台后，专员勾选不应先于它卡住。 */
-export const MAX_SPECIALIST_REMOTE_HOSTS = 64
-/** 派生层级上限：父 → 子 → 孙，再往下就不许派生，否则一条链能顶满 20 条记录。 */
-export const MAX_SPECIALIST_DEPTH = 2
-/**
- * 资源清单的完整枚举，也是读盘时的白名单与默认值。
- *
- * 默认全开：记录里没有 `capabilities` 字段（旧存档、手工新建）时按这里全部开放，
- * 与「创建了专员就能用」一致；用户关掉某一项才会出现缺项。
- */
-export const SPECIALIST_CAPABILITIES: SpecialistCapability[] = [
-  'tools',
-  'skills',
-  'mcp',
-  'schedule',
-  'spawn',
-  'self-improve',
-  'workspace',
-  'remote',
-  'batch',
-  'delegate',
-  'memory',
-]
-
 export function defaults(): PersistedState {
   const primaryBaseUrl = process.env['PILOT_BASE_URL'] ?? 'https://api.deepseek.com'
   const primaryModel = process.env['PILOT_MODEL'] ?? 'deepseek-flash'
@@ -507,6 +482,7 @@ export function defaults(): PersistedState {
     enabled: true,
     keyCipher: primaryKey ? Buffer.from(primaryKey, 'utf8').toString('base64') : null,
     keyPlain: Boolean(primaryKey),
+    autoRefreshBalance: true,
   }
   return {
     version: STATE_VERSION,
@@ -521,9 +497,16 @@ export function defaults(): PersistedState {
       maxContextTokens: DEFAULT_CONTEXT_TOKENS,
       maxOutputTokens: DEFAULT_OUTPUT_TOKENS,
       temperature: 0.2,
+      // 不把思考档位当省钱的杠杆：默认留给服务商（DeepSeek V4 即 high），
+      // 成本要靠提示词与请求结构去降，见 pilot/docs/ 里对应说明。
       reasoningEffort: 'default',
       autoReflect: true,
       autoEvolve: false,
+      autoRefreshBalance: true,
+      // 执行过程默认不显示思考；想看的用户在设置里打开。
+      showReasoning: false,
+      // 思考语言默认由模型自选（实测最省）；想统一成界面语言的用户在设置里打开。
+      forceThinkingLocale: false,
       autoContinue: true,
       autoContinueLimit: 3,
       // Screenshots are attached as images unless the user opts out (some
@@ -548,6 +531,7 @@ export function defaults(): PersistedState {
       defaultWorkspacePinned: false,
       autoWorkspaceDeclined: false,
       taskFolderMode: false,
+      taskFolderModePinned: false,
       trustedCommands: [],
       classifierModel: 'deepseek-flash',
       reviewModel: '',
@@ -555,6 +539,7 @@ export function defaults(): PersistedState {
       sessionModelId: 'primary',
       evaluationModelIds: [],
       reviewModelId: '',
+      observerModelId: '',
       judgeProviders: [],
       sandboxMode: 'off',
       sandboxNetwork: false,
@@ -614,7 +599,6 @@ export function defaults(): PersistedState {
       // 会话启动的长驻进程默认跟会话同寿：会话一删就回收，不把端口留在后台。
       reapSessionProcesses: true,
       hooksEnabled: false,
-      mcpEnabled: false,
       // 默认只走局域网；设置页可一键切到官方共享中继（资源有限、不承诺稳定性），
       // 也可填自建地址或由 PILOT_RELAY_URL 注入。
       relayUrl:
@@ -638,8 +622,6 @@ export function defaults(): PersistedState {
     quality: emptyQualityState(),
     sessions: [],
     scheduled: [],
-    specialists: [],
-    specialistDispatches: [],
     remoteDispatches: [],
     reflectionReports: [],
     selfHealRecords: [],
@@ -1686,245 +1668,6 @@ export function storedCount(value: unknown, fallback: number): number {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : fallback
 }
 
-/**
- * 专员的职责记录。磁盘上的路径一律存绝对路径：相对路径在换工作区、换机器
- * 后会指向另一个目录。主仓库可以为空（无归属的全能员工），非空时它就是该专员
- * 默认的写入落点；写错成相对路径则读回空串，而不是丢掉整条记录。
- * 目标缺少判据（`check`）仍然保留，因为「由人判断」是明确的一档，不是错误。
- */
-export function sanitizeSpecialist(value: unknown): Specialist | null {
-  if (!value || typeof value !== 'object') return null
-  const record = value as Record<string, unknown>
-  const name = typeof record['name'] === 'string' ? record['name'].trim().slice(0, 120) : ''
-  const primaryRaw = typeof record['primaryRoot'] === 'string' ? record['primaryRoot'].trim() : ''
-  // 名称必填，主仓库可留空：留空 = 无归属的全能员工，工作台在它自己的专属目录（`<文档>/Pilot/specialists/spec-<id>`，见 store.specialistDeskRoot）。
-  // 非空但不是绝对路径时置空而不是丢弃整条记录——用户填错一个目录，不该把这条
-  // 职责连同目标、证据、绑定会话一起弄丢。
-  if (!name) return null
-  const primaryRoot =
-    primaryRaw && isAbsolute(primaryRaw) ? resolve(primaryRaw).slice(0, MAX_SPECIALIST_PATH_CHARS) : ''
-  const memberRoots: string[] = []
-  const seen = new Set<string>(primaryRoot ? [primaryRoot.toLowerCase()] : [])
-  for (const entry of Array.isArray(record['memberRoots']) ? record['memberRoots'] : []) {
-    if (typeof entry !== 'string' || !entry.trim() || !isAbsolute(entry.trim())) continue
-    const root = resolve(entry.trim()).slice(0, MAX_SPECIALIST_PATH_CHARS)
-    const key = root.toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    memberRoots.push(root)
-    if (memberRoots.length >= MAX_SPECIALIST_ROOTS) break
-  }
-  const goals: SpecialistGoal[] = []
-  for (const entry of Array.isArray(record['goals']) ? record['goals'] : []) {
-    if (!entry || typeof entry !== 'object') continue
-    const goal = entry as Record<string, unknown>
-    const text = typeof goal['text'] === 'string' ? goal['text'].trim().slice(0, 500) : ''
-    if (!text) continue
-    goals.push({
-      text,
-      check: typeof goal['check'] === 'string' ? goal['check'].trim().slice(0, 500) : '',
-    })
-    if (goals.length >= MAX_SPECIALIST_GOALS) break
-  }
-  const evidence: SpecialistEvidence[] = []
-  for (const entry of Array.isArray(record['evidence']) ? record['evidence'] : []) {
-    if (!entry || typeof entry !== 'object') continue
-    const item = entry as Record<string, unknown>
-    const kind = item['kind']
-    if (kind !== 'issue' && kind !== 'change' && kind !== 'release' && kind !== 'publish' && kind !== 'signal') {
-      continue
-    }
-    const conclusion =
-      typeof item['conclusion'] === 'string' ? item['conclusion'].trim().slice(0, 1_000) : ''
-    if (!conclusion) continue
-    const status = item['status'] === 'taken' ? 'taken' : item['status'] === 'done' ? 'done' : 'open'
-    const ref = typeof item['ref'] === 'string' ? item['ref'].trim().slice(0, 500) : ''
-    const at = typeof item['at'] === 'string' && Number.isFinite(Date.parse(item['at'])) ? item['at'] : now()
-    evidence.push({ kind, status, conclusion, ...(ref ? { ref } : {}), at })
-  }
-  const id =
-    typeof record['id'] === 'string' && record['id'].trim().startsWith('sp-')
-      ? record['id'].trim().slice(0, 80)
-      : `sp-${randomUUID()}`
-  // 能力按固定顺序输出：同一份记录读两次得到同一个数组，测试可以直接比对。
-  const capabilities: SpecialistCapability[] = []
-  for (const capability of SPECIALIST_CAPABILITIES) {
-    if (!Array.isArray(record['capabilities']) || record['capabilities'].includes(capability)) {
-      capabilities.push(capability)
-    }
-  }
-  // 业务词：派任务时的匹配依据。只做去重与长度裁剪，不猜词——猜错词比没词更糟。
-  const keywords: string[] = []
-  const seenKeywords = new Set<string>()
-  for (const entry of Array.isArray(record['keywords']) ? record['keywords'] : []) {
-    if (typeof entry !== 'string') continue
-    const word = entry.trim().slice(0, MAX_SPECIALIST_KEYWORD_CHARS)
-    if (!word) continue
-    const key = word.toLowerCase()
-    if (seenKeywords.has(key)) continue
-    seenKeywords.add(key)
-    keywords.push(word)
-    if (keywords.length >= MAX_SPECIALIST_KEYWORDS) break
-  }
-  const parentRaw = typeof record['parentId'] === 'string' ? record['parentId'].trim() : ''
-  const stage = record['stage']
-  // 范围三档。旧存档只有 all / roots，新记录用 selected + 清单。
-  const scope: SpecialistScope =
-    record['scope'] === 'roots' ? 'roots' : record['scope'] === 'selected' ? 'selected' : 'all'
-  // 只有 selected 才留清单：其余两档把清单清掉，避免「范围已改成全部，清单却还
-  // 躺在记录里」被后面的判据误读成仍然收窄。路径要求绝对路径，相对路径直接丢——
-  // 换工作区后它会指向另一个目录，留着比丢掉更危险。
-  const workspacePaths: string[] = []
-  if (scope === 'selected') {
-    const seenPaths = new Set<string>()
-    for (const entry of Array.isArray(record['workspacePaths']) ? record['workspacePaths'] : []) {
-      if (typeof entry !== 'string' || !entry.trim() || !isAbsolute(entry.trim())) continue
-      const path = resolve(entry.trim()).slice(0, MAX_SPECIALIST_PATH_CHARS)
-      const key = path.toLowerCase()
-      if (seenPaths.has(key)) continue
-      seenPaths.add(key)
-      workspacePaths.push(path)
-      if (workspacePaths.length >= MAX_SPECIALIST_WORKSPACE_PATHS) break
-    }
-  }
-  // 远程范围缺省 all：远程开关（capabilities.remote）已经管“能不能用”，这里只
-  // 管“能用哪几台”，多一个默认关闭会让新配对的机器静默不可达。
-  const remoteScope: SpecialistRemoteScope = record['remoteScope'] === 'selected' ? 'selected' : 'all'
-  const remoteHostIds: string[] = []
-  if (remoteScope === 'selected') {
-    const seenHosts = new Set<string>()
-    for (const entry of Array.isArray(record['remoteHostIds']) ? record['remoteHostIds'] : []) {
-      if (typeof entry !== 'string') continue
-      const hostId = entry.trim().slice(0, 80)
-      if (!hostId || seenHosts.has(hostId)) continue
-      seenHosts.add(hostId)
-      remoteHostIds.push(hostId)
-      if (remoteHostIds.length >= MAX_SPECIALIST_REMOTE_HOSTS) break
-    }
-  }
-  return {
-    id,
-    // 缺省 general：旧存档里没有 kind 的记录也不该被当成某个产品的专员。
-    kind:
-      record['kind'] === 'product' || record['kind'] === 'scenario' ? record['kind'] : 'general',
-    name,
-    primaryRoot,
-    memberRoots,
-    goals,
-    stage:
-      stage === 'learn' || stage === 'build' || stage === 'release' || stage === 'grow' || stage === 'idle'
-        ? stage
-        : 'idle',
-    // 证据只留最近的：它回答「最近发生过什么」，全量历史在运行记录里。
-    evidence: evidence.slice(-MAX_SPECIALIST_EVIDENCE),
-    sessionId: typeof record['sessionId'] === 'string' ? record['sessionId'].slice(0, 80) : '',
-    // 旧存档没有 scope/capabilities：默认「全部工作区可看 + 全部能力」，因为用户
-    // 要的专员就是一个能自己干活的员工；收窄要显式写 roots / selected / 删能力项。
-    scope,
-    // 只有 selected 才带清单；空数组不写，跟「没这个键」同义（selected 且为空
-    // 表示一个都没勾，判据会全部拒绝，不回退成 all）。
-    ...(workspacePaths.length > 0 ? { workspacePaths } : {}),
-    remoteScope,
-    ...(remoteHostIds.length > 0 ? { remoteHostIds } : {}),
-    parentId: parentRaw.startsWith('sp-') && parentRaw !== id ? parentRaw.slice(0, 80) : '',
-    capabilities,
-    ...(keywords.length > 0 ? { keywords } : {}),
-    // 默认受托伙伴：用户把岗位交给它，就是为了不必逐事点头。要逐步确认就显式写 assisted。
-    autonomy: record['autonomy'] === 'assisted' ? 'assisted' : 'partner',
-    // 并发槽位：缺省不写这个键（读侧回退到 SPECIALIST_PARALLEL_LIMIT）。
-    // 存盘前先收进 1..MAX_SPECIALIST_PARALLEL，0 或负数会让专员永远派不出去。
-    ...parallelPatch(record['maxParallel']),
-    updatedAt:
-      typeof record['updatedAt'] === 'string' && Number.isFinite(Date.parse(record['updatedAt']))
-        ? record['updatedAt']
-        : now(),
-  }
-}
-
-/** 一个专员最多能同时跑几条派单：与 `SPECIALIST_PARALLEL_LIMIT`（缺省值）同一个量级。 */
-export const MAX_SPECIALIST_PARALLEL = 8
-
-/** 并发槽位的读侧收敛：不合法的值当作没写（回退到默认），而不是存成 0。 */
-function parallelPatch(value: unknown): { maxParallel?: number } {
-  const parsed = Number(value)
-  if (!Number.isFinite(parsed) || parsed < 1) return {}
-  return { maxParallel: Math.min(MAX_SPECIALIST_PARALLEL, Math.round(parsed)) }
-}
-
-/** 顶层数组的读侧入口：去掉重复 id，防止同一专员被写两次后界面出现两行。 */
-export function sanitizeSpecialists(value: unknown): Specialist[] {
-  const out: Specialist[] = []
-  const seen = new Set<string>()
-  for (const entry of Array.isArray(value) ? value : []) {
-    const specialist = sanitizeSpecialist(entry)
-    if (!specialist || seen.has(specialist.id)) continue
-    seen.add(specialist.id)
-    out.push(specialist)
-    if (out.length >= MAX_SPECIALISTS) break
-  }
-  return out
-}
-
-/** 派单记录只留最近这么多条：它是控制面看板，不是审计账本。 */
-export const MAX_SPECIALIST_DISPATCHES = 200
-const MAX_DISPATCH_CONTENT_CHARS = 4_000
-
-/**
- * 一条派单记录。缺 specialistId 或 sessionId 的直接丢掉：看板靠这两样定位
- * 「谁派的、跑到哪了」，缺一样都无法展示，留着只会在列表里占一个空行。
- * 落点路径必须是绝对路径（与专员记录同一个理由：相对路径换工作区就指错）。
- */
-export function sanitizeSpecialistDispatch(value: unknown): SpecialistDispatch | null {
-  if (!value || typeof value !== 'object') return null
-  const record = value as Record<string, unknown>
-  const pick = (key: string, limit: number): string =>
-    typeof record[key] === 'string' ? (record[key] as string).trim().slice(0, limit) : ''
-  const specialistId = pick('specialistId', 80)
-  const sessionId = pick('sessionId', 120)
-  // 排队中的派单还没有落点会话（等专员腾出槽位才选），所以 pending 允许空 sessionId；
-  // 其它记录缺 sessionId 仍然丢掉——看板无法定位它们。
-  const pending = record['pending'] === true
-  if (!specialistId || (!sessionId && !pending)) return null
-  const workspaceRaw = pick('workspacePath', MAX_SPECIALIST_PATH_CHARS)
-  const hostId = pick('hostId', 80)
-  const workspacePath = workspaceRaw && isAbsolute(workspaceRaw) ? resolve(workspaceRaw) : ''
-  const fallbackName = hostId || (workspacePath ? basename(workspacePath) : '')
-  return {
-    id: pick('id', 80) || randomUUID(),
-    specialistId,
-    sessionId,
-    workspacePath,
-    hostId,
-    targetName: pick('targetName', 120) || fallbackName,
-    content: typeof record['content'] === 'string' ? record['content'].slice(0, MAX_DISPATCH_CONTENT_CHARS) : '',
-    source: record['source'] === 'workbench' ? 'workbench' : 'agent',
-    // 只在排队时写这个键：已投递的记录不该带一个 false，界面判存在就得判两次。
-    ...(pending ? { pending: true } : {}),
-    // 派单监控的幂等标记：没回报过就不写，回报过才带时间。
-    ...(pick('reportedAt', 40) ? { reportedAt: pick('reportedAt', 40) } : {}),
-    // 远程派单的结算结论：只认五态之一，脏值当没结算（下一轮轮询会重新判）。
-    ...(validRemoteDispatchOutcome(record['remoteOutcome'])
-      ? { remoteOutcome: validRemoteDispatchOutcome(record['remoteOutcome']) as RemoteDispatchOutcome }
-      : {}),
-    ...(pick('remoteSettledAt', 40) ? { remoteSettledAt: pick('remoteSettledAt', 40) } : {}),
-    // 时间缺失不补当前时间：那会让一条旧记录看起来像刚派的，干脆留空，界面写「时间未知」。
-    createdAt: pick('createdAt', 40),
-  }
-}
-
-/** 派单列表：去重、按时间新的在前、截到上限。 */
-export function sanitizeSpecialistDispatches(value: unknown): SpecialistDispatch[] {
-  const out: SpecialistDispatch[] = []
-  const seen = new Set<string>()
-  for (const entry of Array.isArray(value) ? value : []) {
-    const dispatch = sanitizeSpecialistDispatch(entry)
-    if (!dispatch || seen.has(dispatch.id)) continue
-    seen.add(dispatch.id)
-    out.push(dispatch)
-  }
-  out.sort((left, right) => right.createdAt.localeCompare(left.createdAt))
-  return out.slice(0, MAX_SPECIALIST_DISPATCHES)
-}
 
 /** 远程派单的状态：刚发出 / 对端运行中 / 结束 / 失败 / 被叫停 / 会话丢失 / 超时无结论。 */
 export type RemoteDispatchStatus =
@@ -2023,7 +1766,7 @@ export function sanitizeRemoteDispatch(value: unknown): PersistedRemoteDispatch 
     hostName: pick('hostName', 120),
     sessionId,
     // 远端路径不要求本机意义上的绝对路径（可能是另一台机器的盘符/根目录），只截断。
-    workspacePath: pick('workspacePath', MAX_SPECIALIST_PATH_CHARS),
+    workspacePath: pick('workspacePath', 1_024),
     content: pick('content', MAX_REMOTE_DISPATCH_CONTENT_CHARS),
     status: validRemoteDispatchStatus(record['status']),
     createdAt,
@@ -2049,62 +1792,75 @@ export function normalizeRemoteDispatches(value: unknown): PersistedRemoteDispat
   return out.slice(0, MAX_REMOTE_DISPATCHES)
 }
 
+/**
+ * 单条转写记录的清洗。
+ *
+ * 整段 hydrate（`sanitizeSession`）与手机端「只读文件尾部」共用这一份字段白名单，
+ * 两处各写一遍必然漂移：尾部读到的消息少了 `durationMs` 或 `images`，手机上重开
+ * 会话就是另一副样子。非对象返回 null，由调用方丢掉。
+ */
+export function sanitizeStoredMessage(value: unknown): StoredMessage | null {
+  if (!value || typeof value !== 'object') return null
+  const message = value as Record<string, unknown>
+  return {
+    id: typeof message['id'] === 'string' ? message['id'] : randomUUID(),
+    role:
+      message['role'] === 'assistant' || message['role'] === 'tool' || message['role'] === 'system'
+        ? message['role']
+        : 'user',
+    content: typeof message['content'] === 'string' ? message['content'] : '',
+    createdAt: typeof message['createdAt'] === 'string' ? message['createdAt'] : now(),
+    ...(Array.isArray(message['toolCalls']) ? { toolCalls: message['toolCalls'] as StoredMessage['toolCalls'] } : {}),
+    ...(typeof message['toolCallId'] === 'string' ? { toolCallId: message['toolCallId'] } : {}),
+    ...(typeof message['name'] === 'string' ? { name: message['name'] } : {}),
+    ...(message['isError'] === true ? { isError: true } : {}),
+    // 用户暂停/停止打断的调用：不存的话重开会话又会被当成红色失败。
+    ...(message['interrupted'] === true ? { interrupted: true } : {}),
+    // 每步耗时：缺了它，重开会话后执行过程框每行只剩工具名。这条是字段白名单，
+    // 不在这里放行的话，落盘的值读回来时会被卸掉。
+    ...(typeof message['durationMs'] === 'number' && Number.isFinite(message['durationMs'])
+      ? { durationMs: Math.max(0, Math.round(message['durationMs'])) }
+      : {}),
+    ...(typeof message['reasoning'] === 'string' ? { reasoning: message['reasoning'] } : {}),
+    ...(typeof message['runId'] === 'string' ? { runId: message['runId'] } : {}),
+    ...(message['control'] === true ? { control: true } : {}),
+    ...(sanitizePlan(message['plan'])
+      ? { plan: sanitizePlan(message['plan']) as Plan }
+      : {}),
+    // 分批计划的终态快照：链不会自己往前跑，running 归回 pending 的规则也
+    // 适用（重启后没有人还在跑那一批）。这条是字段白名单，不放行的话
+    // 快照落盘后重启即丢，最后一批下面就不再显示分批结果。
+    ...(sanitizeBatchPlan(message['batches'])
+      ? { batches: sanitizeBatchPlan(message['batches']) as BatchPlan }
+      : {}),
+    ...(Array.isArray(message['images'])
+      ? {
+          images: message['images']
+            .filter(
+              (entry): entry is string =>
+                typeof entry === 'string' && /^data:image\//i.test(entry),
+            )
+            .slice(0, 3),
+        }
+      : {}),
+    ...(Array.isArray(message['references'])
+      ? {
+          references: message['references']
+            .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+            .slice(0, 8),
+        }
+      : {}),
+  }
+}
+
 export function sanitizeSession(value: unknown): Session | null {
   if (!value || typeof value !== 'object') return null
   const record = value as Record<string, unknown>
   if (typeof record['id'] !== 'string' || typeof record['workspacePath'] !== 'string') return null
   const rawMessages = Array.isArray(record['messages']) ? record['messages'] : []
   const messages: StoredMessage[] = rawMessages
-    .filter((message): message is Record<string, unknown> => Boolean(message) && typeof message === 'object')
-    .map((message) => ({
-      id: typeof message['id'] === 'string' ? message['id'] : randomUUID(),
-      role:
-        message['role'] === 'assistant' || message['role'] === 'tool' || message['role'] === 'system'
-          ? message['role']
-          : 'user',
-      content: typeof message['content'] === 'string' ? message['content'] : '',
-      createdAt: typeof message['createdAt'] === 'string' ? message['createdAt'] : now(),
-      ...(Array.isArray(message['toolCalls']) ? { toolCalls: message['toolCalls'] as StoredMessage['toolCalls'] } : {}),
-      ...(typeof message['toolCallId'] === 'string' ? { toolCallId: message['toolCallId'] } : {}),
-      ...(typeof message['name'] === 'string' ? { name: message['name'] } : {}),
-      ...(message['isError'] === true ? { isError: true } : {}),
-      // 用户暂停/停止打断的调用：不存的话重开会话又会被当成红色失败。
-      ...(message['interrupted'] === true ? { interrupted: true } : {}),
-      // 每步耗时：缺了它，重开会话后执行过程框每行只剩工具名。这条是字段白名单，
-      // 不在这里放行的话，落盘的值读回来时会被卸掉。
-      ...(typeof message['durationMs'] === 'number' && Number.isFinite(message['durationMs'])
-        ? { durationMs: Math.max(0, Math.round(message['durationMs'])) }
-        : {}),
-      ...(typeof message['reasoning'] === 'string' ? { reasoning: message['reasoning'] } : {}),
-      ...(typeof message['runId'] === 'string' ? { runId: message['runId'] } : {}),
-      ...(message['control'] === true ? { control: true } : {}),
-      ...(sanitizePlan(message['plan'])
-        ? { plan: sanitizePlan(message['plan']) as Plan }
-        : {}),
-      // 分批计划的终态快照：链不会自己往前跑，running 归回 pending 的规则也
-      // 适用（重启后没有人还在跑那一批）。这条是字段白名单，不放行的话
-      // 快照落盘后重启即丢，最后一批下面就不再显示分批结果。
-      ...(sanitizeBatchPlan(message['batches'])
-        ? { batches: sanitizeBatchPlan(message['batches']) as BatchPlan }
-        : {}),
-      ...(Array.isArray(message['images'])
-        ? {
-            images: message['images']
-              .filter(
-                (entry): entry is string =>
-                  typeof entry === 'string' && /^data:image\//i.test(entry),
-              )
-              .slice(0, 3),
-          }
-        : {}),
-      ...(Array.isArray(message['references'])
-        ? {
-            references: message['references']
-              .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
-              .slice(0, 8),
-          }
-        : {}),
-    }))
+    .map(sanitizeStoredMessage)
+    .filter((message): message is StoredMessage => message !== null)
   const rawQueue = Array.isArray(record['queue']) ? record['queue'] : []
   const rawTodos = Array.isArray(record['todos']) ? record['todos'] : []
   const changeComments = sanitizeChangeComments(record['changeComments'])
@@ -2221,10 +1977,6 @@ export function sanitizeSession(value: unknown): Session | null {
               ? ('agent' as const)
               : ('user' as const),
         ...(typeof item['clientId'] === 'string' ? { clientId: item['clientId'] } : {}),
-        // 归属标记同样只写不读就等于丢：重启后专员工作台的「待办」会整块空掉。
-        ...(typeof item['specialistId'] === 'string' && item['specialistId'].trim()
-          ? { specialistId: item['specialistId'].trim() }
-          : {}),
         createdAt: typeof item['createdAt'] === 'string' ? item['createdAt'] : now(),
         ...(typeof item['sentAt'] === 'string' ? { sentAt: item['sentAt'] } : {}),
         ...(typeof item['sentRunId'] === 'string' ? { sentRunId: item['sentRunId'] } : {}),
@@ -2253,14 +2005,6 @@ export function sanitizeSession(value: unknown): Session | null {
     ...(typeof record['summary'] === 'string' && record['summary'].trim()
       ? { summary: record['summary'].trim().slice(0, CONTEXT_SUMMARY_MAX_CHARS) }
       : {}),
-    // 这条会话是哪个专员的常驻工作台。字段白名单：不放行的话，重启后专员
-    // 丢了工作台，提示词里也不再注入它的目标，等于每轮都从零开始。
-    ...(typeof record['specialistId'] === 'string' && record['specialistId'].trim()
-      ? { specialistId: record['specialistId'].trim().slice(0, 80) }
-      : {}),
-    // 「这条会话是专员工作台」的记号。字段白名单：不放行的话重启后认不出工作台，
-    // 老的工作台会话就不会被迁到专员的专属工位。
-    ...(record['desk'] === true ? { desk: true } : {}),
   }
 }
 
@@ -2471,16 +2215,9 @@ export function sanitizeScheduledTask(value: unknown): ScheduledTask | null {
   const watchDebounceMs =
     kind === 'watch' ? Math.round(clampNumber(record['watchDebounceMs'], 2_000, 300, 600_000)) : undefined
   const runs = sanitizeScheduledRuns(record['runs'])
-  // 派给专员的任务：id 先只做形态校验，是否真存在、会话是否还在由 store 层
-  // （topLevelState 的 specialists 集合）再校一次——这里拿不到兄弟数组。
-  const specialistId =
-    typeof record['specialistId'] === 'string' && record['specialistId'].trim().startsWith('sp-')
-      ? record['specialistId'].trim().slice(0, 80)
-      : ''
   return {
     id: record['id'],
     sessionId: record['sessionId'],
-    ...(specialistId ? { specialistId } : {}),
     content,
     kind,
     ...(cron ? { cron } : {}),
@@ -2565,7 +2302,11 @@ export function resourceId(raw: unknown, seen: Set<string>): string {
   return randomUUID()
 }
 
-export function sanitizeModelResources(raw: unknown): PersistedModelResource[] {
+export function sanitizeModelResources(
+  raw: unknown,
+  /** 老存档里单张卡片没有这个字段时沿用旧的全局开关值。 */
+  inheritedAutoRefresh = true,
+): PersistedModelResource[] {
   if (!Array.isArray(raw)) return []
   const seen = new Set<string>()
   const result: PersistedModelResource[] = []
@@ -2586,6 +2327,11 @@ export function sanitizeModelResources(raw: unknown): PersistedModelResource[] {
       enabled: record['enabled'] !== false,
       keyCipher: typeof record['keyCipher'] === 'string' ? record['keyCipher'] : null,
       keyPlain: record['keyPlain'] === true,
+      // 读侧白名单：缺省沿用旧全局开关，显式 false 才关。
+      autoRefreshBalance:
+        record['autoRefreshBalance'] === undefined
+          ? inheritedAutoRefresh
+          : record['autoRefreshBalance'] !== false,
     })
     if (result.length >= MAX_MODEL_RESOURCES) break
   }
@@ -2668,7 +2414,12 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
     settingsRaw['reflectMailboxRestored'] !== true &&
     mergedMailbox === '' &&
     mergedSmtpHost === ''
-  const modelResources = sanitizeModelResources(settingsRaw['modelResources'])
+  // 老的全局开关：单张卡片没有自己的值时沿用它，迁移后升级不丢用户已有的选择。
+  const inheritedAutoRefresh = settingsRaw['autoRefreshBalance'] !== false
+  const modelResources = sanitizeModelResources(
+    settingsRaw['modelResources'],
+    inheritedAutoRefresh,
+  )
   if (modelResources.length === 0) {
     modelResources.push({
       id: 'primary',
@@ -2679,6 +2430,7 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
       enabled: true,
       keyCipher: legacyKeyCipher,
       keyPlain: legacyKeyPlain,
+      autoRefreshBalance: inheritedAutoRefresh,
     })
     for (const judge of legacyJudges) {
       modelResources.push({
@@ -2690,6 +2442,7 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
         enabled: judge.enabled,
         keyCipher: judge.keyCipher,
         keyPlain: judge.keyPlain,
+        autoRefreshBalance: inheritedAutoRefresh,
       })
     }
   }
@@ -2723,6 +2476,13 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
           (resource) => resource.model === legacyReviewModel && resource.enabled,
         )?.id ?? '')
       : ''
+  // 观察者模型没选、或指向已停用/不存在的资源时留空，运行时回落会话模型。
+  const storedObserverId =
+    typeof settingsRaw['observerModelId'] === 'string' ? settingsRaw['observerModelId'] : ''
+  const storedObserver = modelResources.find(
+    (resource) => resource.id === storedObserverId && resource.enabled,
+  )
+  const observerModelId = storedObserver ? storedObserver.id : ''
   const sessionResource =
     modelResources.find((resource) => resource.id === sessionModelId) ?? modelResources[0]!
   const evaluationResources = evaluationModelIds
@@ -2754,20 +2514,32 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
     // 8_192 曾是出厂默认，也是推理模型被截断的来源：一个 deepseek 回合只把
     // 推理写完就用满额度，返回 `length` 且零工具调用。老设置里存的就是这个
     // 旧默认，不迁移的话 `DEFAULT_OUTPUT_TOKENS` 改了也到不了请求。
+    // 16_384 是 2.4.18–2.9.x 的出厂默认，长思考回合仍会撞顶（epic 的
+    // reserve-ledger 3 步 16,384 全花在推理上、思考被丢弃后从头重想）。
+    // 与 8_192 同理按旧默认迁移，用户手改过的值保持不动。
     maxOutputTokens: migrateLimit(
-      clampNumber(
-        settingsRaw['maxOutputTokens'],
-        fallback.settings.maxOutputTokens,
-        SETTING_OUTPUT_MIN,
-        SETTING_OUTPUT_MAX,
+      migrateLimit(
+        clampNumber(
+          settingsRaw['maxOutputTokens'],
+          fallback.settings.maxOutputTokens,
+          SETTING_OUTPUT_MIN,
+          SETTING_OUTPUT_MAX,
+        ),
+        8_192,
+        DEFAULT_OUTPUT_TOKENS,
       ),
-      8_192,
+      16_384,
       DEFAULT_OUTPUT_TOKENS,
     ),
     temperature: clampNumber(settingsRaw['temperature'], fallback.settings.temperature, 0, 1),
     reasoningEffort: normalizeReasoningEffort(settingsRaw['reasoningEffort'], fallback.settings.reasoningEffort),
     autoReflect: settingsRaw['autoReflect'] !== false,
     autoEvolve: settingsRaw['autoEvolve'] === true,
+    // 读侧白名单：缺省（老存档）视为开，显式 false 才关，否则关一次重启就丢。
+    autoRefreshBalance: settingsRaw['autoRefreshBalance'] !== false,
+    // 读侧白名单：缺省（老存档）视为关，只有显式 true 才显示思考。
+    showReasoning: settingsRaw['showReasoning'] === true,
+    forceThinkingLocale: settingsRaw['forceThinkingLocale'] === true,
     // Missing means a legacy state written before this setting existed; keep
     // the product default (on). An explicit false still wins.
     autoContinue: settingsRaw['autoContinue'] !== false,
@@ -2864,6 +2636,8 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
     defaultWorkspacePinned: settingsRaw['defaultWorkspacePinned'] === true,
     autoWorkspaceDeclined: settingsRaw['autoWorkspaceDeclined'] === true,
     taskFolderMode: settingsRaw['taskFolderMode'] === true,
+    // 缺省 false：老状态里没有这个键，按「还没亲手选过」处理，回到跟随默认。
+    taskFolderModePinned: settingsRaw['taskFolderModePinned'] === true,
     trustedCommands: sanitizeCommandList(settingsRaw['trustedCommands']),
     // Classification runs on the session endpoint, so its model follows that
     // resource instead of preserving a name from the single-endpoint era.
@@ -2875,6 +2649,7 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
     sessionModelId,
     evaluationModelIds,
     reviewModelId,
+    observerModelId,
     judgeProviders: evaluationResources.map((resource) => ({
       id: resource.id,
       label: resource.label,
@@ -2883,6 +2658,7 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
       enabled: resource.enabled,
       keyCipher: resource.keyCipher,
       keyPlain: resource.keyPlain,
+      autoRefreshBalance: resource.autoRefreshBalance !== false,
     })),
     sandboxMode: settingsRaw['sandboxMode'] === 'auto' ? 'auto' : 'off',
     sandboxNetwork: settingsRaw['sandboxNetwork'] === true,
@@ -2959,7 +2735,6 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
         ? fallback.settings.reapSessionProcesses
         : settingsRaw['reapSessionProcesses'] === true,
     hooksEnabled: settingsRaw['hooksEnabled'] === true,
-    mcpEnabled: settingsRaw['mcpEnabled'] === true,
     relayUrl: normalizeRelayUrl(settingsRaw['relayUrl']) ?? '',
     phoneRoots: normalizePhoneRoots(settingsRaw['phoneRoots']),
     remoteHosts: normalizeRemoteHosts(settingsRaw['remoteHosts']),
@@ -2984,46 +2759,11 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
       .map(sanitizeSession)
       .filter((session): session is Session => Boolean(session))
   const sessionIds = new Set(sessions.map((session) => session.id))
-  // 专员挂在会话上：它引用的会话不存在时清空引用，但保留记录本身，否则
-  // 删掉一条会话会把「这个专员负责什么」一起删掉。
-  const specialists = sanitizeSpecialists(record['specialists']).map((specialist) =>
-    specialist.sessionId && !sessionIds.has(specialist.sessionId)
-      ? { ...specialist, sessionId: '' }
-      : specialist,
-  )
-  /**
-   * 专员归属：工作台按 `specialistId` 认领待办与定时任务，不按工作区范围捞。
-   * 升级前记在专员会话里的项没有这个标记，读侧按「会话正是该专员当前常驻会话」
-   * 补一次（下一次 save 落盘）；换过工作台的旧会话不跟着走，那已经是历史。
-   */
-  const owners = new Map<string, string>()
-  for (const specialist of specialists) {
-    if (specialist.sessionId) owners.set(specialist.sessionId, specialist.id)
-  }
-  for (const session of sessions) {
-    const ownerId = owners.get(session.id)
-    if (!ownerId) continue
-    for (const todo of session.todos) {
-      if (!todo.specialistId) todo.specialistId = ownerId
-    }
-  }
   const scheduled = (Array.isArray(record['scheduled']) ? record['scheduled'] : [])
     .map(sanitizeScheduledTask)
     .filter(
-      (task): task is ScheduledTask =>
-        task !== null && sessionIds.has(task.sessionId),
+      (task): task is ScheduledTask => task !== null && sessionIds.has(task.sessionId),
     )
-    // 专员被删或换过工作台后，旧标记不可信：落在某专员当前常驻会话上的改按
-    // 会话认领，两者都没有就丢掉标记（任务本身保留，它仍绑在一份合法会话上）。
-    .map((task) => {
-      const declared = task.specialistId
-      if (declared && specialists.some((entry) => entry.id === declared)) return task
-      const ownerId = owners.get(task.sessionId)
-      const next = { ...task }
-      if (ownerId) next.specialistId = ownerId
-      else delete next.specialistId
-      return next
-    })
     .slice(0, 500)
   settleStalePlans(workspaces, sessions)
   const activeWorkspaceRaw =
@@ -3122,9 +2862,6 @@ export function sanitize(raw: unknown, presetSessions?: Session[]): PersistedSta
         : null,
     sessions,
     scheduled,
-    specialists,
-    // 派单记录的读侧白名单：漏掉这一行，重启后看板会变成空的（只写不读＝重启即丢）。
-    specialistDispatches: sanitizeSpecialistDispatches(record['specialistDispatches']),
     // 远程派单台账同理：读侧白名单漏掉这一行，重启后控制端就看不到上次派给谁、哪条会话。
     remoteDispatches: normalizeRemoteDispatches(record['remoteDispatches']),
     quickCommands,

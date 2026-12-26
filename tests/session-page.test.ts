@@ -147,6 +147,19 @@ describe('dialogue-only paging', () => {
     expect(isDialogueMessage(answer('a1', 'run-1'))).toBe(true)
     expect(isDialogueMessage(user('u1'))).toBe(true)
   })
+
+  it('keeps a user message that only carries file references', () => {
+    const fileOnly: StoredMessage = {
+      id: 'u-file',
+      role: 'user',
+      content: '',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      references: ['uploads/report.crash'],
+    }
+    expect(isDialogueMessage(fileOnly)).toBe(true)
+    const page = dialoguePage(sessionOf([user('u1'), answer('a1', 'run-1'), fileOnly]), undefined, 10)
+    expect(page.session.messages.map((message) => message.id)).toContain('u-file')
+  })
 })
 
 describe('loading one run on demand', () => {

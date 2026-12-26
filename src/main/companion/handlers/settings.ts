@@ -298,7 +298,7 @@ export async function handleSettingsRequest(
         queuedMessages: load.queuedMessages,
         sessions,
         resource: await resourceUsage(workspace),
-        // 主机环境画像：平台/架构/PATH 上能叫到的工具。专员按「谁能做什么」
+        // 主机环境画像：平台/架构/PATH 上能叫到的工具。按「谁能做什么」
         // 派活时读的就是这份（iOS 打包要找 darwin 且有 xcodebuild 的那台）。
         ...hostProfile(),
       }
@@ -311,10 +311,12 @@ export async function handleSettingsRequest(
       return { info }
     }
     case 'tools.list': {
+      // 自写动态工具已移除（扩展只剩技能/插件/应用），不再有可列出的工作区工具。
+      // 保留这个请求只是为了让还没更新的手机端能拿到一个空清单，而不是报「未知请求」；
+      // 工作区参数照旧校验，手机不该借它探测电脑上任意目录是否存在。
       const workspacePath = requireString(params['workspacePath'], '工作区', 2_000)
       host.assertWorkspace(workspacePath)
-      const registry = await host.toolRegistry(workspacePath)
-      return { tools: await registry.list() }
+      return { tools: [] }
     }
     case 'update.state': {
       return { state: host.requireUpdate().state() }

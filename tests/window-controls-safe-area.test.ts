@@ -89,6 +89,32 @@ describe('浮层让开窗口原生按钮', () => {
     expect(qr).not.toContain('inset: 0;')
   })
 
+  it('右上角：标题栏右侧留白按 WCO 实际宽度算，只留与图标组相同的 2px gap', () => {
+    // 写死 170px 时，138px 的原生控件之外多出 32px 空白，设置按钮和最小化
+    // 之间像隔了一组。改为 100% - env(titlebar-area-width) + 2px。
+    const titlebar = rule(tokens, '.titlebar')
+    expect(titlebar).toContain(
+      'padding-right: calc(100% - env(titlebar-area-width, calc(100% - 168px)) + 2px);',
+    )
+    // 图标组内每个按钮之间的间距也是 2px：两边同一个数，整排才均匀。
+    expect(rule(tokens, '.titlebar-actions')).toContain('gap: 2px;')
+    // 不支持 env 的解析器回退到原来的 170px 留白（不把设置按钮压到控件下面）。
+    expect(titlebar).toContain('padding: 0 170px 0 18px;')
+  })
+
+  it('铃铛按钮与图标按钮同宽：无角标时也是 26px，图标间距才与其他按钮一致', () => {
+    const selfCheck = read(
+      'src',
+      'renderer',
+      'src',
+      'styles',
+      '10-plugins-self-check.css',
+    )
+    const bell = rule(selfCheck, '.quality-bell-button')
+    expect(bell).toContain('padding: 0 4px;')
+    expect(bell).toContain('min-width: 26px;')
+  })
+
   it('图表整窗预览的遮罩同样让位，且特异性压得过 .modal-backdrop 的 inset: 0', () => {
     const backdrop = rule(composer, '.modal-backdrop.diagram-zoom-backdrop')
     expect(backdrop).toContain('top: var(--window-controls-height);')

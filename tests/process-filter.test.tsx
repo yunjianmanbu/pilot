@@ -98,7 +98,7 @@ describe('ProcessBox filter row', () => {
   })
 
   it('appears once expanded, with counts and the active "all" chip', () => {
-    const html = renderToStaticMarkup(<ProcessBox process={PROCESS} initialExpanded />)
+    const html = renderToStaticMarkup(<ProcessBox process={PROCESS} initialExpanded showReasoning />)
     expect(html).toContain('process-filters')
     expect(html).toContain('按类型筛选')
     // 「全部」带总条数，默认就选中它。
@@ -109,6 +109,15 @@ describe('ProcessBox filter row', () => {
     expect(html).toMatch(/>写入<span/)
     expect(html).toMatch(/>读取<span/)
     expect(html).toMatch(/>思考<span/)
+    expect(html).toMatch(/>说明<span/)
+  })
+
+  it('leaves the thinking chip out while the showReasoning setting is off', () => {
+    // 默认关：思考行不展示，筛选条也就不该有一个永远筛出空白的「思考」类。
+    const html = renderToStaticMarkup(<ProcessBox process={PROCESS} initialExpanded />)
+    expect(html).toContain('process-filters')
+    expect(html).not.toMatch(/>思考<span/)
+    expect(html).toMatch(/process-filter-count">4</)
     expect(html).toMatch(/>说明<span/)
   })
 

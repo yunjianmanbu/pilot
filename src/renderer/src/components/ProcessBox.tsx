@@ -186,8 +186,14 @@ function ProcessBoxRow({
   initialExpanded = false,
   onEngage,
   onOpenStep,
+  showReasoning = false,
 }: {
   process: ProcessMessage
+  /**
+   * 是否在执行过程里画思考步骤。默认关：思考内容仍存在记录里，只是不展示；
+   * 打开后思考和以前一样占步骤、筛选计数和「含思考」标记。
+   */
+  showReasoning?: boolean
   /** Fetch one run's steps when its page did not carry them. */
   onLoadSteps?: ((runId: string) => Promise<boolean>) | undefined
   /** Re-opens the box after its placeholder was replaced by the loaded run. */
@@ -219,15 +225,23 @@ function ProcessBoxRow({
   const startedAt = process.startedAt
   const now = useNowTicker(Boolean(running) && Boolean(startedAt))
   const elapsed = running ? runElapsedLabel(startedAt, now) : ''
-  const parts = processParts(process)
-  const windowed = recentProcessParts(process, LATEST_PARTS)
+  const allParts = processParts(process)
+  // 关掉思考显示时，在进入折叠窗口与筛选计数之前就滤掉：否则窗口会被看不见的
+  // 步骤占位，头部也会写「含思考」而里面找不到任何思考。
+  const parts = showReasoning
+    ? allParts
+    : allParts.filter((part) => part.kind !== 'reasoning')
+  const windowed = recentProcessParts(process, LATEST_PARTS, parts)
   const chips = processFilterChips(parts, process.tools)
-  const filtering = expanded && filter !== 'all'
+  // 停在「思考」筛选上时又把开关关掉：那一类已不存在，退回全部。
+  const activeFilter: ProcessFilter =
+    filter === 'reasoning' && !showReasoning ? 'all' : filter
+  const filtering = expanded && activeFilter !== 'all'
   // 挑了某一类就看整轮里的这一类：再套「最新 5 条」的窗口，刚筛出来的内容
   // 又会被截掉一半。不筛选时行为与以前一致。
   const hidden = expanded || filtering ? 0 : windowed.hidden
   const visible = filtering
-    ? filterProcessParts(parts, process.tools, filter)
+    ? filterProcessParts(parts, process.tools, activeFilter)
     : expanded
       ? parts
       : windowed.parts
@@ -285,7 +299,7 @@ function ProcessBoxRow({
   useLayoutEffect(() => {
     const node = bodyRef.current
     if (node && stickRef.current) pinToBottom(node)
-  }, [expanded, filter, lastKey, visible.length, process.tools.length, running, pinToBottom])
+  }, [expanded, activeFilter, lastKey, visible.length, process.tools.length, running, pinToBottom])
 
   // The max-height transition and late markdown layout change the scroll range
   // after the commit above, so keep pinning while the reader is at the bottom.
@@ -418,8 +432,9 @@ function ProcessBoxRow({
           {pending
             ? t("{v1} 项步骤", { v1: pending.stepCount })
             : `${process.tools.length} ${t("个工具")}${
-                process.reasoning.length > 0 ||
-                parts.some((part) => part.kind === 'reasoning')
+                showReasoning &&
+                (process.reasoning.length > 0 ||
+                  parts.some((part) => part.kind === 'reasoning'))
                   ? t(" · 含思考")
                   : ''
               }`}
@@ -445,8 +460,8 @@ function ProcessBoxRow({
         <div className="process-filters" role="group" aria-label={t("按类型筛选")}>
           <button
             type="button"
-            className={`process-filter process-filter-all${filter === 'all' ? ' on' : ''}`}
-            aria-pressed={filter === 'all'}
+            className={`process-filter process-filter-all${activeFilter === 'all' ? ' on' : ''}`}
+            aria-pressed={activeFilter === 'all'}
             onClick={() => {
               // 换一种看法等于重新看最新一条：先回到贴底。
               stickRef.current = true
@@ -461,8 +476,8 @@ function ProcessBoxRow({
             <button
               key={chip.key}
               type="button"
-              className={`process-filter${filter === chip.key ? ' on' : ''}`}
-              aria-pressed={filter === chip.key}
+              className={`process-filter${activeFilter === chip.key ? ' on' : ''}`}
+              aria-pressed={activeFilter === chip.key}
               onClick={() => {
                 stickRef.current = true
                 onEngage?.()

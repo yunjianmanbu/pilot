@@ -11,6 +11,11 @@ import {
   runSettingsLaunch,
   type SettingsLaunch,
 } from './companion/handlers/ssh'
+import {
+  currentProxyProgram,
+  installSessionProxy,
+  sessionProxyStatus,
+} from './plugins/mac-session-proxy'
 import type {
   LocalPermissionId,
   LocalPermissionItem,
@@ -27,6 +32,7 @@ export const LOCAL_PERMISSION_IDS: readonly LocalPermissionId[] = [
   'local-network',
   'full-disk-access',
   'login-item',
+  'session-proxy',
 ]
 
 export function isLocalPermissionId(value: unknown): value is LocalPermissionId {
@@ -37,7 +43,7 @@ export function isLocalPermissionId(value: unknown): value is LocalPermissionId 
  * 各平台在该弹窗里列出的权限项。
  *
  * - Linux 只列 SSH：其余几项没有统一的设置页入口，也没有可靠的状态探测；
- * - macOS 列全七项；
+ * - macOS 列全八项（含仅在 macOS 上有的登录窗口会话代理）；
  * - Windows 列 SSH、通知、防火墙与开机启动（桌面操作走 UI Automation，不需要额外授权）。
  */
 export function localPermissionIds(platform: NodeJS.Platform): LocalPermissionId[] {
@@ -133,6 +139,8 @@ export interface LocalPermissionProbeOptions {
   screenStatus?: () => Promise<LocalPermissionStatus | null>
   /** 测试注入：系统登录项（开机自启）是否启用；返回 null 表示读不到。 */
   loginItem?: () => Promise<boolean | null> | boolean | null
+  /** 测试注入：登录窗口会话代理状态（默认读 LaunchAgent 与 socket）。 */
+  proxyStatus?: () => Promise<{ state?: string }>
 }
 
 /**
@@ -179,7 +187,11 @@ export async function listLocalPermissions(
   const platform = options.platform ?? process.platform
   const items: LocalPermissionItem[] = []
   for (const id of localPermissionIds(platform)) {
-    const canOpen = buildLocalPermissionLaunches(platform, id).length > 0
+    // 会话代理不是「打开设置页」而是就地安装，所以按钮由平台决定而不是由设置页命令决定。
+    const canOpen =
+      id === 'session-proxy'
+        ? platform === 'darwin'
+        : buildLocalPermissionLaunches(platform, id).length > 0
     let status: LocalPermissionStatus = 'unknown'
     let hint: string | undefined
     if (id === 'ssh') {
@@ -205,6 +217,14 @@ export async function listLocalPermissions(
       } catch {
         status = 'unknown'
       }
+    } else if (id === 'session-proxy') {
+      try {
+        const read = options.proxyStatus ?? (() => sessionProxyStatus({ platform }))
+        const state = (await read()).state
+        status = state === 'ready' ? 'ready' : state === 'unknown' || state === 'unsupported' ? 'unknown' : 'missing'
+      } catch {
+        status = 'unknown'
+      }
     }
     items.push({ id, status, canOpen, ...(hint ? { hint } : {}) })
   }
@@ -215,6 +235,8 @@ export interface LocalPermissionOpenOptions {
   platform?: NodeJS.Platform
   /** 测试注入：执行一次启动命令并返回退出码（起不来时返回 null）。 */
   run?: (command: string, args: string[]) => Promise<number | null>
+  /** 测试注入：会话代理安装时跑 osascript 的执行器。 */
+  proxyRun?: (command: string, args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>
 }
 
 export async function openLocalPermission(
@@ -232,6 +254,16 @@ export async function openLocalPermission(
       ...(result.reason ? { reason: result.reason } : {}),
       ...(result.hint ? { hint: result.hint } : {}),
     }
+  }
+  if (id === 'session-proxy') {
+    if (platform !== 'darwin') return { opened: false, reason: '只有 macOS 需要登录窗口会话代理' }
+    const program = await currentProxyProgram()
+    if (!program) return { opened: false, reason: '当前进程拿不到 Pilot 可执行文件的位置（源码模式下需要先进打包版）' }
+    const result = await installSessionProxy(program, options.proxyRun ? { run: options.proxyRun } : {})
+    if (result.ok) {
+      return { opened: true, message: '登录窗口会话代理已安装（随 Pilot 自己运行）：锁屏或登录窗口时也能抓屏并输入密码解锁。' }
+    }
+    return { opened: false, reason: result.message }
   }
   const launches = buildLocalPermissionLaunches(platform, id)
   if (launches.length === 0) {

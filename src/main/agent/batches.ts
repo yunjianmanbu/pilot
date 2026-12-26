@@ -133,6 +133,14 @@ class BatchController {
     return plan?.items.some((item) => item.runId === runId) ?? false
   }
 
+  /**
+   * 会话刚派出去的批次还没绑上 runId（arm 到 bind 之间）。下一批那次运行开头要
+   * 认得出它是这份计划自己的指令，而不是用户新开的活。
+   */
+  armedFor(sessionId: string): boolean {
+    return this.armed.has(sessionId)
+  }
+
   list(sessionId: string): BatchPlan | null {
     return this.store.batches(sessionId)
   }
@@ -527,6 +535,30 @@ class BatchController {
   }
 
   async clear(sessionId: string): Promise<void> {
+    this.armed.delete(sessionId)
+    await this.store.clearBatches(sessionId)
+    this.emit(sessionId)
+  }
+
+  /**
+   * 新指令开了新回合：上一回合留下的分批计划不再属于当前这一轮。
+   *
+   * 先把终态挂到上一轮的结果消息上（与链自己停住时同一处、同一格式，历史里仍
+   * 看得到停在第几批；那条消息已经挂过就不重复写），再从会话上清掉——面板与
+   * 手机端只跟着创建它的那条指令显示。
+   */
+  async archive(sessionId: string): Promise<void> {
+    const plan = this.store.batches(sessionId)
+    if (!plan) return
+    const messages = this.store.session(sessionId)?.messages ?? []
+    const lastAnswer = [...messages]
+      .reverse()
+      .find((message) => message.role === 'assistant' && message.content.trim() !== '')
+    if (lastAnswer) {
+      await this.store
+        .attachBatchesToMessage(sessionId, lastAnswer.id, plan)
+        .catch(() => undefined)
+    }
     this.armed.delete(sessionId)
     await this.store.clearBatches(sessionId)
     this.emit(sessionId)

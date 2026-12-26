@@ -454,46 +454,6 @@ describe('tool integration', () => {
     expect(JSON.stringify(run?.inputSchema)).toContain('"cdp"')
   })
 
-  it('runs a dynamic-tool step through executePilotTool', async () => {
-    const root = await workspace()
-    const host: ToolHost = {
-      root,
-      screenshotDir: root,
-      toolRegistry: {
-        list: async () => [],
-        register: async () => {
-          throw new Error('not used')
-        },
-        rollback: async () => {
-          throw new Error('not used')
-        },
-        promote: async () => {
-          throw new Error('not used')
-        },
-        run: async (name, args) => {
-          expect(name).toBe('probe-tool')
-          expect(args).toEqual({ target: 'app' })
-          return { ok: true, output: 'tool-ready' }
-        },
-      },
-      remember: async () => ({ id: 'memory-1' }),
-      updatePlan: () => undefined,
-      proposeSelfUpdate: async () => ({ version: 1 }),
-    }
-    const result = await executePilotTool(
-      DRIVE_RUN,
-      {
-        surfaceOrder: ['custom'],
-        steps: [{ do: 'tool', tool: 'probe-tool', toolArgs: { target: 'app' }, expectText: 'tool-ready' }],
-      },
-      host,
-      signal,
-    )
-    expect(result.ok).toBe(true)
-    expect(result.output).toContain('tool-ready')
-    expect(result.metadata?.['usedSurfaces']).toEqual(['custom'])
-  })
-
   it('probes through executePilotTool and reports surfaces', async () => {
     const root = await workspace()
     const host: ToolHost = {

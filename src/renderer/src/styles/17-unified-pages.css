@@ -543,7 +543,7 @@
   margin-bottom: var(--mk-gap, 14px);
 }
 
-/* ── 左下角入口页 B（批次 6：工具 / 技能 / 账号 / 专员 / 远程 / 定时） ──
+/* ── 左下角入口页 B（批次 6：工具 / 技能 / 账号 / 远程 / 定时） ──
    与批次 5 同一套骨架（页头 → 工具栏 → 内容区 → 空态/加载/错误）。这里补
    这几页独有的收尾规则，其余公共规则上面已经覆盖。 */
 
@@ -552,27 +552,6 @@
    选择器特异性和 10 号那条对齐（都排除页签与工具条），靠后加载胜出。 */
 .page.plugins-page.unified-page > * + *:not(.plugins-tabs):not(.plugins-toolbar) {
   margin-top: 0;
-}
-
-/* 专员页是「左列卡片 + 右列详情」的两栏固定布局：页头与正文的间隔改由
-   .unified-page 的 gap 承担，左列最上方新增一个与其它页同一外观的搜索框。 */
-.specialists-page.unified-page > .specialists-head {
-  margin-bottom: 0;
-  padding-bottom: 0;
-}
-
-.specialists-page .specialists-list-search {
-  flex: none;
-  width: 100%;
-  margin-bottom: 6px;
-}
-
-.specialists-page .specialists-empty {
-  margin: 0;
-}
-
-.specialists-page .specialists-empty .button {
-  margin-top: 6px;
 }
 
 /* 统一空态兼用旧类（.empty-panel / .all-todos-empty）时，以 17 号为准：

@@ -296,6 +296,33 @@ export function batchChainStopped(plan: BatchPlan | null): boolean {
   return !plan.items.some((item) => item.status === 'pending')
 }
 
+/**
+ * 上一份分批计划还算不算这一轮的。
+ *
+ * 与「本轮计划」（main/agent/plan.ts 的 shouldResetPlan）同一口径：分批计划跟着
+ * 创建它的那条指令记录走——真实用户的新指令开新回合，上一回合留下的批次（跑完
+ * 的、停在半路的）都是历史，面板与手机端不该在新的一轮里继续挂着它。续跑
+ * （control 消息：暂停后继续、步数用完的同批接力、未完成计划的自动续跑）沿用原
+ * 计划；批次自己发出的下一批也不是新指令，那是这份计划在往下走。
+ */
+export function batchCarriesOver(userMessage: { control?: boolean } | null | undefined): boolean {
+  return !userMessage || userMessage.control === true
+}
+
+export function shouldArchiveBatches(input: {
+  plan: BatchPlan | null
+  isReview?: boolean
+  userMessage: { control?: boolean } | null | undefined
+  /** 这一轮就是计划里某一批的运行（批次自己发出的指令），不是用户新开的活。 */
+  batchRun?: boolean
+}): boolean {
+  const { plan } = input
+  if (!plan || plan.items.length === 0) return false
+  if (input.isReview) return false
+  if (input.batchRun) return false
+  return !batchCarriesOver(input.userMessage)
+}
+
 export interface BatchProgress {
   total: number
   done: number

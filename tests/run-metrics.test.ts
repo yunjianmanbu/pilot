@@ -51,7 +51,6 @@ describe('run performance metrics', () => {
       messages: [{ role: 'user', content: 'read one file' }],
       tools,
       maxSteps: 4,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'file body' }),
     })
@@ -78,7 +77,6 @@ describe('run performance metrics', () => {
       messages: [{ role: 'user', content: 'answer' }],
       tools,
       maxSteps: 2,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: '' }),
     })
@@ -111,7 +109,6 @@ describe('run performance metrics', () => {
       messages: [{ role: 'user', content: 'read a' }],
       tools,
       maxSteps: 3,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'x' }),
     })
@@ -141,7 +138,6 @@ describe('run performance metrics', () => {
       tools,
       maxSteps: 6,
       maxContextTokens: 0,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({ ok: true, output: 'x'.repeat(400) }),
     })
@@ -170,7 +166,6 @@ describe('run performance metrics', () => {
       messages: [{ role: 'user', content: 'change and check' }],
       tools: checks,
       maxSteps: 6,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call }) => call.id === 'bad'
         ? { ok: false, output: '', error: 'assertion failed' }
@@ -199,7 +194,6 @@ describe('run performance metrics', () => {
         { name: 'run_command', description: 'run', inputSchema: { type: 'object', properties: {} }, risk: 'exec' },
       ],
       maxSteps: 4,
-      verificationGate: false,
       policy: () => 'auto',
       onVerification: (verification) => observations.push(verification),
       executeTool: async ({ call }) => call.name === 'write_file'
@@ -225,7 +219,6 @@ describe('run performance metrics', () => {
         { name: 'run_command', description: 'run', inputSchema: { type: 'object', properties: {} }, risk: 'exec' },
       ],
       maxSteps: 4,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async ({ call }) => call.name === 'apply_patch'
         ? { ok: true, output: 'edited' }

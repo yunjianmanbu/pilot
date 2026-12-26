@@ -4,7 +4,6 @@ import { SESSION_LINK_LIMIT } from '../../../shared/session-links'
 import { FavoriteToggle } from './FavoriteToggle'
 import type { BrowserAccountView } from '../../../shared/browser-accounts'
 import type {
-  DynamicToolInfo,
   FileNode,
   FilePreview,
   KnowledgePair,
@@ -131,14 +130,12 @@ function tabIcon(tab: ResourceTab, size = 13): ReactNode {
 export function toolSourceLabel(tool: ToolCatalogEntry): string {
   if (tool.source === 'builtin') return t('内置')
   if (tool.source === 'control') return t('控制')
-  if (tool.source === 'mcp') return tool.server ? `MCP · ${tool.server}` : 'MCP'
   if (tool.source === 'plugin') return tool.pluginName ? `${t('插件')} · ${tool.pluginName}` : t('插件')
-  return t('自写')
+  return t('工具')
 }
 
 /**
  * 工具说明：中文界面用清单里的中文说明，英文界面与没有中文的条目用原文。
- * 自写工具只有 Agent 写的一句说明，照样显示，不留空。
  */
 function toolDescription(tool: ToolCatalogEntry): string {
   if (getLocale() === 'en') return tool.description
@@ -321,10 +318,6 @@ export function SessionResourcesPanel({
 
   const [tools, setTools] = useState<ToolCatalogEntry[] | null>(null)
   const [activeTool, setActiveTool] = useState<string | null>(null)
-  // Dynamic tools carry the approval and run statistics the catalog omits;
-  // enable/disable, promote and delete act on these records.
-  const [dynamicTools, setDynamicTools] = useState<DynamicToolInfo[] | null>(null)
-  const [toolBusy, setToolBusy] = useState('')
 
   const [pairs, setPairs] = useState<KnowledgePair[] | null>(null)
   const [pairTotal, setPairTotal] = useState(0)
@@ -384,7 +377,6 @@ export function SessionResourcesPanel({
     setArtifactPreview(null)
     setLinks(null)
     setTools(null)
-    setDynamicTools(null)
     setPairs(null)
     setArtifacts(null)
     // 刷新前发出的「再加载」请求回来时不能把旧轮次写回来。
@@ -407,7 +399,6 @@ export function SessionResourcesPanel({
     const cached = readSessionResources(sessionId, resourceVersion)
     setLinks(cached?.links ?? null)
     setTools(cached?.tools ?? null)
-    setDynamicTools(cached?.dynamicTools ?? null)
     setPairs(cached?.knowledge?.pairs ?? null)
     setPairTotal(cached?.knowledge?.total ?? 0)
     setArtifacts(cached?.artifacts ?? null)
@@ -484,32 +475,13 @@ export function SessionResourcesPanel({
     }
   }, [sessionId, resourceVersion, workspacePath, refreshKey, toolsTick, onError])
 
-  // The catalog says what a run may call; the dynamic list is what the user can
-  // still enable, promote or delete, so the tools tab loads both.
-  useEffect(() => {
-    if (!workspacePath) return
-    let cancelled = false
-    loadSessionResource('dynamicTools', { sessionId: sessionId ?? '', resourceVersion, workspacePath })
-      .then((list) => {
-        if (!cancelled) setDynamicTools(list)
-      })
-      .catch(() => {
-        // 动态工具清单读不到不影响其余分类，工具 tab 显示空列表即可。
-        if (!cancelled) setDynamicTools([])
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [workspacePath, sessionId, resourceVersion, refreshKey, toolsTick])
-
   useEffect(() => {
     if (!workspacePath) return undefined
     return window.pilot.onEvent((event) => {
       if (event.type !== 'tools.changed' || event.workspacePath !== workspacePath) return
-      setDynamicTools(null)
       setTools(null)
-      // 只作废工具那两类，别把已经算好的链接与会话记录一起丢掉。
-      invalidateSessionResources(sessionId, ['tools', 'dynamicTools'])
+      // 只作废工具这一类，别把已经算好的链接与会话记录一起丢掉。
+      invalidateSessionResources(sessionId, ['tools'])
       // 在飞的请求也可能是变更前的清单，一并丢掉。
       invalidateResourceLoads()
       // 清单空了必须重拉，否则工具 tab 会一直停在空列表上。
@@ -668,29 +640,6 @@ export function SessionResourcesPanel({
     }
   }
 
-  /** Reload both tool views after an enable/promote/delete action. */
-  const reloadTools = async (): Promise<void> => {
-    const [catalog, dynamic] = await Promise.all([
-      sessionId ? window.pilot.toolsCatalog(sessionId) : Promise.resolve([]),
-      workspacePath ? window.pilot.listTools(workspacePath) : Promise.resolve([]),
-    ])
-    setTools(catalog)
-    setDynamicTools(dynamic)
-  }
-
-  const toolAction = async (key: string, run: () => Promise<unknown>): Promise<void> => {
-    if (toolBusy) return
-    setToolBusy(key)
-    try {
-      await run()
-      await reloadTools()
-    } catch (reason) {
-      onError(reason instanceof Error ? reason.message : String(reason))
-    } finally {
-      setToolBusy('')
-    }
-  }
-
   const parts = cwd === '.' ? [] : cwd.split('/')
   const crumbs = parts.map((part, index) => ({
     name: part,
@@ -706,12 +655,6 @@ export function SessionResourcesPanel({
     if (!tools || tools.length === 0) return null
     return tools.find((tool) => tool.name === activeTool) ?? tools[0] ?? null
   }, [activeTool, tools])
-
-  /** The editable record behind the selected catalog entry, if it has one. */
-  const activeDynamicTool = useMemo(() => {
-    if (!activeToolEntry || activeToolEntry.source !== 'dynamic' || !dynamicTools) return null
-    return dynamicTools.find((tool) => tool.name === activeToolEntry.name) ?? null
-  }, [activeToolEntry, dynamicTools])
 
   const needle = query.trim().toLowerCase()
   const visiblePairs = useMemo(() => {
@@ -986,7 +929,7 @@ export function SessionResourcesPanel({
       return emptyState(
         <WrenchIcon width={26} height={26} />,
         t('这个会话还没有可用工具'),
-        t('内置、MCP 与自写工具一旦对这次运行开放，就会出现在这里。'),
+        t('内置与插件工具一旦对这次运行开放，就会出现在这里。'),
       )
     }
     return (
@@ -1374,7 +1317,6 @@ export function SessionResourcesPanel({
   const renderToolsPreview = (): ReactNode => {
     if (!activeToolEntry) return <div className="resource-hint">{t('从左侧选择一个工具。')}</div>
     const tool = activeToolEntry
-    const schema = tool.inputSchema ? JSON.stringify(tool.inputSchema, null, 2) : ''
     return (
       <div className="resource-detail">
         <div className="resource-detail-head">
@@ -1390,123 +1332,9 @@ export function SessionResourcesPanel({
           </span>
         </div>
         <p className="resource-context">{toolDescription(tool) || t('这个工具没有写说明。')}</p>
-        {tool.targets && tool.targets.length > 0 ? (
-          <div className="resource-section">
-            <div className="resource-section-head">{t('可访问目标')}</div>
-            <div className="resource-targets">
-              {tool.targets.map((target) => (
-                <code key={target}>{target}</code>
-              ))}
-            </div>
-          </div>
-        ) : null}
-        {schema ? (
-          <div className="resource-section">
-            <div className="resource-section-head">{t('输入结构')}</div>
-            <pre className="resource-code">{schema}</pre>
-          </div>
-        ) : null}
-        {tool.version !== undefined ? (
-          <div className="resource-facts">
-            <span>{t('版本 {v1}', { v1: tool.version })}</span>
-          </div>
-        ) : null}
         <div className="resource-facts">
           <span>{t('当前会话调用 {v1} 次', { v1: tool.calls ?? 0 })}</span>
         </div>
-        {activeDynamicTool ? (
-          <div className="resource-section">
-            <div className="resource-section-head">{t('工具')}</div>
-            <div className="resource-facts">
-              <span>
-                {t('成功 {v1} · 失败 {v2}', {
-                  v1: activeDynamicTool.successCount,
-                  v2: activeDynamicTool.failureCount,
-                })}
-              </span>
-              <span>
-                {activeDynamicTool.lastRunAt
-                  ? t('上次运行 {v1}', { v1: formatRelative(activeDynamicTool.lastRunAt) })
-                  : t('尚未运行')}
-              </span>
-            </div>
-            <div className="resource-actions">
-              {activeDynamicTool.source === 'workspace' && activeDynamicTool.approved ? (
-                <button
-                  type="button"
-                  className="button small"
-                  disabled={Boolean(toolBusy)}
-                  onClick={() => {
-                    if (
-                      !window.confirm(
-                        t("把「{v1}」复制到全局工具目录？之后每个工作区都能使用它。", {
-                          v1: activeDynamicTool.name,
-                        }),
-                      )
-                    ) {
-                      return
-                    }
-                    void toolAction(activeDynamicTool.name, () =>
-                      window.pilot.promoteTool(workspacePath ?? '', activeDynamicTool.name),
-                    )
-                  }}
-                >
-                  {t('提升为全局')}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                className="button small"
-                disabled={Boolean(toolBusy)}
-                onClick={() =>
-                  void toolAction(activeDynamicTool.name, () =>
-                    window.pilot.setToolEnabled(
-                      workspacePath ?? '',
-                      activeDynamicTool.source,
-                      activeDynamicTool.name,
-                      !activeDynamicTool.enabled,
-                    ),
-                  )
-                }
-              >
-                {activeDynamicTool.enabled ? t('停用') : t('启用')}
-              </button>
-              <button
-                type="button"
-                className="button danger small"
-                disabled={Boolean(toolBusy)}
-                onClick={() => {
-                  if (
-                    !window.confirm(
-                      t("删除工具「{v1}」及其代码？这个操作不可撤销。", {
-                        v1: activeDynamicTool.name,
-                      }),
-                    )
-                  ) {
-                    return
-                  }
-                  void toolAction(activeDynamicTool.name, () =>
-                    window.pilot.removeTool(
-                      workspacePath ?? '',
-                      activeDynamicTool.source,
-                      activeDynamicTool.name,
-                    ),
-                  )
-                }}
-              >
-                {t('删除')}
-              </button>
-            </div>
-            {!activeDynamicTool.approved ? (
-              <div className="resource-note">
-                {t("代码在登记后发生了变化或自测未通过。Pilot 不能运行它，需重新调用 register_tool 登记。")}
-              </div>
-            ) : null}
-            {activeDynamicTool.lastError ? (
-              <div className="resource-note">{activeDynamicTool.lastError}</div>
-            ) : null}
-          </div>
-        ) : null}
         <div className="resource-note">
           {t('清单与运行时一致：这里看到的就是这次运行真实可用的工具集合。')}
         </div>

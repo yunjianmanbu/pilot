@@ -1834,6 +1834,14 @@ div.reasoning-block:hover {
   overflow: hidden;
 }
 
+/* 浅色下 --panel 与 --bg 同为 #fbfbfb：静态输入框的填充和页面同色，只剩
+   --shadow-soft 那圈很淡的投影，平时看不出框在哪（深色有 --panel 对 --bg 的
+   色阶差分层）。浅色非聚焦态补一条 --line 细线；聚焦态仍由 :focus-within
+   的强调色焦点环负责（10 号样式里另有透明描边的覆盖，别让细线顶掉它）。 */
+:root[data-theme='light'] .composer:not(:focus-within) {
+  border-color: var(--line);
+}
+
 .composer:focus-within {
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
   box-shadow: 0 0 0 3px var(--accent-faint), var(--shadow-soft);

@@ -8,9 +8,7 @@ import {
   writeSkill,
   type CreateSkillInput,
 } from '../src/main/agent/skills'
-import { loadMcpConfig, McpService, saveMcpServer } from '../src/main/agent/mcp'
 import {
-  CREATE_MCP_SERVER,
   CREATE_SKILL,
   executePilotTool,
   pilotTools,
@@ -21,11 +19,9 @@ import type { AgentToolDefinition, ToolCall } from '../src/shared/types'
 import { runAgentLoop, type ModelClient, type ModelRequest, type ModelResponse } from '../src/main/agent/loop'
 
 const cleanups: string[] = []
-const children: McpService[] = []
 const signal = new AbortController().signal
 
 afterEach(async () => {
-  for (const service of children.splice(0)) await service.dispose()
   while (cleanups.length) {
     const dir = cleanups.pop()
     if (dir) await rm(dir, { recursive: true, force: true })
@@ -37,25 +33,6 @@ async function workspace(): Promise<string> {
   cleanups.push(root)
   return root
 }
-
-const MOCK_SERVER = `
-const readline = require('node:readline')
-const rl = readline.createInterface({ input: process.stdin })
-function send(message) { process.stdout.write(JSON.stringify(message) + '\\n') }
-rl.on('line', (line) => {
-  let message
-  try { message = JSON.parse(line) } catch { return }
-  if (message.method === 'initialize') {
-    send({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'mock', version: '1' } } })
-  } else if (message.method === 'tools/list') {
-    send({ jsonrpc: '2.0', id: message.id, result: { tools: [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }] } })
-  } else if (message.method === 'tools/call') {
-    send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: 'echo:' + message.params.arguments.text }] } })
-  } else if (message.id !== undefined) {
-    send({ jsonrpc: '2.0', id: message.id, result: {} })
-  }
-})
-`
 
 function host(overrides: Partial<ToolHost> = {}): ToolHost {
   return {
@@ -76,9 +53,6 @@ describe('create_skill tool', () => {
     expect(Object.keys(skill?.inputSchema['properties'] as object)).toEqual(
       expect.arrayContaining(['name', 'description', 'body', 'whenToUse', 'overwrite']),
     )
-    const mcpTool = pilotTools.find((tool) => tool.name === CREATE_MCP_SERVER)
-    expect(mcpTool?.risk).toBe('write')
-    expect(mcpTool?.noVerification).toBe(true)
   })
 
   it('writes SKILL.md and makes the skill readable in the same session', async () => {
@@ -167,120 +141,6 @@ describe('create_skill tool', () => {
   })
 })
 
-describe('create_mcp_server tool', () => {
-  it('writes a new server, keeps existing entries and connects it', async () => {
-    const root = await workspace()
-    await mkdir(join(root, '.pilot'), { recursive: true })
-    await writeFile(
-      join(root, '.pilot', 'mcp.json'),
-      JSON.stringify({ servers: { keep: { command: 'node', args: ['keep.cjs'] } }, extra: 1 }),
-      'utf8',
-    )
-    const script = join(root, 'mock.cjs')
-    await writeFile(script, MOCK_SERVER, 'utf8')
-
-    const saved = await saveMcpServer(root, {
-      name: 'mock',
-      command: process.execPath,
-      args: [script],
-      env: { MOCK_TOKEN: 'abc' },
-      timeoutMs: 5_000,
-    })
-    expect(saved).toMatchObject({ name: 'mock', path: '.pilot/mcp.json', overwritten: false })
-    expect(saved.servers.sort()).toEqual(['keep', 'mock'])
-
-    const written = JSON.parse(await readFile(join(root, '.pilot', 'mcp.json'), 'utf8'))
-    expect(written.extra).toBe(1)
-    expect(written.servers.keep.command).toBe('node')
-    expect(written.servers.mock).toMatchObject({
-      command: process.execPath,
-      args: [script],
-      env: { MOCK_TOKEN: 'abc' },
-      timeoutMs: 5_000,
-    })
-
-    const service = new McpService()
-    children.push(service)
-    const tools = await service.connectServer(root, 'mock')
-    expect(tools.map((tool) => tool.name)).toEqual(['mcp__mock__echo'])
-    expect(service.has('mcp__mock__echo')).toBe(true)
-  })
-
-  it('exposes the new server tools through the tool call, without echoing env values', async () => {
-    const root = await workspace()
-    const script = join(root, 'mock.cjs')
-    await writeFile(script, MOCK_SERVER, 'utf8')
-    const service = new McpService()
-    children.push(service)
-
-    const result = await executePilotTool(
-      CREATE_MCP_SERVER,
-      {
-        name: 'mock',
-        command: process.execPath,
-        args: [script],
-        env: { MOCK_TOKEN: 'super-secret' },
-        timeoutMs: 5000,
-      },
-      host({
-        root,
-        createMcpServer: async (input) => {
-          const saved = await saveMcpServer(root, input)
-          const added = await service.connectServer(root, saved.name)
-          return { ...saved, enabled: true, tools: added.map((tool) => tool.name) }
-        },
-      }),
-      signal,
-    )
-
-    expect(result.ok).toBe(true)
-    expect(result.output).toContain('已添加 MCP 服务 mock')
-    expect(result.output).toContain('mcp__mock__echo')
-    expect(result.output).toContain('MOCK_TOKEN')
-    expect(result.output).not.toContain('super-secret')
-  })
-
-  it('refuses an unsafe config: bad name, bad env key, duplicate name, unparseable JSON', async () => {
-    const root = await workspace()
-    await expect(
-      saveMcpServer(root, { name: 'bad name', command: 'node' }),
-    ).rejects.toThrow(/MCP server name must match/)
-    await expect(
-      saveMcpServer(root, { name: 'ok', command: '  ' }),
-    ).rejects.toThrow(/command must be a non-empty/)
-    await expect(
-      saveMcpServer(root, { name: 'ok', command: 'node', env: { 'BAD-KEY': 'x' } }),
-    ).rejects.toThrow(/Env key BAD-KEY/)
-
-    await saveMcpServer(root, { name: 'ok', command: 'node' })
-    await expect(saveMcpServer(root, { name: 'ok', command: 'other' })).rejects.toThrow(
-      /already exists/,
-    )
-    const replaced = await saveMcpServer(root, {
-      name: 'ok',
-      command: 'other',
-      overwrite: true,
-    })
-    expect(replaced.overwritten).toBe(true)
-
-    await mkdir(join(root, '.pilot'), { recursive: true })
-    await writeFile(join(root, '.pilot', 'mcp.json'), '{ not json', 'utf8')
-    await expect(saveMcpServer(root, { name: 'second', command: 'node' })).rejects.toThrow(
-      /not valid JSON/,
-    )
-  })
-
-  it('keeps the config readable by loadMcpConfig after a write', async () => {
-    const root = await workspace()
-    await saveMcpServer(root, { name: 'a', command: 'node', args: ['a.cjs'], timeoutMs: 3_000 })
-    await saveMcpServer(root, { name: 'b', command: 'node', args: ['b.cjs'] })
-    const config = await loadMcpConfig(root)
-    expect(Object.keys(config).sort()).toEqual(['a', 'b'])
-    expect(config['a']).toMatchObject({ command: 'node', args: ['a.cjs'], timeoutMs: 3_000 })
-    expect(config['b']?.timeoutMs).toBe(20_000)
-  })
-})
-
 describe('run loop tool refresh', () => {
   function tool(name: string, risk: AgentToolDefinition['risk']): AgentToolDefinition {
     return { name, description: name, inputSchema: { type: 'object', properties: {} }, risk }
@@ -318,7 +178,6 @@ describe('run loop tool refresh', () => {
       messages: [{ role: 'user', content: 'go' }],
       tools: base,
       maxSteps: 5,
-      verificationGate: false,
       policy: () => 'auto',
       pullTools: () => {
         pulled += 1
@@ -349,7 +208,6 @@ describe('run loop tool refresh', () => {
       messages: [{ role: 'user', content: 'go' }],
       tools: before,
       maxSteps: 5,
-      verificationGate: false,
       policy: () => 'auto',
       pullTools: () => {
         pulled += 1
@@ -387,7 +245,6 @@ describe('run loop tool refresh', () => {
       messages: [{ role: 'user', content: 'go' }],
       tools: base,
       maxSteps: 5,
-      verificationGate: false,
       policy: () => 'auto',
       pullTools: () => {
         pulled += 1
@@ -423,7 +280,6 @@ describe('run loop tool refresh', () => {
       messages: [{ role: 'user', content: 'go' }],
       tools: base,
       maxSteps: 5,
-      verificationGate: false,
       policy: () => 'auto',
       // A fresh array of equivalent definitions each step, the shape an MCP
       // server list takes when nothing actually changed.
@@ -450,7 +306,6 @@ describe('run loop tool refresh', () => {
       messages: [{ role: 'user', content: 'go' }],
       tools: withMcp,
       maxSteps: 5,
-      verificationGate: false,
       policy: () => 'auto',
       pullTools: () => {
         pulled += 1
@@ -465,13 +320,14 @@ describe('run loop tool refresh', () => {
     expect(names).toEqual(['read_file', 'update_plan'])
   })
 
-  it('does not arm the verification gate for tools marked noVerification', async () => {
+  it('does not count tools marked noVerification as a code change to verify', async () => {
     const docs: AgentToolDefinition[] = [
       { ...tool('create_skill', 'write'), noVerification: true },
-      tool('update_plan', 'control'),
+      tool('run_command', 'exec'),
     ]
     const model = scripted([
       response('', [call('c1', 'create_skill', { path: '.pilot/skills/x/SKILL.md' })]),
+      response('', [call('r1', 'run_command', { command: 'pnpm', args: ['test'] })]),
       response('done'),
     ])
     const result = await runAgentLoop({
@@ -484,12 +340,7 @@ describe('run loop tool refresh', () => {
     })
 
     expect(result.status).toBe('completed')
-    const prompted = model.requests
-      .slice(1)
-      .some((request: ModelRequest) =>
-        request.messages.some((message) => message.content.includes('[验证检查]')),
-      )
-    expect(prompted).toBe(false)
+    expect(result.checked).toBe(false)
   })
 })
 
@@ -545,7 +396,6 @@ describe('run loop entry point hint', () => {
       messages: [{ role: 'user', content: 'run the tests' }],
       tools: [tool('run_command')],
       maxSteps: 5,
-      verificationGate: false,
       workspaceRoot: root,
       policy: () => 'auto',
       executeTool: async () => ({
@@ -577,7 +427,6 @@ describe('run loop entry point hint', () => {
       messages: [{ role: 'user', content: 'run the tests' }],
       tools: [tool('run_command')],
       maxSteps: 6,
-      verificationGate: false,
       workspaceRoot: root,
       policy: () => 'auto',
       executeTool: async () => ({
@@ -607,7 +456,6 @@ describe('run loop entry point hint', () => {
       messages: [{ role: 'user', content: 'run the tests' }],
       tools: [tool('run_command')],
       maxSteps: 5,
-      verificationGate: false,
       workspaceRoot: root,
       policy: () => 'auto',
       // Exit code 1 is a real test failure, not a missing toolchain: the hint
@@ -630,7 +478,6 @@ describe('run loop entry point hint', () => {
       messages: [{ role: 'user', content: 'run the tests' }],
       tools: [tool('run_command')],
       maxSteps: 5,
-      verificationGate: false,
       policy: () => 'auto',
       executeTool: async () => ({
         ok: false,
@@ -653,7 +500,6 @@ describe('run loop entry point hint', () => {
       messages: [{ role: 'user', content: 'run the tests' }],
       tools: [tool('run_command')],
       maxSteps: 5,
-      verificationGate: false,
       workspaceRoot: root,
       policy: () => 'auto',
       executeTool: async () => ({

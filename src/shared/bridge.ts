@@ -18,6 +18,9 @@ import type {
   MessageDelivery,
   MessageOptions,
   MessageSearchFilter,
+  ObserverAnswer,
+  ObserverBrief,
+  ObserverScope,
   ModuleCheckSettings,
   PilotBridge,
   PluginCreateInput,
@@ -323,6 +326,14 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     ) => invoke('pilot:session-page', sessionId, before, limit, options),
     getSessionProcess: (sessionId: string, runId: string, limit?: number) =>
       invoke('pilot:session-process', sessionId, runId, limit),
+    observerBrief: (sessionId: string, scope?: ObserverScope, workspacePath?: string) =>
+      invoke('pilot:observer-brief', sessionId, scope, workspacePath),
+    observerAsk: (
+      sessionId: string,
+      question: string,
+      scope?: ObserverScope,
+      workspacePath?: string,
+    ) => invoke('pilot:observer-ask', sessionId, question, scope, workspacePath),
     getSessionAround: (sessionId: string, messageId: string, limit?: number) =>
       invoke('pilot:session-around', sessionId, messageId, limit),
     searchMessages: (query: string, limit?: number, filter?: MessageSearchFilter) =>
@@ -489,29 +500,6 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
     addFavoriteFile: (input) => invoke('pilot:favorite-add', input),
     removeFavoriteFile: (id: string) => invoke('pilot:favorite-remove', id),
 
-    specialists: () => invoke('pilot:specialists-list'),
-    saveSpecialist: (input) => invoke('pilot:specialist-save', input),
-    removeSpecialist: (id: string) => invoke('pilot:specialist-remove', id),
-    openSpecialistDesk: (id: string) => invoke('pilot:specialist-desk', id),
-    bindSpecialist: (id: string, sessionId: string) =>
-      invoke('pilot:specialist-bind', id, sessionId),
-    specialistDispatches: (specialistId?: string) =>
-      invoke('pilot:specialist-dispatches', specialistId),
-    /** 余量四个数字：上限 / 在跑 / 排队 / 余量。右栏工作台靠它显示资源。 */
-    specialistCapacity: (specialistId: string) =>
-      invoke('pilot:specialist-capacity', specialistId),
-    recordSpecialistDispatch: (input) => invoke('pilot:specialist-dispatch-record', input),
-    removeSpecialistDispatch: (id: string, specialistId?: string) =>
-      invoke('pilot:specialist-dispatch-remove', id, specialistId),
-    clearSpecialistDispatches: (specialistId: string) =>
-      invoke('pilot:specialist-dispatch-clear', specialistId),
-    cancelSpecialistDispatch: (id: string, specialistId?: string) =>
-      invoke('pilot:specialist-dispatch-cancel', id, specialistId),
-    redispatchSpecialistDispatch: (id: string, specialistId?: string) =>
-      invoke('pilot:specialist-dispatch-redispatch', id, specialistId),
-    cleanupSpecialistDispatches: (specialistId?: string) =>
-      invoke('pilot:specialist-dispatch-cleanup', specialistId),
-
     listScheduledTasks: (sessionId: string) =>
       invoke('pilot:scheduled-list', sessionId),
     allScheduledTasks: () => invoke('pilot:scheduled-all'),
@@ -617,13 +605,6 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
       invoke('pilot:global-profile-delete', profileId),
     openGlobalInstructions: () => invoke('pilot:global-instructions-open'),
 
-    listTools: (path: string) => invoke('pilot:tools-list', path),
-    setToolEnabled: (path: string, source, name: string, enabled: boolean) =>
-      invoke('pilot:tool-enabled', path, source, name, enabled),
-    removeTool: (path: string, source, name: string) =>
-      invoke('pilot:tool-remove', path, source, name),
-    promoteTool: (path: string, name: string) =>
-      invoke('pilot:tool-promote', path, name),
 
     plugins: {
       overview: (workspace: string) => invoke('pilot:plugins-overview', workspace),

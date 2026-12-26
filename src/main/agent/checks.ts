@@ -2,19 +2,47 @@ import { access, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 /**
- * Best-effort discovery of the narrow checks a project already defines.
- * The result is injected into the verification reminder; it never runs
- * anything on its own.
- */
-
-/**
- * Best-effort recognition of commands that actually verify a change. Used for
- * the completion contract: a write followed by `ls` is not "verified".
- * Projects with unusual tooling can still explain why no check applies; the
- * gate only asks once and never blocks completion.
+ * Best-effort recognition of commands that actually verify a change. The result
+ * only describes the run — a write followed by `ls` is not "verified" — and
+ * nothing is enforced on it.
  */
 const VERIFICATION_COMMAND =
   /(?:^|[\s;&|])(?:vitest|jest|mocha|pytest|rspec|phpunit|php\s+artisan\s+test|mix\s+test|tsc|eslint|stylelint|biome|cargo\s+(?:test|check|clippy)|go\s+(?:test|vet)|dotnet\s+test|mvn\s+(?:test|verify)|gradlew?(?:\.bat)?\s+(?:test|check)|make\s+(?:test|check)|node\s+(?:--test\b|[^\s;&|]*\.(?:test|spec)\.[cm]?js\b)|(?:node|python3?|py|ruby)\s+[^\s;&|]+\.(?:[cm]?[jt]s|py|rb)\b|(?:python3?|py)\s+-m\s+(?:pytest|unittest|nose2?|tox)\b|(?:go|cargo|dotnet)\s+run\b|(?:pnpm|npm|yarn|bun)(?:\.cmd)?\s+(?:(?:run|exec|dlx)\s+)?(?:test|typecheck|lint|build|vitest|jest|tsc|eslint)(?![:\\w-])|playwright\s+test\b|cypress\s+run\b|(?:wdio|detox)\s+(?:run|test)\b|(?:pnpm|npm|yarn|bun)(?:\.cmd)?\s+(?:(?:run|exec|dlx)\s+)?(?:test:e2e|e2e)(?![:\\w-]))\b/i
+
+/**
+ * A one-off inline assertion (`node -e "assert…"`, `python -c "assert …"`)
+ * proves a change the way a runner does, without writing a script file. It must
+ * name an interpreter at the start of a segment AND carry an assertion, so a
+ * bare `node -e "console.log(1)"` is not counted as verification.
+ */
+const INLINE_ASSERTION =
+  /(?:^|&&|\|\||[;|\n])\s*(?:node\s+(?:--input-type=module\s+)?(?:-e|--eval|-p|--print)|(?:python3?|py|ruby)\s+(?:-c|-e)|(?:bun|deno)\s+(?:-e|eval)|npx\s+tsx\s+(?:-e|--eval))\s+[\s\S]*?(?:\bassert\b|assert\(|expect\(|raise\s+\w*Error|throw new Error)/i
+
+/** True when a shell command is a one-off inline probe that asserts an expectation. */
+export function isInlineAssertCommand(command: string): boolean {
+  return command.trim() !== '' && INLINE_ASSERTION.test(command)
+}
+
+/**
+ * A one-off inline probe that reads the workspace's own code instead of judging it:
+ * it imports a relative module (`./src/x.js`) and prints the value.
+ *
+ * The prompt now asks for print-only probes (an assert with a guessed expected
+ * value failed in half of the recorded probes: cov4+cov5 inline-assert class,
+ * cov7 4 of 8 tool errors), so the run evidence must still count such a probe
+ * as a check: pointing the interpreter at a module and printing its result is
+ * the same evidence an assertion gave, without the throw. A bare
+ * `node -e "console.log(1)"` imports nothing relative and stays unverified.
+ */
+const INLINE_PROBE =
+  /(?:^|&&|\|\||[;|\n])\s*(?:node\s+(?:--input-type=module\s+)?(?:-e|--eval)|(?:python3?|py|ruby)\s+(?:-c|-e)|(?:bun|deno)\s+(?:-e|eval))\s+[\s\S]*?(?:from\s+['"]\.{1,2}\/|require\(\s*['"]\.{1,2}\/|import\(\s*['"]\.{1,2}\/)[\s\S]*?(?:console\.log|print\(|JSON\.stringify)/i
+
+/** True when a shell command is a one-off inline probe that prints workspace code. */
+
+/** True when a shell command is any one-off inline probe (assert or print style). */
+export function isInlineProbeCommand(command: string): boolean {
+  return command.trim() !== '' && (INLINE_ASSERTION.test(command) || INLINE_PROBE.test(command))
+}
 
 /**
  * A runner summary in the output is proof that a test suite really executed,
@@ -243,6 +271,12 @@ function classifySegment(segment: string, depth = 0): SegmentKind {
 }
 
 export function isVerificationCommand(command: string): boolean {
+  // A one-off inline assertion proves a change as well as a runner does, and it
+  // does not write a script file. Matched against the whole line because the
+  // assertion usually sits behind a `;` inside the quoted script, which the
+  // segment split below would cut in half.
+  if (INLINE_ASSERTION.test(command)) return true
+  if (INLINE_PROBE.test(command)) return true
   for (const segment of command.split(SEGMENT_BREAK)) {
     const trimmed = segment.trim()
     if (!trimmed) continue
@@ -251,121 +285,6 @@ export function isVerificationCommand(command: string): boolean {
     if (kind === 'runner' && VERIFICATION_COMMAND.test(trimmed)) return true
   }
   return false
-}
-
-export async function detectCheckCommands(root: string): Promise<string> {
-  const exists = async (file: string): Promise<boolean> => {
-    try {
-      await access(join(root, file))
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  const parts: string[] = []
-  // The project's own entrypoint comes first: when a repo ships one, that is
-  // the only command its authors trust, and naming it saves the model a step
-  // spent reading the script just to find out how tests run here.
-  for (const candidate of ENTRY_SCRIPT_CANDIDATES) {
-    if (await exists(candidate)) {
-      parts.push(candidate.endsWith('.py') ? `python ${candidate}` : `./${candidate}`)
-      break
-    }
-  }
-  if (await exists('tox.ini')) parts.push('tox')
-  if (await exists('noxfile.py')) parts.push('nox')
-  if ((await exists('justfile')) || (await exists('Justfile'))) parts.push('just test')
-
-  let scripts: Record<string, unknown> = {}
-  try {
-    const raw = await readFile(join(root, 'package.json'), 'utf8')
-    const parsed: unknown = JSON.parse(raw)
-    if (parsed && typeof parsed === 'object') {
-      const value = (parsed as Record<string, unknown>)['scripts']
-      if (value && typeof value === 'object') scripts = value as Record<string, unknown>
-    }
-  } catch {
-    scripts = {}
-  }
-
-  if (Object.keys(scripts).length > 0) {
-    const manager = await packageManager(root)
-    const packageParts: string[] = []
-    for (const name of ['typecheck', 'test', 'lint'] as const) {
-      if (typeof scripts[name] === 'string') {
-        packageParts.push(manager === 'npm' ? `npm run ${name}` : `${manager} ${name}`)
-      }
-    }
-    if (packageParts.length === 0 && typeof scripts['build'] === 'string') {
-      packageParts.push(manager === 'npm' ? 'npm run build' : `${manager} build`)
-    }
-    parts.push(...packageParts)
-  }
-
-  if (parts.length === 0) {
-    const makefile = await readFile(join(root, 'Makefile'), 'utf8').catch(() => '')
-    if (/^test:/m.test(makefile)) parts.push('make test')
-  }
-  return parts.slice(0, 4).join('；')
-}
-
-/**
- * Files whose correctness a static check cannot see: layout, styling, interaction.
- * Only these are worth starting the app for; a value change, a main-process
- * branch or a build script is proven by a command that returns in seconds.
- */
-const VISUAL_CHANGE = /\.(?:tsx|jsx|vue|svelte|astro|css|scss|sass|less|styl|html?)$/i
-
-/** Paths that already are tests: running those files beats running the suite. */
-const TEST_FILE_PATH = /(?:^|[\\/])(?:tests?|__tests__|specs?)[\\/]|\.(?:test|spec)\.[cm]?[jt]sx?$/i
-
-/** A hint written as prose with alternatives instead of a plain command list. */
-const NARRATIVE_HINT = /不要|例如|建议|或者|或\s*\{/
-
-/**
- * Turns the project-wide check list into the one command that proves this change.
- *
- * The project hint names everything the repo can run (`pnpm typecheck；pnpm test`),
- * and a model that follows it literally reruns the whole suite after every edit:
- * on this repo that chain is instructions-size, i18n, appearance-css and then
- * every test file. Narrowing here is the difference between seconds and minutes
- * per edit, and it never hides a check — the full list is still one lookup away.
- *
- * Order of preference: the edited test files themselves, then a typecheck/lint
- * style entry, then whatever the project named first. Visual files add one line
- * asking for a single app launch for the whole run instead of one per tweak.
- */
-export function narrowVerificationHint(changedPaths: string[], projectHint: string): string {
-  const raw = (projectHint ?? '').trim()
-  const paths = (changedPaths ?? []).map((path) => path.replace(/\\/g, '/')).filter(Boolean)
-  const testFiles = paths.filter((path) => TEST_FILE_PATH.test(path))
-  const visual = paths.some((path) => VISUAL_CHANGE.test(path) && !TEST_FILE_PATH.test(path))
-  const parts = raw
-    .split('；')
-    .map((part) => part.trim())
-    .filter(Boolean)
-  // A hint that already explains itself — the subagent one lists alternatives and
-  // says outright not to run the suite — is narrower than anything derived from
-  // its first fragment, so splitting it would cost the model the other options.
-  if (parts.some((part) => NARRATIVE_HINT.test(part))) return raw
-
-  let advice = ''
-  const runner = parts.find((part) => /\b(?:vitest|jest|playwright)\b/i.test(part))
-  if (testFiles.length > 0 && runner) {
-    // Only splice file names onto a runner that accepts them; appending paths to
-    // `pnpm test` would land on whichever script the chain starts with.
-    const binary = /\bjest\b/i.test(runner) ? 'npx jest' : /\bplaywright\b/i.test(runner) ? 'npx playwright test' : 'npx vitest run'
-    advice = `${binary} ${testFiles.slice(0, 3).join(' ')}`
-  } else if (parts.length > 0) {
-    advice = parts.find((part) => /typecheck|\btsc\b|\bcheck\b|\blint\b/i.test(part)) ?? parts[0]!
-  }
-
-  if (visual) {
-    const merged = '界面改动本轮合并一次启动验收，不要每改一处起一次'
-    advice = advice ? `${advice}（${merged}）` : merged
-  }
-  return advice
 }
 
 /**

@@ -549,9 +549,11 @@ export function registerSessionIpc(ctx: IpcContext): void {
    *
    * The in-app parsers recover text and nothing else, which is not enough to
    * judge a layout before editing it. This channel converts the file with the
-   * office suite installed on this machine (WPS → Office → LibreOffice) and
-   * returns the PDF bytes; the renderer paints them with the PDF pager it
-   * already uses, so no new protocol or web preferences are involved.
+   * bundled LibreOffice (an installed LibreOffice is the fallback) and returns
+   * the PDF bytes; the renderer paints them with the PDF pager it already uses,
+   * so no new protocol or web preferences are involved. A local WPS / Microsoft
+   * Office is never driven from here: opening with the system application stays
+   * the user's own explicit action.
    *
    * File access stays behind `resolveExisting`, exactly like `pilot:file-open`:
    * only a path the workspace jail allows can reach an office application.

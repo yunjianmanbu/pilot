@@ -106,6 +106,11 @@ export function BatchesPanel({
     onBusyChange?.(plan?.items.some((item) => item.status === 'running') ?? false)
   }, [plan, onBusyChange])
 
+  // 分批任务跟着创建它的那条指令记录走：最新一条指令没有建过分批计划（旧计划已
+  // 随上一回合归档）时整块不渲染——「还没有分批计划」的提示行也不留，老会话不该
+  // 每一轮都挂着上一次的分批进度。
+  if (!plan || plan.items.length === 0) return null
+
   const run = async (label: string, action: () => Promise<unknown>) => {
     setBusy(label)
     setError('')
@@ -156,13 +161,11 @@ export function BatchesPanel({
 
   const summary = current
     ? t('第 {v1}/{v2} 批 · 进行中', { v1: current.index, v2: progress.total })
-    : plan && progress.total > 0
-      ? t('共 {v1} 批 · 完成 {v2} · 失败 {v3}', {
-          v1: progress.total,
-          v2: progress.done,
-          v3: progress.failed,
-        })
-      : t('还没有分批计划')
+    : t('共 {v1} 批 · 完成 {v2} · 失败 {v3}', {
+        v1: progress.total,
+        v2: progress.done,
+        v3: progress.failed,
+      })
 
   return (
     <details
@@ -179,124 +182,113 @@ export function BatchesPanel({
           {t('分批任务')}
         </span>
         <span className="todo-summary-text">{summary}</span>
-        {plan && progress.total > 0 ? (
-          <span
-            className="batches-ratio"
-            title={t('已完成 {v1} / 共 {v2} 批', { v1: progress.done, v2: progress.total })}
-          >
-            {Math.round(progress.ratio * 100)}%
-          </span>
-        ) : null}
+        <span
+          className="batches-ratio"
+          title={t('已完成 {v1} / 共 {v2} 批', { v1: progress.done, v2: progress.total })}
+        >
+          {Math.round(progress.ratio * 100)}%
+        </span>
       </summary>
 
       <div className="batches-body">
-        {plan === undefined ? null : plan === null || plan.items.length === 0 ? (
-          <div className="schedule-empty">
-            <LayersIcon width={14} height={14} />
-            {t('还没有分批计划：让 Pilot 用 plan_batches 把大任务拆成每批一次独立运行，它跑完一批会自动接着下一批。')}
-          </div>
-        ) : (
-          <>
-            <div className="batches-bar" role="progressbar" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.done}>
-              <span style={{ width: `${Math.round(progress.ratio * 100)}%` }} />
-            </div>
+        <div className="batches-bar" role="progressbar" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.done}>
+          <span style={{ width: `${Math.round(progress.ratio * 100)}%` }} />
+        </div>
 
-            <div className="batches-actions">
-              {pending ? (
+        <div className="batches-actions">
+          {pending ? (
+            <button
+              type="button"
+              className="batches-btn is-start"
+              disabled={busy !== ''}
+              onClick={() => void start(pending)}
+            >
+              {busy === pending.id ? (
+                <i className="spinner tiny" />
+              ) : (
+                <PlayIcon width={12} height={12} />
+              )}
+              {t('开始第 {v1} 批', { v1: pending.index })}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={`batches-btn${plan.autoAdvance ? ' is-active' : ''}`}
+            disabled={busy !== ''}
+            onClick={() => void toggleAuto(!plan.autoAdvance)}
+            title={t('开着时：一批正常结束就自动发下一批，不需要人守在这里')}
+          >
+            <PauseIcon width={12} height={12} />
+            {plan.autoAdvance ? t('自动推进已开') : t('自动推进已关')}
+          </button>
+          <button
+            type="button"
+            className="batches-btn"
+            disabled={busy !== ''}
+            onClick={() => void clear()}
+            title={t('清空这份计划，已有的批次记录一起删掉')}
+          >
+            <TrashIcon width={12} height={12} />
+            {t('清空')}
+          </button>
+        </div>
+
+        {autoStartHint && current ? (
+          <div className="batches-hint">
+            {t('第 {v1} 批正在跑，结束后自动开始第 {v2} 批。', {
+              v1: current.index,
+              v2: Math.min(progress.total, current.index + 1),
+            })}
+          </div>
+        ) : null}
+
+        <div className="todo-list batches-list">
+          {plan.items.map((item) => (
+            <div className={`todo-item batches-item is-${item.status}`} key={item.id}>
+              <span className="batches-index">{item.index}</span>
+              <span className="batches-main">
+                <span className="batches-title">{item.title}</span>
+                {item.pages && item.pages.length > 0 ? (
+                  <span className="batches-pages">
+                    {t('{v1} 个页面', { v1: item.pages.length })}
+                  </span>
+                ) : null}
+                {item.note ? <span className="batches-note">{item.note}</span> : null}
+              </span>
+              <span className={`batches-status is-${item.status}`}>
+                {STATUS_TEXT[item.status]}
+              </span>
+              {item.status === 'failed' ? (
                 <button
                   type="button"
-                  className="batches-btn is-start"
+                  className="batches-btn is-tiny"
                   disabled={busy !== ''}
-                  onClick={() => void start(pending)}
+                  onClick={() => void retry(item)}
+                  title={t('回到待跑并立刻再试一次')}
                 >
-                  {busy === pending.id ? (
+                  {busy === item.id ? (
                     <i className="spinner tiny" />
                   ) : (
-                    <PlayIcon width={12} height={12} />
+                    <RefreshIcon width={12} height={12} />
                   )}
-                  {t('开始第 {v1} 批', { v1: pending.index })}
+                  {t('重试')}
                 </button>
               ) : null}
-              <button
-                type="button"
-                className={`batches-btn${plan.autoAdvance ? ' is-active' : ''}`}
-                disabled={busy !== ''}
-                onClick={() => void toggleAuto(!plan.autoAdvance)}
-                title={t('开着时：一批正常结束就自动发下一批，不需要人守在这里')}
-              >
-                <PauseIcon width={12} height={12} />
-                {plan.autoAdvance ? t('自动推进已开') : t('自动推进已关')}
-              </button>
-              <button
-                type="button"
-                className="batches-btn"
-                disabled={busy !== ''}
-                onClick={() => void clear()}
-                title={t('清空这份计划，已有的批次记录一起删掉')}
-              >
-                <TrashIcon width={12} height={12} />
-                {t('清空')}
-              </button>
+              {item.status === 'pending' ? (
+                <button
+                  type="button"
+                  className="batches-btn is-tiny"
+                  disabled={busy !== ''}
+                  onClick={() => void skip(item)}
+                  title={t('这一批不跑了，标记为已跳过')}
+                >
+                  <XIcon width={12} height={12} />
+                  {t('跳过')}
+                </button>
+              ) : null}
             </div>
-
-            {autoStartHint && current ? (
-              <div className="batches-hint">
-                {t('第 {v1} 批正在跑，结束后自动开始第 {v2} 批。', {
-                  v1: current.index,
-                  v2: Math.min(progress.total, current.index + 1),
-                })}
-              </div>
-            ) : null}
-
-            <div className="todo-list batches-list">
-              {plan.items.map((item) => (
-                <div className={`todo-item batches-item is-${item.status}`} key={item.id}>
-                  <span className="batches-index">{item.index}</span>
-                  <span className="batches-main">
-                    <span className="batches-title">{item.title}</span>
-                    {item.pages && item.pages.length > 0 ? (
-                      <span className="batches-pages">
-                        {t('{v1} 个页面', { v1: item.pages.length })}
-                      </span>
-                    ) : null}
-                    {item.note ? <span className="batches-note">{item.note}</span> : null}
-                  </span>
-                  <span className={`batches-status is-${item.status}`}>
-                    {STATUS_TEXT[item.status]}
-                  </span>
-                  {item.status === 'failed' ? (
-                    <button
-                      type="button"
-                      className="batches-btn is-tiny"
-                      disabled={busy !== ''}
-                      onClick={() => void retry(item)}
-                      title={t('回到待跑并立刻再试一次')}
-                    >
-                      {busy === item.id ? (
-                        <i className="spinner tiny" />
-                      ) : (
-                        <RefreshIcon width={12} height={12} />
-                      )}
-                      {t('重试')}
-                    </button>
-                  ) : null}
-                  {item.status === 'pending' ? (
-                    <button
-                      type="button"
-                      className="batches-btn is-tiny"
-                      disabled={busy !== ''}
-                      onClick={() => void skip(item)}
-                      title={t('这一批不跑了，标记为已跳过')}
-                    >
-                      <XIcon width={12} height={12} />
-                      {t('跳过')}
-                    </button>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-          </>
-        )}
+          ))}
+        </div>
 
         {error ? <div className="schedule-error">{error}</div> : null}
       </div>

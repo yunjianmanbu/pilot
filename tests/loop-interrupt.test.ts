@@ -52,7 +52,6 @@ describe('pausing a run does not report tool failures', () => {
       tools,
       maxSteps: 3,
       signal: controller.signal,
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         events.push(event)
@@ -87,7 +86,6 @@ describe('pausing a run does not report tool failures', () => {
       messages: [{ role: 'user', content: '跑测试' }],
       tools,
       maxSteps: 3,
-      verificationGate: false,
       policy: () => 'auto',
       emit: (event: LoopEvent) => {
         events.push(event)
@@ -117,7 +115,6 @@ describe('pausing a run does not report tool failures', () => {
       messages: [{ role: 'user', content: '清理' }],
       tools,
       maxSteps: 3,
-      verificationGate: false,
       policy: () => 'ask',
       requestApproval: async () => ({
         approved: false,

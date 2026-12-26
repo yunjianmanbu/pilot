@@ -51,13 +51,12 @@ describe('分批面板不许自动展开', () => {
     expect(toggle).toContain('event.currentTarget.open')
   })
 
-  it('没有批次读进来时渲染成收起，并给出说明', () => {
+  it('没有批次读进来时整块不渲染（连同「还没有分批计划」的空占位）', () => {
+    // 分批面板跟着创建它的那条指令走：这一轮没建过分批计划就不显示，
+    // 不让老会话每一轮都挂着一块空面板。
     const html = renderToStaticMarkup(
       <BatchesPanel sessionId="s1" autoStartHint={false} onNotice={vi.fn()} />,
     )
-    const details = /<details[^>]*>/.exec(html)?.[0] ?? ''
-    expect(details).toContain('batches-panel')
-    expect(details).not.toContain('open')
-    expect(html).toContain('还没有分批计划')
+    expect(html).toBe('')
   })
 })

@@ -1,103 +1,433 @@
 /**
- * `.xlsx` → plain tables the preview can draw.
+ * `.xlsx` → read-only FortuneSheet data.
  *
- * `read-excel-file` already parses the OPC package, the shared string table and
- * the cell types, so this module only adds the two things a preview needs: a
- * hard cap so a 200k-row export cannot freeze the renderer, and a formatter for
- * the values that are not plain strings (numbers, booleans, dates).
+ * The same pipeline DeepSeek Harness uses for its spreadsheet preview: ExcelJS
+ * reads the OPC package (shared strings, styles, merges, column widths, number
+ * formats), the cells are turned into FortuneSheet's `Sheet[]` model, and the
+ * renderer draws them as a real spreadsheet instead of a plain text table:
+ * fonts, fills, borders, merged ranges, alignment, frozen panes, multiple
+ * sheets, and values shown the way Excel formats them. Formulas are shown from
+ * their stored result — this preview never recalculates, so a workbook saved
+ * without cached results shows blanks (and says so).
+ *
+ * Nothing here touches React, so the conversion is testable in Node.
  */
 
-import readXlsxFile from 'read-excel-file/universal'
+import ExcelJS, {
+  type BorderStyle,
+  type Borders,
+  type Cell as ExcelCell,
+  type Color,
+  type Column as ExcelColumn,
+  type Font,
+  type Workbook as ExcelWorkbook,
+  type Worksheet as ExcelWorksheet,
+  type WorksheetView,
+} from 'exceljs'
+import { update as formatNumber, type Cell, type CellStyle, type Sheet, type SheetConfig } from '@fortune-sheet/core'
+import { XMLParser } from 'fast-xml-parser'
+import { XlsxPreviewArchive } from './xlsx-archive'
 
-export type CellValue = string | number | boolean | Date | null | undefined
+/** Content categories reported in stable order when the preview omits them. */
+export const EXCEL_UNSUPPORTED_FEATURES = ['charts', 'images', 'shapes', 'conditionalFormatting'] as const
 
-export interface SheetTable {
-  name: string
-  /** Rows already formatted for display; short rows are padded by the renderer. */
-  rows: string[][]
-  /** Total rows/columns in the file, before the cap. */
-  totalRows: number
-  totalCols: number
-  truncatedRows: boolean
-  truncatedCols: boolean
-}
+/** A detected workbook feature that the spreadsheet preview does not display. */
+export type ExcelUnsupportedFeature = (typeof EXCEL_UNSUPPORTED_FEATURES)[number]
 
-export interface XlsxLimits {
-  rows: number
-  cols: number
+/** Resource limits applied before allocating FortuneSheet's dense cell matrices. */
+export interface ExcelLimits {
+  /** Maximum source file bytes. */
+  maxBytes: number
+  /** Maximum combined rectangular cell area across worksheets. */
+  maxCells: number
+  /** Maximum time one parser Worker may run before it is terminated. */
+  timeoutMs: number
 }
 
 /**
- * Caps chosen so that the biggest file we still draw stays around 12k cells:
- * beyond that a preview is a scrollbar, not a document.
+ * A 48 MB file is far beyond what anyone reads in a preview pane, and 60 000
+ * cells is about what FortuneSheet can draw without the pane stuttering while
+ * you scroll. Both are refused with a message instead of freezing the window.
  */
-export const XLSX_LIMITS: XlsxLimits = { rows: 400, cols: 30 }
-
-/** `1` → `1`, `1.5` → `1.5`, dates as `YYYY-MM-DD` (time only when present). */
-export function formatCell(value: CellValue): string {
-  if (value === null || value === undefined) return ''
-  if (value instanceof Date) {
-    if (Number.isNaN(value.getTime())) return ''
-    const pad = (input: number): string => String(input).padStart(2, '0')
-    const date = `${value.getUTCFullYear()}-${pad(value.getUTCMonth() + 1)}-${pad(value.getUTCDate())}`
-    const hours = value.getUTCHours()
-    const minutes = value.getUTCMinutes()
-    const seconds = value.getUTCSeconds()
-    if (hours === 0 && minutes === 0 && seconds === 0) return date
-    return `${date} ${pad(hours)}:${pad(minutes)}${seconds ? `:${pad(seconds)}` : ''}`
-  }
-  if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
-  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : ''
-  return String(value)
+export const XLSX_LIMITS: ExcelLimits = {
+  maxBytes: 48 * 1024 * 1024,
+  maxCells: 60_000,
+  // Nothing a reader waits for in a preview pane: the biggest sheet the matrix
+  // limit allows parses in a couple of seconds, so this is the runaway budget.
+  timeoutMs: 20_000,
 }
 
-/** Cut every row to the column cap and drop trailing empty cells. */
-function normalizeSheet(name: string, data: CellValue[][], limits: XlsxLimits): SheetTable {
-  const totalRows = data.length
-  const totalCols = data.reduce((widest, row) => Math.max(widest, row.length), 0)
-  const rows = data.slice(0, limits.rows).map((row) => {
-    const cells = row.slice(0, limits.cols).map(formatCell)
-    while (cells.length > 0 && cells[cells.length - 1] === '') cells.pop()
-    return cells
-  })
-  // A sheet that is one empty column wide should not paint a table header row.
-  while (rows.length > 0 && (rows[rows.length - 1]?.length ?? 0) === 0) rows.pop()
-  return {
-    name,
-    rows,
-    totalRows,
-    totalCols,
-    truncatedRows: totalRows > limits.rows,
-    truncatedCols: totalCols > limits.cols,
+/** Preview data, missing formula results, and detected content that is not displayed. */
+export interface ExcelPreview {
+  sheets: Sheet[]
+  missingResults: number
+  unsupportedFeatures: ExcelUnsupportedFeature[]
+}
+
+/** Why a workbook could not be turned into preview data. */
+export type ExcelFailure = 'too-large' | 'invalid' | 'timeout'
+
+export class ExcelPreviewError extends Error {
+  readonly code: ExcelFailure
+
+  constructor(code: ExcelFailure, options?: { cause?: unknown }) {
+    super(code, options)
+    this.name = 'ExcelPreviewError'
+    this.code = code
   }
 }
+
+const BORDER_STYLES: Record<BorderStyle, number> = {
+  thin: 1,
+  hair: 2,
+  dotted: 3,
+  dashed: 4,
+  dashDot: 5,
+  dashDotDot: 6,
+  double: 7,
+  medium: 8,
+  mediumDashed: 9,
+  mediumDashDot: 10,
+  mediumDashDotDot: 11,
+  slantDashDot: 12,
+  thick: 13,
+}
+const THEME_ORDER = ['lt1', 'dk1', 'lt2', 'dk2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink']
 
 /**
- * Parse every sheet of a workbook.
- *
- * `read-excel-file/universal` is used instead of the `/browser` entry: the
- * latter spawns a Web Worker for parsing, which is pointless for a preview that
- * hands the result straight to React, and the universal build runs in both the
- * renderer and the Node unit test.
+ * Decode an XLSX into display cells, omitting drawings and retaining formulas
+ * without recalculation.
+ * @param data - Complete workbook bytes, as read from the file.
+ * @param limits - File and matrix allocation limits.
+ * @returns Sheets ready for a read-only FortuneSheet workbook.
  */
 export async function parseXlsx(
-  data: ArrayBuffer,
-  limits: XlsxLimits = XLSX_LIMITS,
-): Promise<SheetTable[]> {
-  const sheets = (await readXlsxFile(data)) as { sheet: string; data: CellValue[][] }[]
-  return sheets
-    .map((sheet, index) => normalizeSheet(String(sheet.sheet ?? `Sheet${index + 1}`), sheet.data ?? [], limits))
-    .filter((sheet) => sheet.rows.length > 0)
+  data: ArrayBuffer | Uint8Array,
+  limits: ExcelLimits = XLSX_LIMITS,
+): Promise<ExcelPreview> {
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data)
+  if (bytes.byteLength > limits.maxBytes) throw new ExcelPreviewError('too-large')
+  const workbook = new ExcelJS.Workbook()
+  let unsupportedFeatures: Set<ExcelUnsupportedFeature>
+  try {
+    const archive = new XlsxPreviewArchive(bytes as Uint8Array<ArrayBuffer>)
+    const preview = archive.withoutDrawings()
+    const input =
+      preview.byteOffset === 0 && preview.byteLength === preview.buffer.byteLength
+        ? preview.buffer
+        : preview.buffer.slice(preview.byteOffset, preview.byteOffset + preview.byteLength)
+    // ExcelJS rejects the whole file over a drawing it cannot parse; the archive
+    // already removed those parts, and the worksheet references must go too.
+    await workbook.xlsx.load(input as ArrayBuffer, { ignoreNodes: ['drawing'] })
+    unsupportedFeatures = archive.unsupportedFeatures
+  } catch (error) {
+    throw new ExcelPreviewError('invalid', { cause: error })
+  }
+  if (!workbook.worksheets.some((sheet) => sheet.state === 'visible')) {
+    throw new ExcelPreviewError('invalid')
+  }
+  let area = 0
+  const colors = themeColors(workbook)
+  let missingResults = 0
+  let active = false
+  const sheets = workbook.worksheets.map((worksheet, order): Sheet => {
+    let row = 1
+    let column = 1
+    const include = (r: number, c: number): void => {
+      row = Math.max(row, r + 1)
+      column = Math.max(column, c + 1)
+      const sheetArea = row * column
+      if (
+        !Number.isSafeInteger(sheetArea) ||
+        !Number.isSafeInteger(area + sheetArea) ||
+        area + sheetArea > limits.maxCells
+      ) {
+        throw new ExcelPreviewError('too-large')
+      }
+    }
+    const config: Required<Pick<SheetConfig, 'merge' | 'rowlen' | 'columnlen' | 'rowhidden' | 'colhidden' | 'borderInfo'>> = {
+      merge: {},
+      rowlen: {},
+      columnlen: {},
+      rowhidden: {},
+      colhidden: {},
+      borderInfo: [],
+    }
+    const celldata: NonNullable<Sheet['celldata']> = []
+    for (const range of worksheet.model.merges) {
+      // ExcelJS normalizes merged ranges to two cell addresses.
+      const [start, end] = range.split(':') as [string, string]
+      const first = worksheet.getCell(start)
+      const last = worksheet.getCell(end)
+      const merge = {
+        r: Number(first.row) - 1,
+        c: Number(first.col) - 1,
+        rs: Number(last.row) - Number(first.row) + 1,
+        cs: Number(last.col) - Number(first.col) + 1,
+      }
+      include(merge.r + merge.rs - 1, merge.c + merge.cs - 1)
+      config.merge[`${merge.r}_${merge.c}`] = merge
+    }
+    // ExcelJS's declarations omit absent parsed collections and style fields.
+    const columns = worksheet.columns as ExcelColumn[] | null
+    ;(columns ?? []).forEach((column, index) => {
+      if (column.width !== undefined) config.columnlen[index] = columnPixels(column.width)
+      if (column.hidden) config.colhidden[index] = 0
+    })
+    worksheet.eachRow({ includeEmpty: true }, (row) => {
+      const r = row.number - 1
+      const height = row.height as number | undefined
+      if (height !== undefined) config.rowlen[r] = (height * 96) / 72
+      if (row.hidden) config.rowhidden[r] = 0
+      row.eachCell({ includeEmpty: true }, (cell) => {
+        const c = Number(cell.col) - 1
+        include(r, c)
+        const v = convertCell(cell, colors)
+        if (v.f !== undefined && v.v === undefined) missingResults += 1
+        if (cell.isMerged) {
+          v.mc = config.merge[`${r}_${c}`] ?? {
+            r: Number(cell.master.row) - 1,
+            c: Number(cell.master.col) - 1,
+          }
+          if (cell.address !== cell.master.address) {
+            delete v.v
+            delete v.m
+            delete v.f
+          }
+        }
+        celldata.push({ r, c, v })
+        const border = cell.border as Partial<Borders> | undefined
+        if (border !== undefined) {
+          const value: Record<string, unknown> = { row_index: r, col_index: c }
+          for (const [side, key] of [
+            ['top', 't'],
+            ['bottom', 'b'],
+            ['left', 'l'],
+            ['right', 'r'],
+          ] as const) {
+            const edge = border[side]
+            if (edge?.style !== undefined) {
+              value[key] = {
+                style: BORDER_STYLES[edge.style],
+                color: colorOf(edge.color, colors) ?? '#000000',
+              }
+            }
+          }
+          config.borderInfo.push({ rangeType: 'cell', value })
+        }
+      })
+    })
+    config.rowlen = withinBounds(config.rowlen, row)
+    config.rowhidden = withinBounds(config.rowhidden, row)
+    config.columnlen = withinBounds(config.columnlen, column)
+    config.colhidden = withinBounds(config.colhidden, column)
+    area += row * column
+    const view = (worksheet.views as WorksheetView[] | null)?.[0]
+    const visible = worksheet.state === 'visible'
+    const status = visible && !active ? 1 : 0
+    active ||= visible
+    const sheet: Sheet = {
+      id: String(worksheet.id),
+      name: worksheet.name,
+      order,
+      status,
+      hide: visible ? 0 : 1,
+      row,
+      column,
+      config,
+      celldata,
+      showGridLines: (view as { showGridLines?: boolean } | undefined)?.showGridLines !== false,
+      defaultRowHeight: defaultRowHeightOf(worksheet),
+      luckysheet_select_save: initialSelection(config),
+    }
+    if (worksheet.properties.defaultColWidth !== undefined) {
+      sheet.defaultColWidth = columnPixels(worksheet.properties.defaultColWidth)
+    }
+    const frozen = view as { state?: string; xSplit?: number; ySplit?: number } | undefined
+    if (frozen?.state === 'frozen' && (frozen.xSplit || frozen.ySplit)) {
+      sheet.frozen = {
+        type: frozen.xSplit && frozen.ySplit ? 'rangeBoth' : frozen.ySplit ? 'rangeRow' : 'rangeColumn',
+        range: { row_focus: (frozen.ySplit || 0) - 1, column_focus: (frozen.xSplit || 0) - 1 },
+      }
+    }
+    return sheet
+  })
+  return {
+    sheets,
+    missingResults,
+    unsupportedFeatures: EXCEL_UNSUPPORTED_FEATURES.filter((feature) => unsupportedFeatures.has(feature)),
+  }
 }
 
-/** Spreadsheet column label for index 0: `A`, `Z`, `AA`. */
-export function columnLabel(index: number): string {
-  let remaining = Math.max(0, Math.trunc(index))
-  let label = ''
-  while (true) {
-    label = String.fromCharCode(65 + (remaining % 26)) + label
-    remaining = Math.floor(remaining / 26) - 1
-    if (remaining < 0) break
+/**
+ * Retain an addressable A1 selection, including an A1 merge.
+ * @returns The initial selection used when activating a worksheet.
+ */
+export function initialSelection(config: SheetConfig): NonNullable<Sheet['luckysheet_select_save']> {
+  const merge = config.merge?.['0_0']
+  return [{ row: [0, (merge?.rs ?? 1) - 1], column: [0, (merge?.cs ?? 1) - 1], row_focus: 0, column_focus: 0 }]
+}
+
+/**
+ * Apply number formatting and default alignment without evaluating formulas.
+ * @param cell - Owned display cell to complete.
+ * @param numberFormat - Excel number format code.
+ * @returns The same cell with its display text and value type.
+ */
+export function formatCell(cell: Cell, numberFormat: string): Cell {
+  if (cell.ht === undefined) {
+    cell.ht = typeof cell.v === 'number' ? 2 : typeof cell.v === 'boolean' ? 0 : 1
   }
-  return label
+  if (cell.ct === undefined) {
+    cell.ct = {
+      fa: numberFormat,
+      t: typeof cell.v === 'number' ? 'n' : typeof cell.v === 'boolean' ? 'b' : 's',
+    }
+  }
+  const formatted =
+    typeof cell.v === 'number' ? (formatNumber(numberFormat, cell.v) as string | number) : cell.v
+  cell.m = formatted === undefined ? '' : String(formatted)
+  return cell
+}
+
+type RichTextRun = { text: string; font?: Partial<Font> | undefined }
+
+function convertCell(
+  cell: Omit<ExcelCell, 'font' | 'fill' | 'alignment'> & Partial<Pick<ExcelCell, 'font' | 'fill' | 'alignment'>>,
+  colors: readonly (string | undefined)[],
+): Cell {
+  const font = cell.font
+  const alignment = cell.alignment
+  const result: Cell = fontStyle(font, colors)
+  const fill = cell.fill
+  const bg = fill?.type === 'pattern' && fill.pattern === 'solid' ? colorOf(fill.fgColor, colors) : undefined
+  if (bg !== undefined) result.bg = bg
+  if (alignment !== undefined) {
+    if (alignment.horizontal !== undefined) {
+      result.ht = alignment.horizontal === 'center' ? 0 : alignment.horizontal === 'right' ? 2 : 1
+    }
+    result.vt = alignment.vertical === 'top' ? 1 : alignment.vertical === 'middle' ? 0 : 2
+    result.tb = alignment.wrapText ? '2' : '1'
+    if (alignment.textRotation === 'vertical') result.tr = '3'
+    else if (alignment.textRotation !== undefined) result.rt = alignment.textRotation
+  }
+  const value = cell.value
+  let display: unknown = value
+  if (value !== null && typeof value === 'object' && ('formula' in value || 'sharedFormula' in value)) {
+    result.f = `=${cell.formula}`
+    // ExcelJS omits falsy caches from cell.value, while cell.result retains 0 and false.
+    display = cell.result
+  }
+  const richText = richTextOf(display)
+  if (richText !== undefined) {
+    setRichText(result, richText, colors)
+  } else if (display instanceof Date) {
+    // FortuneSheet uses the 1900 date system; ExcelJS has already resolved the workbook epoch.
+    result.v = display.getTime() / 86_400_000 + 25569
+  } else if (display !== null && typeof display === 'object') {
+    const text: unknown = Reflect.get(display, 'text')
+    const hyperlinkRichText = richTextOf(text)
+    if (hyperlinkRichText !== undefined) setRichText(result, hyperlinkRichText, colors)
+    else if (typeof text === 'string') result.v = text
+    else result.v = String(Reflect.get(display, 'error'))
+  } else if (typeof display === 'string' || typeof display === 'number' || typeof display === 'boolean') {
+    result.v = display
+  }
+  return formatCell(result, cell.numFmt || 'General')
+}
+
+function richTextOf(value: unknown): RichTextRun[] | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const source: unknown = Reflect.get(value, 'richText')
+  if (!Array.isArray(source)) return undefined
+  return source.map((item): RichTextRun => {
+    const run = record(item)
+    const font = run.font
+    return { text: String(run.text), font: typeof font === 'object' && font !== null ? (font as Partial<Font>) : undefined }
+  })
+}
+
+function setRichText(result: Cell, runs: readonly RichTextRun[], colors: readonly (string | undefined)[]): void {
+  result.ct = { t: 'inlineStr', s: runs.map((run) => ({ v: run.text, ...fontStyle(run.font, colors) })) }
+  result.v = runs.map((run) => run.text).join('')
+}
+
+function withinBounds(values: Record<number, number>, length: number): Record<number, number> {
+  const result: Record<number, number> = {}
+  for (const [key, value] of Object.entries(values)) {
+    const index = Number(key)
+    if (index < length) result[index] = value
+  }
+  return result
+}
+
+function fontStyle(font: Partial<Font> | undefined, colors: readonly (string | undefined)[]): CellStyle {
+  if (font === undefined) return {}
+  const result: CellStyle = {
+    bl: font.bold ? 1 : 0,
+    it: font.italic ? 1 : 0,
+    cl: font.strike ? 1 : 0,
+    un: font.underline !== undefined && font.underline !== false && font.underline !== 'none' ? 1 : 0,
+  }
+  if (font.name !== undefined) result.ff = font.name
+  if (font.size !== undefined) result.fs = font.size
+  const fc = colorOf(font.color, colors)
+  if (fc !== undefined) result.fc = fc
+  return result
+}
+
+/** Excel column width (characters) → pixels FortuneSheet can lay out. */
+function columnPixels(width: number): number {
+  return Math.floor(width < 1 ? width * 12 : width * 7 + 5)
+}
+
+function colorOf(color: Partial<Color> | undefined, themes: readonly (string | undefined)[]): string | undefined {
+  if (color === undefined) return undefined
+  const rgb = color.argb?.slice(-6) ?? (color.theme === undefined ? undefined : themes[color.theme])
+  if (rgb === undefined || !/^[\da-f]{6}$/iu.test(rgb)) return undefined
+  // ExcelJS retains OOXML tint even though its Color declaration omits it.
+  const tint: unknown = Reflect.get(color, 'tint')
+  if (typeof tint !== 'number' || tint === 0) return `#${rgb}`
+  return `#${[0, 2, 4]
+    .map((offset) => {
+      const channel = Number.parseInt(rgb.slice(offset, offset + 2), 16)
+      return Math.round(
+        Math.max(0, Math.min(255, tint < 0 ? channel * (1 + tint) : channel * (1 - tint) + 255 * tint)),
+      )
+        .toString(16)
+        .padStart(2, '0')
+    })
+    .join('')}`
+}
+
+function themeColors(workbook: ExcelWorkbook): (string | undefined)[] {
+  const themes: unknown = workbook.model.themes
+  const xml = record(themes).theme1
+  if (typeof xml !== 'string') return []
+  const parsed: unknown = new XMLParser({ ignoreAttributes: false, removeNSPrefix: true, processEntities: false }).parse(xml)
+  const scheme = record(record(record(parsed).theme).themeElements).clrScheme
+  return THEME_ORDER.map((name) => {
+    const color = record(record(scheme)[name])
+    const value = record(color.srgbClr)['@_val'] ?? record(color.sysClr)['@_lastClr']
+    return typeof value === 'string' ? value : undefined
+  })
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
+}
+
+/** Excel's own default row height (15 pt at 96 dpi), used when a file omits `<sheetFormatPr>`. */
+const DEFAULT_ROW_HEIGHT_PX = 20
+
+/**
+ * Row height in pixels for FortuneSheet, never NaN.
+ *
+ * A workbook saved without `<sheetFormatPr defaultRowHeight>` leaves the
+ * property undefined; FortuneSheet then computes every row height as NaN, which
+ * paints an empty grid (and logs an invalid `height` style).
+ */
+function defaultRowHeightOf(worksheet: ExcelWorksheet): number {
+  const declared = Number(worksheet.properties.defaultRowHeight)
+  return Number.isFinite(declared) && declared > 0 ? (declared * 96) / 72 : DEFAULT_ROW_HEIGHT_PX
 }

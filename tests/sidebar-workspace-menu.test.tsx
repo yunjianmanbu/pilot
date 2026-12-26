@@ -6,7 +6,12 @@ import { WorkspaceContextMenu } from '../src/renderer/src/components/Sidebar'
 // 断言用的是中文源码文案；CI 的 navigator.language 是 en-US，先钉死语言。
 setLocale('zh-CN')
 
-function menu(path = 'E:\\code\\demo', isDefault = false, onExport?: () => void): string {
+function menu(
+  path = 'E:\\code\\demo',
+  isDefault = false,
+  onExport?: () => void,
+  onAsk?: () => void,
+): string {
   return renderToStaticMarkup(
     <WorkspaceContextMenu
       path={path}
@@ -17,6 +22,7 @@ function menu(path = 'E:\\code\\demo', isDefault = false, onExport?: () => void)
       onReveal={() => undefined}
       onRemove={() => undefined}
       onExport={onExport}
+      onAsk={onAsk}
     />,
   )
 }
@@ -48,6 +54,14 @@ describe('工作区右键菜单', () => {
     expect(html).not.toContain('is-danger')
     expect(html).toContain('改默认工作区…')
     expect(html).toContain('默认工作区不能移除，只能改到别的工作区')
+  })
+
+  it('给了问答回调才有「问答」，默认工作区也能用', () => {
+    expect(menu('E:\\code\\demo', false)).not.toContain('>问答<')
+    const html = menu('E:\\code\\demo', true, undefined, () => undefined)
+    expect(html).toContain('>问答<')
+    expect(html).toContain('打开观察者，基于整个工作区问答')
+    expect(html).not.toContain('is-danger')
   })
 
   it('给了导出回调才有「导出工作区…」，默认工作区也能导出', () => {

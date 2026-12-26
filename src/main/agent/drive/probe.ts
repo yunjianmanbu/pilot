@@ -366,20 +366,6 @@ function probeScreenshot(ctx: DriveProbeContext): DriveSurfaceReport {
   }
 }
 
-function probeCustom(ctx: DriveProbeContext): DriveSurfaceReport {
-  return {
-    surface: 'custom',
-    available: ctx.canCustom,
-    evidence: ctx.canCustom
-      ? 'The dynamic tool registry is available, so a missing adapter can be written and tested.'
-      : 'Dynamic tools are not available in this context.',
-    how: 'Write a tool under .pilot/tools, register_tool it, then use drive_run step {do:"tool", tool:"name"}.',
-    enableHint: ctx.canCustom
-      ? 'Use the toolsmith subagent, then register_tool before referencing the tool in a recipe.'
-      : 'Dynamic tools are disabled in this context.',
-  }
-}
-
 function recommend(
   fp: DriveFingerprint,
   reports: DriveSurfaceReport[],
@@ -388,26 +374,19 @@ function recommend(
   const available = new Set(reports.filter((report) => report.available).map((report) => report.surface))
   const preference: DriveSurface[] =
     fp.kind === 'android'
-      ? ['adb', 'http', 'cli', 'screenshot', 'custom']
+      ? ['adb', 'http', 'cli', 'screenshot']
       : fp.kind === 'native'
-        ? ['uia', 'cli', 'screenshot', 'custom']
+        ? ['uia', 'cli', 'screenshot']
         : fp.kind === 'http'
-          ? ['http', 'cli', 'screenshot', 'custom']
-          : ['cdp', 'http', 'cli', 'screenshot', 'custom']
+          ? ['http', 'cli', 'screenshot']
+          : ['cdp', 'http', 'cli', 'screenshot']
   const fallbackOrder = preference.filter((surface) => available.has(surface))
-  const primary: DriveSurface =
-    fallbackOrder[0] ?? (ctx.canCustom ? 'custom' : ctx.canScreenshot ? 'screenshot' : 'custom')
-  const actionable = fallbackOrder.some((surface) =>
-    ['cdp', 'http', 'cli', 'uia', 'adb', 'custom'].includes(surface),
-  )
-  const selfExtend = actionable
-    ? null
-    : 'No actionable surface is available. Write a dynamic tool under .pilot/tools that speaks to this app, run its declared test, register_tool it, then use drive_run step {do:"tool"}.'
+  const primary: DriveSurface = fallbackOrder[0] ?? (ctx.canScreenshot ? 'screenshot' : 'cli')
   const reason =
     fallbackOrder.length > 0
       ? `First available surface for a ${fp.kind} app: ${primary}. Fallback order: ${fallbackOrder.join(' -> ')}.`
       : `No surface is currently available for a ${fp.kind} app.`
-  return { primary, fallbackOrder: fallbackOrder.length > 0 ? fallbackOrder : [primary], reason, selfExtend }
+  return { primary, fallbackOrder: fallbackOrder.length > 0 ? fallbackOrder : [primary], reason }
 }
 
 export async function probeTarget(
@@ -451,7 +430,6 @@ export async function probeTarget(
     uia,
     adb,
     probeScreenshot(ctx),
-    probeCustom(ctx),
   ]
   const recipes = await listRecipes(hints.root, fp)
   return {

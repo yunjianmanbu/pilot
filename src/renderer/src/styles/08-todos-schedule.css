@@ -698,63 +698,20 @@
 }
 
 .filter-running-dot {
-  width: 6px;
-  height: 6px;
+  flex: none;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--sidebar-muted);
 }
 
+/* 与「当前工作区」「运行中」两枚点同尺寸同做法：8px 实心圆、无光晕，
+   呼吸同用 pulse（透明度 + scale 变小再变大）。 */
 .filter-running-dot.live {
   background: var(--green);
-  box-shadow: 0 0 0 2px var(--green-soft);
+  animation: pulse 1.6s ease-in-out infinite;
 }
 
-/* 「全部 / 专员 / 标准」三档是互斥视图，按 tab 排：一条底线串起来，选中的那档
-   底部带指示条。窄侧栏里 tab 比凹槽式分段控件更容易看出「现在在哪一档」，
-   也不用再套一层底色去和上面那行的下拉抢视觉。 */
-.filter-kinds {
-  display: flex;
-  align-items: stretch;
-  gap: 4px;
-  margin-top: 7px;
-  border-bottom: 1px solid var(--sidebar-line);
-}
-
-.filter-kind {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 1;
-  min-width: 0;
-  height: 26px;
-  padding: 0 6px;
-  /* 浏览器会给 button 一个 outset 默认边框，tab 只靠底线与指示条区分，
-     所以这里必须显式清掉，否则三档看起来仍是三个带框按钮。 */
-  border: 0;
-  border-radius: 6px 6px 0 0;
-  background: transparent;
-  color: var(--sidebar-muted);
-  font-size: calc(11px * var(--font-scale));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition: color var(--t-feedback) var(--ease-out), background var(--t-feedback) var(--ease-out);
-}
-
-/* 只给未选中的那两档加 hover 底色：选中档是实心强调色，
-   再压一层底色反而看不出「已选中」。 */
-.filter-kind:hover:not(.is-active) {
-  background: var(--sidebar-field);
-  color: var(--sidebar-text);
-}
-
-/* 实心强调色 + --accent-ink，与侧栏「运行中」筛选、底栏同一套选中态。 */
-.filter-kind.is-active {
-  background: var(--sidebar-accent);
-  color: var(--accent-ink);
-  font-weight: 600;
-}
 
 .session-badge {
   display: inline-flex;

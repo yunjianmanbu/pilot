@@ -1,8 +1,10 @@
 // One-shot commands, shell lines and git helpers.
 // Split out of src/main/workspace.ts; statements are moved verbatim.
 import { spawn, type ChildProcess } from 'node:child_process'
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
-import { basename, isAbsolute, resolve } from 'node:path'
+import { basename, isAbsolute, join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 import type { ShellInterpreter } from '../../shared/types'
 import {
   mediaFileUrlFor,
@@ -21,7 +23,11 @@ import { diskSpace, diskWarning } from '../system-info'
 import { autonomyPathDenial } from '../../shared/autonomy'
 import { MAX_COMMAND_OUTPUT_BYTES, workspaceRoot } from './shared'
 import { killWindowsTree } from './process-tree'
+import { resolveShimLaunch } from './windows-shim'
 import { createStallWatch, stallFailureMessage, type StallInfo, type StallWatch } from './stall-watch'
+
+/** 超过这个长度的整条命令行不走 `bash -c`：Windows Git Bash 在 ~8,187 字符处静默截断。 */
+const LONG_SHELL_SCRIPT_CHARS = 7_000
 
 export interface CommandOutput {
   ok: boolean
@@ -144,12 +150,6 @@ export interface PlannedCommand {
 export interface CommandScope {
   /** 已不再影响执行范围，保留字段只为调用方与既有测试不必改写。 */
   fullAutonomy?: boolean
-  /**
-   * 受托伙伴会话（专员 `autonomy === 'partner'`）：隐私路径（凭据、私钥、
-   * 浏览器会话、密码库）不再被拒。只动这一条——命令拒绝表、审批层、
-   * 沙箱可写根都照旧，且每次放行在 runner 里写一条 `private-read` 审计。
-   */
-  privatesOpen?: boolean
 }
 
 /**
@@ -162,10 +162,9 @@ export async function resolveCommandCwd(
   input: string,
   scope: CommandScope = {},
 ): Promise<string> {
-  const privates = { privatesOpen: scope.privatesOpen === true }
   const raw = input.trim() === '' ? '.' : input
   const target = isAbsolute(raw) ? resolve(raw) : resolve(base, raw)
-  const denial = autonomyPathDenial(target, privates)
+  const denial = autonomyPathDenial(target)
   if (denial) throw new Error(denial)
   let resolved: string
   try {
@@ -182,6 +181,70 @@ export async function resolveCommandCwd(
 }
 
 /**
+ * 把整条命令行切成 argv——只在「切法与 shell 的读法完全一致」时切。
+ * 模型经常把整条命令行塞进 `run_command.command`：`ls -la src`、`node --test`，
+ * 以及 `node --input-type=module -e "…"` 这种带引号的探针。spawn 不经过 shell 只会
+ * ENOENT，白走一步（cov4+cov5 的 31 次工具报错里有 10 次属于这一类）。
+ *
+ * 规则：引号外按空白分 token；单引号里原样保留（shell 也不展开）；双引号里拒绝
+ * `$`、反引号与 `\"` / `\\` 这类转义（shell 会展开或改写，不猜），其余字符原样保留；
+ * 引号外的任何 shell 元字符与换行一律返回 null，仍由 `shellLineHint` 指回 `run_shell`。
+ */
+export function splitPlainCommandLine(
+  command: string,
+  args: readonly string[],
+): { command: string; args: string[] } | null {
+  if (args.length > 0) return null
+  const line = command.trim()
+  if (!/\s/.test(line)) return null
+  if (existsSync(line)) return null
+  const tokens: string[] = []
+  let current = ''
+  let started = false
+  let quote: '"' | "'" | null = null
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!
+    if (quote === "'") {
+      if (ch === "'") quote = null
+      else current += ch
+      continue
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null
+      else if (ch === '$' || ch === '`') return null
+      else if (ch === '\\') {
+        // 双引号里 shell 只对这四个字符做转义；其余情况（Windows 路径）反斜杠是字面值。
+        const next = line[i + 1]
+        if (next === undefined || '"\\$`\n\r'.includes(next)) return null
+        current += ch
+      } else current += ch
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      started = true
+      continue
+    }
+    if (ch === '\n' || ch === '\r') return null
+    if (/\s/.test(ch)) {
+      if (started) tokens.push(current)
+      current = ''
+      started = false
+      continue
+    }
+    if ('|&;<>()$`*?~#{}!\\'.includes(ch)) return null
+    current += ch
+    started = true
+  }
+  if (quote !== null) return null
+  if (started) tokens.push(current)
+  if (tokens.length < 2) return null
+  // `FOO=1 node x` 是 shell 的前置赋值，首段带等号就不切。
+  if (tokens[0]!.includes('=')) return null
+  return { command: tokens[0]!, args: tokens.slice(1) }
+}
+
+/**
  * Validate a `run_command`-shaped request and resolve its cwd/executable.
  * Shared by one-shot commands and managed long-lived processes so both obey the
  * same deny list and path checks.
@@ -191,12 +254,18 @@ export async function planCommand(
   args: Record<string, unknown>,
   scope: CommandScope = {},
 ): Promise<PlannedCommand> {
-  const command = typeof args['command'] === 'string' ? args['command'].trim() : ''
-  if (!command || command.includes('\0')) throw new Error('command must be a non-empty string')
+  const rawCommand = typeof args['command'] === 'string' ? args['command'].trim() : ''
+  if (!rawCommand || rawCommand.includes('\0')) throw new Error('command must be a non-empty string')
+  const rawArgs = Array.isArray(args['args']) ? args['args'] : []
+  const split = splitPlainCommandLine(
+    rawCommand,
+    rawArgs.map((item) => String(item)),
+  )
+  const command = split ? split.command : rawCommand
+  const argv = split ? split.args : rawArgs.map((item) => String(item))
+  // 拒绝表按切完的程序名再判一次：`shutdown /s` 这类整行也要拦住。
   const name = basename(command).toLowerCase()
   if (DENY_COMMANDS.has(name)) throw new Error(`Command "${name}" is blocked by Pilot`)
-  const rawArgs = Array.isArray(args['args']) ? args['args'] : []
-  const argv = rawArgs.map((item) => String(item))
   const base = await workspaceRoot(root)
   const cwdInput = typeof args['cwd'] === 'string' ? args['cwd'] : '.'
   const cwd = await resolveCommandCwd(base, cwdInput, scope)
@@ -206,12 +275,12 @@ export async function planCommand(
   // node / python / EXCEL.EXE 与工作区内的程序同等对待。
   if (isAbsolute(command) || command.includes('/') || command.includes('\\')) {
     const candidate = isAbsolute(command) ? command : resolve(cwd, command)
-    const denial = autonomyPathDenial(candidate, scope)
+    const denial = autonomyPathDenial(candidate)
     if (denial) throw new Error(denial)
     const real = await realpath(candidate).catch(() => null)
-    if (!real) throw new Error('Command executable was not found')
+    if (!real) throw new Error(`Command executable was not found${shellLineHint(command)}`)
     // 符号链接可能把「看起来在工作区里」的名字指到隐私目录，按真实路径再查一次。
-    const realDenial = autonomyPathDenial(real, scope)
+    const realDenial = autonomyPathDenial(real)
     if (realDenial) throw new Error(realDenial)
   }
   return { command, argv, cwd, base }
@@ -224,11 +293,28 @@ export async function planCommand(
  * 报错只有 ENOENT/EINVAL，看起来像「命令不存在」。这里只说明下一步，不替模型
  * 换执行方式——自动包一层 shell 会改变审批与注入面。
  */
-export function spawnFailureHint(code?: string): string {
+/**
+ * 只在 shell 里存在的 POSIX 命令（Windows 上没有它们的 .exe）。
+ *
+ * 真实轨迹（cov8）：run_command { command: "ls -R src test" } 被切成 argv 后 spawn `ls`
+ * 仍 ENOENT，提示却只说 npm/.cmd 垫片，模型接着去找 `ls.exe`。
+ */
+const SHELL_ONLY_ON_WINDOWS = new Set([
+  'ls', 'cat', 'rm', 'cp', 'mv', 'touch', 'echo', 'pwd', 'grep', 'find', 'head', 'tail',
+  'sed', 'awk', 'wc', 'sort', 'uniq', 'cut', 'tr', 'chmod', 'ln', 'which', 'xargs', 'tee',
+  'basename', 'dirname', 'env', 'sleep', 'ps', 'kill',
+])
+
+export function spawnFailureHint(code?: string, program = ''): string {
   if (code !== 'ENOENT' && code !== 'EINVAL') return ''
-  return process.platform === 'win32'
-    ? ' 提示：Windows 上 pnpm/npx/npm 这类命令是 .cmd 垫片，这里的 spawn 不经过 shell 找不到它们——改用 run_shell 执行整条命令行，或给出 .exe/.cmd 的绝对路径。'
-    : ' 提示：该命令不在 PATH 里——改用 run_shell 执行整条命令行，或给出可执行文件的绝对路径。'
+  if (process.platform !== 'win32') {
+    return ' 提示：该命令不在 PATH 里——改用 run_shell 执行整条命令行，或给出可执行文件的绝对路径。'
+  }
+  const bare = program.replace(/^.*[\\/]/, '').toLowerCase().replace(/\.(exe|cmd|bat)$/, '')
+  if (bare && SHELL_ONLY_ON_WINDOWS.has(bare)) {
+    return ` 提示：Windows 上没有独立的 \`${bare}\` 可执行文件，它只在 shell（Git Bash）里有——改用 run_shell 执行整条命令行；run_command 只跑真正的程序（node、python、git…）。`
+  }
+  return ' 提示：Windows 上 pnpm/npx/npm 这类命令是 .cmd 垫片，这里的 spawn 不经过 shell 找不到它们——改用 run_shell 执行整条命令行，或给出 .exe/.cmd 的绝对路径。'
 }
 
 /**
@@ -238,8 +324,24 @@ export function spawnFailureHint(code?: string): string {
  * 就在同一行末尾，但错误前缀带着完整命令与 cwd，模型常常只读到第一段就下判断。
  * 换行只在拼接层做，`spawnFailureHint` 本身不变，测试仍按原串断言。
  */
-export function formatSpawnFailure(message: string, code?: string): string {
-  const hint = spawnFailureHint(code).trim()
+/**
+ * 整条 shell 行被塞进 `command` 时的提示。
+ *
+ * 真实轨迹里 `run_command` 收到 `{ command: "ls -R src test" }`：spawn 不经过
+ * shell，只会 ENOENT，而原来的提示只谈 npm/.cmd 垫片，模型读完又白走一步。
+ * 可安全切的整行（空白 + 引号）现在由 `splitPlainCommandLine` 直接切成 argv 跑掉，
+ * 提示只在带 shell 元字符（管道、&&、重定向、展开符）或另传了 args 时出现——
+ * 这时只点名 run_shell，不猜剩下的语法。
+ */
+export function shellLineHint(command: string): string {
+  const line = command.trim()
+  if (!/\s/.test(line)) return ''
+  if (existsSync(line)) return ''
+  return ' 提示：command 里带了 shell 语法（管道 / && / 重定向 / 变量展开）——run_command 只 spawn 一个可执行文件（不经过 shell），整条命令行交给 run_shell；只有程序与纯参数时请分开传（command: "ls", args: ["-R","src"]）。'
+}
+
+export function formatSpawnFailure(message: string, code?: string, lineHint = '', program = ''): string {
+  const hint = (lineHint || spawnFailureHint(code, program)).trim()
   return hint ? `${hint}\n${message}` : message
 }
 
@@ -250,6 +352,10 @@ export async function runCommand(
   scope: CommandScope = {},
 ): Promise<CommandOutput> {
   const { command, argv, cwd, base } = await planCommand(root, args, scope)
+  // Windows: `npm`/`pnpm`/`npx` are .cmd shims that spawn cannot execute
+  // directly. Resolve the shim and run it through cmd.exe (arguments already
+  // passed the argv checks, and the shim path refuses quotes/%/newlines).
+  const shim = await resolveShimLaunch(command, argv)
   const timeoutMs = Math.min(600_000, Math.max(1_000, Number(args['timeoutMs'] ?? 120_000) || 120_000))
   const startedAt = Date.now()
   // Cheap statfs before every command: a nearly full volume explains an
@@ -267,11 +373,12 @@ export async function runCommand(
     let stallInfo: StallInfo | null = null
     let watch: StallWatch | null = null
     let killTimer: NodeJS.Timeout | null = null
-    const child = spawn(command, argv, {
+    const child = spawn(shim?.file ?? command, shim?.args ?? argv, {
       cwd,
       env: { ...process.env, PILOT_WORKSPACE: base },
       shell: false,
       windowsHide: true,
+      windowsVerbatimArguments: shim !== null,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
 
@@ -388,6 +495,8 @@ export async function runCommand(
         formatSpawnFailure(
           `Failed to start "${command}" (working directory: ${cwd}): ${error.message}`,
           (error as NodeJS.ErrnoException).code,
+          shellLineHint(command),
+          command,
         ),
       ),
     )
@@ -434,7 +543,32 @@ export async function runShell(
   }
   // Sandbox plans bring their own bash; only resolve an interpreter when the
   // command runs directly on the host.
-  const launch = sandboxPlan ? null : resolveShellLaunch(shellInterpreter, command)
+  let launch = sandboxPlan ? null : resolveShellLaunch(shellInterpreter, command)
+  // Windows 上 Git Bash 是 `bash -c <整条命令行>`：实测整条命令到 ~8,187 字符就被静默
+  // 截断（2026-12-24 cov17：9.4KB 的 heredoc 被砍到 8.1KB，只报 here-document delimited
+  // by end-of-file）。超过阈值时把脚本落到临时文件、用 `bash <file>` 跑：内容一字不变，
+  // 只是不再挤在 argv 里，跑完删除。cmd.exe 的 8191 字符上限同样存在，但它带自己的
+  // 引号规则，目前只给 Git Bash 走这条路。
+  let scriptFile: string | null = null
+  if (launch && process.platform === 'win32' && command.length > LONG_SHELL_SCRIPT_CHARS) {
+    const dir = join(tmpdir(), 'pilot-shell')
+    mkdirSync(dir, { recursive: true })
+    scriptFile = join(
+      dir,
+      `run-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.sh`,
+    )
+    writeFileSync(scriptFile, command, 'utf8')
+    if (launch.label === 'Git Bash') launch = { ...launch, args: [scriptFile], shell: false }
+    else scriptFile = null
+  }
+  const cleanupScript = (): void => {
+    if (!scriptFile) return
+    try {
+      unlinkSync(scriptFile)
+    } catch {
+      // best-effort cleanup
+    }
+  }
   const startedAt = Date.now()
   const disk = await diskSpace(base)
 
@@ -492,6 +626,7 @@ export async function runShell(
             stdio: ['ignore', 'pipe', 'pipe'],
           })
     } catch (error) {
+      cleanupScript()
       resolvePromise({
         ok: false,
         output: '',
@@ -543,6 +678,7 @@ export async function runShell(
         cwd,
       )
       const failed = Boolean(failure) || exitCode !== 0 || exitCode === null
+      cleanupScript()
       resolvePromise({
         ok: !failed,
         output: text,

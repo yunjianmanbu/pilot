@@ -19,8 +19,7 @@ import { filterDeferredTools, isDeferredTool, toolGroup } from '../src/main/agen
 /** 上限，不是目标：留少量余量，正常改动不会撞到它。
  *
  * 2026-12-17：基线 05e49c3f 实测已是 46170（提示 26109 + 工具 20061），
- * 原 46000 在基线就失败，与专员工作台这批改动无关（批 1-7 对固定开销零增长：
- * specialist 属延迟组，不计入默认工具）。这次把上限对齐到实测值 + 330 字符，
+ * 原 46000 在基线就失败。这次把上限对齐到实测值 + 330 字符，
  * 只当余量不当目标；要再加固定开销，先从这里挪出等量文本。 */
 const MAX_FIXED_CHARS = 46_500
 
@@ -46,7 +45,6 @@ const prompt = buildSystemPrompt({
   selfUpdate: false,
   projectInstructions: agentsMd ? [{ name: 'AGENTS.md', content: agentsMd }] : [],
   skills: [],
-  dynamicTools: [],
   shellMode: true,
   shellInterpreter: 'Git Bash (POSIX bash syntax)',
   approvalMode: 'acceptEdits',
@@ -75,7 +73,7 @@ describe('每步固定开销', () => {
     ).toBeLessThan(MAX_FIXED_CHARS)
   })
 
-  it('学习工具默认不下发，要用时解锁 learning 组', () => {
+  it('学习工具默认不下发，学习说明也不进系统提示', () => {
     const offered = defaultTools.map((tool) => tool.name)
     expect(offered).not.toContain('learning_research')
     expect(offered).not.toContain('learning_log')
@@ -105,7 +103,7 @@ describe('每步固定开销', () => {
         },
       },
     })
-    expect(learningPrompt).toContain('enable_tools with group "learning"')
+    expect(learningPrompt).not.toContain('Autonomous learning mode is ON')
   })
 
   it('延迟组只增不减地解锁，默认集合就是全量减去延迟名', () => {

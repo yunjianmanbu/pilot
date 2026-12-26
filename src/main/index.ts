@@ -22,6 +22,7 @@ import { closeAllAppWindows } from "./app-window";
 import { stopAppPreview } from "./app-preview";
 import { applyLoginItemEnabled } from "./login-item";
 import { ensureMacGuardian, removeMacGuardian } from "./mac-guardian";
+import { runSessionProxyMode } from "./session-proxy-mode";
 import { stopSharedPluginHosts, reloadSharedPluginHosts } from "./plugins/shared";
 import { createStartupFallback } from "./startup-fallback";
 import { registerDevExitGuard } from "./dev-instance-guard";
@@ -69,10 +70,8 @@ import { resolveLearningPolicy } from "./agent/learning";
 import { buildToolCatalog, countToolCalls } from "../shared/tools-catalog";
 import { collectSessionLinks } from "../shared/session-links";
 import { MAX_IMAGE_DATA_URL_CHARS, sanitizeImages } from "./agent/attachments";
-import { DynamicToolRegistry } from "./agent/toolsmith";
 import { collectSessionArtifacts } from "./agent/artifacts";
 import { testDeepSeekConnection } from "./agent/model";
-import { loadMcpConfig } from "./agent/mcp";
 import { BillingService, fetchBalance } from "./billing";
 import {
   createPlugin,
@@ -210,10 +209,8 @@ import {
   processBuildChannel,
   processEvolutionEnabled,
   processProductName,
-  processSpecialistsEnabled,
 } from "./build-info";
 import { setEvolutionEnabled } from "./evolution-gate";
-import { setSpecialistsEnabled } from "./specialists-gate";
 import { BackgroundScheduler } from "./background";
 import { LagMonitor } from "./runtime-health";
 import { RemoteService } from "./remote/remote-service";
@@ -273,12 +270,6 @@ if (buildChannel === "dev") app.setName(processProductName());
 const evolution = processEvolutionEnabled();
 setEvolutionEnabled(evolution);
 
-/**
- * 专员暂时只在开发版开放；产品化版从这里开始隐藏专员入口、面板与相关工具
- * （见 `specialists-gate`）。
- */
-setSpecialistsEnabled(processSpecialistsEnabled());
-
 if (userDataOverride) {
   app.setPath(
     "userData",
@@ -286,12 +277,22 @@ if (userDataOverride) {
   );
 }
 
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
-  app.quit();
-}
+/**
+ * 登录窗口会话代理（`session-proxy-mode.ts`）：LaunchAgent 用 Pilot 自己的可执行
+ * 文件加 `--session-proxy` 启动，这条路径只跑本机 socket 服务，不抢单实例锁、
+ * 不建窗口、不装配主引擎。代理与桌面端是同一个二进制，不另做独立程序。
+ */
+const sessionProxyMode = process.argv.includes("--session-proxy");
+if (sessionProxyMode) {
+  void runSessionProxyMode();
+} else {
+  const gotLock = app.requestSingleInstanceLock();
+  if (!gotLock) {
+    app.quit();
+  }
 
-installCrashLogging();
+  installCrashLogging();
+}
 
 /** 自主优化采样：每个工作区取最近多少条运行，合起来再截到上限。 */
 const SUPERVISOR_RUN_SAMPLE_PER_WORKSPACE = 20;
@@ -355,6 +356,7 @@ function reportStartupFailure(error: unknown): void {
   })(error);
 }
 
+if (!sessionProxyMode) {
 app.on("second-instance", () => {
   // 从开始菜单/快捷方式再启动一次时，窗口可能只是藏到托盘里：`focus()` 不会把
   // 隐藏窗口显示出来，用户会以为没反应，所以走同一条「显示并置前」路径。
@@ -363,7 +365,9 @@ app.on("second-instance", () => {
   if (!appState.mainWindow || appState.mainWindow.isDestroyed()) return;
   revealMainWindow();
 });
+}
 
+if (!sessionProxyMode) {
 app
   .whenReady()
   .then(async () => {
@@ -1161,12 +1165,16 @@ app
         // 内嵌远程终端的输出/退出：推到桌面窗口，由终端面板按 sessionId 过滤。
         // 不 publish 给手机：手机端不渲染终端面板。
         onEvent: (event) => broadcast({ type: "remote.terminal", event }),
+        // 被控端推来的运行事件：同样只推桌面窗口，由当前打开的远程会话视图
+        // 按 hostId + sessionId 过滤后增量渲染（不再靠轮询整包历史）。
+        onAgentEvent: (hostId, event) =>
+          broadcast({ type: "remote.event", hostId, event }),
       },
     );
     // 默认自动连接：启动就把登记表里的远程主机连起来，用户不需要逐台点
     // 「连接」。连不上的那台在服务内部按退避持续重试，对端上线后自动回来。
     void appState.remote.autoConnectAll();
-    // 远程 Pilot 也是会话与专员可以调度的资源：工具只拿到「谁在线、怎么发
+    // 远程 Pilot 也是会话可以调度的资源：工具只拿到「谁在线、怎么发
     // 一句话」，本地忙不忙由 runner 自己算（它才知道有几个会话同时跑着）。
     // 反控对端：本机配对的设备里已打开反控且在线的，作为可调用的远程 Pilot 列出。
     // id 带 `reverse:` 前缀，与上面直连的远程主机区分；它复用同一条配对通道反向发请求。
@@ -1333,11 +1341,13 @@ app
     });
   })
   .catch(reportStartupFailure);
+}
 
 /**
  * 真正的退出路径都会先经过这里：托盘菜单直接置位，更新器与系统关机走
  * `app.quit()`，而 `before-quit` 总在窗口 close 事件之前触发。
  */
+if (!sessionProxyMode) {
 app.on("before-quit", (event) => {
   appState.quitting = true;
   // 主动退出时卸载 LaunchAgent，否则 launchd 会在应用退出后把它重新拉起来，用户退不掉。
@@ -1405,6 +1415,7 @@ app.on("will-quit", () => {
   appState.tray?.destroy();
   appState.tray = null;
 });
+}
 
 /**
  * 退出兜底：`before-quit` 等不到的那几种退出（`app.exit()`、未捕获异常触发的
@@ -1412,6 +1423,7 @@ app.on("will-quit", () => {
  * 所以只终止由 Pilot 直接启动的那个根进程：子树可能残留，但 dev server 这种
  * 单进程不会活成孤儿。正常退出路径上进程早已在 `stopAll` 里收完，这里无事可做。
  */
+if (!sessionProxyMode) {
 process.on("exit", () => {
   try {
     appState.runner?.killProcessesNow();
@@ -1426,3 +1438,4 @@ app.on("window-all-closed", () => {
   if (process.platform === "darwin" || appState.tray) return;
   app.quit();
 });
+}

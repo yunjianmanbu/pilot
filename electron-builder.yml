@@ -13,16 +13,19 @@ files:
 
 asar: true
 
+# 预览用的随包 LibreOffice（@deepseek-ai/libreoffice-kit）：引擎可执行文件、
+# koffi 的 .node 与 frame-forwarding 原生模块都不能从 app.asar 里加载，
+# 按包名整目录解包到 app.asar.unpacked，src/main/office-kit.ts 解析时会改写过去。
+asarUnpack:
+  - '**/node_modules/@deepseek-ai/libreoffice-kit*/**'
+  - '**/node_modules/koffi/**'
+  - '**/node_modules/@koromix/koffi-*/**'
+
 # Ship a buildable copy of this client so Pilot can edit, test and rebuild
 # itself. The files are copied to userData before use; the installed copy
 # stays untouched. Listed explicitly so node_modules and build output never
 # end up inside the payload.
 extraResources:
-  # Vendor-approved generic tools (see scripts/pack-builtin-tools.mjs). The
-  # first launch adopts each one through the registry approval path, so they
-  # arrive as system-default tools instead of unapproved code.
-  - from: builtin-tools
-    to: builtin-tools
   # Ready-to-use plugins (worklog / healthcheck / snippet). Copied into a
   # workspace only when the user clicks install on the plugins page, then
   # signed with the workspace key — nothing is auto-enabled.
@@ -106,13 +109,16 @@ mac:
   category: public.app-category.developer-tools
   icon: build/icon.png
   target:
-    # dmg is what the download page links to; zip is what the in-app updater
-    # downloads. A running app cannot mount and apply a dmg, while a zip can be
-    # expanded beside the installed bundle and swapped in after Pilot quits.
-    # electron-builder also emits <file>.zip.blockmap next to it, so the updater
-    # can fetch only the changed blocks instead of the whole 200 MB bundle.
-    - target: dmg
-      arch: [x64, arm64]
+    # No dmg target any more: the download page links to a .pkg, which is what
+    # lets the installer drop the login-window session-proxy LaunchAgent into
+    # /Library/LaunchAgents as part of the install (see scripts/build-mac-pkg.mjs).
+    # A dmg only drags a .app into /Applications and has no root to write there.
+    #
+    # zip stays: it is what the in-app updater downloads. A running app cannot
+    # mount and apply a dmg, while a zip can be expanded beside the installed
+    # bundle and swapped in after Pilot quits. electron-builder also emits
+    # <file>.zip.blockmap next to it, so the updater can fetch only the changed
+    # blocks instead of the whole 200 MB bundle.
     - target: zip
       arch: [x64, arm64]
   # Signing / notarization: leave `notarize` unset. When the Apple credentials are

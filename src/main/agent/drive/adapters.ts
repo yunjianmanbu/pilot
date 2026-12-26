@@ -16,7 +16,6 @@ export interface AdapterState {
   lastStdout?: string
   lastUiaText?: string
   lastAdbDump?: string
-  lastToolOutput?: string
   images: string[]
 }
 
@@ -33,11 +32,6 @@ export interface AdapterContext {
     label?: string
     maxWidth?: number
   }) => Promise<{ ok: boolean; output: string; metadata?: Record<string, unknown> }>
-  runDynamicTool?: (name: string, args: Record<string, unknown>) => Promise<{
-    ok: boolean
-    output: string
-    error?: string
-  }>
   state: AdapterState
 }
 
@@ -70,7 +64,6 @@ const SUPPORT: Record<DriveSurface, Set<DriveStepDo>> = {
   uia: new Set(['uia', 'assertText', 'screenshot']),
   adb: new Set(['adb', 'assertText', 'screenshot']),
   screenshot: new Set(['screenshot']),
-  custom: new Set(['tool', 'assertText', 'screenshot']),
 }
 
 export function surfaceSupports(surface: DriveSurface, step: DriveStep): boolean {
@@ -611,40 +604,6 @@ async function screenshotStep(step: DriveStep, ctx: AdapterContext): Promise<Ada
   return { ok: true, output: result.output, images, surface: 'screenshot' }
 }
 
-async function customStep(step: DriveStep, ctx: AdapterContext): Promise<AdapterStepResult> {
-  if (!ctx.runDynamicTool) throw new Error('Dynamic tools are not available in this context')
-  if (step.do === 'tool') {
-    const name = requireString(step.tool, 'tool')
-    const result = await ctx.runDynamicTool(name, step.toolArgs ?? {})
-    ctx.state.lastToolOutput = result.output
-    if (!result.ok) {
-      return { ok: false, output: result.output, error: result.error ?? `Tool ${name} failed` }
-    }
-    if (step.expectText && !result.output.includes(step.expectText)) {
-      return {
-        ok: false,
-        output: result.output,
-        error: `Tool ${name} output does not contain ${JSON.stringify(step.expectText)}`,
-      }
-    }
-    return { ok: true, output: result.output }
-  }
-  if (step.do === 'assertText') {
-    const text = step.text ?? step.expectText ?? ''
-    if (!text) throw new Error('assertText needs text')
-    if (ctx.state.lastToolOutput === undefined) {
-      throw new Error('No tool output yet; put a tool step before assertText')
-    }
-    const ok = ctx.state.lastToolOutput.includes(text)
-    return {
-      ok,
-      output: ok ? `Found text in tool output: ${text}` : `Text not found in tool output: ${text}`,
-      ...(ok ? {} : { error: `Text not found in tool output: ${text}` }),
-    }
-  }
-  throw new Error(`custom does not support step ${step.do}`)
-}
-
 export async function executeStep(
   surface: DriveSurface,
   step: DriveStep,
@@ -666,8 +625,6 @@ export async function executeStep(
       return adbStep(step, ctx)
     case 'screenshot':
       return screenshotStep(step, ctx)
-    case 'custom':
-      return customStep(step, ctx)
     case 'playwright':
       return {
         ok: false,

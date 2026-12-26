@@ -3,6 +3,7 @@ import { basename } from 'node:path'
 import type { RunningProcessOutput, RunningProcessSummary, ToolResult } from '../../shared/types'
 import { planCommand, formatSpawnFailure, type CommandScope } from '../workspace'
 import { killWindowsTree } from '../workspace/process-tree'
+import { resolveShimLaunch, whereAll } from '../workspace/windows-shim'
 
 /**
  * Long-lived processes the agent starts while working on a project (dev
@@ -64,6 +65,7 @@ interface Entry {
 interface LaunchSpec {
   file: string
   args: string[]
+  windowsVerbatimArguments?: boolean
 }
 
 function clampInteger(value: unknown, fallback: number, min: number, max: number): number {
@@ -112,59 +114,17 @@ export function parseProcessEnv(raw: unknown): Record<string, string> {
   return result
 }
 
-function quoteCmd(value: string): string {
-  // Callers reject embedded double quotes before reaching this point.
-  return `"${value}"`
-}
-
-function whereAll(command: string): Promise<string[]> {
-  return new Promise((resolvePromise) => {
-    if (!/^[A-Za-z0-9_.-]+$/.test(command)) {
-      resolvePromise([])
-      return
-    }
-    let output = ''
-    const child = spawn('where', [command], {
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    })
-    child.stdout?.on('data', (chunk: Buffer) => {
-      output += chunk.toString('utf8')
-    })
-    child.on('error', () => resolvePromise([]))
-    child.on('close', (code) => {
-      if (code !== 0) {
-        resolvePromise([])
-        return
-      }
-      resolvePromise(
-        output
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter(Boolean),
-      )
-    })
-  })
-}
-
 /**
  * Windows package-manager launchers are `.cmd` shims, which Node cannot spawn
- * with shell:false. Resolve the shim explicitly and run it through cmd.exe with
- * every argument quoted; arguments containing quotes/control characters were
- * rejected earlier, so this cannot inject a second command.
+ * with shell:false. The shim resolution itself lives in workspace/windows-shim
+ * so run_command and start_process use one implementation.
  */
 async function resolveLaunch(command: string, argv: string[]): Promise<LaunchSpec> {
+  const shim = await resolveShimLaunch(command, argv)
+  if (shim) return shim
   const bare = !command.includes('/') && !command.includes('\\')
   if (process.platform === 'win32' && bare) {
     const hits = await whereAll(command)
-    const shim = hits.find((hit) => /\.(?:cmd|bat)$/i.test(hit))
-    if (shim) {
-      const line = [shim, ...argv].map(quoteCmd).join(' ')
-      return {
-        file: process.env['ComSpec'] ?? 'cmd.exe',
-        args: ['/d', '/s', '/c', `"${line}"`],
-      }
-    }
     const exe = hits.find((hit) => /\.exe$/i.test(hit))
     if (exe) return { file: exe, args: argv }
   }
@@ -329,6 +289,7 @@ export class ProcessManager {
       shell: false,
       detached: process.platform !== 'win32',
       windowsHide: true,
+      windowsVerbatimArguments: launch.windowsVerbatimArguments === true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
 
@@ -359,7 +320,7 @@ export class ProcessManager {
     child.stderr?.on('data', (chunk: Buffer) => appendOutput(entry, chunk))
     child.on('error', (error) => {
       entry.running = false
-      entry.error = formatSpawnFailure(error.message, (error as NodeJS.ErrnoException).code)
+      entry.error = formatSpawnFailure(error.message, (error as NodeJS.ErrnoException).code, '', entry.command)
       this.changed()
     })
     child.on('close', (code) => {

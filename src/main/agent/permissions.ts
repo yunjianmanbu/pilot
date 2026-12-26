@@ -77,12 +77,6 @@ export interface PermissionInput {
    */
   fullAutonomy?: boolean
   /**
-   * 受托伙伴会话的隐私放行（专员 `autonomy === 'partner'`）。为真时，下面的
-   * 隐私硬边界不再拦凭据、私钥、`.env`、浏览器会话库——这是用户把人「当成
-   * 信任伙伴」的明确授权结果，不是模型自己打开的。留痕与禁外发依旧生效。
-   */
-  privatesOpen?: boolean
-  /**
    * 用户设置里的「允许改动文件」。为 false 时写文件与打补丁类工具一律拒绝。
    * 它不是审批偏好（“要不要问”），而是能力开关（“允不允许”），所以全部自动
    * 模式和显式 allow 规则都不能把它绕过去。省略视为开启，保持旧行为。
@@ -101,9 +95,10 @@ interface ParsedRule {
 
 const READ_TOOL_NAMES = new Set([
   'read_file',
-  'list_directory',
   'search_files',
   'get_file_info',
+  'git',
+  // 旧名保留：权限规则文件里可能仍写着 git_status / git_diff / git_log。
   'git_status',
   'git_diff',
   'git_log',
@@ -710,18 +705,16 @@ export function evaluatePermission(input: PermissionInput): PermissionVerdict {
 
   // 隐私边界：凭据、私钥、浏览器会话库、密码库默认不给读写，也不允许用执行
   // 命令去碰。这一条先于模式与规则，所以「全部自动」+「完全自主」也绕不过它：
-  // 放开的是功能边界，不是别人的秘密。唯一的例外是受托伙伴会话
-  // （`privatesOpen`）——那是用户把这件事交出去时的显式授权。
-  if (input.fullAutonomy === true || input.privatesOpen === true) {
-    const privates = { privatesOpen: input.privatesOpen === true }
+  // 放开的是功能边界，不是别人的秘密。
+  if (input.fullAutonomy === true) {
     // 逐路径：批量读取（`paths`）里的每一个都要过隐私边界。
     for (const target of toolPaths(args)) {
-      const privacy = autonomyPathDenial(target, privates)
+      const privacy = autonomyPathDenial(target)
       if (privacy) {
         return { action: 'deny', source: 'protected', reason: privacy }
       }
     }
-    if (command && isPrivateShellTarget(command, privates)) {
+    if (command && isPrivateShellTarget(command)) {
       return {
         action: 'deny',
         source: 'protected',
@@ -874,23 +867,6 @@ export function evaluatePermission(input: PermissionInput): PermissionVerdict {
       action: 'allow',
       source: 'rule',
       reason: '这是你之前选择「始终允许」的命令。',
-    }
-  }
-
-  // MCP tools run code from an external server. Ask first in the two manual
-  // modes; dontAsk/plan cannot prompt, so they deny.
-  if (tool.source === 'mcp') {
-    if (mode === 'plan' || mode === 'dontAsk') {
-      return {
-        action: 'deny',
-        source: 'mode',
-        reason: 'MCP 工具需要逐次确认，当前模式不允许询问。',
-      }
-    }
-    return {
-      action: 'ask',
-      source: 'mode',
-      reason: 'MCP 工具需要逐次确认。',
     }
   }
 

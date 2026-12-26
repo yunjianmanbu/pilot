@@ -215,7 +215,7 @@ export function ReviewDialog({
 
           <div className="review-boundary-note">
             <strong>{t("边界：")}</strong>
-            {t("复盘会话不注册写入、命令、MCP 或记忆工具。结论只保存为记忆参考和未激活的进化草稿； 需要修改代码时，再用“交接修复”新建普通编码会话，按常规审批执行。")}</div>
+            {t("复盘会话不注册写入、命令或记忆工具。结论只保存为记忆参考和未激活的进化草稿； 需要修改代码时，再用“交接修复”新建普通编码会话，按常规审批执行。")}</div>
 
           {error ? <div className="review-error">{error}</div> : null}
         </div>

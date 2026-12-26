@@ -14,7 +14,6 @@ import { pilotTools } from '../src/main/agent/tools'
 describe('中文工具说明', () => {
   it('gives every builtin and control tool a Chinese sentence', () => {
     const missing = pilotTools
-      .filter((tool) => tool.source !== 'mcp')
       .filter((tool) => !toolDescriptionZh(tool.name))
       .map((tool) => tool.name)
     expect(missing).toEqual([])
@@ -62,9 +61,6 @@ describe('buildToolCatalog 带出中文说明', () => {
           source: 'builtin',
         },
       ],
-      dynamic: [],
-      mcpServers: [],
-      mcpEnabled: false,
     })
     expect(catalog).toHaveLength(1)
     expect(catalog[0]?.description).toContain('Read a UTF-8 text file')
@@ -82,63 +78,17 @@ describe('buildToolCatalog 带出中文说明', () => {
           source: 'builtin',
         },
       ],
-      dynamic: [],
-      mcpServers: [],
-      mcpEnabled: false,
     })
     expect(catalog[0]?.descriptionZh).toBeUndefined()
-  })
-
-  it('describes an MCP server in Chinese for both switch states', () => {
-    const on = buildToolCatalog({
-      builtin: [],
-      dynamic: [],
-      mcpServers: ['files'],
-      mcpEnabled: true,
-    })
-    const off = buildToolCatalog({
-      builtin: [],
-      dynamic: [],
-      mcpServers: ['files'],
-      mcpEnabled: false,
-    })
-    expect(on[0]?.descriptionZh).toContain('MCP 服务器')
-    expect(off[0]?.descriptionZh).toContain('关闭了 MCP')
-  })
-
-  it('keeps Chinese text on a self-written tool that reuses a builtin name', () => {
-    const catalog = buildToolCatalog({
-      builtin: [],
-      dynamic: [
-        {
-          name: 'remember',
-          description: 'Write a durable fact.',
-          risk: 'write',
-          source: 'workspace',
-          enabled: true,
-          approved: true,
-          version: 1,
-          targets: [],
-          runtime: 'node',
-          createdAt: '',
-          updatedAt: '',
-          successCount: 0,
-          failureCount: 0,
-        } as never,
-      ],
-      mcpServers: [],
-      mcpEnabled: false,
-    })
-    expect(catalog[0]?.descriptionZh).toContain('项目事实')
   })
 })
 
 describe('countToolCalls 顺便回归', () => {
-  it('counts an MCP tool under both its full name and server prefix', () => {
+  it('counts every tool call by its runtime name', () => {
     const calls = countToolCalls([
-      { toolCalls: [{ name: 'mcp__files__read' }, { name: 'mcp__files__write' }] },
+      { toolCalls: [{ name: 'read_file' }, { name: 'read_file' }, { name: 'run_shell' }] },
     ] as never)
-    expect(calls['mcp__files__read']).toBe(1)
-    expect(calls['mcp__files']).toBe(2)
+    expect(calls['read_file']).toBe(2)
+    expect(calls['run_shell']).toBe(1)
   })
 })

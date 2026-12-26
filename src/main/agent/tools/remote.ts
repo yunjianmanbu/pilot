@@ -10,7 +10,6 @@
 import type { AgentToolDefinition, ToolResult } from '../../../shared/types'
 import type { ToolHost } from './spec'
 import { REMOTE_PILOT, REMOTE_SSH } from './spec'
-import { requireSpecialistRemote, requireSpecialistResource } from './resource-gate'
 import {
   describeHostLoad,
   describeLocalLoad,
@@ -251,7 +250,6 @@ export async function runRemoteSshTool(
   host: ToolHost,
 ): Promise<ToolResult | null> {
   if (name !== REMOTE_SSH) return null
-  requireSpecialistResource(host, 'remote')
   const remote = host.remotePilots
   if (!remote) throw new Error('这个宿主没有接远程连接服务，无法执行远程 SSH')
   if (!remote.ssh) throw new Error('当前版本不支持远程 SSH')
@@ -261,7 +259,6 @@ export async function runRemoteSshTool(
   const hosts = remote.hosts()
   const target = resolveHost(hosts, hostId)
   if ('error' in target) return { ok: false, output: '', error: target.error }
-  requireSpecialistRemote(host, target.host.id)
   const cwd = str(args['cwd'])
   const rawTimeout = Number(args['timeoutMs'])
   const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.floor(rawTimeout) : undefined
@@ -300,7 +297,6 @@ export async function runRemotePilotTool(
 ): Promise<ToolResult | null> {
   if (name !== REMOTE_PILOT) return null
   // 远程派活会把任务文本真的发到另一台机器上跑，是资源清单里最容易越界的一路。
-  requireSpecialistResource(host, 'remote')
   const remote = host.remotePilots
   if (!remote) throw new Error('这个宿主没有接远程连接服务，无法调度远程 Pilot')
 
@@ -346,8 +342,7 @@ export async function runRemotePilotTool(
   if (action === 'sessions') {
     const target = resolveHost(hosts, hostId)
     if ('error' in target) return { ok: false, output: '', error: target.error }
-    // 主机定了、请求还没发：先判它是否在这个专员的远程范围内。
-    requireSpecialistRemote(host, target.host.id)
+    // 主机定了、请求还没发，先记一笔。
     const snapshot = normalizeHostSnapshot(
       await remote.request(target.host.id, 'sessions.list', {}),
     )
@@ -373,7 +368,6 @@ export async function runRemotePilotTool(
   if (action === 'workspaces' || action === 'workspace-create' || action === 'workspace-open') {
     const target = resolveHost(hosts, hostId)
     if ('error' in target) return { ok: false, output: '', error: target.error }
-    requireSpecialistRemote(host, target.host.id)
     // 参数先校验再看对端：缺参数时连 workspaces.list 都不发。
     const requestedPath = str(args['path'])
     const name = str(args['name'])
@@ -450,7 +444,6 @@ export async function runRemotePilotTool(
   if (action === 'session-delete') {
     const target = resolveHost(hosts, hostId)
     if ('error' in target) return { ok: false, output: '', error: target.error }
-    requireSpecialistRemote(host, target.host.id)
     const sessionId = str(args['sessionId'])
     if (!sessionId) {
       return {
@@ -470,7 +463,6 @@ export async function runRemotePilotTool(
   if (action === 'status' || action === 'stop') {
     const target = resolveHost(hosts, hostId)
     if ('error' in target) return { ok: false, output: '', error: target.error }
-    requireSpecialistRemote(host, target.host.id)
     const sessionId = str(args['sessionId'])
     if (!sessionId) {
       return {
@@ -531,7 +523,6 @@ export async function runRemotePilotTool(
   if (action === 'open') {
     const target = resolveHost(hosts, hostId)
     if ('error' in target) return { ok: false, output: '', error: target.error }
-    requireSpecialistRemote(host, target.host.id)
     const workspacePath = str(args['workspacePath'])
     if (!workspacePath) {
       return { ok: false, output: '', error: 'open 需要 workspacePath（先 action=sessions 看它有哪些工作区）' }
@@ -604,7 +595,6 @@ export async function runRemotePilotTool(
     let workspacePath = str(args['workspacePath'])
     // 三条分支（点名 / 自动选 / 唯一在线）都落到这里，越界的主机一律拒绝，
     // 自动选出来的那台也不例外，否则「自动」就成了绕范围的另一条路。
-    requireSpecialistRemote(host, targetHost.id)
     // 派前先探一次对端（按主机缓存 60 秒）：对端没配模型 key 时派过去也跑不起来，
     // 以前是发出去才由对端报错，用户只看到「没发出去」。探测失败（旧版对端不认识
     // host.probe、或这一轮网络抖动）按「未知」处理，照常派单，不挡路。
@@ -693,24 +683,6 @@ export async function runRemotePilotTool(
       })
     } catch {
       // 台账只是控制端的辅助索引，失败时静默跳过。
-    }
-    // 专员派的活要进专员台账：工作台看板读的是 specialistDispatches，不是上面那份
-    // 远程台账。不记这一笔，专员工作台上就看不到「已派给哪台机器」。普通会话不记。
-    const owner = host.specialist?.() ?? null
-    if (owner && remote.recordSpecialistDispatch) {
-      try {
-        await remote.recordSpecialistDispatch({
-          specialistId: owner.id,
-          sessionId,
-          ...(workspacePath ? { workspacePath } : {}),
-          hostId: targetHost.id,
-          targetName: targetHost.name,
-          content,
-          source: 'agent',
-        })
-      } catch {
-        // 留痕失败不影响已经发出去的派单。
-      }
     }
     // 对方的资源也回给调用方：派完活之后，接下去再派时它已经不是刚才那台了。
     const targetLoad = targetHost.load

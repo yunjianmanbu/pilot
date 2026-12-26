@@ -42,4 +42,47 @@ describe('describeScreenCaptureFailure', () => {
     expect(text).toContain('屏幕录制权限')
     expect(text).not.toContain('屏幕已锁定')
   })
+
+  // 2026-12-24 现场：mac-mini 锁着屏，屏幕录制授权也因签名对不上而失效。
+  // 这时要报「重新授权」，不能把人引去解锁。
+  it('blames the screen recording grant before the lock when the grant is not effective', () => {
+    const text = describeScreenCaptureFailure({ locked: true, platform: 'darwin', screenPermission: 'denied' })
+    expect(text).toContain('屏幕录制')
+    expect(text).toContain('重新添加')
+    expect(text).not.toContain('屏幕已锁定')
+  })
+
+  it('keeps the unlock hint when the grant is in place', () => {
+    const text = describeScreenCaptureFailure({ locked: true, platform: 'darwin', screenPermission: 'granted' })
+    expect(text).toContain('屏幕已锁定')
+    expect(text).toContain('解锁')
+  })
+
+  // 会话代理随 Pilot 自己跑（同一个可执行文件加 --session-proxy），提示里不能再出现
+  // 早期方案那个独立程序路径。
+  it('points at Pilot itself when the session proxy is running but still got no frame', () => {
+    const text = describeScreenCaptureFailure({
+      locked: true,
+      platform: 'darwin',
+      screenPermission: 'granted',
+      proxy: 'ready',
+    })
+    expect(text).toContain('登录窗口会话代理')
+    expect(text).toContain('屏幕录制')
+    expect(text).toContain('Pilot')
+    expect(text).not.toContain('PilotSessionProxy')
+  })
+
+  it('tells the user to install the proxy (in Pilot`s own permissions list) when it is missing', () => {
+    const text = describeScreenCaptureFailure({
+      locked: true,
+      platform: 'darwin',
+      screenPermission: 'granted',
+      proxy: 'missing',
+    })
+    expect(text).toContain('屏幕已锁定')
+    expect(text).toContain('本机权限与授权')
+    expect(text).toContain('登录窗口会话代理')
+    expect(text).not.toContain('PilotSessionProxy')
+  })
 })

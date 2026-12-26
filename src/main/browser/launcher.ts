@@ -102,6 +102,10 @@ export interface LaunchOutcome {
   profileDir: string
   /** 复用的是用户确认过归属的旧窗口（没有启动标记，这次补上）。 */
   adopted?: boolean
+  /** 这次打开/复用有没有把窗口切到前台（最小化会先还原）。 */
+  focused?: boolean
+  /** 复用时按调用方这次给的 url 重新导航到的地址。 */
+  navigatedUrl?: string
 }
 
 export interface LaunchOptions {
@@ -184,6 +188,160 @@ function launchArgs(account: BrowserAccount, url: string): string[] {
   ]
 }
 
+/** `/json/list` 里的一条 target。 */
+interface CdpTarget {
+  id?: unknown
+  type?: unknown
+  url?: unknown
+  webSocketDebuggerUrl?: unknown
+}
+
+async function cdpTargets(port: number): Promise<CdpTarget[]> {
+  const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2500) })
+  const list = (await response.json()) as unknown
+  return Array.isArray(list) ? (list as CdpTarget[]) : []
+}
+
+/** 在 `/json/list` 的结果里挑一个真实页面（跳过 service worker、debugger 之类的 target）。 */
+export function pickPageTarget(targets: CdpTarget[]): string | null {
+  for (const target of targets) {
+    if (target.type !== 'page') continue
+    if (typeof target.id !== 'string' || target.id === '') continue
+    return target.id
+  }
+  return null
+}
+
+/** 一个极简的 browser 级 CDP 调用：按顺序发几条命令，拿每条命令的 result。 */
+async function cdpBrowserCommands(
+  port: number,
+  commands: Array<{ method: string; params?: Record<string, unknown> }>,
+  timeoutMs = 3000,
+): Promise<Array<Record<string, unknown> | null>> {
+  const empty = commands.map(() => null)
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(timeoutMs) })
+    const body = (await response.json()) as { webSocketDebuggerUrl?: unknown }
+    const wsUrl = typeof body.webSocketDebuggerUrl === 'string' ? body.webSocketDebuggerUrl : ''
+    if (!wsUrl) return empty
+    return await new Promise((resolve) => {
+      const results: Array<Record<string, unknown> | null> = commands.map(() => null)
+      const socket = new WebSocket(wsUrl, { handshakeTimeout: timeoutMs })
+      const finish = (): void => {
+        clearTimeout(timer)
+        try {
+          socket.close()
+        } catch {
+          // 连接可能已经断了。
+        }
+        resolve(results)
+      }
+      const timer = setTimeout(finish, timeoutMs)
+      const send = (index: number): void => {
+        const command = commands[index]
+        if (!command) {
+          finish()
+          return
+        }
+        socket.send(JSON.stringify({ id: index + 1, method: command.method, params: command.params ?? {} }))
+      }
+      socket.once('open', () => {
+        socket.on('message', (raw) => {
+          try {
+            const parsed = JSON.parse(String(raw)) as { id?: number; result?: Record<string, unknown> }
+            const index = (parsed.id ?? 0) - 1
+            if (index < 0 || index >= commands.length) return
+            results[index] = parsed.result ?? null
+            send(index + 1)
+          } catch {
+            finish()
+          }
+        })
+        send(0)
+      })
+      socket.once('error', finish)
+    })
+  } catch {
+    return empty
+  }
+}
+
+/**
+ * 把端口上的账号窗口切到前台；最小化时先还原成普通窗口。
+ *
+ * 复用的窗口经常是被别的窗口压在后面或最小化的：不置前的话用户根本看不到它，
+ * 工具却让用户「在这个窗口里登录」，结果就是「提示要登录但没见到页面」。
+ * 失败只回报原因，不抛错——置前是辅助动作，不能让打开本身失败。
+ */
+export async function focusAccountWindow(port: number): Promise<{ ok: boolean; reason?: string }> {
+  if (!(await isCdpAlive(port))) return { ok: false, reason: '端口上没有浏览器在跑' }
+  try {
+    const targetId = pickPageTarget(await cdpTargets(port))
+    if (!targetId) return { ok: false, reason: '窗口里没有可置前的页面' }
+    const [info] = await cdpBrowserCommands(port, [{ method: 'Browser.getWindowForTarget', params: { targetId } }])
+    const window = info as { windowId?: unknown; bounds?: { windowState?: unknown } } | null
+    const windowId = typeof window?.windowId === 'number' ? window.windowId : null
+    if (windowId !== null && window?.bounds?.windowState === 'minimized') {
+      // 最小化的窗口 activate 不一定能还原，先显式设回普通窗口；全屏的本来就看得见，不去动它。
+      await cdpBrowserCommands(port, [
+        { method: 'Browser.setWindowBounds', params: { windowId, bounds: { windowState: 'normal' } } },
+      ])
+    }
+    const activated = await fetch(`http://127.0.0.1:${port}/json/activate/${encodeURIComponent(targetId)}`, {
+      signal: AbortSignal.timeout(2500),
+    })
+    return activated.ok ? { ok: true } : { ok: false, reason: `activate ${activated.status}` }
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** 让已开窗口的当前页面跳到指定地址；端口没开或页面不接受时返回 false。 */
+export async function navigateAccountPage(port: number, url: string): Promise<boolean> {
+  if (!url || !(await isCdpAlive(port))) return false
+  try {
+    const page = (await cdpTargets(port)).find(
+      (item) => item.type === 'page' && typeof item.webSocketDebuggerUrl === 'string' && item.webSocketDebuggerUrl !== '',
+    )
+    if (!page) return false
+    return await new Promise<boolean>((resolve) => {
+      const socket = new WebSocket(page.webSocketDebuggerUrl as string, { handshakeTimeout: 3000 })
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const finish = (value: boolean): void => {
+        if (timer) clearTimeout(timer)
+        try {
+          socket.close()
+        } catch {
+          // 连接可能已经断了。
+        }
+        resolve(value)
+      }
+      timer = setTimeout(() => finish(false), 4000)
+      socket.once('open', () => {
+        socket.send(JSON.stringify({ id: 1, method: 'Page.navigate', params: { url } }))
+      })
+      socket.on('message', (raw) => {
+        try {
+          const parsed = JSON.parse(String(raw)) as { id?: number; error?: { message?: string } }
+          if (parsed.id === 1) finish(!parsed.error)
+        } catch {
+          finish(false)
+        }
+      })
+      socket.once('error', () => finish(false))
+    })
+  } catch {
+    return false
+  }
+}
+
+/** 复用或新起之后共用的收尾：复用时按需导航，再把窗口切到前台。 */
+async function bringUpWindow(outcome: LaunchOutcome, requestedUrl: string): Promise<LaunchOutcome> {
+  const navigatedUrl = requestedUrl && (await navigateAccountPage(outcome.port, requestedUrl)) ? requestedUrl : ''
+  const focus = await focusAccountWindow(outcome.port)
+  return { ...outcome, focused: focus.ok, ...(navigatedUrl ? { navigatedUrl } : {}) }
+}
+
 /**
  * 打开（或复用）某个账号的浏览器，等 CDP 真正可用再返回。
  *
@@ -194,7 +352,8 @@ export async function launchAccount(
   account: BrowserAccount,
   options: LaunchOptions = {},
 ): Promise<LaunchOutcome> {
-  const url = options.url ?? account.loginUrl ?? ''
+  const requestedUrl = (options.url ?? '').trim()
+  const url = requestedUrl || account.loginUrl || ''
   if (await isCdpAlive(account.port)) {
     // 端口活着不等于「这个号已经登录」：别的账号、用户手工开的窗口、别的工具
     // 都可能占着同一个号。没有本账号的启动标记就不复用，否则会把内容发到别人的号上。
@@ -207,20 +366,28 @@ export async function launchAccount(
         )
       }
       await writeAccountMarker(account)
-      return {
+      return await bringUpWindow(
+        {
+          state: 'running',
+          port: account.port,
+          executable: executableFor(account.browser)?.path ?? '',
+          profileDir: account.profileDir,
+          adopted: true,
+        },
+        requestedUrl,
+      )
+    }
+    // 复用的窗口可能最小化、或被别的窗口压在后面：置前交给 bringUpWindow，
+    // 显式传了 url 的复用也真的导航过去（以前这个参数被静默忽略）。
+    return await bringUpWindow(
+      {
         state: 'running',
         port: account.port,
         executable: executableFor(account.browser)?.path ?? '',
         profileDir: account.profileDir,
-        adopted: true,
-      }
-    }
-    return {
-      state: 'running',
-      port: account.port,
-      executable: executableFor(account.browser)?.path ?? '',
-      profileDir: account.profileDir,
-    }
+      },
+      requestedUrl,
+    )
   }
 
   const exe = executableFor(account.browser)
@@ -253,7 +420,10 @@ export async function launchAccount(
   while (Date.now() < deadline) {
     if (await isCdpAlive(account.port, 1500)) {
       await writeAccountMarker(account)
-      return { state: 'started', port: account.port, pid, executable: exe.path, profileDir: account.profileDir }
+      return await bringUpWindow(
+        { state: 'started', port: account.port, pid, executable: exe.path, profileDir: account.profileDir },
+        '',
+      )
     }
     if (!(await isPortFree(account.port))) {
       // 进程已经占住端口，只是还没把 CDP 端点暴露出来，继续等。

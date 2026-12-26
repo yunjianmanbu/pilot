@@ -94,8 +94,8 @@ export const KIND_SAMPLES: Record<ToolKind, string> = {
   write: 'write_file',
   read: 'read_file',
   search: 'search_files',
-  list: 'list_directory',
-  git: 'git_status',
+  list: 'project_map',
+  git: 'git',
   net: 'fetch_url',
   image: 'screenshot',
   drive: 'app_control',
@@ -105,7 +105,7 @@ export const KIND_SAMPLES: Record<ToolKind, string> = {
   memory: 'remember',
   schedule: 'schedule_task',
   evolve: 'propose_self_update',
-  tool: 'mcp__github__create_issue',
+  tool: 'plugin__demo__run',
 }
 
 /**
@@ -230,11 +230,17 @@ const GLYPHS: Array<{ match: RegExp; kind: ToolKind; glyph: (size: number) => Re
     glyph: LensGlyph,
   },
   {
+    // list_directory 已并入 read_file，保留在这里只为旧会话记录里的调用仍归「列目录」。
     match: /^(list_directory|list_files|tree|ls$|project_map)/,
     kind: 'list',
     glyph: (s) => <FolderIcon width={s} height={s} />,
   },
-  { match: /^git_/, kind: 'git', glyph: (s) => <GitBranchIcon width={s} height={s} /> },
+  {
+    // git 三合一后工具名就是 git；git_status 等旧名保留，历史会话记录仍归「git」。
+    match: /^git(_|$)/,
+    kind: 'git',
+    glyph: (s) => <GitBranchIcon width={s} height={s} />,
+  },
   {
     // learning_research 抓的是公开网页，和 fetch/web_ 同类。
     match: /^(web_|fetch|http|visit|browse|curl|download|upload|learning_research)/,
@@ -255,9 +261,9 @@ const GLYPHS: Array<{ match: RegExp; kind: ToolKind; glyph: (size: number) => Re
     glyph: (s) => <CursorIcon width={s} height={s} />,
   },
   {
-    // specialist 是把任务交给一位专责同事：和 explore/subagent 同一类手势。
+    // delegate 是把任务交给一个子代理：和 explore/subagent 同一类手势。
     // remote_pilot 是同一手势，只是同事在另一台机器上。
-    match: /^(explore|subagent|delegate|agent|specialist|remote_pilot)/,
+    match: /^(explore|subagent|delegate|agent|remote_pilot)/,
     kind: 'delegate',
     glyph: (s) => <UsersIcon width={s} height={s} />,
   },
@@ -279,13 +285,13 @@ const GLYPHS: Array<{ match: RegExp; kind: ToolKind; glyph: (size: number) => Re
     glyph: (s) => <ClockIcon width={s} height={s} />,
   },
   {
-    match: /^(propose_self_update|evolve|skill|toolsmith)/,
+    match: /^(propose_self_update|evolve|skill)/,
     kind: 'evolve',
     glyph: (s) => <SparkIcon width={s} height={s} />,
   },
   {
-    // enable_tools 是「把一组工具放出来」，和查看 / 注册 / 跑一个工具同一手势。
-    match: /^(mcp__|plugin|use_skill|run_tool|enable_tools)/,
+    // enable_tools 是「把一组工具放出来」，和插件工具同属扳手手势。
+    match: /^(plugin|use_skill|enable_tools)/,
     kind: 'tool',
     glyph: (s) => <WrenchIcon width={s} height={s} />,
   },
