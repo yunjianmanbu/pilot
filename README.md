@@ -9,6 +9,8 @@
 
 **Website & installers:** <https://pilot.medpilot.cc/#download> — screenshots, demo video and every download.
 
+> The installers are not code signed yet. Your browser may call the file uncommon and block it once: choose Keep. On Windows the installer shows "Windows protected your PC": choose More info, then Run anyway. On macOS, right-click (or Control-click) the app, choose Open, then Open again. Installation never raises a UAC prompt — Pilot installs into your own user folder. If antivirus deletes the installer, that is the usual false positive on unsigned software; check it against the SHA-256 in the same version's `latest.json`. Step-by-step instructions (keep the download in Edge / Chrome, SmartScreen More info → Run anyway, recovering a file quarantined by antivirus, handling the prompt again on upgrade) are in the [Windows unsigned installer guide](docs/windows-unsigned-install.md).
+
 **Changelog:** [CHANGELOG.md](CHANGELOG.md) — what changed in each release, newest first.
 
 Pilot is a **local-first, self-improving coding agent** for your desktop. It treats a folder on your
@@ -71,14 +73,10 @@ two extra surfaces onto that same loop, not two separate agents.
   from the official repository on demand. Pilot can then change its own code, run the gates and build
   a portable experiment next to the installed app. Building or launching that experiment always needs
   your explicit confirmation, even in *All auto*.
-- **Tools that build tools** — when a capability is missing but repeatable, `subagent(mode="toolsmith")`
-  writes a tool manifest, entry point and self-test into `.pilot/tools/<name>/`; `register_tool` runs
-  the self-test and only then approves it. Editing any tool file revokes approval. Tools may only
-  reach localhost or hosts registered under *Settings → test targets*.
 - **Workspace extensions** — `.pilot/skills/<name>/SKILL.md` for reusable procedures,
-  `.pilot/hooks.json` for `pre_tool` / `post_edit` / `stop` commands, `.pilot/mcp.json` for stdio MCP
-  servers, and `PILOT.md` / `AGENTS.md` for project instructions. None of them can relax permissions,
-  approvals or the workspace boundary.
+  `.pilot/hooks.json` for `pre_tool` / `post_edit` / `stop` commands, and `PILOT.md` / `AGENTS.md`
+  for project instructions. Plugins and apps add new actions as child processes under explicit
+  permissions. None of them can relax permissions, approvals or the workspace boundary.
 - **Module self-check** — a read-only scan per workspace module (oversized files, TODO backlog, debug
   output, missing tests, hardcoded absolute paths, suspected credentials, duplicate files, missing
   verification script) that produces evidence with file and line numbers. The scan never edits files;
@@ -106,7 +104,9 @@ Then:
 
 1. Click **Select workspace** in the top-left corner and pick a local project folder.
 2. Open **Settings** and enter a DeepSeek API key (default base URL `https://api.deepseek.com`,
-   default model `deepseek-chat`).
+   default model `deepseek-flash`; `deepseek-v4-pro` is also available in the model list).
+   First time: sign up at <https://platform.deepseek.com>, create a key on the API keys page
+   (it is shown once, so copy it first) and paste it in.
 3. Use **Test connection** to confirm, then save.
 4. Describe a task, for example:
    - `Summarise this project's structure, stack and how to run it`
@@ -212,14 +212,13 @@ src/
 ├─ main/        Electron main process: window, IPC, store, workspace, checkpoints,
 │               changes, sandbox, scheduler, updater, module self-check, personal
 │               versions, plugins, companion relay (pairing + E2E crypto)
-│  └─ agent/    model/tool loop, runner, tools, subagents, toolsmith, prompts, checks
+│  └─ agent/    model/tool loop, runner, tools, subagents, prompts, checks
 ├─ preload/     context bridge
 ├─ renderer/    React UI (sessions sidebar, chat, panels, settings, theme system)
 ├─ server/      headless HTTP/WS server (runs the desktop UI in a browser)
 ├─ core/        shared runtime pieces
 └─ shared/      types, capabilities, media helpers used by both sides
 companion/      relay client, hosted phone shell and remote-browser identity page (/pwa/)
-builtin-tools/  packaged example tools
 bin/pilot.js    CLI entry
 tests/          vitest suites (agent loop, workspace jail, approvals, theme, ...)
 ```
@@ -270,6 +269,12 @@ pnpm package:win     # also package:mac / package:linux / package:dir
 ```
 
 `SELF.md` documents how to work on Pilot's own source and the gates a change has to pass.
+
+## Feedback
+
+- Bug reports and feature requests: <https://github.com/yunjianmanbu/pilot/issues> (templates included)
+- Usage questions and discussion: <https://github.com/yunjianmanbu/pilot/discussions>
+- Windows download blocked or flagged by antivirus: [Windows unsigned installer guide](docs/windows-unsigned-install.md)
 
 ## Security
 

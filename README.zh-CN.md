@@ -9,6 +9,8 @@
 
 **官网与下载：** <https://pilot.medpilot.cc/zh.html#download> —— 截图、演示视频与各平台安装包。
 
+> 安装包目前还没有代码签名证书。浏览器可能提示「不常下载」并拦截一次，点「保留」；Windows 运行安装包会显示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」；macOS 右键（或 Control+单击）选「打开」再点一次「打开」。安装过程不弹 UAC，Pilot 装在当前用户目录。若杀毒软件直接删了安装包，那是未签名程序的常见误报，可用同版本 `latest.json` 里的 SHA-256 校验。逐步放行步骤（Edge / Chrome 保留下载、SmartScreen「更多信息 → 仍要运行」、杀毒软件隔离后恢复、升级时再次提示）见 [Windows 未签名安装包操作文档](docs/windows-unsigned-install.md)。
+
 **更新记录：** [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md) —— 每个版本改了什么，最新的在最上面。
 
 Pilot 是一个**本地优先**、可自我学习迭代的桌面编程智能体。它把你机器上的一个文件夹当作执行环境：
@@ -58,13 +60,10 @@ Pilot 是一个**本地优先**、可自我学习迭代的桌面编程智能体�
 - **源码级进化（实验室）**：开发版（Pilot Dev）安装包自带源码，首次使用时复制到 `userData/self-src` 并注册为普通工作区；
   产品化版不带源码，需要时从官方仓库同步到 `userData/self-src`。Pilot 可以改自己的代码、跑门禁并构建独立运行的实验版；
   构建或启动实验版始终需要你确认，即使当前是「全部自动」。
-- **会造工具的智能体**：遇到缺失但会反复用到的能力时，`subagent(mode="toolsmith")` 在
-  `.pilot/tools/<name>/` 写清单、入口和自测，`register_tool` 跑通自测才批准；改动任何工具文件即撤销批准。
-  工具运行时只能访问 localhost 或「设置 → 测试目标」里登记的地址。
 - **工作区扩展**：`.pilot/skills/<name>/SKILL.md` 存可复用流程（**用户级**技能在 `~/.pilot/skills`，
   官方技能库只在那里装一份，所有工作区共用；同名时工作区胜），`.pilot/hooks.json` 配
-  `pre_tool` / `post_edit` / `stop`，`.pilot/mcp.json` 启动 stdio MCP 服务器，`PILOT.md` / `AGENTS.md`
-  提供项目指令。它们都不能放宽权限、审批或工作区边界。
+  `pre_tool` / `post_edit` / `stop`，`PILOT.md` / `AGENTS.md` 提供项目指令；插件与应用以子进程方式
+  在显式授权下补充新动作。它们都不能放宽权限、审批或工作区边界。
 - **模块自检**：按工作区顶层目录只读扫描（超大文件、TODO 积压、调试输出、缺测试、硬编码绝对路径、
   疑似凭据、重复文件、缺验证脚本），给出文件与行号证据。扫描绝不改文件；勾选后的条目会变成一个
   普通会话的首条指令。内视、自主优化和反思也都在 **进化** 的页签里，侧栏只有一个入口。
@@ -88,7 +87,9 @@ pnpm dev
 
 1. 点左上角 **选择工作区**，选一个本地项目文件夹。
 2. 打开 **设置**，填入 DeepSeek API Key（默认 Base URL `https://api.deepseek.com`，
-   默认模型 `deepseek-chat`）。
+   默认模型 `deepseek-flash`；模型列表里也可选 `deepseek-v4-pro`）。第一次用：到
+   <https://platform.deepseek.com> 注册登录，在「API keys」页面创建一把新 Key（只显示一次，
+   先复制存好）再粘回来。
 3. 点 **测试连接** 确认可用，保存。
 4. 描述任务即可，例如：
    - `先梳理一下这个项目的结构、技术栈和启动方式`
@@ -125,9 +126,17 @@ Pilot 自带手机 PWA，可用自建中继跨网络连接，也可在同一局�
 
 ## 服务器模式
 
+一条命令安装（装好后直接运行 `pilot` 即启动服务，等同 `pilot serve`）：
+
 ```bash
-pnpm build:server && pnpm build:web
-pilot serve --port 8080 --workspace /srv/app --public-url https://pilot.example.com/
+curl -fsSL https://download.medpilot.cc/pilot/cli/install.sh | bash   # Linux / macOS
+# Windows PowerShell: irm https://download.medpilot.cc/pilot/cli/install.ps1 | iex
+```
+
+从源码：`node pilot/scripts/install-cli.mjs`（按需构建 server 与 web 并 `npm link`）。
+
+```bash
+pilot --port 8080 --workspace /srv/app --public-url https://pilot.example.com/
 ```
 
 在浏览器打开终端打印的地址即进入完整控制台（会话、对话、审批、文件、设置、余额）。本机浏览器拿到的
@@ -179,14 +188,13 @@ PILOT_API_KEY=sk-xxx pilot run "把测试跑一遍，失败就修" \
 src/
 ├─ main/        Electron 主进程：窗口、IPC、存储、工作区、回退点、变更、沙箱、定时、
 │               更新、模块自检、个人版本、插件、手机中继（配对 + 端到端加密）
-│  └─ agent/    模型/工具循环、运行调度、工具、子智能体、造工具、提示词、检查
+│  └─ agent/    模型/工具循环、运行调度、工具、子智能体、提示词、检查
 ├─ preload/     context bridge
 ├─ renderer/    React 界面（会话侧栏、对话、面板、设置、主题体系）
 ├─ server/      无界面 HTTP/WS 服务（浏览器里跑桌面界面）
 ├─ core/        共享运行时部件
 └─ shared/      两端共用的类型、能力声明、媒体处理
 companion/      中继连接、手机面板与远端浏览器的身份接入页（/pwa/）
-builtin-tools/  随包分发的示例工具
 bin/pilot.js    CLI 入口
 tests/          vitest 套件（Agent 循环、工作区牢笼、审批、主题等）
 ```
@@ -237,6 +245,12 @@ pnpm package:win     # 另有 package:mac / package:linux / package:dir
 ```
 
 改 Pilot 自身源码时的约定和门禁见 [`SELF.md`](SELF.md)。
+
+## 反馈
+
+- 问题报告 / 功能建议：<https://github.com/yunjianmanbu/pilot/issues>（带模板）
+- 用法讨论或先问一句：<https://github.com/yunjianmanbu/pilot/discussions>
+- Windows 安装包被拦、杀毒软件报误报：见 [Windows 未签名安装包操作文档](docs/windows-unsigned-install.md)
 
 ## 安全
 
