@@ -10,7 +10,7 @@ name: Package
 #     不一致时以 version 为准，避免 tag 写错版本却发出去）
 #
 # 产物文件名由 electron-builder.yml 的 artifactName 决定：
-#   Pilot-<version>-mac-arm64.dmg / -mac-x64.dmg / -mac-arm64.zip / -mac-x64.zip
+#   Pilot-<version>-mac-arm64.pkg / -mac-x64.pkg / -mac-arm64.zip / -mac-x64.zip
 #   Pilot-<version>-x64-setup.exe
 #   Pilot-<version>-linux-x64.AppImage / -linux-arm64.AppImage
 
@@ -148,6 +148,10 @@ jobs:
           # 且下面的脚本会把空串归一成「不导出」。凭据永远不打到日志里。
           MAC_CERTIFICATE_P12: "${{ matrix.os == 'macos-latest' && secrets.MAC_CERTIFICATE_P12 || '' }}"
           MAC_CERTIFICATE_PASSWORD: "${{ matrix.os == 'macos-latest' && secrets.MAC_CERTIFICATE_PASSWORD || '' }}"
+          # Developer ID Installer：给 .pkg 安装包签名（与签 .app 的 Developer ID Application
+          # 不是同一张证书）。缺它就只出 zip、不出 pkg —— 未签名的 pkg 过不了 Gatekeeper。
+          MAC_INSTALLER_CERTIFICATE_P12: "${{ matrix.os == 'macos-latest' && secrets.MAC_INSTALLER_CERTIFICATE_P12 || '' }}"
+          MAC_INSTALLER_CERTIFICATE_PASSWORD: "${{ matrix.os == 'macos-latest' && secrets.MAC_INSTALLER_CERTIFICATE_PASSWORD || '' }}"
           # App Store 通道专用：Mac App Distribution + Mac Installer Distribution 两张
           # 证书，与 Developer ID 不通用。profile 以 base64 存在 secret 里（二进制不能直接存）。
           MAS_CERTIFICATE_P12: "${{ matrix.os == 'macos-latest' && secrets.MAS_CERTIFICATE_P12 || '' }}"
@@ -190,6 +194,18 @@ jobs:
           pnpm prepare:self-source:product
           pnpm build:all
           pnpm exec electron-builder ${{ matrix.flags }} -c.directories.output=release
+          # macOS 的下载产物是 .pkg：安装器顺便把登录窗口会话代理的 LaunchAgent 写进
+          # /Library/LaunchAgents（pilot/scripts/build-mac-pkg.mjs），用户不用再在应用里
+          # 点一次「安装会话代理」+ 输管理员密码。App Store 通道的 pkg 由 electron-builder 自己出。
+          if [ "${{ matrix.artifact }}" = "pilot-macos" ]; then
+            if [ -n "${MAC_INSTALLER_CERTIFICATE_P12:-}" ]; then
+              PILOT_MAC_INSTALLER_CERT="$MAC_INSTALLER_CERTIFICATE_P12" \
+              PILOT_MAC_INSTALLER_CERT_PASSWORD="$MAC_INSTALLER_CERTIFICATE_PASSWORD" \
+              node ../scripts/build-mac-pkg.mjs --release release
+            else
+              echo "· 未配置 MAC_INSTALLER_CERTIFICATE_P12，跳过 .pkg（本次只有 zip）" >&2
+            fi
+          fi
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -238,11 +254,13 @@ jobs:
             gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "Pilot $version" --notes "$notes" || true
           fi
           shopt -s nullglob
-          # *.blockmap 已经涵盖 *.zip.blockmap 与 *.dmg.blockmap。两个模式都写会把同一个
+          # *.blockmap 已经涵盖 *.zip.blockmap。两个模式都写会把同一个
           # 文件放进数组两次，gh 传第二次时拿到 422 ReleaseAsset.name already exists，
-          # 整个上传中止，体积大的 dmg / zip 反而没传上去。
-          files=(release/*.dmg release/*.zip release/*.exe release/*.AppImage release/*.blockmap)
+          # 整个上传中止，体积大的 zip 反而没传上去。
+          files=(release/*.pkg release/*.zip release/*.exe release/*.AppImage release/*.blockmap)
           # MAS 的 .pkg 不进 GitHub Release：App Store 包只能走 Transporter 上传，
+          # 上面已经用 matrix.artifact != 'pilot-mas' 把那道 job 排除，所以这里的 *.pkg
+          # 只有 Developer ID 签名的 macOS 安装包。
           # 放出去让人直接安装会绕过渠道且签名链不匹配。
           if [ ${#files[@]} -eq 0 ]; then
             echo "没有可上传的产物" >&2
@@ -251,7 +269,10 @@ jobs:
           printf '待上传：%s\n' "${files[@]}"
           # 先传安装包本体，再传 blockmap：块映射只是给增量更新用的辅助文件，
           # 万一它出错不应连累主产物。
-          main=(release/*.dmg release/*.zip release/*.exe release/*.AppImage)
+          # mac 的下载产物是 .pkg：安装器以 root 把会话代理的 LaunchAgent 写进
+          # /Library/LaunchAgents（scripts/build-mac-pkg.mjs），不再出 dmg；
+          # zip 只给端上自动更新用。
+          main=(release/*.pkg release/*.zip release/*.exe release/*.AppImage)
           if [ ${#main[@]} -gt 0 ]; then gh release upload "$tag" "${main[@]}" -R "$GITHUB_REPOSITORY" --clobber; fi
           map=(release/*.blockmap)
           if [ ${#map[@]} -gt 0 ]; then gh release upload "$tag" "${map[@]}" -R "$GITHUB_REPOSITORY" --clobber; fi
