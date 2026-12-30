@@ -29,6 +29,8 @@ export const DRIVE_RUN = 'drive_run'
 export const RUN_E2E = 'run_e2e'
 export const BROWSER_ACCOUNT = 'browser_account'
 export const PILOT_APP = 'pilot_app'
+/** 文档模型工具：看/改 .docx / .pptx / .xlsx 的伴随模型（同名 .cdm.json），不改原文件。 */
+export const DOCUMENT_MODEL = 'document_model'
 /** `pilot_app` 里唯一强制审批的动作：权限层与审批卡都按它识别。 */
 export const PILOT_APP_DELETE_WORKSPACE = 'delete-workspace'
 /** 只读 git（action: status | diff | log）。三合一后每步少付两份 schema。 */

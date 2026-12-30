@@ -11,6 +11,7 @@ import type { MemoryCategory } from "./memory";
 import type { UserProfile, UserProfileKind } from "./user-profile";
 import type { PreviewKind } from "./media";
 import type { DocExportFormat } from "./doc-export";
+import type { ConversionReport } from "./doc-report";
 import type { NotifyEventId } from "./notify-events";
 import type { PromptView } from "./prompts";
 import type {
@@ -3542,6 +3543,42 @@ export interface DocExportRequest {
   language?: string;
 }
 
+/**
+ * 把工作区里的一份 `.docx` 经 Canonical 文档模型重新导出。
+ *
+ * 渲染层只交文件位置：原文件由主进程自己读进模型再写回，模型树不经过 IPC，
+ * 也不依赖预览此刻走的是哪条渲染路径。
+ */
+export interface DocModelExportRequest {
+  /** 文件所属工作区（已登记的工作区根）：原文件的解析根与保存对话框的起点。 */
+  workspace: string;
+  /** 工作区内的相对路径，必须是 `.docx`。 */
+  file: string;
+  /** 默认文件名，不含扩展名。 */
+  baseName?: string;
+  /** 版面语言，写进导出 docx 的默认语言。 */
+  language?: string;
+}
+
+export interface DocModelExportResult {
+  /** 落盘路径。 */
+  path: string;
+  /** 导出方向的转换报告：哪些内容无损带出、哪些降级或没带入。 */
+  report: ConversionReport;
+}
+
+export interface DocModelReadRequest {
+  /** 文件所属工作区（已登记的工作区根）。 */
+  workspace: string;
+  /** 工作区内的相对路径：`.docx` / `.pptx` / `.xlsx`。 */
+  file: string;
+}
+
+export interface DocModelReadResult {
+  /** 伴随模型（锚点对得上的 `.cdm.json`）；没有时是 `null`，预览照原样渲染。 */
+  document: import('./doc-model').DocDocument | null;
+}
+
 export interface FilePreview {
   path: string;
   size: number;
@@ -5247,6 +5284,22 @@ export interface PilotBridge {
    * that is not an error and must not be surfaced as one.
    */
   exportDocument(input: DocExportRequest): Promise<string | null>;
+  /**
+   * Re-export a workspace `.docx` through the canonical document model.
+   *
+   * The main process imports the original file into the model and writes a new
+   * `.docx` from it, so images land in `word/media` and merged cells / Word
+   * numbering stay real structure rather than a re-guess from rendered HTML.
+   * `null` means the user cancelled the save dialog.
+   */
+  exportDocumentModel(
+    input: DocModelExportRequest,
+  ): Promise<DocModelExportResult | null>;
+  /**
+   * 取一份 Office 文件的伴随文档模型（同名 `.cdm.json`），供预览抽屉按模型渲染 HTML。
+   * 没有伴随模型（或锚点对不上）时 `document` 为 `null`，预览走原来的原生路径。
+   */
+  readDocumentModel(input: DocModelReadRequest): Promise<DocModelReadResult>;
   revealFile(path: string, file: string): Promise<void>;
   /**
    * Open one workspace file with the system application — the fallback when the

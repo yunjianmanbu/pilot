@@ -12,14 +12,25 @@
  *   3. 把文档块交给 `docx.ts` 变成 Word 部件。
  */
 
-import type { DocAlign, DocListFormat, DocParagraphFormat } from './doc-model'
+import { cellBorderCss, cellVAlignCss } from './doc-render-html'
+import type { DocAlign, DocCellBorders, DocCellVAlign, DocListFormat, DocParagraphFormat, DocTableBorders } from './doc-model'
 
 /** 导出格式。Word 走真正的 `.docx`（OOXML），不是改了扩展名的 HTML。 */
 export type DocExportFormat = 'pdf' | 'docx'
 
+/** 行内图片：`src` 是内联的 `data:image/…;base64,…`，宽高是 96 dpi 像素。 */
+export interface DocRunImage {
+  src: string
+  alt?: string
+  width?: number
+  height?: number
+}
+
 /** 一段同样式的行内文字。`code` 用等宽字体，`href` 表示它是一段链接。 */
 export interface DocRun {
   text: string
+  /** 行内图片。设了就按图写 `<w:drawing>`，`text` 为空串。 */
+  image?: DocRunImage
   bold?: boolean
   italic?: boolean
   underline?: boolean
@@ -33,6 +44,8 @@ export interface DocRun {
   highlight?: string
   /** 字号（磅），写进 `w:sz`（半磅单位）；缺省时由段落样式/文档默认值决定。 */
   size?: number
+  /** 字体名（如 `微软雅黑`），显式指定过字体时才写。 */
+  font?: string
   href?: string
 }
 
@@ -47,6 +60,10 @@ export interface DocSpanCell {
   shade?: string
   /** 单元格内容的水平对齐（左对齐时省略）。 */
   align?: DocAlign
+  /** 单元格内容的垂直对齐（顶端对齐时省略）。 */
+  vAlign?: DocCellVAlign
+  /** 单元格自己的四条边，压过表格同侧边框。 */
+  borders?: DocCellBorders
 }
 
 export interface DocGridRow {
@@ -75,7 +92,7 @@ export type DocBlock =
   | { type: 'quote'; blocks: DocBlock[] }
   | { type: 'table'; table: DocTable }
   /** 带表头标记、合并范围、列宽与底纹的表格行（文档模型的表格走这条）。 */
-  | { type: 'grid'; rows: DocGridRow[]; widths?: number[] }
+  | { type: 'grid'; rows: DocGridRow[]; widths?: number[]; borders?: DocTableBorders }
   | { type: 'hr' }
   /** 图片只在 PDF 里落地；Word 里降级成 alt 文本，见 `docx.ts` 的说明。 */
   | { type: 'image'; src: string; alt: string }
@@ -539,17 +556,53 @@ function blocksHtml(blocks: DocBlock[], depth = 0): string {
         widths.length > 0 && widthTotal > 0
           ? `<colgroup>${widths.map((value) => `<col style="width:${Math.round((value / widthTotal) * 10000) / 100}%">`).join('')}</colgroup>`
           : ''
+      // 逐行算出每个单元格的起始列与总列数：跨行合并占住的列不算，才能分清一条边是表格外沿还是内部线
+      const starts: number[][] = []
+      const blockedEnd = new Map<number, number>()
+      let columns = 0
+      for (const [rowIndex, row] of block.rows.entries()) {
+        let col = 0
+        const rowStarts: number[] = []
+        for (const cell of row.cells) {
+          while ((blockedEnd.get(col) ?? 0) > rowIndex) col += 1
+          rowStarts.push(col)
+          const span = Math.max(1, Math.trunc(cell.colSpan ?? 1))
+          const rowSpan = Math.max(1, Math.trunc(cell.rowSpan ?? 1))
+          if (rowSpan > 1) {
+            for (let c = col; c < col + span; c += 1) blockedEnd.set(c, Math.max(blockedEnd.get(c) ?? 0, rowIndex + rowSpan))
+          }
+          col += span
+          columns = Math.max(columns, col)
+        }
+        for (const [c, end] of blockedEnd) if (end > rowIndex) columns = Math.max(columns, c + 1)
+        starts.push(rowStarts)
+      }
       const rows = block.rows
-        .map((row) => {
+        .map((row, rowIndex) => {
           const tag = row.header ? 'th' : 'td'
           const cells = row.cells
-            .map((cell) => {
+            .map((cell, index) => {
               const span =
                 (cell.colSpan && cell.colSpan > 1 ? ` colspan="${cell.colSpan}"` : '') +
                 (cell.rowSpan && cell.rowSpan > 1 ? ` rowspan="${cell.rowSpan}"` : '')
               const css: string[] = []
               if (cell.shade && /^#[0-9A-F]{6}$/.test(cell.shade)) css.push(`background-color:${cell.shade}`)
               if (cell.align === 'center' || cell.align === 'right' || cell.align === 'justify') css.push(`text-align:${cell.align}`)
+              // 表格边框在模型里明确给出才按模型画（四条边都写，盖住打印样式表里的默认灰框）
+              if (block.borders !== undefined) {
+                const start = starts[rowIndex]?.[index] ?? index
+                const lastCol = start + Math.max(1, Math.trunc(cell.colSpan ?? 1)) >= columns
+                css.push(
+                  ...cellBorderCss(block.borders, cell.borders, {
+                    firstRow: rowIndex === 0,
+                    lastRow: rowIndex === block.rows.length - 1,
+                    firstCol: start === 0,
+                    lastCol,
+                  }),
+                )
+              }
+              const vAlign = cellVAlignCss(cell.vAlign)
+              if (vAlign) css.push(`vertical-align:${vAlign}`)
               const style = css.length > 0 ? ` style="${css.join(';')}"` : ''
               return `<${tag}${span}${style}>${runsHtml(cell.runs)}</${tag}>`
             })

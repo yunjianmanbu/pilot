@@ -14,6 +14,8 @@ import type {
   CheckpointScope,
   ContributionEvidence,
   DocExportRequest,
+  DocModelExportRequest,
+  DocModelReadRequest,
   DocumentTabsView,
   MessageDelivery,
   MessageOptions,
@@ -656,6 +658,9 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
       invoke('pilot:files-list', path, directory),
     previewFile: (path: string, file: string) => invoke('pilot:file-preview', path, file),
     exportDocument: (input: DocExportRequest) => invoke('pilot:doc-export', input),
+    exportDocumentModel: (input: DocModelExportRequest) =>
+      invoke('pilot:doc-export-model', input),
+    readDocumentModel: (input: DocModelReadRequest) => invoke('pilot:doc-model-read', input),
     revealFile: (path: string, file: string) => invoke('pilot:file-reveal', path, file),
     openFile: (path: string, file: string) => invoke('pilot:file-open', path, file),
     openFileInBrowser: (path: string, file: string) =>

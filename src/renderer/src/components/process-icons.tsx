@@ -212,8 +212,9 @@ const GLYPHS: Array<{ match: RegExp; kind: ToolKind; glyph: (size: number) => Re
     glyph: PromptGlyph,
   },
   {
+    // document_model 改的是文档模型并写出文件，和 write_file / apply_patch 同属“落笔”。
     match:
-      /^(write_file|apply_patch|edit_file|edit|str_replace|create_file|delete_file|rename|create_skill)/,
+      /^(write_file|apply_patch|edit_file|edit|str_replace|create_file|delete_file|rename|create_skill|document_model)/,
     kind: 'write',
     glyph: PenGlyph,
   },

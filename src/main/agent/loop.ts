@@ -46,6 +46,7 @@ import { toolRisk } from './tools/risk'
 import {
   APPLY_PATCH,
   CODE_INTEL,
+  DOCUMENT_MODEL,
   PLAN_BATCHES,
   RUN_COMMAND,
   RUN_E2E,
@@ -146,7 +147,7 @@ export const EMPTY_RESPONSE_PROMPT =
   'Your last turn returned no visible text and no tool call. Reply now with your actual answer, or call the tool you need.'
 
 /** 改了工作区状态的工具：它们的「新结果」才说明任务往前走了。 */
-const WRITE_TOOLS = new Set<string>([WRITE_FILE, APPLY_PATCH])
+const WRITE_TOOLS = new Set<string>([WRITE_FILE, APPLY_PATCH, DOCUMENT_MODEL])
 /** 真实执行过的验证：跑命令、跑 E2E、起服务。 */
 const VERIFY_TOOLS = new Set<string>([RUN_COMMAND, RUN_SHELL, RUN_E2E, START_PROCESS])
 

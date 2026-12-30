@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from 're
 import { createPortal } from 'react-dom'
 import type { FilePreview } from '../../../shared/types'
 import type { DocExportFormat } from '../../../shared/doc-export'
+import { reportTotals, type ConversionReport } from '../../../shared/doc-report'
 import {
   clampZoom,
   isDocumentKind,
@@ -10,13 +11,18 @@ import {
   zoomLabel,
   zoomShortcut,
 } from '../../../shared/media'
-import { DocumentPreview } from './DocumentPreview'
+import { ConversionReportPanel, DocumentPreview } from './DocumentPreview'
 import { Markdown } from './Markdown'
 import { clearPageHighlights, findRanges, paintActiveHighlight, paintHighlights } from '../preview/page-find'
 import { stepHit } from '../preview/pdf-find'
 import { PopoutIcon } from '../icons'
 import { t } from '../i18n'
-import { documentHtmlFrom, exportBaseName, exportHtmlDocument } from '../export-document'
+import {
+  documentHtmlFrom,
+  exportBaseName,
+  exportHtmlDocument,
+  exportModelDocument,
+} from '../export-document'
 import { stripIpcWrapper } from '../ui'
 
 /** Folder a previewed document lives in, decoded from its `pilot-media:` base. */
@@ -88,6 +94,7 @@ export function FilePreviewBody({
   // next file look like it rendered wrong.
   useEffect(() => {
     setZoom(1)
+    setExportReport(null)
   }, [preview.path])
 
   // Code, prose and pictures all scale; a video or a <audio> player does not.
@@ -214,9 +221,10 @@ export function FilePreviewBody({
   // Export only exists for markdown: it is the one format the app itself writes
   // (reports, plans, notes), and the one where the preview really is the paper.
   const docRef = useRef<HTMLDivElement>(null)
-  const [exporting, setExporting] = useState<DocExportFormat | null>(null)
+  const [exporting, setExporting] = useState<DocExportFormat | 'model' | null>(null)
   const [exportError, setExportError] = useState('')
   const [exportNote, setExportNote] = useState('')
+  const [exportReport, setExportReport] = useState<ConversionReport | null>(null)
 
   const runExport = async (format: DocExportFormat): Promise<void> => {
     const html = documentHtmlFrom(docRef.current)
@@ -248,6 +256,47 @@ export function FilePreviewBody({
       setExporting(null)
     }
   }
+
+  /**
+   * 把这份 `.docx`（或 `.md`）经 Canonical 文档模型重新导出。
+   *
+   * 与 Markdown 的导出不同，输入不是屏幕上的 HTML：主进程自己把工作区里的原文件
+   * 读进模型（`.docx` / `.pptx` / `.xlsx` 走各自的导入器，`.md` 走 Markdown 边界
+   * 导入器）再写回，目标格式跟着原文件走：所以图片进 `word/media`、合并单元格、
+   * Word 自动编号、幻灯片分页与演讲者备注都是真结构。返回的转换报告接在提示
+   * 下面，降级或没带入的项能点开看明细。
+   */
+  const runModelExport = async (): Promise<void> => {
+    if (!browserRoot) {
+      setExportError(t('这个文件不在已打开的工作区里，无法导出'))
+      return
+    }
+    setExporting('model')
+    setExportError('')
+    setExportNote('')
+    setExportReport(null)
+    try {
+      const result = await exportModelDocument({
+        workspace: browserRoot,
+        file: preview.path,
+        baseName: exportBaseName(preview.path),
+      })
+      // `null` is the user cancelling the save dialog, not a failure.
+      if (result) {
+        onNotice?.(t('已导出到 {v1}', { v1: result.path }))
+        setExportReport(result.report)
+      }
+    } catch (reason) {
+      const message =
+        reason instanceof Error ? stripIpcWrapper(reason.message) : String(reason)
+      setExportError(t('导出失败：{v1}', { v1: message }))
+    } finally {
+      setExporting(null)
+    }
+  }
+
+  // 导出报告的计数：这一行只报无损 / 降级 / 没带入的行数，明细交给转换说明面板。
+  const exportTotals = exportReport ? reportTotals(exportReport) : null
 
   const previewTools = (
     <div className="preview-tools">
@@ -363,6 +412,58 @@ export function FilePreviewBody({
           </button>
         </>
       ) : null}
+      {preview.kind === 'docx' && browserRoot ? (
+        <button
+          type="button"
+          className="preview-window-button"
+          title={t(
+            '按文档模型重新导出一份 .docx：图片内嵌，合并单元格与自动编号按结构写出，降级或没带入的内容会在下方列出',
+          )}
+          disabled={exporting !== null}
+          onClick={() => void runModelExport()}
+        >
+          {exporting === 'model' ? t('导出中…') : t('导出 Word')}
+        </button>
+      ) : null}
+      {preview.kind === 'markdown' && browserRoot ? (
+        <button
+          type="button"
+          className="preview-window-button"
+          title={t(
+            '先把这份 Markdown 读进文档模型，再按模型导出 .docx：标题层级、列表与表格按结构写出，降级或没带入的内容会在下方列出',
+          )}
+          disabled={exporting !== null}
+          onClick={() => void runModelExport()}
+        >
+          {exporting === 'model' ? t('导出中…') : t('导出 Word（按模型）')}
+        </button>
+      ) : null}
+      {preview.kind === 'pptx' && browserRoot ? (
+        <button
+          type="button"
+          className="preview-window-button"
+          title={t(
+            '按文档模型重新导出一份 .pptx：每页幻灯片重排为标题 + 正文，表格与演讲者备注写成真结构，降级或没带入的内容会在下方列出',
+          )}
+          disabled={exporting !== null}
+          onClick={() => void runModelExport()}
+        >
+          {exporting === 'model' ? t('导出中…') : t('导出 PowerPoint（按模型）')}
+        </button>
+      ) : null}
+      {preview.kind === 'xlsx' && browserRoot ? (
+        <button
+          type="button"
+          className="preview-window-button"
+          title={t(
+            '按文档模型重新导出一份 .xlsx：每个工作表写回一张表，合并单元格、列宽与字体底纹按结构写出，降级或没带入的内容会在下方列出',
+          )}
+          disabled={exporting !== null}
+          onClick={() => void runModelExport()}
+        >
+          {exporting === 'model' ? t('导出中…') : t('导出 Excel（按模型）')}
+        </button>
+      ) : null}
     </div>
   )
 
@@ -385,6 +486,22 @@ export function FilePreviewBody({
           {exportNote}
         </div>
       ) : null}
+
+      {/*
+        文档模型导出的保真结果：无损时只报一行计数；一旦有降级或没带入的项，
+        就把转换说明面板一起拿出来，能点开看逐项明细。
+      */}
+      {exportReport && exportTotals ? (
+        <div className="preview-export-note" role="status">
+          {exportTotals.degraded + exportTotals.dropped === 0
+            ? t('已按文档模型导出，无损保留 {v1} 处', { v1: exportTotals.preserved })
+            : t('已按文档模型导出：降级 {v1} 处、没带入 {v2} 处，说明见下方', {
+                v1: exportTotals.degraded,
+                v2: exportTotals.dropped,
+              })}
+        </div>
+      ) : null}
+      {exportReport ? <ConversionReportPanel report={exportReport} /> : null}
 
       {findOpen && findable ? (
         <div className="doc-find preview-find" role="search">

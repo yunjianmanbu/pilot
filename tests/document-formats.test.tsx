@@ -9,7 +9,7 @@ import {
   previewKindOf,
 } from '../src/shared/media'
 import { FilePreviewBody } from '../src/renderer/src/components/FilePreviewBody'
-import { tidyParserMessage } from '../src/renderer/src/components/DocumentPreview'
+import { SlideDeck, tidyParserMessage } from '../src/renderer/src/components/DocumentPreview'
 import { setLocale } from '../src/renderer/src/i18n'
 import ExcelJS from 'exceljs'
 import { formatCell, parseXlsx, XLSX_LIMITS } from '../src/renderer/src/preview/xlsx'
@@ -20,7 +20,10 @@ import {
   slideParagraphs,
   slideSizeLabel,
 } from '../src/renderer/src/preview/pptx'
-import { docxFrameDocument, safeColor } from '../src/renderer/src/preview/docx'
+import { docxFrameDocument, docxToHtml, safeColor } from '../src/renderer/src/preview/docx'
+import { DOC_MODEL_VERSION, type DocDocument } from '../src/shared/doc-model'
+import { exportDocumentDocx } from '../src/shared/doc-export-docx'
+import JSZip from 'jszip'
 import type { PreviewKind } from '../src/shared/media'
 import type { FilePreview } from '../src/shared/types'
 
@@ -166,6 +169,17 @@ describe('spreadsheet preview', () => {
     expect(first?.config?.columnlen?.[0]).toBeGreaterThan(100)
   })
 
+  it('keeps a sheet tab colour and the saved view zoom for the grid', async () => {
+    const book = new ExcelJS.Workbook()
+    const sheet = book.addWorksheet('摘要')
+    sheet.getCell('A1').value = '指标'
+    sheet.properties.tabColor = { argb: 'FF1F4E79' }
+    sheet.views = [{ state: 'frozen', ySplit: 1, zoomScale: 125, zoomScaleNormal: 125 }]
+
+    const preview = await parseXlsx(new Uint8Array(await book.xlsx.writeBuffer()))
+    expect(preview.sheets[0]).toMatchObject({ color: '#1F4E79', zoomRatio: 1.25 })
+  })
+
   it('refuses a workbook that would freeze the pane', async () => {
     expect(XLSX_LIMITS.maxCells).toBeGreaterThan(0)
     expect(XLSX_LIMITS.maxBytes).toBeLessThanOrEqual(64 * 1024 * 1024)
@@ -202,6 +216,50 @@ describe('presentation outline', () => {
     expect(slideAspect(100, 10000)).toBe(0.5)
     expect(slideSizeLabel(914400, 914400)).toBe('1.0 × 1.0 in')
   })
+
+  it('draws a slide that carries shape geometry as a layout and says so in the toolbar', () => {
+    const deck = {
+      width: 12192000,
+      height: 6858000,
+      truncated: false,
+      slides: [
+        {
+          number: 1,
+          paragraphs: ['版式文字'],
+          images: [],
+          notes: [],
+          shapes: [
+            {
+              id: '2',
+              box: { x: 0, y: 0, w: 6096000, h: 6858000 },
+              fill: '#14395C',
+              paragraphs: [{ align: 'center' as const, runs: [{ text: '版式文字', size: 24 }] }],
+            },
+          ],
+        },
+      ],
+    }
+    const html = renderToStaticMarkup(<SlideDeck deck={deck} />)
+    expect(html).toContain('doc-slide doc-slide-layout')
+    expect(html).toContain('doc-slide-canvas')
+    expect(html).toContain('版式预览')
+    expect(html).not.toContain('doc-slide-body')
+  })
+
+  it('falls back to the outline, and says so, when a slide has no positioned shapes', () => {
+    const deck = {
+      width: 12192000,
+      height: 6858000,
+      truncated: false,
+      slides: [{ number: 1, paragraphs: ['大纲文字'], images: [], notes: [], shapes: [] }],
+    }
+    const html = renderToStaticMarkup(<SlideDeck deck={deck} />)
+    expect(html).toContain('class="doc-slide"')
+    expect(html).toContain('doc-slide-body')
+    expect(html).toContain('大纲文字')
+    expect(html).toContain('大纲预览')
+    expect(html).not.toContain('doc-slide-canvas')
+  })
 })
 
 describe('word conversion wrapper', () => {
@@ -218,5 +276,32 @@ describe('word conversion wrapper', () => {
     expect(doc.startsWith('<!doctype html>')).toBe(true)
     expect(doc).toContain('<p>正文</p>')
     expect(doc).toContain('color: #111111')
+  })
+
+  it('含图片的 .docx 走模型路径预览：图片内嵌进 HTML，不再退回 mammoth', async () => {
+    const png =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    const model: DocDocument = {
+      version: DOC_MODEL_VERSION,
+      title: '带图预览',
+      provenance: { format: 'model' },
+      blocks: [
+        {
+          type: 'paragraph',
+          runs: [{ type: 'image', src: `data:image/png;base64,${png}`, alt: '示意图', width: 120, height: 80 }],
+        },
+      ],
+    }
+    const zip = new JSZip()
+    for (const part of exportDocumentDocx(model).parts) {
+      if (part.base64 !== undefined) zip.file(part.name, part.base64, { base64: true })
+      else zip.file(part.name, part.xml ?? '')
+    }
+    const bytes = await zip.generateAsync({ type: 'uint8array' })
+    const data = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+    const result = await docxToHtml(data)
+    expect(result.engine).toBe('model')
+    expect(result.html).toContain(`<img src="data:image/png;base64,${png}" alt="示意图" width="120" height="80">`)
+    expect(result.messages).toEqual([])
   })
 })

@@ -6,6 +6,7 @@
  * GFM 排版。这里只负责三件事：取 DOM、去掉纯界面控件、把参数交给主进程。
  */
 import type { DocExportFormat } from '../../shared/doc-export'
+import type { DocModelExportResult } from '../../shared/types'
 import { getLocale } from './i18n'
 
 /** 只属于界面、不属于文档内容的节点。 */
@@ -43,10 +44,10 @@ export function documentHtmlFrom(node: HTMLElement | null): string {
   return clone.innerHTML
 }
 
-/** 导出时的默认文件名：预览里的文件名去掉 markdown 扩展名。 */
+/** 导出时的默认文件名：预览里的文件名去掉文档扩展名。 */
 export function exportBaseName(path: string): string {
   const name = path.split(/[\\/]/).pop() ?? path
-  return name.replace(/\.(md|markdown|mdx)$/i, '').trim() || 'document'
+  return name.replace(/\.(md|markdown|mdx|docx|pptx|xlsx)$/i, '').trim() || 'document'
 }
 
 /**
@@ -67,6 +68,26 @@ export function exportHtmlDocument(input: {
     ...(input.title ? { title: input.title } : {}),
     ...(input.baseName ? { baseName: input.baseName } : {}),
     ...(input.workspace ? { workspace: input.workspace } : {}),
+    language: getLocale(),
+  })
+}
+
+/**
+ * 把工作区里的一份 `.docx` 经 Canonical 文档模型重新导出。
+ *
+ * 与 `exportHtmlDocument` 的差别在输入：这里交的是文件位置，主进程自己把原文件
+ * 读进模型再写回，所以图片内嵌、合并单元格与 Word 自动编号都是真结构；返回的
+ * 转换报告说清哪些内容降级或没带入。`null` 仍是用户取消保存。
+ */
+export function exportModelDocument(input: {
+  workspace: string
+  file: string
+  baseName?: string
+}): Promise<DocModelExportResult | null> {
+  return window.pilot.exportDocumentModel({
+    workspace: input.workspace,
+    file: input.file,
+    ...(input.baseName ? { baseName: input.baseName } : {}),
     language: getLocale(),
   })
 }

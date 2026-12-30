@@ -13,12 +13,15 @@ import {
   summarizeDocument,
   validateDocument,
   type DocBlockNode,
+  type DocBorderLine,
   type DocDocument,
 } from '../src/shared/doc-model'
 import { renderReport, reportTotals } from '../src/shared/doc-report'
 import { importDocxXml, type DocxParts } from '../src/shared/doc-import-docx'
 import { renderDocumentHtml, renderDocumentPage, safeHref } from '../src/shared/doc-render-html'
+import { renderModelPreviewHtml } from '../src/shared/doc-preview-html'
 import { exportDocumentDocx } from '../src/shared/doc-export-docx'
+import { WORD_PAGE_GEOMETRY as W, twipsToPt } from '../src/shared/doc-word-geometry'
 import { importDocxFile, writeDocumentDocx } from '../src/main/document-model'
 
 /**
@@ -71,7 +74,7 @@ const DOCUMENT = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </w:p>
 <w:p/>
 <w:tbl>
-<w:tblPr><w:tblBorders/></w:tblPr>
+<w:tblPr><w:tblStyle w:val="MissingTableStyle"/></w:tblPr>
 <w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:p><w:r><w:t>项目</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>金额</w:t></w:r></w:p></w:tc></w:tr>
 <w:tr><w:tc><w:p><w:r><w:t>首付</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>100 元</w:t></w:r></w:p></w:tc></w:tr>
 <w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>合计</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>200 元</w:t></w:r></w:p></w:tc></w:tr>
@@ -104,6 +107,8 @@ describe('Canonical 文档模型：校验与序列化', () => {
       listItems: 0,
       tables: 0,
       tableRows: 0,
+      slides: 0,
+      sheets: 0,
       inline: 0,
       breaks: 0,
       characters: 0,
@@ -156,6 +161,65 @@ describe('Canonical 文档模型：校验与序列化', () => {
     expect(badSize.some((line) => line.includes('blocks[0].runs[0].marks[0].value'))).toBe(true)
     expect(badSize.some((line) => line.includes('blocks[0].runs[1].marks[0].value'))).toBe(true)
     expect(badSize.some((line) => line.includes('blocks[0].runs[2]'))).toBe(false)
+  })
+
+  it('工作表格子的原值/格式代码/公式与画布尺寸过校验，序列化读回不丢', () => {
+    const doc: DocDocument = {
+      version: DOC_MODEL_VERSION,
+      slideSize: { width: 720, height: 540 },
+      provenance: { format: 'xlsx' },
+      blocks: [
+        {
+          type: 'sheet',
+          name: '销售',
+          rows: [
+            { cells: [{ runs: [], value: 0.256, numberFormat: '0.00%' }] },
+            { cells: [{ runs: [{ type: 'text', text: '100' }], value: 100, formula: 'SUM(A1:A1)' }] },
+            { cells: [{ runs: [{ type: 'text', text: '说明' }], wrap: true }] },
+          ],
+        },
+      ],
+    }
+    expect(validateDocument(doc)).toEqual([])
+    const round = parseDocument(stringifyDocument(doc))
+    expect(round.slideSize).toEqual({ width: 720, height: 540 })
+    const sheet = round.blocks[0]
+    if (sheet?.type !== 'sheet') throw new Error('应为工作表块')
+    expect(sheet.rows[0]?.cells[0]).toMatchObject({ value: 0.256, numberFormat: '0.00%' })
+    expect(sheet.rows[1]?.cells[0]).toMatchObject({ value: 100, formula: 'SUM(A1:A1)' })
+    // 自动换行开关也要过校验、读回还在（不给每个格子写死换行，真 Excel 才肯给合并行自动撑高）
+    expect(sheet.rows[2]?.cells[0]?.wrap).toBe(true)
+    expect(sheet.rows[0]?.cells[0]?.wrap).toBeUndefined()
+
+    // 只有工作表的格子才能带这三个字段；坏值被校验拦住
+    const wrongPlace = validateDocument({
+      version: DOC_MODEL_VERSION,
+      provenance: { format: 'docx' },
+      blocks: [
+        { type: 'table', rows: [{ cells: [{ runs: [], value: 1 }] }] },
+      ],
+    })
+    expect(wrongPlace.some((line) => line.includes('只有工作表'))).toBe(true)
+    const badValues = validateDocument({
+      version: DOC_MODEL_VERSION,
+      slideSize: { width: 10, height: 540 },
+      provenance: { format: 'xlsx' },
+      blocks: [
+        {
+          type: 'sheet',
+          name: '销售',
+          rows: [
+            { cells: [{ runs: [], value: 'abc' }] },
+            { cells: [{ runs: [], numberFormat: '' }] },
+            { cells: [{ runs: [], formula: '=A1+A2' }] },
+          ],
+        },
+      ],
+    })
+    expect(badValues.some((line) => line.includes('value 必须是有限数字或布尔值'))).toBe(true)
+    expect(badValues.some((line) => line.includes('numberFormat'))).toBe(true)
+    expect(badValues.some((line) => line.includes('formula 不写开头的 ='))).toBe(true)
+    expect(badValues.some((line) => line.includes('slideSize.width'))).toBe(true)
   })
 })
 
@@ -263,7 +327,11 @@ describe('DOCX → 模型：结构与转换报告', () => {
     expect(find('空段落')).toBeUndefined()
     expect(find('页眉/页脚')).toMatchObject({ fidelity: 'dropped', count: 1 })
     expect(find('合并单元格')).toMatchObject({ fidelity: 'preserved', count: 2 })
-    expect(find('表格边框与样式')).toMatchObject({ fidelity: 'degraded', count: 1 })
+    // 表格引用的表格样式不在 styles.xml 里、又没写直接边框：如实记降级，模型不带 borders（渲染层画默认网格）
+    expect(find('表格边框与样式')).toBeUndefined()
+    expect(find('表格边框')).toMatchObject({ fidelity: 'degraded', count: 1 })
+    const fixtureTable = document.blocks[4] as Extract<DocBlockNode, { type: 'table' }>
+    expect(fixtureTable.borders).toBeUndefined()
     expect(find('段落对齐')).toMatchObject({ fidelity: 'preserved', count: 1 })
     expect(find('文字颜色')).toMatchObject({ fidelity: 'preserved', count: 1 })
     expect(find('字号')).toMatchObject({ fidelity: 'preserved', count: 1 })
@@ -313,8 +381,11 @@ describe('DOCX → 模型：结构与转换报告', () => {
     const [body, title, huge] = imported.document.blocks as Extract<DocBlockNode, { type: 'paragraph' }>[]
     // 默认字号 11pt 不写标记（与 align 的 left 同理），正文不会因为 WPS 给每个 run 都写 sz 而满屏标记
     expect(body?.runs[0]).toEqual({ type: 'text', text: '正文十一磅' })
-    // 22pt 的标题：字号跟字体名称分开记，字号无损、字体名降级
-    expect(title?.runs[0]).toMatchObject({ text: '大标题', marks: [{ type: 'size', value: 22 }] })
+    // 22pt 的标题：字号与字体名都进模型（字体名取中文的 eastAsia「宋体」）
+    expect(title?.runs[0]).toMatchObject({
+      text: '大标题',
+      marks: [{ type: 'size', value: 22 }, { type: 'font', value: '宋体' }],
+    })
     // 2500pt 超出模型范围：不写标记，按正文大小保留并在报告里记一笔
     expect(huge?.runs[0]).toEqual({ type: 'text', text: '超大字号' })
     const find = (feature: string, fidelity?: string) =>
@@ -322,7 +393,8 @@ describe('DOCX → 模型：结构与转换报告', () => {
     expect(find('字号', 'preserved')).toMatchObject({ count: 1 })
     expect(find('字号', 'degraded')).toMatchObject({ count: 1 })
     expect(find('字号与字体名称')).toBeUndefined()
-    expect(find('字体名称')).toMatchObject({ fidelity: 'degraded', count: 1 })
+    expect(find('字体名', 'preserved')).toMatchObject({ count: 1 })
+    expect(find('字体名称', 'degraded')).toBeUndefined()
   })
 
   it('styles.xml 的 docDefaults 字号被正文继承，标题不继承；默认字体名写进报告', () => {
@@ -629,9 +701,9 @@ describe('真实 zip 往返：模型 → .docx → 模型', () => {
       { type: 'paragraph', runs: [{ type: 'text', text: '要点二' }] },
     ])
 
-    // 只该丢的东西才丢：这份文档导回来没有降级条目（run 上的字号能原样回来，不再冒噪声）
+    // 只该丢的东西才丢：这份文档导回来没有降级条目（run 上的字号、表格边框都能原样回来）
     const degraded = imported.report.entries.filter((entry) => entry.fidelity !== 'preserved')
-    expect(degraded.map((entry) => entry.feature)).toEqual(['表格边框与样式'])
+    expect(degraded.map((entry) => entry.feature)).toEqual([])
 
     // 再导一次、再读一次，正文与结构摘要完全一致（往返不动点）
     const againPath = join(dir, 'roundtrip-2.docx')
@@ -829,6 +901,177 @@ describe('真实 zip 往返：模型 → .docx → 模型', () => {
     }
   })
 
+  it('表格边框、单元格边框与垂直对齐、段落底纹与边框往返不丢', async () => {
+    const thin: DocBorderLine = { style: 'solid', width: 0.75, color: '#000000' }
+    const thick: DocBorderLine = { style: 'solid', width: 1.5, color: '#000000' }
+    const left: DocBorderLine = { style: 'solid', width: 2.25, color: '#2E74B5' }
+    const source: DocDocument = {
+      version: DOC_MODEL_VERSION,
+      title: '边框与底纹',
+      provenance: { format: 'model' },
+      blocks: [
+        {
+          type: 'paragraph',
+          format: { shade: '#FFF4E5', borders: { left } },
+          runs: [{ type: 'text', text: '提示：本周数据截至周五 18:00' }],
+        },
+        {
+          type: 'table',
+          borders: { top: thick, bottom: thick, insideH: thin },
+          rows: [
+            {
+              header: true,
+              cells: [{ runs: [{ type: 'text', text: '项目' }] }, { runs: [{ type: 'text', text: '观察组' }] }],
+            },
+            {
+              cells: [
+                { runs: [{ type: 'text', text: '年龄' }], vAlign: 'center' },
+                { runs: [{ type: 'text', text: '52.3' }], align: 'right', borders: { right: 'none' } },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    const { parts, report } = exportDocumentDocx(source)
+    const body = parts.find((entry) => entry.name === 'word/document.xml')?.xml ?? ''
+    // `w:pPr` 的子元素顺序是 pBdr → shd → spacing/ind，写反了 Word 会报文件损坏
+    expect(body).toContain('<w:pBdr><w:left w:val="single" w:sz="18" w:space="0" w:color="2E74B5"/></w:pBdr>')
+    expect(body).toMatch(/<w:pBdr>.*?<\/w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="FFF4E5"\/>/)
+    expect(body).toContain('<w:top w:val="single" w:sz="12" w:space="0" w:color="000000"/>')
+    expect(body).toContain('<w:bottom w:val="single" w:sz="12" w:space="0" w:color="000000"/>')
+    expect(body).toContain('<w:insideH w:val="single" w:sz="6" w:space="0" w:color="000000"/>')
+    expect(body).toContain('<w:tcBorders><w:right w:val="none" w:sz="0" w:space="0" w:color="auto"/></w:tcBorders>')
+    expect(body).toContain('<w:vAlign w:val="center"/>')
+    const exported = new Map(report.entries.map((entry) => [entry.feature, entry]))
+    expect(exported.get('段落底纹')).toMatchObject({ fidelity: 'preserved', count: 1 })
+    expect(exported.get('段落边框')).toMatchObject({ fidelity: 'preserved', count: 1 })
+    expect(exported.get('表格边框')).toMatchObject({ fidelity: 'preserved', count: 1 })
+    expect(exported.get('单元格边框')).toMatchObject({ fidelity: 'preserved', count: 1 })
+    expect(exported.get('单元格垂直对齐')).toMatchObject({ fidelity: 'preserved', count: 1 })
+
+    // HTML 视图：提示框底色与左侧竖线、三线表的顶/底线与单元格垂直居中都要看得见
+    const html = renderDocumentHtml(source)
+    expect(html).toContain('<p style="background-color:#FFF4E5;border-left:2.25pt solid #2E74B5">')
+    expect(html).toContain('border-top:1.5pt solid #000000;border-bottom:0.75pt solid #000000;border-left:none;border-right:none')
+    expect(html).toContain('vertical-align:middle')
+    expect(html).toContain('border-right:none')
+
+    // 脏数据不进 style：不合法的颜色在模型校验阶段就被拦下
+    const badShade = validateDocument({
+      version: DOC_MODEL_VERSION,
+      provenance: { format: 'model' },
+      blocks: [
+        { type: 'paragraph', format: { shade: 'orange' }, runs: [{ type: 'text', text: 'x' }] },
+        { type: 'paragraph', format: { borders: { left: { style: 'solid', width: 99, color: '#000000' } } }, runs: [] },
+      ],
+    })
+    expect(badShade.some((line) => line.includes('blocks[0].format.shade'))).toBe(true)
+    expect(badShade.some((line) => line.includes('blocks[1].format.borders.left.width'))).toBe(true)
+
+    const dir = await mkdtemp(join(tmpdir(), 'pilot-doc-border-'))
+    try {
+      const outPath = join(dir, 'border.docx')
+      await writeDocumentDocx(source, outPath, { language: 'zh-CN' })
+      const imported = await importDocxFile(outPath)
+      expect(imported.document.blocks[0]).toMatchObject({ type: 'paragraph', format: { shade: '#FFF4E5', borders: { left } } })
+      const table = imported.document.blocks[1] as Extract<DocBlockNode, { type: 'table' }>
+      // 明确写「无线」的三条边读回来就是不存在的边（同义），列宽与合并仍随模型往返
+      expect(table.borders).toEqual({ top: thick, bottom: thick, insideH: thin })
+      expect(table.rows[0]?.header).toBe(true)
+      expect(table.rows[0]?.cells[0]?.borders).toBeUndefined()
+      expect(table.rows[1]?.cells[0]?.vAlign).toBe('center')
+      expect(table.rows[1]?.cells[1]?.borders).toEqual({ right: 'none' })
+      expect(table.rows[1]?.cells[1]?.align).toBe('right')
+      for (const feature of ['段落底纹', '段落边框', '单元格边框', '单元格垂直对齐']) {
+        expect(imported.report.entries.find((entry) => entry.feature === feature)).toMatchObject({ fidelity: 'preserved' })
+      }
+      expect(imported.report.entries.filter((entry) => entry.fidelity !== 'preserved')).toEqual([])
+
+      // 再导一次、再读一次：边框与底纹不漂移（往返不动点）
+      const againPath = join(dir, 'border-2.docx')
+      await writeDocumentDocx(imported.document, againPath, { language: 'zh-CN' })
+      const again = await importDocxFile(againPath)
+      expect(again.document.blocks).toEqual(imported.document.blocks)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('行内图片导出成真正的 word/media 部件 + wp:inline，再导入时字节、尺寸与 alt 都不变', async () => {
+    // 1×1 透明 PNG：字节小，但足以走通 base64 → zip → 关系表 → drawing 的全链路
+    const png =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    const src = `data:image/png;base64,${png}`
+    const imageParagraph: Extract<DocBlockNode, { type: 'paragraph' }> = {
+      type: 'paragraph',
+      runs: [
+        { type: 'image', src, alt: '趋势示意', width: 120, height: 80 },
+        { type: 'text', text: '图 1' },
+      ],
+    }
+    const source: DocDocument = {
+      version: DOC_MODEL_VERSION,
+      title: '带图的报告',
+      provenance: { format: 'model' },
+      blocks: [
+        { type: 'paragraph', runs: [{ type: 'text', text: '趋势见下图' }] },
+        imageParagraph,
+      ],
+    }
+
+    // 可见层：模型路径直接把内嵌图渲染成 <img>，宽高随属性写出
+    const html = renderDocumentHtml(source)
+    expect(html).toContain(`<img src="${src}" alt="趋势示意" width="120" height="80">`)
+
+    const { parts, report } = exportDocumentDocx(source)
+    const body = parts.find((entry) => entry.name === 'word/document.xml')?.xml ?? ''
+    expect(body).toContain('<wp:extent cx="1143000" cy="762000"/>')
+    expect(body).toContain('<a:blip r:embed="rIdImage1"/>')
+    expect(body).toContain('descr="趋势示意"')
+    const media = parts.find((entry) => entry.name === 'word/media/image1.png')
+    expect(media?.base64).toBe(png)
+    expect(parts.find((entry) => entry.name === '[Content_Types].xml')?.xml).toContain(
+      '<Default Extension="png" ContentType="image/png"/>',
+    )
+    expect(parts.find((entry) => entry.name === 'word/_rels/document.xml.rels')?.xml).toContain(
+      'Id="rIdImage1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"',
+    )
+    expect(report.entries.find((entry) => entry.feature === '图片（内嵌到 word/media 的位图）')).toMatchObject({
+      fidelity: 'preserved',
+      count: 1,
+    })
+
+    const dir = await mkdtemp(join(tmpdir(), 'pilot-doc-image-'))
+    try {
+      const outPath = join(dir, 'image.docx')
+      await writeDocumentDocx(source, outPath, { language: 'zh-CN' })
+      const imported = await importDocxFile(outPath)
+      // 导入会给块补上 id，这里比对图片所在段落的行内节点（图片字节、尺寸、alt 与后面的文字）
+      const second = imported.document.blocks[1]
+      expect(second?.type).toBe('paragraph')
+      expect(second?.type === 'paragraph' ? second.runs : []).toEqual(imageParagraph.runs)
+      expect(imported.report.entries.filter((entry) => entry.fidelity !== 'preserved')).toEqual([])
+      expect(renderDocumentHtml(imported.document)).toBe(html)
+
+      // 同一张图用在两个段落里也只存一份部件，docPr id 各不相同（Word 要求唯一）
+      const twice: DocDocument = {
+        ...source,
+        blocks: [
+          { type: 'paragraph', runs: [{ type: 'image', src, width: 120, height: 80 }] },
+          { type: 'paragraph', runs: [{ type: 'image', src, width: 60, height: 40 }] },
+        ],
+      }
+      const twiceParts = exportDocumentDocx(twice).parts
+      expect(twiceParts.filter((entry) => entry.name.startsWith('word/media/'))).toHaveLength(1)
+      const twiceBody = twiceParts.find((entry) => entry.name === 'word/document.xml')?.xml ?? ''
+      expect(twiceBody).toContain('<wp:docPr id="1"')
+      expect(twiceBody).toContain('<wp:docPr id="2"')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('导入后再导出，模型内容不漂移；匿名模型标题缺省为「文档」', async () => {
     const { document } = importFixture()
     const first = exportDocumentDocx(document, { createdAt: new Date('2026-01-01T00:00:00Z') })
@@ -847,5 +1090,172 @@ describe('真实 zip 往返：模型 → .docx → 模型', () => {
     await expect(importDocxFile(join(dir, 'x.docx'))).rejects.toThrow('ENOENT')
     const { importDocxBytes } = await import('../src/main/document-model')
     await expect(importDocxBytes(new Uint8Array(data))).rejects.toThrow('不是有效的 .docx：包里没有 word/document.xml')
+  })
+})
+
+/**
+ * 「模型映射」预览：同一棵模型树画成 HTML，幻灯片与工作簿照导出的坐标与网格画，
+ * Word 仍交语义正文。预览看的是模型本体，不是另写一份解析器。
+ */
+describe('renderModelPreviewHtml：模型 → 预览页', () => {
+  it('slide 块画成幻灯片页：标题、正文、表格与备注都上屏', () => {
+    const doc: DocDocument = {
+      ...createDocument({ format: 'model' }, '季度汇报'),
+      blocks: [
+        {
+          type: 'slide',
+          title: [{ type: 'text', text: '第一页标题' }],
+          blocks: [
+            { type: 'paragraph', runs: [{ type: 'text', text: '要点一' }] },
+            {
+              type: 'table',
+              rows: [{ cells: [{ runs: [{ type: 'text', text: '表头格' }] }] }],
+            },
+          ],
+          notes: ['讲稿一句话'],
+        },
+      ],
+    }
+    const page = renderModelPreviewHtml(doc)
+    expect(page.kind).toBe('slides')
+    if (page.kind !== 'slides') throw new Error('应当按幻灯片画')
+    expect(page.html).toContain('第一页标题')
+    expect(page.html).toContain('要点一')
+    expect(page.html).toContain('表头格')
+    expect(page.html).toContain('讲稿一句话')
+  })
+
+  it('sheet 块画成工作簿网格：表名、文本与数值都在，且模型文字被转义', () => {
+    const doc: DocDocument = {
+      ...createDocument({ format: 'model' }, '业绩表'),
+      blocks: [
+        {
+          type: 'sheet',
+          name: '一月',
+          rows: [
+            {
+              cells: [
+                { runs: [{ type: 'text', text: '姓名' }] },
+                { runs: [{ type: 'text', text: '金额' }] },
+              ],
+            },
+            {
+              cells: [
+                { runs: [{ type: 'text', text: '<script>alert(1)</script>' }] },
+                { runs: [{ type: 'text', text: '25.60%' }], value: 0.256, numberFormat: '0.00%' },
+              ],
+            },
+          ],
+        },
+        // 两张表时才出现表名标签（单张表不必告诉用户表名叫什么）
+        {
+          type: 'sheet',
+          name: '二月',
+          rows: [{ cells: [{ runs: [{ type: 'text', text: '空' }] }] }],
+        },
+      ],
+    }
+    const page = renderModelPreviewHtml(doc)
+    expect(page.kind).toBe('workbook')
+    if (page.kind !== 'workbook') throw new Error('应当按工作簿画')
+    expect(page.html).toContain('sheet-tab on">一月')
+    expect(page.html).toContain('sheet-tab">二月')
+    expect(page.html).toContain('金额')
+    expect(page.html).toContain('25.60%')
+    // 模型里的用户文本一律转义，不能变成标签
+    expect(page.html).not.toContain('<script>alert(1)</script>')
+    expect(page.html).toContain('&lt;script&gt;')
+  })
+
+  it('没有 slide/sheet 时按 Word 的 A4 版式画整页：页面、页边距、字号与导出一致', () => {
+    const doc: DocDocument = {
+      ...createDocument({ format: 'model' }, '合同'),
+      blocks: [
+        { type: 'heading', level: 1, runs: [{ type: 'text', text: '合同标题' }] },
+        { type: 'paragraph', runs: [{ type: 'text', text: '正文一段' }] },
+      ],
+    }
+    const page = renderModelPreviewHtml(doc)
+    expect(page.kind).toBe('word')
+    if (page.kind !== 'word') throw new Error('应当按 Word 画')
+    expect(page.html).toContain('<article class="paper">')
+    expect(page.html).toContain('合同标题')
+    expect(page.html).toContain('正文一段')
+    // A4 白纸 + 导出器 sectPr 的页边距（上下 1020 twip、左右 900 twip）
+    expect(page.html).toContain('width: 210mm;')
+    expect(page.html).toContain('min-height: 297mm;')
+    expect(page.html).toContain(
+      `padding: ${twipsToPt(W.marginTwips.top)}pt ${twipsToPt(W.marginTwips.right)}pt ` +
+        `${twipsToPt(W.marginTwips.bottom)}pt ${twipsToPt(W.marginTwips.left)}pt;`,
+    )
+    // 正文 11pt / 1.3 倍行距 / 段后 6pt（docDefaults）
+    expect(page.html).toContain(`font-size: ${W.bodyPt}pt;`)
+    expect(page.html).toContain('line-height: 1.3;')
+    expect(page.html).toContain('margin: 0 0 6pt;')
+  })
+
+  it('Word 预览页的版面数字与写出的 OOXML（sectPr 与 styles.xml）同口径', () => {
+    const doc: DocDocument = {
+      ...createDocument({ format: 'model' }, '合同'),
+      blocks: [
+        { type: 'heading', level: 1, runs: [{ type: 'text', text: '合同标题' }] },
+        { type: 'heading', level: 3, runs: [{ type: 'text', text: '条款' }] },
+        { type: 'heading', level: 6, runs: [{ type: 'text', text: '备注' }] },
+        { type: 'paragraph', runs: [{ type: 'text', text: '正文一段' }] },
+        {
+          type: 'list',
+          ordered: false,
+          items: [{ blocks: [{ type: 'paragraph', runs: [{ type: 'text', text: '条目' }] }] }],
+        },
+        {
+          type: 'table',
+          rows: [
+            { header: true, cells: [{ runs: [{ type: 'text', text: '列' }] }] },
+            { cells: [{ runs: [{ type: 'text', text: '值' }] }] },
+          ],
+        },
+      ],
+    }
+    const page = renderModelPreviewHtml(doc)
+    if (page.kind !== 'word') throw new Error('应当按 Word 画')
+    const parts = exportDocumentDocx(doc).parts
+    const documentXml = parts.find((part) => part.name === 'word/document.xml')?.xml ?? ''
+    const stylesXml = parts.find((part) => part.name === 'word/styles.xml')?.xml ?? ''
+    // 页面尺寸与页边距：11906×16838 twip、上下 1020 / 左右 900
+    expect(documentXml).toContain(`<w:pgSz w:w="${W.pageWidthTwips}" w:h="${W.pageHeightTwips}"/>`)
+    expect(documentXml).toContain(
+      `<w:pgMar w:top="${W.marginTwips.top}" w:right="${W.marginTwips.right}" ` +
+        `w:bottom="${W.marginTwips.bottom}" w:left="${W.marginTwips.left}"`,
+    )
+    // 正文：w:sz=22（11pt）、w:line=312 auto（1.3 倍）、w:after=120（6pt）
+    expect(stylesXml).toContain(`<w:sz w:val="${W.bodyPt * 2}"/>`)
+    expect(stylesXml).toContain(`w:after="${W.paragraphAfterTwips}" w:line="${Math.round(W.lineHeight * 240)}"`)
+    // 六级标题：字号、段前段后逐级对得上（五、六级沿用正文号，样式里不重复写 w:sz）
+    for (const heading of W.headings) {
+      const block = new RegExp(`w:styleId="Heading${heading.level}">[\\s\\S]*?` + '</w:style>')
+      const style = stylesXml.match(block)?.[0] ?? ''
+      expect(style).toContain(`w:before="${heading.beforeTwips}" w:after="${heading.afterTwips}"`)
+      if (heading.pt === W.bodyPt) expect(style).not.toContain('<w:sz ')
+      else expect(style).toContain(`<w:sz w:val="${heading.pt * 2}"/>`)
+      expect(page.html).toContain(
+        `.paper h${heading.level} { font-size: ${heading.pt}pt; margin: ${twipsToPt(heading.beforeTwips)}pt 0 ${twipsToPt(heading.afterTwips)}pt;`,
+      )
+    }
+    // 列表：ListParagraph 的 w:after=40（2pt），每级缩进 360 twip（18pt）
+    expect(stylesXml).toMatch(/w:styleId="ListParagraph">[\s\S]*?w:after="40"/)
+    expect(page.html).toContain(`.paper li { margin: 0 0 ${twipsToPt(W.listAfterTwips)}pt; }`)
+    expect(page.html).toContain(`padding-left: ${twipsToPt(W.listStepTwips)}pt;`)
+    // 单元格默认边距 108 twip（5.4pt）
+    expect(page.html).toContain(`padding: 0 ${twipsToPt(W.cellPaddingTwips)}pt;`)
+    // 表格：默认灰框 0.5pt D7DDE4、表头底纹 F2F4F7
+    expect(documentXml).toContain(
+      `w:sz="${W.tableBorderEighthsPt}" w:color="${W.tableBorderColor.slice(1)}"`,
+    )
+    expect(documentXml).toContain(`w:fill="${W.tableHeaderFill.slice(1)}"`)
+    expect(page.html).toContain(`border: ${W.tableBorderEighthsPt / 8}pt solid ${W.tableBorderColor};`)
+    expect(page.html).toContain(`background: ${W.tableHeaderFill};`)
+    // 超链接与行内代码：同一个颜色 / 底纹
+    expect(stylesXml).toContain(`<w:color w:val="${W.linkColor.slice(1)}"/>`)
+    expect(page.html).toContain(`color: ${W.linkColor};`)
   })
 })

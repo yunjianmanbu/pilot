@@ -17,6 +17,7 @@ import {
   BROWSER_ACCOUNT,
   CODE_INTEL,
   CREATE_SKILL,
+  DOCUMENT_MODEL,
   DRIVE_PROBE,
   DRIVE_RECIPES,
   DRIVE_RUN,
@@ -129,6 +130,12 @@ export const TOOL_GROUPS: readonly ToolGroup[] = [
     hint:
       'progress the user watches: update_plan, add_todo (待办), plan_batches. Only when asked to track progress or write todos, or work must run in batches.',
     tools: [UPDATE_PLAN, ADD_TODO, PLAN_BATCHES],
+  },
+  {
+    id: 'document',
+    hint:
+      'editing a .docx / .pptx / .xlsx through its document model: document_model inspects block ids and applies a change set to the sidecar model.',
+    tools: [DOCUMENT_MODEL],
   },
 ]
 

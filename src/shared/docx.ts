@@ -16,12 +16,14 @@
  */
 
 import type { DocBlock, DocCell, DocGridRow, DocRun, DocTable } from './doc-export'
-import type { DocAlign, DocListFormat, DocParagraphFormat } from './doc-model'
+import { DOC_FONT_NAME_BAD, DOC_FONT_NAME_MAX, DOC_IMAGE_SIZE } from './doc-model'
+import type { DocAlign, DocBorderLine, DocBorderStyle, DocCellBorders, DocListFormat, DocParagraphFormat, DocTableBorders } from './doc-model'
 
-/** 一个 zip 条目：条目名 + 文本内容。二进制（图片）不走这里。 */
+/** 一个 zip 条目：条目名 + 文本内容；图片部件带 `base64`，由调用方按二进制写入。 */
 export interface DocxPart {
   name: string
-  xml: string
+  xml?: string
+  base64?: string
 }
 
 export interface DocxOptions {
@@ -60,6 +62,38 @@ interface LinkSink {
   numbering: NumberingDef[]
   nextAbstractId: number
   nextNumId: number
+  media: MediaDef[]
+  nextDocPrId: number
+}
+
+/** 一份内嵌图片：图片部件写进 `word/media/`，正文用 `r:embed` 指向它的关系 id。 */
+interface MediaDef {
+  id: string
+  partName: string
+  extension: string
+  mime: string
+  base64: string
+}
+
+/** 模型能带的位图类型；svg/emf 这类 Word 图片部件写不出，就不写。 */
+const IMAGE_MIME: Record<string, { mime: string; ext: string }> = {
+  png: { mime: 'image/png', ext: 'png' },
+  jpeg: { mime: 'image/jpeg', ext: 'jpg' },
+  jpg: { mime: 'image/jpeg', ext: 'jpg' },
+  gif: { mime: 'image/gif', ext: 'gif' },
+  webp: { mime: 'image/webp', ext: 'webp' },
+  bmp: { mime: 'image/bmp', ext: 'bmp' },
+}
+
+/** 96 dpi 下 1 像素 = 9525 EMU（与导入侧 `pixelSize` 的换算一致）。 */
+const EMU_PER_PX = 9525
+/** 图片没写尺寸时用的默认显示宽度（像素），比例按 4:3 估。 */
+const IMAGE_FALLBACK_PX = { width: 320, height: 240 }
+
+function imageSizePx(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  const px = Math.round(value)
+  return px >= DOC_IMAGE_SIZE.min && px <= DOC_IMAGE_SIZE.max ? px : fallback
 }
 
 /** 只登记真正的外部地址；`#anchor` 这类站内跳转在 Word 里没有落点。 */
@@ -85,7 +119,36 @@ function runBodyXml(text: string): string {
     .join('')
 }
 
+/** 行内图片 → `<w:drawing><wp:inline>`；同一张图（字节相同）只存一份部件。 */
+function imageRunXml(run: DocRun, sink: LinkSink): string {
+  const image = run.image
+  if (!image) return ''
+  const match = /^data:image\/([a-z]+);base64,([A-Za-z0-9+/=]+)$/i.exec(image.src)
+  const info = match?.[1] ? IMAGE_MIME[match[1].toLowerCase()] : undefined
+  const base64 = match?.[2]
+  if (!info || !base64) return ''
+  let media = sink.media.find((entry) => entry.base64 === base64)
+  if (!media) {
+    const index = sink.media.length + 1
+    media = {
+      id: `rIdImage${index}`,
+      partName: `media/image${index}.${info.ext}`,
+      extension: info.ext,
+      mime: info.mime,
+      base64,
+    }
+    sink.media.push(media)
+  }
+  const cx = imageSizePx(image.width, IMAGE_FALLBACK_PX.width) * EMU_PER_PX
+  const cy = imageSizePx(image.height, IMAGE_FALLBACK_PX.height) * EMU_PER_PX
+  const docPrId = (sink.nextDocPrId += 1)
+  const name = xml(image.alt ? image.alt.slice(0, 120) : `图片 ${docPrId}`)
+  const descr = xml((image.alt ?? '').slice(0, 500))
+  return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${docPrId}" name="${name}" descr="${descr}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${docPrId}" name="${name}" descr="${descr}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${media.id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
+}
+
 function runXml(run: DocRun, sink: LinkSink, mono = false): string {
+  if (run.image) return imageRunXml(run, sink)
   const text = run.text
   if (!text) return ''
   // 子元素顺序按 OOXML CT_RPr 排列：rStyle、rFonts、b、i、strike、color、highlight、u、shd、vertAlign
@@ -98,6 +161,10 @@ function runXml(run: DocRun, sink: LinkSink, mono = false): string {
     props.push(
       `<w:rFonts w:ascii="${FONT_MONO}" w:hAnsi="${FONT_MONO}" w:eastAsia="${FONT_MONO}" w:cs="${FONT_MONO}"/>`,
     )
+  } else if (run.font && !DOC_FONT_NAME_BAD.test(run.font) && run.font.length <= DOC_FONT_NAME_MAX) {
+    // 模型里带了字体名（如 Excel 里的微软雅黑）才写 rFonts；不写就沿用文档默认字体
+    const face = xml(run.font)
+    props.push(`<w:rFonts w:ascii="${face}" w:hAnsi="${face}" w:eastAsia="${face}" w:cs="${face}"/>`)
   }
   if (run.bold) props.push('<w:b/><w:bCs/>')
   if (run.italic) props.push('<w:i/><w:iCs/>')
@@ -148,6 +215,17 @@ function jcXml(align: DocAlign | undefined): string {
 function formatXml(format: DocParagraphFormat | undefined, sizePt = BODY_HALF_POINTS / 2, indent = true): string {
   if (!format) return ''
   let out = ''
+  // 子元素顺序按 OOXML `w:pPr` 定义：pBdr → shd → spacing → ind，写反了 Word 会报文件损坏
+  if (format.borders) {
+    const edges = (['top', 'left', 'bottom', 'right'] as const)
+      .map((edge) => borderXml(edge, format.borders?.[edge]))
+      .filter(Boolean)
+      .join('')
+    if (edges) out += `<w:pBdr>${edges}</w:pBdr>`
+  }
+  if (format.shade && /^#[0-9A-Fa-f]{6}$/.test(format.shade)) {
+    out += `<w:shd w:val="clear" w:color="auto" w:fill="${format.shade.slice(1).toUpperCase()}"/>`
+  }
   const spacing: string[] = []
   if (format.spaceBefore !== undefined && format.spaceBefore !== 0) {
     spacing.push(`w:before="${Math.round(format.spaceBefore * 20)}"`)
@@ -214,8 +292,49 @@ function shadeXml(shade: string | undefined): string {
   return fill ? `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>` : ''
 }
 
+/** 模型线型 → OOXML `w:val`。 */
+const BORDER_VAL: Record<DocBorderStyle, string> = { solid: 'single', double: 'double', dashed: 'dashed', dotted: 'dotted' }
+
+/** 一条边框边 → `w:top` 之类的元素；`'none'` 写显式无线，`undefined` 不写（沿用上级）。 */
+function borderXml(tag: string, line: DocBorderLine | 'none' | undefined): string {
+  if (line === undefined) return ''
+  if (line === 'none') return `<w:${tag} w:val="none" w:sz="0" w:space="0" w:color="auto"/>`
+  const sz = Math.max(2, Math.min(48, Math.round(line.width * 8)))
+  const color = line.color.replace('#', '').toUpperCase()
+  return `<w:${tag} w:val="${BORDER_VAL[line.style]}" w:sz="${sz}" w:space="0" w:color="${color}"/>`
+}
+
+/** 表格六边：模型缺省时仍写默认灰框；`borders: {}`（空对象）则写成明确无边框。 */
+function tableBordersXml(borders: DocTableBorders | undefined): string {
+  if (borders === undefined) {
+    return '<w:tblBorders><w:top w:val="single" w:sz="4" w:color="D7DDE4"/><w:left w:val="single" w:sz="4" w:color="D7DDE4"/><w:bottom w:val="single" w:sz="4" w:color="D7DDE4"/><w:right w:val="single" w:sz="4" w:color="D7DDE4"/><w:insideH w:val="single" w:sz="4" w:color="D7DDE4"/><w:insideV w:val="single" w:sz="4" w:color="D7DDE4"/></w:tblBorders>'
+  }
+  const sides = (['top', 'left', 'bottom', 'right', 'insideH', 'insideV'] as const)
+    .map((side) => {
+      const line = borders[side]
+      return line ? borderXml(side, line) : `<w:${side} w:val="none" w:sz="0" w:space="0" w:color="auto"/>`
+    })
+    .join('')
+  return `<w:tblBorders>${sides}</w:tblBorders>`
+}
+
+/** 单元格自己的四条边（`w:tcBorders`）：只写的边才写，未写的沿用表格边框。 */
+function cellBordersXml(borders: DocCellBorders | undefined): string {
+  if (!borders) return ''
+  const edges = (['top', 'left', 'bottom', 'right'] as const)
+    .map((edge) => borderXml(edge, borders[edge]))
+    .filter(Boolean)
+    .join('')
+  return edges ? `<w:tcBorders>${edges}</w:tcBorders>` : ''
+}
+
 /** 表格行：`cells` 缺的格子当空单元格；合并范围按 gridSpan / vMerge 写出。 */
-function tableXml(rows: DocGridRow[], sink: LinkSink, widths?: readonly number[]): string {
+function tableXml(
+  rows: DocGridRow[],
+  sink: LinkSink,
+  widths?: readonly number[],
+  borders?: DocTableBorders,
+): string {
   const columns = Math.max(1, ...rows.map((row) => row.cells.reduce((sum, cell) => sum + Math.max(1, cell.colSpan ?? 1), 0)))
   // 列宽占比 → twip；列数对不上或没给就当等宽（2400 twip = 0.25 英寸）
   const usable = widths?.filter((value) => typeof value === 'number' && Number.isFinite(value) && value > 0) ?? []
@@ -237,7 +356,6 @@ function tableXml(rows: DocGridRow[], sink: LinkSink, widths?: readonly number[]
     const header = Boolean(row.header)
     // 表头默认浅灰底（模型里没显式底纹时）；显式底纹优先
     const headerFill = header ? '<w:shd w:val="clear" w:color="auto" w:fill="F2F4F7"/>' : ''
-    const vAlign = header ? '<w:vAlign w:val="center"/>' : ''
     const tcs: string[] = []
     const next = new Map<number, { span: number; left: number; props: string }>()
     let col = 0
@@ -257,7 +375,10 @@ function tableXml(rows: DocGridRow[], sink: LinkSink, widths?: readonly number[]
       index += 1
       const span = Math.max(1, Math.trunc(cell?.colSpan ?? 1))
       const rowSpan = Math.max(1, Math.trunc(cell?.rowSpan ?? 1))
-      const props = `${shadeXml(cell?.shade) || headerFill}${vAlign}`
+      // 单元格属性顺序按 OOXML 要求：tcBorders → shd → vAlign。
+      // 垂直对齐只按模型写（居中/靠下）；未写时顶端对齐就是 Word 的默认值。
+      const vAlign = cell?.vAlign ? `<w:vAlign w:val="${cell.vAlign}"/>` : ''
+      const props = `${cellBordersXml(cell?.borders)}${shadeXml(cell?.shade) || headerFill}${vAlign}`
       tcs.push(
         `<w:tc><w:tcPr><w:tcW w:w="${widthOf(col, span)}" w:type="dxa"/>${span > 1 ? `<w:gridSpan w:val="${span}"/>` : ''}${rowSpan > 1 ? '<w:vMerge w:val="restart"/>' : ''}${props}</w:tcPr>${cellParagraphs(cell?.runs ?? [], sink, cell?.align)}</w:tc>`,
       )
@@ -269,7 +390,7 @@ function tableXml(rows: DocGridRow[], sink: LinkSink, widths?: readonly number[]
     return `<w:tr>${trPr}${tcs.join('')}</w:tr>`
   }
   const body = rows.map(rowXml).join('')
-  return `<w:tbl><w:tblPr><w:tblStyle w:val="DocTable"/><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="${fixed ? 'fixed' : 'autofit'}"/><w:tblBorders><w:top w:val="single" w:sz="4" w:color="D7DDE4"/><w:left w:val="single" w:sz="4" w:color="D7DDE4"/><w:bottom w:val="single" w:sz="4" w:color="D7DDE4"/><w:right w:val="single" w:sz="4" w:color="D7DDE4"/><w:insideH w:val="single" w:sz="4" w:color="D7DDE4"/><w:insideV w:val="single" w:sz="4" w:color="D7DDE4"/></w:tblBorders></w:tblPr><w:tblGrid>${grid}</w:tblGrid>${body}</w:tbl>`
+  return `<w:tbl><w:tblPr><w:tblStyle w:val="DocTable"/><w:tblW w:w="5000" w:type="pct"/><w:tblLayout w:type="${fixed ? 'fixed' : 'autofit'}"/>${tableBordersXml(borders)}</w:tblPr><w:tblGrid>${grid}</w:tblGrid>${body}</w:tbl>`
 }
 
 /** Markdown 路径的表格（没有合并范围也没有表头行标记之外的东西）→ 通用表格行。 */
@@ -437,7 +558,7 @@ function blocksXml(blocks: DocBlock[], sink: LinkSink, depth = 0): string {
         if (needSpacer) out += paragraph('')
         break
       case 'grid':
-        out += tableXml(block.rows, sink, block.widths)
+        out += tableXml(block.rows, sink, block.widths, block.borders)
         if (needSpacer) out += paragraph('')
         break
       case 'hr':
@@ -539,22 +660,31 @@ function numberingXml(defs: readonly NumberingDef[]): string {
 <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${abstracts}${nums}</w:numbering>`
 }
 
-function contentTypesXml(hasNumbering: boolean): string {
+function contentTypesXml(hasNumbering: boolean, media: readonly MediaDef[]): string {
   const extra = hasNumbering
     ? '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>'
     : ''
-  return CONTENT_TYPES.replace('</Types>', `${extra}</Types>`)
+  const seen = new Set<string>()
+  const images = media
+    .filter((entry) => {
+      if (seen.has(entry.extension)) return false
+      seen.add(entry.extension)
+      return true
+    })
+    .map((entry) => `<Default Extension="${entry.extension}" ContentType="${entry.mime}"/>`)
+    .join('')
+  return CONTENT_TYPES.replace('</Types>', `${images}${extra}</Types>`)
 }
 
 /** 生成 `.docx` 的全部文本部件，顺序无关；打包交给调用方。 */
 export function docxParts(title: string, blocks: DocBlock[], options: DocxOptions = {}): DocxPart[] {
-  const sink: LinkSink = { rels: [], numbering: [], nextAbstractId: 0, nextNumId: 1 }
+  const sink: LinkSink = { rels: [], numbering: [], nextAbstractId: 0, nextNumId: 1, media: [], nextDocPrId: 0 }
   const language = options.language ?? 'zh-CN'
   const body = blocksXml(blocks, sink)
   const numbering = sink.numbering.length > 0 ? numberingXml(sink.numbering) : null
 
   const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
 <w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1020" w:right="900" w:bottom="1020" w:left="900" w:header="720" w:footer="720" w:gutter="0"/><w:lang w:val="${xml(language)}" w:eastAsia="${xml(language)}"/></w:sectPr></w:body>
 </w:document>`
 
@@ -565,6 +695,10 @@ export function docxParts(title: string, blocks: DocBlock[], options: DocxOption
           '<Relationship Id="rIdNumbering" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>',
         ]
       : []),
+    ...sink.media.map(
+      (entry) =>
+        `<Relationship Id="${entry.id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${entry.partName}"/>`,
+    ),
     ...sink.rels.map(
       (rel) =>
         `<Relationship Id="${rel.id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${xml(rel.target)}" TargetMode="External"/>`,
@@ -575,12 +709,13 @@ export function docxParts(title: string, blocks: DocBlock[], options: DocxOption
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}</Relationships>`
 
   return [
-    { name: '[Content_Types].xml', xml: contentTypesXml(numbering !== null) },
+    { name: '[Content_Types].xml', xml: contentTypesXml(numbering !== null, sink.media) },
     { name: '_rels/.rels', xml: ROOT_RELS },
     { name: 'word/document.xml', xml: document },
     { name: 'word/styles.xml', xml: STYLES },
     ...(numbering !== null ? [{ name: 'word/numbering.xml', xml: numbering }] : []),
     { name: 'word/_rels/document.xml.rels', xml: documentRels },
+    ...sink.media.map((entry) => ({ name: `word/${entry.partName}`, base64: entry.base64 })),
     { name: 'docProps/core.xml', xml: coreXml(title, options.createdAt ?? new Date()) },
     { name: 'docProps/app.xml', xml: APP_XML },
   ]

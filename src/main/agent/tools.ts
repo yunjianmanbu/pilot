@@ -11,6 +11,7 @@ import { runPlanTool, planTools } from './tools/plan'
 import { runBrowserAccountTool, browserAccountTools } from './tools/browser'
 import { runRemotePilotTool, runRemoteSshTool, remotePilotTools, remoteSshTools } from './tools/remote'
 import { runAppTool, appTools } from './tools/app'
+import { runDocumentModelTool, documentTools } from './tools/document'
 import { runEnableTool, enableTools } from './tools/enable'
 import type { ToolResult } from '../../shared/types'
 import { systemAccessTools } from './system-access'
@@ -47,6 +48,7 @@ export const pilotTools: AgentToolDefinition[] = [
   ...remotePilotTools,
   ...remoteSshTools,
   ...appTools,
+  ...documentTools,
   ...enableTools,
 ];
 
@@ -121,6 +123,7 @@ const TOOL_HANDLERS = [
   runRemotePilotTool,
   runRemoteSshTool,
   runAppTool,
+  runDocumentModelTool,
   runEnableTool,
 ];
 

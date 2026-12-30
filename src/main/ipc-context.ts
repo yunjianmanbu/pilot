@@ -33,6 +33,8 @@ const DOCUMENT_CHANNELS = new Set([
   'pilot:file-open-browser',
   'pilot:file-render',
   'pilot:doc-export',
+  'pilot:doc-export-model',
+  'pilot:doc-model-read',
   'pilot:doc-state',
   'pilot:doc-close',
   'pilot:doc-tabs',

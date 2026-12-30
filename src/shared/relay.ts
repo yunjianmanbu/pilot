@@ -143,10 +143,42 @@ export function parseRelayCapacity(value: unknown, checkedAt = new Date().toISOS
   return { free, total, used, checkedAt }
 }
 
+/**
+ * 中继器上三类通道各自的 WebSocket 路径（与 pilot-connector/server.mjs 默认值一致）。
+ * 房间通道就是用户在设置里填的 relayUrl（WS_PATH），这里只列出后两条独立通道。
+ */
+export const DESKTOP_CHANNEL_PATH = '/desktop'
+export const TUNNEL_CHANNEL_PATH = '/tunnel'
+
+export type RelayLane = 'relay' | 'desktop' | 'tunnel'
+
+/**
+ * 把「房间通道的中继地址」换算成某条独立通道的地址。
+ *
+ * 远程桌面与内网穿透不再借用手机的房间通道（WS_PATH），各自走 /desktop 与
+ * /tunnel；路径本身换掉，查询串与准入码片段都不保留（准入码走握手帧）。
+ * 地址解析不了就返回空串，由调用方决定回退。
+ */
+export function relayLaneUrl(value: unknown, lane: RelayLane): string {
+  const { url } = splitRelayUrl(value)
+  if (!url) return ''
+  if (lane === 'relay') return url
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return ''
+  }
+  parsed.pathname = lane === 'desktop' ? DESKTOP_CHANNEL_PATH : TUNNEL_CHANNEL_PATH
+  parsed.search = ''
+  parsed.hash = ''
+  return parsed.toString()
+}
+
 /** Download locations for the self-hosted connector packages. */
 export const RELAY_DOWNLOADS = {
-  version: '0.2.3',
-  linux: 'https://download.medpilot.cc/pilot/connector/pilot-connector-0.2.3-linux.tar.gz',
-  windows: 'https://download.medpilot.cc/pilot/connector/pilot-connector-0.2.3-windows.zip',
+  version: '0.7.2',
+  linux: 'https://download.medpilot.cc/pilot/connector/pilot-connector-0.7.2-linux.tar.gz',
+  windows: 'https://download.medpilot.cc/pilot/connector/pilot-connector-0.7.2-windows.zip',
   installScript: 'https://download.medpilot.cc/pilot/connector/install.sh',
 } as const

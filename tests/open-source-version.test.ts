@@ -22,7 +22,7 @@ import {
  * 都钉住：合规版本必须放行，差一个 minor 必须拦下。
  *
  * 口径：开发版自己一账、末位自增，产品版取开发版号去掉 `-dev.<时间戳>`；
- * 只有开源版还按「产品 minor − 2」计落差。
+ * 只有开源版还按「产品 minor − 1」计落差。
  */
 describe('parseVersion', () => {
   it('接受带不带 v 的 x.y.z', () => {
@@ -68,18 +68,20 @@ describe('开发版独立自增', () => {
 })
 
 describe('deriveOpenSourceVersion', () => {
-  it('开源版比产品版低两个 minor，patch 跟随产品版', () => {
-    expect(deriveOpenSourceVersion('1.5.4')).toBe('1.3.4')
-    expect(deriveOpenSourceVersion('1.5.0')).toBe('1.3.0')
+  it('开源版比产品版低一个 minor，patch 跟随产品版', () => {
+    expect(deriveOpenSourceVersion('1.5.4')).toBe('1.4.4')
+    expect(deriveOpenSourceVersion('1.5.0')).toBe('1.4.0')
+    expect(deriveOpenSourceVersion('2.8.0')).toBe('2.7.0')
   })
 
-  it('minor 不足两个时不猜，直接报错让人显式指定', () => {
+  it('minor 不足一个时不猜，直接报错让人显式指定', () => {
     expect(() => deriveOpenSourceVersion('1.0.0')).toThrow(/显式指定/)
-    expect(() => deriveOpenSourceVersion('2.1.3')).toThrow(/显式指定/)
+    expect(() => deriveOpenSourceVersion('2.0.3')).toThrow(/显式指定/)
+    expect(deriveOpenSourceVersion('2.1.3')).toBe('2.0.3')
   })
 
   it('默认落差就是常量 DEFAULT_MIN_MINOR_GAP', () => {
-    expect(DEFAULT_MIN_MINOR_GAP).toBe(2)
+    expect(DEFAULT_MIN_MINOR_GAP).toBe(1)
   })
 })
 
@@ -125,7 +127,7 @@ describe('checkOpenSourceVersion', () => {
 
 describe('各仓库落差与豁免', () => {
   it('只有桌面端设落差，手机端与中继器源码即产品', () => {
-    expect(minMinorGapFor('pilot')).toBe(2)
+    expect(minMinorGapFor('pilot')).toBe(1)
     expect(minMinorGapFor('pilot-link')).toBe(0)
     expect(minMinorGapFor('pilot-connector')).toBe(0)
     expect(MIN_MINOR_GAP_BY_REPO['pilot-connector']).toBe(0)

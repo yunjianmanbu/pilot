@@ -14,10 +14,12 @@ import {
   decodeXmlText,
   notesParagraphs,
   parseRelationships,
+  relsPathOf,
   resolvePartPath,
   slideOrder,
   slideParagraphs,
 } from '../../../shared/pptx-xml'
+import { parsePptxTheme, parseSlideLayout, type PptxShape } from './pptx-layout'
 
 // 解析原语住在 shared 里（主进程的 read_file 用同一套），这里继续导出，
 // 既有调用方与测试的 import 路径不变。
@@ -33,10 +35,15 @@ export interface PptxImage {
 export interface PptxSlide {
   /** 1-based page number shown in the header. */
   number: number
+  /** 按阅读顺序取出的段落：版式画不出来时的大纲，也是给模型读的纯文字。 */
   paragraphs: string[]
   images: PptxImage[]
   /** Notes text when the deck carries speaker notes. */
   notes: string[]
+  /** 版式近似：每个形状的位置、字号、颜色。这一页没有可定位的形状时为空。 */
+  shapes: PptxShape[]
+  /** 幻灯片底色 `#RRGGBB`（`p:bg` 的纯色填充）。 */
+  background?: string
 }
 
 export interface PptxDeck {
@@ -111,15 +118,35 @@ export async function parsePptx(data: ArrayBuffer): Promise<PptxDeck> {
   const slides: PptxSlide[] = []
   let inlined = 0
 
+  // 主题与母版给出默认颜色、字号；同一个部件被多页共用，读一次缓存。
+  const partCache = new Map<string, string>()
+  const readCached = async (path: string): Promise<string> => {
+    if (!path) return ''
+    const cached = partCache.get(path)
+    if (cached !== undefined) return cached
+    const text = await readText(path)
+    partCache.set(path, text)
+    return text
+  }
+  const theme = parsePptxTheme(
+    await readCached('ppt/theme/theme1.xml'),
+    await readCached('ppt/slideMasters/slideMaster1.xml'),
+  )
+
   for (const part of order.slice(0, MAX_SLIDES)) {
     const xml = await readText(part)
-    const relsPath = `${part.replace(/[^/]+$/, '')}_rels/${part.split('/').pop() ?? ''}.rels`
-    const rels = parseRelationships(await readText(relsPath))
+    const rels = parseRelationships(await readText(relsPathOf(part)))
     const images: PptxImage[] = []
+    const imageByRel = new Map<string, PptxImage>()
     let notesPart = ''
-    for (const rel of rels.values()) {
+    let layoutPart = ''
+    for (const [relId, rel] of rels) {
       if (/\/notesSlide$/i.test(rel.type)) {
         notesPart = resolvePartPath(part, rel.target) ?? ''
+        continue
+      }
+      if (/\/slideLayout$/i.test(rel.type)) {
+        layoutPart = resolvePartPath(part, rel.target) ?? ''
         continue
       }
       if (!/\/image$/i.test(rel.type)) continue
@@ -130,16 +157,27 @@ export async function parsePptx(data: ArrayBuffer): Promise<PptxDeck> {
       const bytes = await entry.async('uint8array')
       if (inlined + bytes.byteLength > MAX_INLINE_BYTES) continue
       inlined += bytes.byteLength
-      images.push({
+      const image: PptxImage = {
         src: `data:${mimeForPart(mediaPart)};base64,${bytesToBase64(bytes)}`,
         name: mediaPart.split('/').pop() ?? '',
-      })
+      }
+      imageByRel.set(relId, image)
+      images.push(image)
     }
+    const masterPart = await masterOf(layoutPart, readCached)
+    const layout = parseSlideLayout(xml, {
+      theme,
+      layoutXml: await readCached(layoutPart),
+      masterXml: await readCached(masterPart),
+      image: (relId) => imageByRel.get(relId),
+    })
     slides.push({
       number: slides.length + 1,
       paragraphs: slideParagraphs(xml),
       images,
       notes: notesPart ? notesParagraphs(await readText(notesPart)) : [],
+      shapes: layout.shapes,
+      ...(layout.background ? { background: layout.background } : {}),
     })
   }
 
@@ -149,6 +187,21 @@ export async function parsePptx(data: ArrayBuffer): Promise<PptxDeck> {
     height,
     truncated: order.length > MAX_SLIDES,
   }
+}
+
+/** 版式部件的关系表里找母版：占位符的几何常常只写在母版上。 */
+async function masterOf(
+  layoutPart: string,
+  read: (path: string) => Promise<string>,
+): Promise<string> {
+  if (!layoutPart) return 'ppt/slideMasters/slideMaster1.xml'
+  const rels = parseRelationships(await read(relsPathOf(layoutPart)))
+  for (const rel of rels.values()) {
+    if (!/\/slideMaster$/i.test(rel.type)) continue
+    const part = resolvePartPath(layoutPart, rel.target)
+    if (part) return part
+  }
+  return 'ppt/slideMasters/slideMaster1.xml'
 }
 
 /** Base64 of raw bytes, without depending on `Buffer` or `btoa`. */

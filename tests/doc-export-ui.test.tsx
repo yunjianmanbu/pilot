@@ -102,3 +102,38 @@ describe('默认文件名', () => {
     expect(exportBaseName('')).toBe('document')
   })
 })
+
+describe('docx 预览的文档模型导出入口', () => {
+  const MODEL_TITLE = '按文档模型重新导出一份 .docx'
+
+  it('offers the model export next to a docx preview inside a workspace', () => {
+    const markup = html(
+      <FilePreviewBody
+        preview={preview({ path: 'docs/contract.docx', kind: 'docx', language: 'DOCX' })}
+        workspacePath="C:\\work"
+      />,
+    )
+    expect(markup).toContain('导出 Word')
+    expect(markup).toContain(MODEL_TITLE)
+    // Markdown 那条 HTML 导出不该出现：docx 预览里没有可截取的 DOM
+    expect(markup).not.toContain('导出 PDF')
+  })
+
+  it('hides it when the file is outside any open workspace', () => {
+    const markup = html(
+      <FilePreviewBody preview={preview({ path: 'docs/contract.docx', kind: 'docx' })} />,
+    )
+    expect(markup).not.toContain(MODEL_TITLE)
+  })
+
+  it('offers a separate model export on markdown: the HTML export stays, the model one reads the .md into the model first', () => {
+    const markup = html(<FilePreviewBody preview={preview({})} workspacePath="C:\\work" />)
+    // docx 预览那条文案不该出现在 markdown 上，但 markdown 有自己的模型导出入口
+    expect(markup).not.toContain(MODEL_TITLE)
+    expect(markup).toContain('先把这份 Markdown 读进文档模型')
+    expect(markup).toContain('导出 Word（按模型）')
+    // 屏幕上那块 DOM 的导出依旧在，两条路并列可选
+    expect(markup).toContain('导出 Word')
+    expect(markup).toContain('导出 PDF')
+  })
+})

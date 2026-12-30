@@ -6,14 +6,16 @@
  * 所以合并单元格、对齐、颜色高亮、上下标、Word 自动编号都按模型原样呈现，而不是
  * 另一套转换器重新猜一遍；导入时的降级/丢失项来自转换报告，变成页面下方的提示。
  *
- * 含图片的文档仍交给 mammoth：模型刻意不携带二进制媒体，mammoth 会把图片内嵌成
- * data URL，退回它能保住图。两条路产出的 HTML 都来自用户文件、都不可信，所以
+ * 含图片的文档也走模型：包里的 `word/media/*` 位图读成 data URL 交给导入器内嵌，
+ * 表格、边框、对齐等结构照模型渲染。只有「正文引用了图片却一张都没带进模型」
+ * （SVG/EMF、过大、关系表断裂）且模型里没有任何内嵌图时才退回 mammoth，争取把图显示出来。
+ * 两条路产出的 HTML 都来自用户文件、都不可信，所以
  * 只会进 `sandbox=""` 的 iframe：脚本、表单、导航与同源访问全部禁用。
  */
 
 import JSZip from 'jszip'
 import mammoth from 'mammoth'
-import { importDocxXml, type DocxParts } from '../../../shared/doc-import-docx'
+import { collectDocxMedia, importDocxXml, type DocxParts } from '../../../shared/doc-import-docx'
 import { renderDocumentHtml } from '../../../shared/doc-render-html'
 import type { DocDocument } from '../../../shared/doc-model'
 import type { ConversionReport } from '../../../shared/doc-report'
@@ -50,12 +52,21 @@ async function readDocxParts(data: ArrayBuffer): Promise<DocxParts | null> {
   const rels = await read('word/_rels/document.xml.rels')
   const numbering = await read('word/numbering.xml')
   const styles = await read('word/styles.xml')
+  // 主题配色（`word/theme/theme1.xml`，个别工具写的包叫 theme2.xml…）：拿它把「主题色」算成绝对颜色
+  const themeName = names.find((name) => /^word\/theme\/theme\d+\.xml$/i.test(name))
+  const theme = themeName ? await read(themeName) : undefined
+  const media = await collectDocxMedia(names, async (name) => {
+    const file = zip.file(name)
+    return file ? file.async('base64') : undefined
+  })
   return {
     document,
     ...(rels !== undefined ? { rels } : {}),
     ...(numbering !== undefined ? { numbering } : {}),
     ...(styles !== undefined ? { styles } : {}),
+    ...(theme !== undefined ? { theme } : {}),
     extraParts: names,
+    ...(Object.keys(media).length > 0 ? { media } : {}),
   }
 }
 
@@ -97,11 +108,13 @@ export async function docxToHtml(data: ArrayBuffer): Promise<DocxResult> {
   if (parts) {
     try {
       const { document, report } = importDocxXml(parts)
-      // 图片只有 mammoth 能带进可见层：模型不带二进制媒体，碰到图片就退回它。
-      const hasPictures = report.entries.some(
-        (entry) => entry.feature === '图片/图形/嵌入对象' && entry.count > 0,
-      )
-      if (!hasPictures) return fromModel(document, report)
+      // 图片已经内嵌进模型（「图片（内嵌）」）就留在模型路径，结构比 mammoth 准；
+      // 只有正文引用的图一张都没内嵌（全是形状/SVG/过大/断链）时才退回 mammoth 碰碰运气。
+      const countOf = (feature: string): number =>
+        report.entries.filter((entry) => entry.feature === feature).reduce((sum, entry) => sum + entry.count, 0)
+      const embedded = countOf('图片（内嵌）')
+      const unresolved = countOf('图片/图形/嵌入对象')
+      if (embedded > 0 || unresolved === 0) return fromModel(document, report)
     } catch {
       // 模型读不了的畸形 XML 交给 mammoth 再试一次；它也失败时错误由它抛出。
     }

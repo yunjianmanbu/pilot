@@ -13,12 +13,13 @@
  * system application), instead of rendering a blank page.
  */
 
-import { lazy, Suspense, useEffect, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { DocumentRender, DocumentRenderEngine, FilePreview } from '../../../shared/types'
 import { isDocumentKind, isParsedDocumentKind, legacyOfficeFamilyOf } from '../../../shared/media'
 import { reportTotals, type ConversionReport, type ReportFidelity } from '../../../shared/doc-report'
-import type { PptxDeck } from '../preview/pptx'
+import type { PptxDeck, PptxSlide } from '../preview/pptx'
+import type { PptxShape, PptxTable } from '../preview/pptx-layout'
 import type { OpenedPdf } from '../preview/pdf'
 import { PdfScroll } from './PdfScroll'
 import { t } from '../i18n'
@@ -35,6 +36,8 @@ type Loaded =
   | { kind: 'docx'; html: string; messages: string[]; report?: ConversionReport }
   | { kind: 'xlsx'; bytes: ArrayBuffer }
   | { kind: 'pptx'; deck: PptxDeck }
+  /** 按文档模型画出的整页 HTML（Word 白纸 / 幻灯片画布 / 工作簿网格），自带样式。 */
+  | { kind: 'model'; page: 'word' | 'slides' | 'workbook'; html: string }
   | { kind: 'pdf'; pages: number; opened: OpenedPdf }
 
 interface Failure {
@@ -218,11 +221,32 @@ export function DocumentPreview({
     setFailure(null)
     setLoaded(null)
     setNote(null)
-    setStage(renderable ? 'render' : 'parse')
+    setStage('parse')
 
     void (async () => {
       try {
+        // 文档模型优先：这个文件旁边有锚点对得上的伴随模型（或它本身就是按模型新建/
+        // 导出的）时，预览直接按模型渲染——同一棵树投向 HTML 与投向 OOXML，屏幕上看到
+        // 的就是「按模型导出」会写出的样子，也不用先等 LibreOffice 那几秒。
+        if (
+          workspacePath &&
+          (preview.kind === 'docx' || preview.kind === 'pptx' || preview.kind === 'xlsx')
+        ) {
+          const model = await window.pilot
+            .readDocumentModel({ workspace: workspacePath, file: preview.path })
+            .catch(() => null)
+          if (cancelled) return
+          if (model?.document) {
+            const { renderModelPreviewHtml } = await import('../../../shared/doc-preview-html')
+            const page = renderModelPreviewHtml(model.document)
+            if (cancelled) return
+            setNote(t('按文档模型渲染，与「按模型导出」写出的文件一致。'))
+            setLoaded({ kind: 'model', page: page.kind, html: page.html })
+            return
+          }
+        }
         if (renderable && workspacePath) {
+          setStage('render')
           // A failure here is not an error the user has to fix: it only decides
           // whether the page shows native layout or the built-in parsers.
           const rendered = await window.pilot
@@ -383,6 +407,18 @@ export function DocumentPreview({
       <Suspense fallback={null}>
         <SheetWorkbook data={loaded.bytes} />
       </Suspense>
+    ) : loaded.kind === 'model' ? (
+      <div className="doc-docx">
+        <div className="doc-frame-holder">
+          {/* 模型预览页自带整份 HTML 与样式，和 Word 的正文一样只进 sandbox="" 的 iframe。 */}
+          <iframe
+            className="doc-docx-frame"
+            title={t('文档预览')}
+            sandbox=""
+            srcDoc={loaded.html}
+          />
+        </div>
+      </div>
     ) : (
       <SlideDeck deck={loaded.deck} />
     )
@@ -533,13 +569,199 @@ function readThemeColors(): { fg?: string; bg?: string } {
 
 /* --------------------------------------------------------- PowerPoint ---- */
 
-function SlideDeck({ deck }: { deck: PptxDeck }) {
+/** EMU per point: a run's size in pt × this × scale (px per EMU) is its CSS px. */
+const EMU_PER_POINT = 12_700
+const FALLBACK_FONT_PT = 18
+
+function SlideTableView({
+  table,
+  fontPx,
+  scale,
+}: {
+  table: PptxTable
+  fontPx: number
+  scale: number
+}): React.ReactElement {
+  const total = table.columns?.reduce((sum, width) => sum + width, 0) ?? 0
+  const margins = table.margins
+  const borderCss = (border: { color: string; width?: number } | null | undefined): string | undefined => {
+    if (border === undefined) return undefined
+    if (border === null) return 'none'
+    return `${Math.max(1, (border.width ?? EMU_PER_POINT) * scale)}px solid ${border.color}`
+  }
+  return (
+    <table className="doc-slide-table" style={{ fontSize: fontPx }}>
+      {total > 0 && table.columns ? (
+        <colgroup>
+          {table.columns.map((width, columnIndex) => (
+            <col key={columnIndex} style={{ width: `${((width / total) * 100).toFixed(2)}%` }} />
+          ))}
+        </colgroup>
+      ) : null}
+      <tbody>
+        {table.rows.map((row, rowIndex) => (
+          <tr
+            key={rowIndex}
+            style={
+              table.rowHeights?.[rowIndex] ? { height: table.rowHeights[rowIndex] * scale } : undefined
+            }
+          >
+            {row.map((cell, cellIndex) => {
+              const cellStyle: CSSProperties = {}
+              if (cell.size !== undefined) cellStyle.fontSize = cell.size * EMU_PER_POINT * scale
+              if (cell.bold) cellStyle.fontWeight = 600
+              if (cell.color) cellStyle.color = cell.color
+              if (cell.fill) cellStyle.background = cell.fill
+              if (cell.align) cellStyle.textAlign = cell.align
+              if (cell.anchor) {
+                cellStyle.verticalAlign =
+                  cell.anchor === 'middle' ? 'middle' : cell.anchor === 'bottom' ? 'bottom' : 'top'
+              }
+              if (margins) {
+                cellStyle.padding = `${margins.y * scale}px ${margins.w * scale}px ${margins.h * scale}px ${margins.x * scale}px`
+              }
+              // 文件里只写了有框的那几边（常是只有下框线）；没写的边沿用 CSS 的默认灰线。
+              const borderTop = borderCss(cell.borders?.top)
+              const borderRight = borderCss(cell.borders?.right)
+              const borderBottom = borderCss(cell.borders?.bottom)
+              const borderLeft = borderCss(cell.borders?.left)
+              if (borderTop) cellStyle.borderTop = borderTop
+              if (borderRight) cellStyle.borderRight = borderRight
+              if (borderBottom) cellStyle.borderBottom = borderBottom
+              if (borderLeft) cellStyle.borderLeft = borderLeft
+              return (
+                <td key={cellIndex} style={cellStyle}>
+                  {cell.text}
+                </td>
+              )
+            })}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+/** 一个形状：放在原来那一块矩形里，按原来的字号、颜色与对齐画文字。 */
+function SlideShapeView({ shape, scale }: { shape: PptxShape; scale: number }): React.ReactElement {
+  const box = shape.box
+  const insets = shape.insets
+  const fontPt = shape.fontSize ?? FALLBACK_FONT_PT
+  const style: CSSProperties = {
+    left: box.x * scale,
+    top: box.y * scale,
+    width: box.w * scale,
+    height: box.h * scale,
+    justifyContent: shape.anchor === 'middle' ? 'center' : shape.anchor === 'bottom' ? 'flex-end' : 'flex-start',
+  }
+  if (insets) {
+    style.padding = `${insets.y * scale}px ${insets.w * scale}px ${insets.h * scale}px ${insets.x * scale}px`
+  }
+  if (shape.fill) style.background = shape.fill
+  if (shape.line) style.border = `${Math.max(1, (shape.lineWidth ?? EMU_PER_POINT) * scale)}px solid ${shape.line}`
+  if (shape.geometry === 'ellipse') style.borderRadius = '50%'
+  else if (shape.geometry === 'round') style.borderRadius = Math.round(Math.min(box.w, box.h) * scale * 0.1667)
+  const transforms: string[] = []
+  if (shape.rotation) transforms.push(`rotate(${shape.rotation.toFixed(1)}deg)`)
+  if (shape.flipH) transforms.push('scaleX(-1)')
+  if (shape.flipV) transforms.push('scaleY(-1)')
+  if (transforms.length > 0) style.transform = transforms.join(' ')
+  return (
+    <div className="doc-slide-shape" style={style}>
+      {shape.picture ? (
+        <img
+          className="doc-slide-picture"
+          src={shape.picture.src}
+          alt={shape.picture.alt ?? shape.picture.name}
+          draggable={false}
+        />
+      ) : null}
+      {shape.table ? <SlideTableView table={shape.table} fontPx={fontPt * EMU_PER_POINT * scale} scale={scale} /> : null}
+      {shape.paragraphs.map((paragraph, paragraphIndex) => {
+        const paraStyle: CSSProperties = {
+          fontSize: fontPt * EMU_PER_POINT * scale,
+          textAlign: paragraph.align ?? 'left',
+          marginLeft: paragraph.level ? `${(paragraph.level * 1.1).toFixed(1)}em` : undefined,
+        }
+        // 段落自身的缩进（marL + 首行 indent）优先于层级缩进：原来的 marL 已经把
+        // 层级折算进去了，两个都加会让项目符号缩得越来越右。
+        if (paragraph.marginLeft !== undefined || paragraph.indent !== undefined) {
+          paraStyle.marginLeft = (paragraph.marginLeft ?? 0) * scale
+          paraStyle.textIndent = (paragraph.indent ?? 0) * scale
+        }
+        if (paragraph.lineHeight !== undefined) paraStyle.lineHeight = paragraph.lineHeight
+        else if (paragraph.lineHeightPt !== undefined) paraStyle.lineHeight = `${paragraph.lineHeightPt * EMU_PER_POINT * scale}px`
+        if (paragraph.spaceBefore !== undefined) paraStyle.marginTop = paragraph.spaceBefore * EMU_PER_POINT * scale
+        if (paragraph.spaceAfter !== undefined) paraStyle.marginBottom = paragraph.spaceAfter * EMU_PER_POINT * scale
+        return (
+        <p key={paragraphIndex} className="doc-slide-para" style={paraStyle}>
+          {paragraph.bullet ? (
+            <span className="doc-slide-bullet">{paragraph.bulletChar ?? '•'}</span>
+          ) : null}
+          {paragraph.runs.length === 0 ? '\u00a0' : null}
+          {paragraph.runs.map((run, runIndex) =>
+            run.text === '\n' ? (
+              <br key={runIndex} />
+            ) : (
+              <span
+                key={runIndex}
+                style={{
+                  fontSize: run.size ? run.size * EMU_PER_POINT * scale : undefined,
+                  fontWeight: run.bold ? 700 : undefined,
+                  fontStyle: run.italic ? 'italic' : undefined,
+                  textDecoration: run.underline ? 'underline' : undefined,
+                  color: run.color,
+                }}
+              >
+                {run.text}
+              </span>
+            ),
+          )}
+        </p>
+        )
+      })}
+    </div>
+  )
+}
+
+/**
+ * 按版面坐标画一页。`scale` 是「每 EMU 多少 CSS 像素」，由容器的实际宽度换算，
+ * 所以抽屉变宽变窄时，形状与字号都等比跟着缩放，不会错位。
+ */
+function SlideCanvas({ slide, deck }: { slide: PptxSlide; deck: PptxDeck }): React.ReactElement {
+  const host = useRef<HTMLDivElement>(null)
+  const [scale, setScale] = useState(0)
+  useEffect(() => {
+    const element = host.current
+    if (!element) return
+    const measure = (): void => setScale(deck.width > 0 ? element.clientWidth / deck.width : 0)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [deck.width, slide.number])
+  return (
+    <div
+      className="doc-slide-canvas"
+      ref={host}
+      style={slide.background ? { background: slide.background } : undefined}
+    >
+      {scale > 0
+        ? slide.shapes.map((shape) => <SlideShapeView key={shape.id} shape={shape} scale={scale} />)
+        : null}
+    </div>
+  )
+}
+
+export function SlideDeck({ deck }: { deck: PptxDeck }) {
   const [index, setIndex] = useState(0)
   const slide = deck.slides[Math.min(index, deck.slides.length - 1)]
   const total = deck.slides.length
 
   if (!slide) return null
   const ratio = deck.width > 0 && deck.height > 0 ? deck.width / deck.height : 16 / 9
+  // 有位置信息的页按版式画；一页里一个形状都定位不了（异常文件），退回大纲。
+  const laidOut = slide.shapes.length > 0
   const turn = (delta: -1 | 1): void =>
     setIndex((current) => Math.min(total - 1, Math.max(0, current + delta)))
 
@@ -585,21 +807,32 @@ function SlideDeck({ deck }: { deck: PptxDeck }) {
         >
           ›
         </button>
-        <span className="doc-toolbar-hint">{t('大纲预览：文字与图片按阅读顺序排列，不含原版式')}</span>
+        <span className="doc-toolbar-hint">
+          {laidOut
+            ? t('版式预览：按原文件的位置、字号与颜色近似的排版')
+            : t('大纲预览：文字与图片按阅读顺序排列，不含原版式')}
+        </span>
       </div>
       <div className="doc-slide-scroll">
-        <div className="doc-slide" style={{ aspectRatio: String(ratio) }}>
-          <div className="doc-slide-body">
-            {slide.paragraphs.length === 0 && slide.images.length === 0 ? (
-              <p className="doc-slide-empty">{t('这一页没有可提取的文字或图片。')}</p>
-            ) : null}
-            {slide.paragraphs.map((paragraph, paragraphIndex) => (
-              <p key={paragraphIndex}>{paragraph}</p>
-            ))}
-            {slide.images.map((image, imageIndex) => (
-              <img key={imageIndex} src={image.src} alt={image.name} />
-            ))}
-          </div>
+        <div
+          className={laidOut ? 'doc-slide doc-slide-layout' : 'doc-slide'}
+          style={{ aspectRatio: String(ratio) }}
+        >
+          {laidOut ? (
+            <SlideCanvas slide={slide} deck={deck} />
+          ) : (
+            <div className="doc-slide-body">
+              {slide.paragraphs.length === 0 && slide.images.length === 0 ? (
+                <p className="doc-slide-empty">{t('这一页没有可提取的文字或图片。')}</p>
+              ) : null}
+              {slide.paragraphs.map((paragraph, paragraphIndex) => (
+                <p key={paragraphIndex}>{paragraph}</p>
+              ))}
+              {slide.images.map((image, imageIndex) => (
+                <img key={imageIndex} src={image.src} alt={image.name} />
+              ))}
+            </div>
+          )}
         </div>
         {slide.notes.length > 0 ? (
           <div className="doc-slide-notes">

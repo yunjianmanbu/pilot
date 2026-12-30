@@ -3,7 +3,8 @@
 import type { IpcContext } from '../ipc-context'
 import { app } from 'electron'
 import { isAbsolute } from 'node:path'
-import { exportDocument } from '../doc-export'
+import { exportDocument, exportDocumentModel } from '../doc-export'
+import { readSidecarModelForPreview } from '../document-model'
 import type { DocExportFormat } from '../../shared/doc-export'
 
 /** 单次导出的 HTML 上限。超过这个体量的文档本来就该拆，别让 IPC 通道背它。 */
@@ -52,5 +53,68 @@ export function registerExportIpc(ctx: IpcContext): void {
       ...(workspace ? { mediaRoot: workspace } : {}),
       ...(typeof request['language'] === 'string' ? { language: request['language'] } : {}),
     })
+  })
+
+  /**
+   * 按 Canonical 文档模型重新导出一份 `.docx`。
+   *
+   * 工作区判据与上面那条通道相同：渲染层传的 `workspace` 只有已登记时才被采用，
+   * 否则退回当前活动工作区；文件本身再经 `resolveExisting` 过一道工作区边界。
+   * 渲染层不交 HTML，原文件由主进程自己读进模型，所以没有体量上限。
+   */
+  ctx.handle('pilot:doc-export-model', async (input: unknown) => {
+    if (ctx.rendererSurface === 'web') {
+      throw new Error('浏览器端不支持导出 PDF / Word，请在桌面端操作')
+    }
+    if (!input || typeof input !== 'object') throw new Error('缺少导出参数')
+    const request = input as Record<string, unknown>
+
+    const file = typeof request['file'] === 'string' ? request['file'] : ''
+    if (!file.trim()) throw new Error('缺少要导出的文件')
+
+    const requested =
+      typeof request['workspace'] === 'string' && isAbsolute(request['workspace'])
+        ? request['workspace']
+        : ''
+    const known = requested
+      ? ctx.store.workspaces().some((entry) => entry.path === requested)
+      : false
+    const workspace = (known ? requested : '') || ctx.store.activeWorkspace() || ''
+    if (!workspace) throw new Error('没有已打开的工作区，无法导出')
+
+    return exportDocumentModel({
+      workspace,
+      file,
+      baseName: typeof request['baseName'] === 'string' ? request['baseName'] : '',
+      ...(typeof request['language'] === 'string' ? { language: request['language'] } : {}),
+    })
+  })
+
+  /**
+   * 取一份 Office 文件的伴随文档模型（同名 `.cdm.json`），给预览抽屉按模型渲染 HTML。
+   *
+   * 只认锚点对得上的伴随模型：没有（或原文件被换过、伴随文件坏了）就返回
+   * `{ document: null }`，预览照原样走 LibreOffice / 内置解析。工作区判据与导出
+   * 通道相同：渲染层传的 `workspace` 只有已登记时才采用，否则退回当前活动工作区。
+   */
+  ctx.handle('pilot:doc-model-read', async (input: unknown) => {
+    if (ctx.rendererSurface === 'web') return { document: null }
+    if (!input || typeof input !== 'object') throw new Error('缺少文档模型参数')
+    const request = input as Record<string, unknown>
+
+    const file = typeof request['file'] === 'string' ? request['file'] : ''
+    if (!file.trim()) throw new Error('缺少要读取的文件')
+
+    const requested =
+      typeof request['workspace'] === 'string' && isAbsolute(request['workspace'])
+        ? request['workspace']
+        : ''
+    const known = requested
+      ? ctx.store.workspaces().some((entry) => entry.path === requested)
+      : false
+    const workspace = (known ? requested : '') || ctx.store.activeWorkspace() || ''
+    if (!workspace) return { document: null }
+
+    return { document: await readSidecarModelForPreview(workspace, file) }
   })
 }

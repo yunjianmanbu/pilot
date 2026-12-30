@@ -8,6 +8,7 @@ import type {
 import { detectUploadVector } from './learning'
 import {
   APPLY_PATCH,
+  DOCUMENT_MODEL,
   PILOT_APP,
   PILOT_APP_DELETE_WORKSPACE,
   REMOTE_SSH,
@@ -735,7 +736,10 @@ export function evaluatePermission(input: PermissionInput): PermissionVerdict {
   // 用户关掉了「允许改动文件」：这是能力开关，不是审批偏好，所以全部自动模式、
   // 显式 allow 规则都不能绕过它。只拦内置的写文件与打补丁工具；shell 命令会不会
   // 写到文件无法可靠判定（`pnpm test` 也会写产物），那部分仍由审批模式管。
-  if (input.allowFileWrites === false && (tool.name === WRITE_FILE || tool.name === APPLY_PATCH)) {
+  if (
+    input.allowFileWrites === false &&
+    (tool.name === WRITE_FILE || tool.name === APPLY_PATCH || tool.name === DOCUMENT_MODEL)
+  ) {
     return {
       action: 'deny',
       source: 'setting',

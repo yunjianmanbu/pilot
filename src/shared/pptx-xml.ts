@@ -127,6 +127,19 @@ export function notesPartOf(
   return null
 }
 
+/** 关系表里的 slideLayout 目标（经由该幻灯片的 `_rels`）。 */
+export function slideLayoutPartOf(
+  slidePart: string,
+  rels: Map<string, Relationship>,
+): string | null {
+  for (const rel of rels.values()) {
+    if (!/\/slideLayout$/i.test(rel.type)) continue
+    const part = resolvePartPath(slidePart, rel.target)
+    if (part) return part
+  }
+  return null
+}
+
 /** `ppt/slides/slide3.xml` → `ppt/slides/_rels/slide3.xml.rels`。 */
 export function relsPathOf(part: string): string {
   const slash = part.lastIndexOf('/')

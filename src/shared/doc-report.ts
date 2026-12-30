@@ -74,7 +74,15 @@ const FIDELITY_LABELS: Record<ReportFidelity, string> = {
   dropped: '未带入',
 }
 
-const FORMAT_LABELS: Record<string, string> = { docx: 'Word（.docx）', html: 'HTML', pdf: 'PDF', markdown: 'Markdown', model: '文档模型' }
+const FORMAT_LABELS: Record<string, string> = {
+  docx: 'Word（.docx）',
+  html: 'HTML',
+  pdf: 'PDF',
+  markdown: 'Markdown',
+  pptx: 'PowerPoint（.pptx）',
+  xlsx: 'Excel（.xlsx）',
+  model: '文档模型',
+}
 
 function formatLabel(format: string): string {
   return FORMAT_LABELS[format] ?? format

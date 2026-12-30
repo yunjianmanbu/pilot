@@ -11,7 +11,7 @@
  * 项按模型里实际统计到的数量写，与导入报告同一口径。
  */
 
-import type { DocBlockNode, DocDocument, DocInline, DocTableRow } from './doc-model'
+import type { DocBlockNode, DocDocument, DocInline, DocTableBorders, DocTableRow } from './doc-model'
 import { createReport, recordReport, type ConversionReport } from './doc-report'
 import { docxParts, type DocxOptions, type DocxPart } from './docx'
 import type { DocBlock, DocGridRow, DocRun } from './doc-export'
@@ -48,7 +48,8 @@ export function inlineToRuns(nodes: readonly DocInline[]): DocRun[] {
   const out: DocRun[] = []
   const push = (run: DocRun): void => {
     const prev = out[out.length - 1]
-    if (prev && sameRun(prev, run)) {
+    // 图片 run 永远单独一个：它的 text 为空，引着后文的文字就会被一起吞掉
+    if (prev && !prev.image && !run.image && sameRun(prev, run)) {
       prev.text += run.text
       return
     }
@@ -59,34 +60,53 @@ export function inlineToRuns(nodes: readonly DocInline[]): DocRun[] {
       push({ text: '\n' })
       continue
     }
+    // 图片按整个 run 写出（`docx.ts` 写 `<w:drawing>` 与 `word/media/` 部件），不参与文字合并
+    if (node.type === 'image') {
+      out.push({
+        text: '',
+        image: {
+          src: node.src,
+          ...(node.alt ? { alt: node.alt } : {}),
+          ...(node.width ? { width: node.width } : {}),
+          ...(node.height ? { height: node.height } : {}),
+        },
+      })
+      continue
+    }
     const run: DocRun = { text: node.text }
     for (const mark of node.marks ?? []) {
       if (mark.type === 'link') run.href = mark.href
       else if (mark.type === 'color') run.color = mark.value
       else if (mark.type === 'highlight') run.highlight = mark.value
       else if (mark.type === 'size') run.size = mark.value
+      else if (mark.type === 'font') run.font = mark.value
       else run[mark.type] = true
     }
     push(run)
   }
-  // 段首段尾的换行没有意义，留着只会在 Word 里多出一行空行
+  // 段首段尾的换行没有意义，留着只会在 Word 里多出一行空行；图片 run 的 text 本来就是空的，不能当空 run 剔掉
   while (out.length > 0) {
     const first = out[0]
     if (!first) break
     first.text = first.text.replace(/^\n+/, '')
-    if (first.text) break
+    if (first.text || first.image) break
     out.shift()
   }
   const last = out[out.length - 1]
   if (last) {
     last.text = last.text.replace(/\n+$/, '')
-    if (!last.text) out.pop()
+    if (!last.text && !last.image) out.pop()
   }
-  return out.filter((run) => run.text.length > 0)
+  return out.filter((run) => run.text.length > 0 || run.image !== undefined)
 }
 
 /** 模型的表格行 → 带表头标记、合并范围的表格行；合并范围原样写出。 */
-function tableBlock(rows: readonly DocTableRow[], report: ConversionReport, widths?: readonly number[]): DocBlock | null {
+function tableBlock(
+  rows: readonly DocTableRow[],
+  report: ConversionReport,
+  widths?: readonly number[],
+  borders?: DocTableBorders,
+): DocBlock | null {
   if (rows.length === 0) return null
   const extraHeader = rows.slice(1).filter((row) => row.header).length
   if (extraHeader > 0) {
@@ -100,9 +120,17 @@ function tableBlock(rows: readonly DocTableRow[], report: ConversionReport, widt
       ...(cell.rowSpan && cell.rowSpan > 1 ? { rowSpan: cell.rowSpan } : {}),
       ...(cell.shade ? { shade: cell.shade } : {}),
       ...(cell.align ? { align: cell.align } : {}),
+      ...(cell.vAlign ? { vAlign: cell.vAlign } : {}),
+      ...(cell.borders ? { borders: cell.borders } : {}),
     })),
   }))
-  return { type: 'grid', rows: grid, ...(widths && widths.length > 0 ? { widths: [...widths] } : {}) }
+  return {
+    type: 'grid',
+    rows: grid,
+    ...(widths && widths.length > 0 ? { widths: [...widths] } : {}),
+    // 表格边框原样透传：`{}` 也要传（写成明确无边框），只有模型里没有这个字段时才用默认灰框
+    ...(borders !== undefined ? { borders } : {}),
+  }
 }
 
 function toBlocks(blocks: readonly DocBlockNode[], report: ConversionReport): DocBlock[] {
@@ -133,8 +161,25 @@ function toBlocks(blocks: readonly DocBlockNode[], report: ConversionReport): Do
         ...(block.ordered && block.format ? { format: block.format } : {}),
         items: block.items.map((item) => toBlocks(item.blocks, report)),
       })
+    } else if (block.type === 'slide') {
+      // 演示文稿导出成 Word：页标题降为一级标题，正文按顺序往下排，页边界记进报告
+      recordReport(report, '幻灯片分页', 'degraded', 1, '每一页按顺序展开成一节，页边界用页标题区分')
+      if (block.title && block.title.length > 0) {
+        out.push({ type: 'heading', level: 1, runs: inlineToRuns(block.title) })
+      }
+      out.push(...toBlocks(block.blocks, report))
+      if (block.notes && block.notes.length > 0) {
+        recordReport(report, '演讲者备注', 'degraded', block.notes.length, '按普通段落写在对应页末尾')
+        for (const note of block.notes) out.push({ type: 'paragraph', runs: [{ text: note }] })
+      }
+    } else if (block.type === 'sheet') {
+      recordReport(report, '工作表', 'degraded', 1, '一张工作表导成一个表格，表名写成标题，列宽权重不带入')
+      out.push({ type: 'heading', level: 2, runs: [{ text: block.name }] })
+      const table = tableBlock(block.rows, report, undefined, undefined)
+      if (table) out.push(table)
+      else recordReport(report, '空表格', 'dropped', 1, '没有任何行的工作表不导出')
     } else {
-      const table = tableBlock(block.rows, report, block.widths)
+      const table = tableBlock(block.rows, report, block.widths, block.borders)
       if (table) out.push(table)
       else recordReport(report, '空表格', 'dropped', 1, '没有任何行的表格不导出')
     }
@@ -161,8 +206,13 @@ export function exportDocumentDocx(doc: DocDocument, options: ExportDocxOptions 
     tableWidths: 0,
     shades: 0,
     cellAlign: 0,
+    tableBorders: 0,
+    cellBorders: 0,
+    cellVAlign: 0,
     align: 0,
     format: 0,
+    paragraphShades: 0,
+    paragraphBorders: 0,
     bold: 0,
     italic: 0,
     underline: 0,
@@ -173,7 +223,9 @@ export function exportDocumentDocx(doc: DocDocument, options: ExportDocxOptions 
     color: 0,
     highlight: 0,
     size: 0,
+    font: 0,
     links: 0,
+    images: 0,
   }
   // 列表项里的段落算在「列表项」名下，不重复计成「段落」（与导入报告口径一致）
   const countBlocks = (list: readonly DocBlockNode[], topLevel: boolean): void => {
@@ -181,23 +233,48 @@ export function exportDocumentDocx(doc: DocDocument, options: ExportDocxOptions 
       if (block.type === 'paragraph') {
         if (topLevel) tally.paragraphs += 1
         if (block.align && block.align !== 'left') tally.align += 1
-        if (block.format) tally.format += 1
+        if (block.format) {
+          tally.format += 1
+          if (block.format.shade) tally.paragraphShades += 1
+          if (block.format.borders && Object.keys(block.format.borders).length > 0) tally.paragraphBorders += 1
+        }
       } else if (block.type === 'heading') {
         tally.headings += 1
         if (block.align && block.align !== 'left') tally.align += 1
-        if (block.format) tally.format += 1
+        if (block.format) {
+          tally.format += 1
+          if (block.format.shade) tally.paragraphShades += 1
+          if (block.format.borders && Object.keys(block.format.borders).length > 0) tally.paragraphBorders += 1
+        }
       } else if (block.type === 'list') {
         tally.lists += 1
         tally.listItems += block.items.length
         for (const item of block.items) countBlocks(item.blocks, false)
-      } else {
+      } else if (block.type === 'slide') {
+        if (block.title && block.title.length > 0) tally.headings += 1
+        countBlocks(block.blocks, false)
+      } else if (block.type === 'sheet') {
         tally.tables += 1
-        if (block.widths && block.widths.length > 0) tally.tableWidths += 1
         for (const row of block.rows) {
           for (const cell of row.cells) {
             if ((cell.colSpan ?? 1) > 1 || (cell.rowSpan ?? 1) > 1) tally.mergedCells += 1
             if (cell.shade) tally.shades += 1
             if (cell.align && cell.align !== 'left') tally.cellAlign += 1
+            if (cell.borders && Object.keys(cell.borders).length > 0) tally.cellBorders += 1
+            if (cell.vAlign) tally.cellVAlign += 1
+          }
+        }
+      } else {
+        tally.tables += 1
+        if (block.widths && block.widths.length > 0) tally.tableWidths += 1
+        if (block.borders && Object.keys(block.borders).length > 0) tally.tableBorders += 1
+        for (const row of block.rows) {
+          for (const cell of row.cells) {
+            if ((cell.colSpan ?? 1) > 1 || (cell.rowSpan ?? 1) > 1) tally.mergedCells += 1
+            if (cell.shade) tally.shades += 1
+            if (cell.align && cell.align !== 'left') tally.cellAlign += 1
+            if (cell.borders && Object.keys(cell.borders).length > 0) tally.cellBorders += 1
+            if (cell.vAlign) tally.cellVAlign += 1
           }
         }
       }
@@ -206,7 +283,10 @@ export function exportDocumentDocx(doc: DocDocument, options: ExportDocxOptions 
   countBlocks(doc.blocks, true)
   walkInline(doc, (node) => {
     if (node.type === 'break') return
-    for (const mark of node.marks ?? []) {
+    if (node.type === 'image') {
+      tally.images += 1
+      return
+    }    for (const mark of node.marks ?? []) {
       if (mark.type === 'link') tally.links += 1
       else tally[mark.type] += 1
     }
@@ -220,8 +300,13 @@ export function exportDocumentDocx(doc: DocDocument, options: ExportDocxOptions 
   recordReport(report, '表格列宽', 'preserved', tally.tableWidths)
   recordReport(report, '单元格底纹', 'preserved', tally.shades)
   recordReport(report, '单元格对齐', 'preserved', tally.cellAlign)
+  recordReport(report, '表格边框', 'preserved', tally.tableBorders, '逐边线型/线宽/线色')
+  recordReport(report, '单元格边框', 'preserved', tally.cellBorders, '逐边压过表格边框')
+  recordReport(report, '单元格垂直对齐', 'preserved', tally.cellVAlign)
   recordReport(report, '段落对齐', 'preserved', tally.align)
   recordReport(report, '缩进、行距与段间距', 'preserved', tally.format)
+  recordReport(report, '段落底纹', 'preserved', tally.paragraphShades)
+  recordReport(report, '段落边框', 'preserved', tally.paragraphBorders, '周围四条边，逐边线型/线宽/线色')
   recordReport(report, '粗体', 'preserved', tally.bold)
   recordReport(report, '斜体', 'preserved', tally.italic)
   recordReport(report, '下划线', 'preserved', tally.underline)
@@ -231,6 +316,8 @@ export function exportDocumentDocx(doc: DocDocument, options: ExportDocxOptions 
   recordReport(report, '文字颜色', 'preserved', tally.color)
   recordReport(report, '文字高亮', 'preserved', tally.highlight)
   recordReport(report, '字号（直接格式，写进 w:sz）', 'preserved', tally.size)
+  recordReport(report, '字体名（直接格式，写进 w:rFonts）', 'preserved', tally.font)
   recordReport(report, '超链接（外部地址）', 'preserved', tally.links)
+  recordReport(report, '图片（内嵌到 word/media 的位图）', 'preserved', tally.images, '原图字节写进 word/media，正文用 wp:inline 引用')
   return { parts, report }
 }

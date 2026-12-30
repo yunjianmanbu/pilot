@@ -15,7 +15,7 @@
 
 import { BrowserWindow } from 'electron'
 import { readFile, writeFile, unlink } from 'node:fs/promises'
-import { extname, join } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import { app, dialog } from 'electron'
 import JSZip from 'jszip'
 import {
@@ -27,7 +27,15 @@ import {
 } from '../shared/doc-export'
 import { mediaPathFromUrl } from '../shared/media'
 import { docxParts } from '../shared/docx'
+import { recordReport, type ConversionReport } from '../shared/doc-report'
 import { resolveExisting } from './workspace'
+import {
+  loadModelSource,
+  sidecarModelPath,
+  writeDocumentModel,
+  writeDocumentOutput,
+  type ModelOutputFormat,
+} from './document-model'
 
 export interface DocExportRequest {
   /** 报告标题或文件名，用于 PDF 元信息、Word 文档属性与默认保存名。 */
@@ -50,9 +58,11 @@ export interface DocExportRequest {
   language?: string
 }
 
-const FORMAT_LABELS: Record<DocExportFormat, { name: string; extensions: string[] }> = {
+const FORMAT_LABELS: Record<'pdf' | 'docx' | 'pptx' | 'xlsx', { name: string; extensions: string[] }> = {
   pdf: { name: 'PDF', extensions: ['pdf'] },
   docx: { name: 'Word', extensions: ['docx'] },
+  pptx: { name: 'PowerPoint', extensions: ['pptx'] },
+  xlsx: { name: 'Excel', extensions: ['xlsx'] },
 }
 
 /** 文件名里不能出现的字符，以及超长标题的截断（Windows 全路径 260 上限）。 */
@@ -210,7 +220,10 @@ export async function renderDocxBytes(
   language = 'zh-CN',
 ): Promise<Buffer> {
   const zip = new JSZip()
-  for (const part of docxParts(title, blocks, { language })) zip.file(part.name, part.xml)
+  for (const part of docxParts(title, blocks, { language })) {
+    if (part.base64 !== undefined) zip.file(part.name, part.base64, { base64: true })
+    else zip.file(part.name, part.xml ?? '')
+  }
   return zip.generateAsync({
     type: 'nodebuffer',
     compression: 'DEFLATE',
@@ -250,4 +263,84 @@ export async function exportDocument(request: DocExportRequest): Promise<string 
       : await renderDocxBytes(title, blocks, language)
   await writeFile(picked.filePath, bytes)
   return picked.filePath
+}
+
+export interface DocModelExportOptions {
+  /** 工作区根：原文件的解析根与默认保存目录都在它里面。 */
+  workspace: string
+  /** 工作区内的相对路径，可以是 `.docx` / `.pptx` / `.xlsx` / `.md`。 */
+  file: string
+  /** 保存对话框的默认文件名，不含扩展名。 */
+  baseName?: string
+  language?: string
+}
+
+/** 模型导出的目标格式：原文件是什么 Office 格式就写回什么；Markdown 写到 Word。 */
+function modelTargetFormat(ext: string): ModelOutputFormat | null {
+  if (ext === '.pptx') return 'pptx'
+  if (ext === '.xlsx') return 'xlsx'
+  if (ext === '.docx' || ext === '.md' || ext === '.markdown') return 'docx'
+  return null
+}
+
+/**
+ * 把工作区里的一份文档经 Canonical 文档模型导出成 Office 文件。
+ *
+ * 与 `exportDocument` 的差别在输入：这里不是屏幕上的 HTML，而是模型整棵树，
+ * 所以图片进 `word/media`、合并单元格与 Word 自动编号都按真结构写出。模型按
+ * 「模型为真相源」取（`loadModelSource`）：原文件旁边有锚点一致的 `同名.cdm.json`
+ * 就用改过的模型，否则从原文件或 `.md` 导入一份。
+ *
+ * 目标格式跟着原文件走：`.docx` / `.md` → Word，`.pptx` → PowerPoint，
+ * `.xlsx` → Excel（由注册表里的后端写包）。
+ *
+ * 第一次从原文件导入时把模型顺手存成伴随文件（`同名.cdm.json`）：下一轮人
+ * 或 Agent 改的就是这份模型，再导出时自动认它。伴随文件靠 `provenance.anchor`
+ * 的 sha256 认源文件，原文件被换掉时会退回重新导入。
+ *
+ * 先整份取到模型再写盘，用户把保存位置选成原文件时也不会边写边读。
+ * 返回落盘路径与导出方向的转换报告；取消保存时返回 `null`（不是失败）。
+ */
+export async function exportDocumentModel(
+  options: DocModelExportOptions,
+): Promise<{ path: string; report: ConversionReport } | null> {
+  const source = await resolveExisting(options.workspace, options.file)
+  const ext = extname(source).toLowerCase()
+  const target = modelTargetFormat(ext)
+  if (!target) throw new Error('文档模型导出只支持 .docx、.pptx、.xlsx 与 .md 文件')
+  const sourceBase = basename(source).replace(/\.(docx|pptx|xlsx|md|markdown)$/i, '')
+  const baseName = safeBaseName(options.baseName || sourceBase)
+  const label = FORMAT_LABELS[target]
+
+  const picked = await dialog.showSaveDialog({
+    title: `按文档模型导出 ${label.name}`,
+    defaultPath: join(dirname(source), `${baseName}（模型导出）.${target}`),
+    filters: [
+      { name: label.name, extensions: label.extensions },
+      { name: 'All files', extensions: ['*'] },
+    ],
+  })
+  if (picked.canceled || !picked.filePath) return null
+
+  const loaded = await loadModelSource(source)
+  if (loaded.source !== 'model' && loaded.source !== 'markdown') {
+    await writeDocumentModel(loaded.document, sidecarModelPath(source))
+  }
+  const result = await writeDocumentOutput(loaded.document, picked.filePath, target, {
+    language: options.language ?? 'zh-CN',
+  })
+  // 旁边有旧模型却没用上（原文件被换过 / 伴随文件坏了）：旧改动没有带入，
+  // 写进导出报告让用户在界面上看到，而不是静默地导出另一份内容。
+  if (loaded.stale) {
+    recordReport(
+      result.report,
+      '文档模型里的改动（伴随文件）',
+      'dropped',
+      1,
+      loaded.stale === 'anchor-mismatch'
+        ? '原文件在模型之外被替换过（伴随文件的锚点对不上），已按原文件重新导入，之前的模型改动没有带入'
+        : '伴随文件读不出来，已按原文件重新导入，之前的模型改动没有带入',
+    )
+  }
+  return result
 }

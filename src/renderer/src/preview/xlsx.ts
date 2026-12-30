@@ -243,6 +243,13 @@ export async function parseXlsx(
     if (worksheet.properties.defaultColWidth !== undefined) {
       sheet.defaultColWidth = columnPixels(worksheet.properties.defaultColWidth)
     }
+    // 工作表标签底色与保存时的视图缩放：Excel 里它们就在标签栏上，预览少了会显得「不是那张表」。
+    const tabColor = colorOf(worksheet.properties.tabColor as Partial<Color> | undefined, colors)
+    if (tabColor) sheet.color = tabColor
+    const zoomScale = view?.zoomScale
+    if (typeof zoomScale === 'number' && Number.isFinite(zoomScale) && zoomScale > 0) {
+      sheet.zoomRatio = Math.min(2, Math.max(0.5, zoomScale / 100))
+    }
     const frozen = view as { state?: string; xSplit?: number; ySplit?: number } | undefined
     if (frozen?.state === 'frozen' && (frozen.xSplit || frozen.ySplit)) {
       sheet.frozen = {

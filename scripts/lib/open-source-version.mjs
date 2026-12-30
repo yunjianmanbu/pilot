@@ -5,14 +5,17 @@
  * 发 Release（setup-github-repos.mjs）、只读校验（verify-open-source-version.mjs）
  * 四处判的是同一件事。各写一遍迟早漂成「拆仓写 1.3.4、Release 却打成 1.5.4」。
  *
- * 口径（用户原话）：「大版本」= 版本号中间那位（minor）。产品 1.5.4 时开源线最高
- * 只能是 1.3.999 —— 落后两个大版本 = 落后两个 minor，patch 位不参与这条判断。
+ * 口径：「大版本」= 版本号中间那位（minor），patch 位不参与这条判断；落差按仓库
+ * 在 MIN_MINOR_GAP_BY_REPO 里给数（桌面端 1，手机端与中继器不设落差）。
+ *
+ * 历史：桌面端落差原为 2。2026-12-30 按用户要求把开源线升到 2.7.0（当时产品
+ * 2.8.0，落后 1 个 minor），落差随之改为 1。
  *
  * 纯函数、不做 IO：版本号从哪个文件读、写回哪里，由调用方决定。
  */
 
-/** 默认落差：2 个 minor */
-export const DEFAULT_MIN_MINOR_GAP = 2
+/** 默认落差：1 个 minor */
+export const DEFAULT_MIN_MINOR_GAP = 1
 
 /**
  * 开发版（Pilot Dev）自己的版本计数器文件名，与 `pilot/pilot/package.json` 同级。
@@ -30,7 +33,8 @@ export const DEV_VERSION_FILE_NAME = 'dev-version.json'
  * 第二条产品线，源码即产品、版本号必须与发布产物同号，所以落差不设限（0）。
  */
 export const MIN_MINOR_GAP_BY_REPO = {
-  pilot: 2,
+  // 2026-12-30 起为 1：产品 2.8.0 时开源线按用户要求取 2.7.0
+  pilot: 1,
   'pilot-link': 0,
   'pilot-connector': 0,
 }
@@ -93,15 +97,15 @@ export function isExemptOpenVersion(repo, version) {
  * 为什么 patch 也跟着产品版走：这样每条产品版本都唯一对应一个开源版本，不需要在仓库里
  * 另存一份「开源线自己的 patch 计数器」，也就没有计数器与产品版脱节的可能。
  *
- * 产品 minor 小于 N（例如刚跨到 2.x 的 2.0.0）时无法在同 major 内减出两个 minor，
- * 这时不猜，直接抛错让人用 `--open-source-version=<x.y.z>` 显式指定。
+ * 产品 minor 小于 N（例如 2.0.0 而要求落后 2 个 minor）时无法在同 major 内减出
+ * 那么多 minor，这时不猜，直接抛错让人用 `--open-source-version=<x.y.z>` 显式指定。
  */
 export function deriveOpenSourceVersion(productVersion, minMinorGap = DEFAULT_MIN_MINOR_GAP) {
   const product = parseVersion(productVersion)
   if (!product) throw new Error(`产品版本号不是 x.y.z：${productVersion}`)
   if (product.minor < minMinorGap) {
     throw new Error(
-      `产品 ${productVersion} 的 minor 小于 ${minMinorGap}，同 major 内减不出两个大版本；` +
+      `产品 ${productVersion} 的 minor 小于 ${minMinorGap}，同 major 内减不出 ${minMinorGap} 个 minor；` +
         `跨 major 边界时用 --open-source-version=x.y.z 显式指定开源版本`,
     )
   }

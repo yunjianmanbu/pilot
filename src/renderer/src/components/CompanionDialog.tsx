@@ -788,7 +788,7 @@ export function CompanionDialog({ open, onClose, onError }: CompanionDialogProps
                 <TerminalIcon width={14} height={14} />
                 {t("云服务器一键安装")}</summary>
               <p>
-                {t("适用于 Ubuntu / Debian 云服务器。填写域名与邮箱后复制命令，在服务器上以 root 执行；脚本会安装 Node.js、中继器、systemd 与 nginx，并申请 HTTPS 证书。")}</p>
+                {t("适用于 Ubuntu / Debian 云服务器。填写域名与邮箱后复制命令，在服务器上以 root 执行；脚本会安装 Node.js、中继器与 systemd，中继器自己申请并加载 HTTPS 证书（不需要 nginx）。")}</p>
               <div className="relay-cloud-fields">
                 <label>
                   {t("域名")}<input

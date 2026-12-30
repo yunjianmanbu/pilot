@@ -15,6 +15,7 @@ import JSZip from 'jszip'
 const state = vi.hoisted(() => ({
   canceled: false,
   savePath: '',
+  defaultPath: '',
   loaded: [] as string[],
   pdfBytes: Buffer.from('%PDF-1.4 test'),
 }))
@@ -24,10 +25,13 @@ vi.mock('electron', () => ({
     getPath: (name: string) => (name === 'temp' ? tmpdir() : tmpdir()),
   },
   dialog: {
-    showSaveDialog: async () => ({
-      canceled: state.canceled,
-      filePath: state.canceled ? undefined : state.savePath,
-    }),
+    showSaveDialog: async (options?: { defaultPath?: string }) => {
+      state.defaultPath = options?.defaultPath ?? ''
+      return {
+        canceled: state.canceled,
+        filePath: state.canceled ? undefined : state.savePath,
+      }
+    },
   },
   BrowserWindow: class {
     webContents = {
@@ -220,5 +224,72 @@ describe('导出落盘', () => {
         defaultDir: root,
       }),
     ).resolves.toBeNull()
+  })
+})
+
+describe('按文档模型导出 .docx', () => {
+  /** 先落一份真实 .docx 当原文件，再经文档模型导出它。 */
+  async function seedSource(): Promise<string> {
+    const { exportDocument } = await import('../src/main/doc-export')
+    const source = join(root, 'source.docx')
+    state.savePath = source
+    const written = await exportDocument({
+      title: '运行报告',
+      html: SAMPLE_HTML,
+      format: 'docx',
+      baseName: 'source',
+      defaultDir: root,
+    })
+    return written ?? ''
+  }
+
+  it('reads the workspace file into the model, writes it back and reports what it carried', async () => {
+    expect(await seedSource()).toBe(join(root, 'source.docx'))
+    const { exportDocumentModel } = await import('../src/main/doc-export')
+    const target = join(root, '季度总结.docx')
+    state.savePath = target
+
+    const result = await exportDocumentModel({
+      workspace: root,
+      file: 'source.docx',
+      baseName: '季度总结',
+      language: 'zh-CN',
+    })
+
+    expect(result?.path).toBe(target)
+    // 默认文件名带「模型导出」后缀，用户顺手确认也不会把原文件覆盖掉
+    expect(state.defaultPath.endsWith('季度总结（模型导出）.docx')).toBe(true)
+    expect(result?.report.direction).toBe('export')
+    expect(result?.report.sourceFormat).toBe('model')
+    expect(result?.report.targetFormat).toBe('docx')
+    const paragraphs = result?.report.entries.find((entry) => entry.feature === '段落')
+    expect(paragraphs?.fidelity).toBe('preserved')
+    expect(paragraphs?.count ?? 0).toBeGreaterThan(0)
+
+    const zip = await JSZip.loadAsync(await readFile(target))
+    const documentXml = (await zip.file('word/document.xml')?.async('string')) ?? ''
+    expect(documentXml).toContain('运行报告')
+    expect(documentXml).toContain('不要直接发布')
+    expect(documentXml).toContain('<w:tbl>')
+  })
+
+  it('treats cancelling the save dialog as nothing written', async () => {
+    await seedSource()
+    const { exportDocumentModel } = await import('../src/main/doc-export')
+    state.canceled = true
+    await expect(
+      exportDocumentModel({ workspace: root, file: 'source.docx' }),
+    ).resolves.toBeNull()
+  })
+
+  it('refuses anything that is not a docx or that escapes the workspace', async () => {
+    const { exportDocumentModel } = await import('../src/main/doc-export')
+    await writeFile(join(root, 'notes.txt'), 'not a word file')
+    await expect(
+      exportDocumentModel({ workspace: root, file: 'notes.txt' }),
+    ).rejects.toThrow('.docx')
+    await expect(
+      exportDocumentModel({ workspace: root, file: '../outside.docx' }),
+    ).rejects.toThrow()
   })
 })

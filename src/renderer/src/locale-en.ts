@@ -2435,6 +2435,8 @@ export const en: Record<string, string> = {
     "LibreOffice is unavailable; the built-in parser is used.",
   "大纲预览：文字与图片按阅读顺序排列，不含原版式":
     "Outline preview: text and images in reading order, without the original layout",
+  "版式预览：按原文件的位置、字号与颜色近似的排版":
+    "Layout preview: an approximation of the original positions, font sizes and colours",
   "这一页没有可提取的文字或图片。": "This page has no text or images to extract.",
   "演示文稿页数较多，只显示前 200 页。":
     "The presentation has many slides; only the first 200 are shown.",
@@ -3639,6 +3641,25 @@ export const en: Record<string, string> = {
     "Export as PDF with the same layout as the preview",
   "导出为 Word（.docx），可在 Word / WPS 里继续编辑":
     "Export as Word (.docx) for further editing in Word or WPS",
+  "按文档模型重新导出一份 .docx：图片内嵌，合并单元格与自动编号按结构写出，降级或没带入的内容会在下方列出":
+    "Re-export a .docx from the document model: images are embedded and merged cells and automatic numbering stay real structure; anything degraded or left out is listed below",
+  "先把这份 Markdown 读进文档模型，再按模型导出 .docx：标题层级、列表与表格按结构写出，降级或没带入的内容会在下方列出":
+    "Read this Markdown into the document model first, then export a .docx from the model: headings, lists and tables stay real structure; anything degraded or left out is listed below",
+  "导出 Word（按模型）": "Export Word (from model)",
+  "按文档模型重新导出一份 .pptx：每页幻灯片重排为标题 + 正文，表格与演讲者备注写成真结构，降级或没带入的内容会在下方列出":
+    "Re-export a .pptx from the document model: each slide is re-laid out as title + body, tables and speaker notes stay real structure; anything degraded or left out is listed below",
+  "导出 PowerPoint（按模型）": "Export PowerPoint (from model)",
+  "按文档模型重新导出一份 .xlsx：每个工作表写回一张表，合并单元格、列宽与字体底纹按结构写出，降级或没带入的内容会在下方列出":
+    "Re-export a .xlsx from the document model: each worksheet is written back as a sheet, merged cells, column widths and fonts/fills stay real structure; anything degraded or left out is listed below",
+  "导出 Excel（按模型）": "Export Excel (from model)",
+  "这个文件不在已打开的工作区里，无法导出":
+    "This file is outside the open workspace, so it cannot be exported",
+  "已按文档模型导出，无损保留 {v1} 处":
+    "Exported through the document model; {v1} items carried over intact",
+  "已按文档模型导出：降级 {v1} 处、没带入 {v2} 处，说明见下方":
+    "Exported through the document model: {v1} degraded, {v2} left out; see the notes below",
+  "按文档模型渲染，与「按模型导出」写出的文件一致。":
+    "Rendered from the document model — same content as \u201cExport from model\u201d writes",
   "导入会先选一个导出包，再选目标文件夹；包里的文件、会话、待办、定时任务与设置会合并进本机，同名会话按 id 去重。如果会覆盖目标目录里的同名文件或本机同名设置，会先弹窗列出明细让你确认。":
     "Importing asks for a package first, then for a target folder. Files, sessions, todos, scheduled tasks and settings are merged into this machine; sessions are deduplicated by id. If existing files in the target folder or local settings would be overwritten, you are shown the details and asked to confirm first.",
   "如果包里带了密钥，导入时会用它重新加密写回本机，包文件本身可以直接删除。":

@@ -581,6 +581,20 @@ button.header-title:hover {
   transition: opacity var(--t-feedback) var(--ease-out);
 }
 
+/* 会话左半：从进程条到输入框。`messages-scroll` 的 flex:1 + min-height:0
+   只有在「可收缩的 flex 竖排容器」里才拿得到有界高度；少了这条规则它按内容
+   撑开，正文滚不动、输入框被顶出窗口（原先这条规则写在已删除的专员样式
+   15-specialists.css 里，右栏下线时一起没了，见 d6b8e0a8）。
+   它同时是浮层（指令竖轴 / 回到底部 / 选中菜单）的定位参考。 */
+.chat-main {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 /* 切换期间只做极轻的压暗 + 禁止交互，避免整块「闪一下」。 */
 .chat-stage.is-switching {
   opacity: 0.96;

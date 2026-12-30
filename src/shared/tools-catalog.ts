@@ -70,6 +70,9 @@ export const TOOL_DESCRIPTIONS_ZH: Record<string, string> = {
   // Pilot 应用自身
   pilot_app:
     '操作 Pilot 本身：改名 / 新建 / 切换会话，搜索会话，开工作区，切深色浅色，读铃铛里的通知，导入工作区包；改完界面会跟着刷新。',
+  // 文档模型
+  document_model:
+    '经文档模型做 .docx / .pptx / .xlsx：inspect 列块与 id，edit 改模型并写回同名 .cdm.json，create 从模型新建原生文件，export 按模型另存一份；预览与导出读同一份模型。',
   // 工具与技能
   enable_tools: '按组解锁本会话暂未下发的工具（app-drive 驱动界面 / remote 远程与浏览器账号 / desk 定时任务等），解锁后从下一步起可调用。',
   use_skill: '载入工作区技能（SKILL.md）的完整说明。',
