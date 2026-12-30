@@ -17,13 +17,10 @@ import {
   ClockIcon,
   DownloadIcon,
   EyeIcon,
-  FeedbackIcon,
-  FilesIcon,
   StarIcon,
   FolderIcon,
   GlobeIcon,
   LayersIcon,
-  LinkIcon,
   PlusIcon,
   PlugIcon,
   SearchIcon,
@@ -39,7 +36,7 @@ import { UpdatePanel } from './UpdatePanel'
 import { t } from '../i18n'
 import { Highlighted } from '../search-highlight'
 import { workspaceKey } from '../session-merge'
-import { nextFooterNavIndex, soleFooterActive } from '../footer-nav-grid'
+import { nextFooterNavIndex } from '../footer-nav-grid'
 import {
   buildSessionGroups,
   groupPathOf,
@@ -77,7 +74,6 @@ interface SidebarProps {
   sessions: SessionSummary[]
   activeSession: string | null
   view: MainView
-  feedbackOpen: boolean
   version: string
   update: UpdateState
   updateOpen: boolean
@@ -86,8 +82,6 @@ interface SidebarProps {
   onPackExportWorkspace?: (workspacePath: string) => void
   onNewSession: (workspacePath?: string) => void
   onSelectSession: (session: SessionSummary) => void
-  /** 顶部「N 个任务已完成」那条提示被点击：跳到那个待查看的会话。 */
-  onOpenUnreadSession: (session: SessionSummary) => void
   onDeleteSession: (session: SessionSummary) => void
   /** 带开这条正在运行的会话的观察者面板（旁路只读，不打断执行）。 */
   onObserveSession?: (session: SessionSummary) => void
@@ -95,7 +89,6 @@ interface SidebarProps {
   onAskWorkspace?: (workspace: { path: string; name: string }) => void
   onOpenSearchHit: (hit: MessageSearchHit) => void
   onView: (view: MainView) => void
-  onOpenFeedback: () => void
   onOpenUpdate: () => void
   onCloseUpdate: () => void
   onCheckUpdate: () => void
@@ -419,7 +412,6 @@ export function Sidebar({
   sessions,
   activeSession,
   view,
-  feedbackOpen,
   version,
   update,
   updateOpen,
@@ -432,7 +424,6 @@ export function Sidebar({
   onAskWorkspace,
   onOpenSearchHit,
   onView,
-  onOpenFeedback,
   onOpenUpdate,
   onCloseUpdate,
   onCheckUpdate,
@@ -460,7 +451,6 @@ export function Sidebar({
   onOpenRemoteDesktop,
   onSelectRemoteSession,
   onDeleteRemoteSession,
-  onOpenUnreadSession,
 }: SidebarProps) {
   const [query, setQuery] = useState('')
   const [project, setProject] = useState('')
@@ -479,23 +469,6 @@ export function Sidebar({
     name: string
   } | null>(null)
   const searchSeq = useRef(0)
-
-  /**
-   * 本机里「跑完了但没看过」的会话。与手机端顶部那条 unread-summary 同一套语义：
-   * 用户不一定会盯侧栏，所以条数得单独说一句。
-   */
-  const unreadSessions = useMemo(
-    () => sessions.filter((session) => session.unreadAt),
-    [sessions],
-  )
-  const unreadSummaryText = useMemo(() => {
-    if (unreadSessions.length === 0) return ''
-    const failed = unreadSessions.filter((session) => session.unreadFailed).length
-    const done = unreadSessions.length - failed
-    if (failed === 0) return t('{v1} 个任务已完成，点开查看', { v1: done })
-    if (done === 0) return t('{v1} 个任务执行失败，点开查看', { v1: failed })
-    return t('{v1} 个任务已完成、{v2} 个失败，点开查看', { v1: done, v2: failed })
-  }, [unreadSessions])
 
   /** 右键菜单随时可能开在另一栏上，点任何地方或按 Esc 都要能关掉。 */
   useEffect(() => {
@@ -747,22 +720,6 @@ export function Sidebar({
       onClick: () => onView('knowledge'),
     },
     {
-      key: 'links',
-      label: t("链接"),
-      title: t("全局链接：所有会话里出现过的网址"),
-      active: view === 'links',
-      icon: <LinkIcon width={16} height={16} />,
-      onClick: () => onView('links'),
-    },
-    {
-      key: 'documents',
-      label: t("文档"),
-      title: t("全局文档：所有会话产出的办公文档与 Markdown 报告，不含代码与脚本"),
-      active: view === 'documents',
-      icon: <FilesIcon width={16} height={16} />,
-      onClick: () => onView('documents'),
-    },
-    {
       key: 'favorites',
       label: t("收藏"),
       title: t("收藏的文件：在文件预览里点星标即可收藏，随时回来快速查看"),
@@ -843,14 +800,6 @@ export function Sidebar({
       active: view === 'models',
       icon: <BrainIcon width={16} height={16} />,
       onClick: () => onView('models'),
-    },
-    {
-      key: 'feedback',
-      label: t("反馈"),
-      title: t("问题反馈"),
-      active: feedbackOpen,
-      icon: <FeedbackIcon width={16} height={16} />,
-      onClick: onOpenFeedback,
     },
   ]
 
@@ -958,24 +907,6 @@ export function Sidebar({
               </button>
             ))}
           </div>
-        ) : null}
-        {/* 手机端那条 unread-summary 的桌面版：跑完的会话不一定在首屏，所以顶上
-            先给一句话，点一下就跳到最早那个待查看的会话。 */}
-        {unreadSessions.length > 0 ? (
-          <button
-            type="button"
-            className="unread-summary"
-            title={t('跳到最早那个待查看的会话')}
-            onClick={() => {
-              const oldest = [...unreadSessions].sort((a, b) =>
-                String(a.unreadAt).localeCompare(String(b.unreadAt)),
-              )[0]
-              if (oldest) onOpenUnreadSession(oldest)
-            }}
-          >
-            <i className="unread-summary-dot" />
-            <span className="unread-summary-text">{unreadSummaryText}</span>
-          </button>
         ) : null}
         {/*
          * 判断用 groups 而不是 sessions：一个工作区就算还没有会话，也应该占一行
@@ -1115,9 +1046,7 @@ export function Sidebar({
       <div className="sidebar-footer">
         {footerNavOpen ? (
           <nav id="sidebar-footer-nav" className="footer-nav" aria-label={t("Pilot 资源")}>
-            {/* 反馈弹框打开时把选中独占给「反馈」：view 还停在上一个页面上，
-                不互斥的话底栏会同时亮两格（点击反馈后两个都选中）。 */}
-            <FooterNav items={soleFooterActive(footerNav, feedbackOpen ? 'feedback' : null)} />
+            <FooterNav items={footerNav} />
           </nav>
         ) : null}
 

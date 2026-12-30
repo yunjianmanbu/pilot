@@ -36,9 +36,10 @@ import {
   setAppVisionProvider,
   setHostInputProvider,
   setHostScreenProvider,
+  sharedUserPluginHost,
 } from '../plugins/shared'
 import { captureHostScreen, injectHostInput } from '../plugins/host-desktop'
-import type { PluginVisionRequest } from '../plugins/runtime'
+import { permissionAllows, type PluginVisionRequest } from '../plugins/runtime'
 import { resolveExisting } from '../workspace'
 import { pilotAppsStateRoot } from '../pilot-home'
 import { probeRelayCapacity } from '../companion/relay-capacity'
@@ -449,6 +450,52 @@ export function registerCompanionIpc(ctx: IpcContext): void {
     await setPluginConfig(workspace, String(id ?? ''), config ?? {})
     await afterPluginChange(workspace)
     return pluginOverview(workspace)
+  })
+
+  /**
+   * 调一个插件自己声明的 HTTP 路由，给界面上的状态面板取数据（目前只有内置的
+   * 内网穿透插件用：`GET status` 看通道与端口授权状态，`POST reconnect` 立刻重连）。
+   *
+   * 只放行清单里声明过的路由，并照抄外部 HTTP 桥的权限判断：界面这一端已经
+   * 是登录用户，所以不再要会话令牌，但插件没被授予的权限依旧不放行——否则界面
+   * 面板就成了绕过授权直接调插件路由的后门。
+   */
+  ctx.handle('pilot:plugin-route', async (
+    path: string,
+    id: string,
+    method: string,
+    route: string,
+  ) => {
+    const workspace = await scopeFor(path)
+    const pluginId = String(id ?? '')
+    const httpMethod = String(method ?? '').toUpperCase()
+    const routePath = String(route ?? '').replace(/^\/+/, '')
+    const host = sharedUserPluginHost(workspace)
+    if (!host) throw new Error('插件宿主还没有初始化')
+    const status = await host.status()
+    const plugin = status.plugins.find((item) => item.id === pluginId && item.kind === 'plugin')
+    if (!plugin) throw new Error(`没有安装插件 ${pluginId}`)
+    // 没启用就直说，不去走 activate——否则为了画一个面板反而把插件进程拉起来。
+    if (!plugin.enabled) throw new Error(`插件 ${pluginId} 还没有启用`)
+    const declared = plugin.routes.find(
+      (item) => item.method === httpMethod && item.path === routePath,
+    )
+    if (!declared) throw new Error(`插件 ${pluginId} 没有声明 ${httpMethod} ${routePath}`)
+    if (declared.permission && !permissionAllows(plugin.granted, declared.permission)) {
+      throw new Error(`插件 ${pluginId} 还没有被授予权限 ${declared.permission}`)
+    }
+    const result = await host.request(pluginId, {
+      route: { method: httpMethod, path: routePath },
+      session: null,
+      body: null,
+      query: {},
+    })
+    const body = result.body && typeof result.body === 'object' ? (result.body as Record<string, unknown>) : null
+    if (result.status >= 400) {
+      const message = body && typeof body.error === 'string' ? body.error : `插件返回 ${result.status}`
+      throw new Error(message)
+    }
+    return result.body
   })
 
   ctx.handle('pilot:plugin-sign', async (path: string, id: string) => {

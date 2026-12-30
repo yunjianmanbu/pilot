@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { createServer } from 'node:net'
 import { basename } from 'node:path'
 import type { RunningProcessOutput, RunningProcessSummary, ToolResult } from '../../shared/types'
 import { planCommand, formatSpawnFailure, type CommandScope } from '../workspace'
@@ -194,6 +195,56 @@ async function delay(ms: number): Promise<void> {
   await new Promise<void>((resolvePromise) => setTimeout(resolvePromise, ms))
 }
 
+/**
+ * 端口现在能不能绑上。
+ *
+ * 为什么必须在拉起之前查：`readyUrl` / `port` 的探活就是上面的 `probe` —— 一个
+ * HTTP 请求，不核对应答来自刚 spawn 的子进程。2026-12-29 荣耀后台那一轮（会话
+ * ddc8c7cf，run 33fbe4b7）：上一会话残留的无头 Edge 占着 9333，新拉起的可见
+ * Edge 起不来（输出里 `bind() returned an error` / 每个套接字地址只允许使用一次），
+ * start_process 却从旧实例拿到 200 并报 ready；模型随后驱动的始终是那个无头实例，
+ * 用户屏幕上一直没有窗口。端口在拉起前就有人在听时新进程注定绑不上，直接拒绝比
+ * 误报 ready 有用。
+ */
+function canBindPort(port: number, host: string): Promise<boolean> {
+  return new Promise<boolean>((resolvePromise) => {
+    const server = createServer()
+    let settled = false
+    const settle = (value: boolean): void => {
+      if (settled) return
+      settled = true
+      resolvePromise(value)
+    }
+    server.on('error', (error: NodeJS.ErrnoException) => {
+      // 只有 EADDRINUSE 算「占用」；没有 IPv6、无权限之类环境错误不算。
+      settle(error.code !== 'EADDRINUSE')
+    })
+    server.once('listening', () => {
+      server.close(() => settle(true))
+    })
+    server.listen({ port, host, exclusive: true })
+  })
+}
+
+/** 127.0.0.1 与 ::1 任一绑不上就算占用（通配监听也会让这两个绑不上）。 */
+async function isLocalPortInUse(port: number): Promise<boolean> {
+  if (!(await canBindPort(port, '127.0.0.1'))) return true
+  return !(await canBindPort(port, '::1'))
+}
+
+/** 只传 readyUrl 时按 URL 自己算端口，http/https 默认端口也算。 */
+function readyUrlPort(readyUrl: string | null): number {
+  if (!readyUrl) return 0
+  const url = new URL(readyUrl)
+  if (url.port) return Number(url.port)
+  return url.protocol === 'https:' ? 443 : 80
+}
+
+function argumentMentionsPort(entry: Entry, port: number): boolean {
+  const needle = new RegExp(`(^|[^0-9])${port}([^0-9]|$)`)
+  return needle.test(entry.command) || entry.args.some((arg) => needle.test(arg))
+}
+
 export class ProcessManager {
   private readonly entries = new Map<string, Entry>()
   private counter = 0
@@ -275,6 +326,19 @@ export class ProcessManager {
       0,
       MAX_START_WAIT_MS,
     )
+
+    // 探活端口的预检（见 canBindPort）：端口已被占时新进程绑不上，probe 会从
+    // 旧监听器拿到应答，start_process 报 ready 而模型操作的是旧实例。
+    const probePort = port ?? readyUrlPort(readyUrl)
+    if (probePort && (await isLocalPortInUse(probePort))) {
+      const holder = running.find((entry) => argumentMentionsPort(entry, probePort))
+      const holderHint = holder
+        ? ` ${holder.id}${holder.label ? ` (${holder.label})` : ''} in this session was started with that port; stop it with stop_process id "${holder.id}" if that work is done.`
+        : ' If a browser or dev server from an earlier session is still running, stop it (or the Pilot instance that owns it) or pick a different port.'
+      throw new Error(
+        `Port ${probePort} already has a listener before this process was started. The new child could not bind it, and the readiness probe would answer from the old listener — start_process would report ready for the wrong process.${holderHint}`,
+      )
+    }
 
     const launch = await resolveLaunch(plan.command, argv)
     const env: NodeJS.ProcessEnv = {

@@ -738,6 +738,10 @@ export class RemoteService {
       screenHeight: num(record['screenHeight'], height),
       scaleFactor: num(record['scaleFactor'], 1),
       ...(frameId ? { frameId } : {}),
+      ...(record['locked'] === true ? { locked: true } : {}),
+      ...(record['locked'] === true && typeof record['lockedInput'] === 'boolean'
+        ? { lockedInput: record['lockedInput'] }
+        : {}),
     }
     // 对端内容没变：只回一个空壳，调用方保留上一张图。
     if (record['unchanged'] === true) return { ...base, dataUrl: '', unchanged: true }

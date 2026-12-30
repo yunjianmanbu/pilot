@@ -167,6 +167,108 @@
   color: var(--text);
 }
 
+/*
+ * 已安装插件：卡片网格。一个插件一张卡片，只回答「装了什么、开没开」；
+ * 点整张卡片进入它自己的管理页。以前是列表行，但插件页其它两页都是卡片，
+ * 同一页里换一种版式看着像另一套界面，所以统一成卡片。
+ */
+.plugins-installed-grid {
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+}
+
+.plugins-installed-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color var(--t-feedback) var(--ease-out), background var(--t-feedback) var(--ease-out);
+}
+
+.plugins-installed-card:hover,
+.plugins-installed-card:focus-visible {
+  border-color: var(--line);
+  background: var(--hover);
+}
+
+.plugins-installed-card:focus-visible {
+  outline: none;
+}
+
+.plugins-installed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.plugins-installed-card .plugins-card-title {
+  align-items: center;
+  min-width: 0;
+}
+
+/* 勾选导出：勾选框跟在标题左侧，点它只勾选、不进管理页。 */
+.plugins-installed-check {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  cursor: pointer;
+}
+
+.plugins-installed-check input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--violet);
+  cursor: pointer;
+}
+
+.plugins-installed-card h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+}
+
+.plugins-installed-card .tools-meta {
+  flex-wrap: wrap;
+}
+
+.plugins-installed-card .plugins-summary {
+  margin-top: 0;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.plugins-row-chevron {
+  flex: none;
+  color: var(--faint);
+}
+
+.plugins-list-hint {
+  margin: -8px 0 0;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.6;
+}
+
+/* 单个插件的管理页：顶部是返回列表的入口。 */
+.plugins-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.plugins-detail-hint {
+  color: var(--faint);
+  font-size: calc(12px * var(--font-scale));
+}
+
 /* 远程连接改名：铅笔按钮跟在名字后面，编辑时输入框 + 保存/取消一行排开。 */
 .plugins-card-rename-btn {
   display: inline-grid;
@@ -395,17 +497,6 @@
   margin: 7px 0 0;
   padding-left: 18px;
   line-height: 1.8;
-}
-
-.plugins-keys {
-  margin-top: 6px;
-  padding-top: 16px;
-}
-
-.plugins-keys h3 {
-  margin: 0 0 10px;
-  font-size: calc(12px * var(--font-scale));
-  font-weight: 600;
 }
 
 .plugins-keys-empty {
@@ -1825,4 +1916,412 @@ button.notice-pending:focus-visible {
   font-size: calc(12px * var(--font-scale));
   line-height: 1.6;
 }
+
+/*
+ * 内网穿透插件的状态面：一条通道一行、一个端口一行。
+ * 端口行用等宽字体写「公网端口 → 本机目标」，后面跟授权状态胶囊，
+ * 授权状态与中继器控制台里的词一一对应（待授权 / 已授权 / 已撤销 / 已拒绝）。
+ */
+.plugins-tunnel,
+.plugins-tunnel-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 11px;
+}
+
+.plugins-tunnel-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.plugins-tunnel-head code,
+.plugins-tunnel-port code {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--font-scale));
+  text-transform: none;
+  letter-spacing: 0;
+  word-break: break-word;
+}
+
+.plugins-tunnel-head em,
+.plugins-tunnel-port em {
+  color: var(--muted);
+  font-style: normal;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.plugins-tunnel-channels,
+.plugins-tunnel-ports {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plugins-tunnel-channels {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.plugins-tunnel-port {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.plugins-tunnel-errors {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--red);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.7;
+}
+
+.plugins-tunnel-hint,
+.plugins-tunnel-error {
+  margin: 0;
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.7;
+}
+
+.plugins-tunnel-error {
+  color: var(--red);
+}
+
+.plugins-tunnel-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* ── 内网穿透管理页：一行一个端口 ─────────────────────────────────────────
+ * 表头与编辑行共用同一套 grid 模板，所以两边的列一定对齐；每行的摘要、
+ * 穿透地址与校验提示落在 meta 行，跨满整行。窗口窄时只有「本机目标」列
+ * 会被 minmax 压窄，其余固定列不会挤成竖排。
+ */
+
+.tools-chip.bad {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.plugins-port {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.plugins-port-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.plugins-port-status-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.plugins-port-client {
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.plugins-port-client code {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--text-soft);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.plugins-port-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+
+.plugins-port-card-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.plugins-port-card-head h4 {
+  margin: 0;
+  font-size: calc(12.5px * var(--font-scale));
+  font-weight: 600;
+  color: var(--text);
+}
+
+.plugins-port-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.plugins-port-summary code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--font-scale));
+}
+
+/* 卡片头右侧的小按钮：「添加端口」「复制全部地址」「展开 / 收起」。 */
+.plugins-port-toggle {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  font-size: calc(11.5px * var(--font-scale));
+}
+
+/* 端口列多（公网 / 主机 / 本机端口 / 协议 / 通道 / 状态）时宁可横向滚动，
+   也不把输入框挤成看不见宽度。600px 正好是 8 列的最小宽度加列间距。 */
+.plugins-port-table {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.plugins-port-cols,
+.plugins-port-row {
+  display: grid;
+  grid-template-columns: 76px 14px minmax(120px, 1fr) 72px 100px 96px 96px 30px;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 600px;
+  /* 表宽有上限：窗口拉得很宽时主机列不会拉到 500px，右端留着空白比
+     一排超长输入框更好读。 */
+  max-width: 780px;
+}
+
+.plugins-port-cols {
+  padding: 0 2px;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.plugins-port-row {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+/* 改过还没保存的行在左侧留一道强调线，一眼看出哪几行会随「保存并应用」生效。 */
+.plugins-port-row.is-dirty {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.plugins-port-input {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: calc(12px * var(--font-scale));
+  outline: none;
+}
+
+.plugins-port-input::placeholder {
+  color: var(--faint);
+}
+
+/* 端口列用等宽数字，几行叠在一起时数字对齐。 */
+.plugins-port-input.is-port {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.plugins-port-input:focus-visible {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.plugins-port-row.has-error .plugins-port-input {
+  border-color: var(--red);
+}
+
+.plugins-port-arrow {
+  color: var(--faint);
+  text-align: center;
+  font-size: calc(12px * var(--font-scale));
+}
+
+.plugins-port-select {
+  min-width: 0;
+}
+
+.plugins-port-select .select-trigger {
+  height: 32px;
+}
+
+/* 单独指定了协议的端口用强调色描一下，与「跟随全局」的普通描边区分开。 */
+.plugins-port-select.is-explicit .select-trigger {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
+}
+
+.plugins-port-state {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.plugins-port-remove {
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+}
+
+.plugins-port-row-meta {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.5;
+}
+
+.plugins-port-row-meta code {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.plugins-port-row-meta em {
+  color: var(--amber);
+  font-style: normal;
+}
+
+/* 点地址即复制：平时是一枚等宽小芯片，悬停才亮边框，不像正文里的行内链接。 */
+.plugins-port-address {
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: var(--panel-2);
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--font-scale));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.plugins-port-address:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.plugins-port-row-error {
+  color: var(--red);
+}
+
+/* 「还缺本机端口」这类没填完的提醒：不是错，不用红色。 */
+.plugins-port-row-missing {
+  color: var(--muted);
+  font-style: italic;
+}
+
+/* 删掉一行后在卡片里留一条可撤销的提示，不用再重新敲一遍那行的配置。 */
+.plugins-port-undo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+}
+
+.plugins-port-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.6;
+}
+
+/* 连接设置卡片与上方的端口表同宽：窗口拉宽时两块对齐，不让输入框扯成一整行。 */
+.plugins-port-settings {
+  max-width: 780px;
+}
+
+.plugins-port-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+
+.plugins-port-fields input {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: calc(12px * var(--font-scale));
+  outline: none;
+}
+
+.plugins-port-fields input::placeholder {
+  color: var(--faint);
+}
+
+.plugins-port-fields input:focus-visible {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.plugins-port-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.plugins-port-hint {
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  line-height: 1.6;
+}
+
 

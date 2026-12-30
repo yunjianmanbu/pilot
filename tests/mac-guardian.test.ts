@@ -47,7 +47,7 @@ describe('mac-guardian', () => {
     expect(macAppBundlePath('/Applications/Pilot.app')).toBe('/Applications/Pilot.app')
   })
 
-  it('plist 用 /bin/sh -c 包装 open -W，KeepAlive 拉起，带节流与日志', () => {
+  it('plist 用 /bin/sh -c 包装守护脚本，KeepAlive 拉起，带节流与日志', () => {
     const plist = buildGuardianPlist({
       label: 'com.pilot.agent.guardian',
       appPath: '/Applications/Pilot.app',
@@ -55,6 +55,7 @@ describe('mac-guardian', () => {
       errPath: '/Users/t/Library/Logs/pilot-guardian.err.log',
       plistPath: '/Users/t/Library/LaunchAgents/com.pilot.agent.guardian.plist',
       uid: 501,
+      heartbeatPath: '/Users/t/Library/Application Support/Pilot/logs/event-loop-heartbeat',
     })
     expect(plist).toContain('<string>com.pilot.agent.guardian</string>')
     expect(plist).toContain('<string>/bin/sh</string>')
@@ -64,7 +65,9 @@ describe('mac-guardian', () => {
     expect(plist).toContain('<key>ThrottleInterval</key>')
     expect(plist).toContain('pilot-guardian.err.log')
     const body = unescapeXml(plist)
-    expect(body).toContain("if [ -d '/Applications/Pilot.app' ]; then exec /usr/bin/open -W -a '/Applications/Pilot.app'; fi")
+    expect(body).toContain("APP='/Applications/Pilot.app'")
+    expect(body).toContain("/usr/bin/open -W -a \"$APP\"")
+    expect(body).toContain("HEARTBEAT='/Users/t/Library/Application Support/Pilot/logs/event-loop-heartbeat'")
   })
 
   it('应用卸载后（.app 目录不在）脚本删掉自己的 plist 并 bootout 守护 job', () => {
@@ -73,16 +76,55 @@ describe('mac-guardian', () => {
       appPath: '/Applications/Pilot Dev.app',
       plistPath: '/Users/t/Library/LaunchAgents/com.pilot.agent.dev.guardian.plist',
       uid: 501,
+      heartbeatPath: '/Users/t/Library/Application Support/Pilot Dev/logs/event-loop-heartbeat',
     })
     // 单测在 Windows 上也跑，断言只用 POSIX 字面量拼出的文本，不真的执行。
     const lines = script.split('\n')
-    expect(lines[0]).toBe(
-      "if [ -d '/Applications/Pilot Dev.app' ]; then exec /usr/bin/open -W -a '/Applications/Pilot Dev.app'; fi",
-    )
-    expect(lines).toContain("/bin/rm -f '/Users/t/Library/LaunchAgents/com.pilot.agent.dev.guardian.plist'")
-    expect(lines.some((line) => line.startsWith("/bin/launchctl bootout 'gui/501/com.pilot.agent.dev.guardian'"))).toBe(
-      true,
-    )
+    expect(lines[0]).toBe("APP='/Applications/Pilot Dev.app'")
+    expect(lines).toContain("PLIST='/Users/t/Library/LaunchAgents/com.pilot.agent.dev.guardian.plist'")
+    expect(lines).toContain("TARGET='gui/501/com.pilot.agent.dev.guardian'")
+    expect(lines.some((line) => line.includes('/bin/launchctl bootout "$TARGET"'))).toBe(true)
+    expect(lines.some((line) => line.includes('/bin/rm -f "$PLIST"'))).toBe(true)
+  })
+
+  it('主进程卡死：心跳过期时先 sample 抓现场再 kill -9，交给循环重新拉起', () => {
+    const script = buildGuardianScript({
+      label: 'com.pilot.agent.dev.guardian',
+      appPath: '/Applications/Pilot Dev.app',
+      plistPath: '/Users/t/Library/LaunchAgents/com.pilot.agent.dev.guardian.plist',
+      uid: 501,
+      heartbeatPath: '/Users/t/Library/Application Support/Pilot Dev/logs/event-loop-heartbeat',
+    })
+    expect(script).toContain('CHECK=15')
+    expect(script).toContain('HANG=90')
+    // 只看心跳文件的 mtime：文件不存在（旧版本不写心跳）时什么都不做，不误杀。
+    expect(script).toContain('[ -f "$HEARTBEAT" ] || continue')
+    expect(script).toContain('/usr/bin/stat -f %m "$HEARTBEAT"')
+    expect(script).toContain('[ "$STALE" -ge "$HANG" ] || continue')
+    // 目标进程按命令行前缀认定为主程序，排除脚本自身与 helper。
+    expect(script).toContain('case "$(/bin/ps -ww -o command= -p "$CANDIDATE" 2>/dev/null)" in')
+    // 先采样、再强杀，顺序不能反：反了就只剩一个空现场。
+    const sampleAt = script.indexOf('/usr/bin/sample "$PID"')
+    const killAt = script.indexOf('/bin/kill -9 "$PID"')
+    expect(sampleAt).toBeGreaterThan(-1)
+    expect(killAt).toBeGreaterThan(sampleAt)
+    expect(script).toContain(`-file "$DUMP/hang-$(/bin/date +%Y%m%d-%H%M%S).txt"`)
+  })
+
+  it('心跳检查间隔与卡死阈值可覆盖，且阈值不会小于检查间隔', () => {
+    const base = {
+      label: 'l',
+      appPath: '/Applications/Pilot.app',
+      plistPath: '/Users/t/Library/LaunchAgents/l.plist',
+      uid: 501,
+      heartbeatPath: '/Users/t/Library/Application Support/Pilot/logs/event-loop-heartbeat',
+    }
+    const custom = buildGuardianScript({ ...base, checkSeconds: 5, hangSeconds: 30, dumpDir: '/tmp/dumps' })
+    expect(custom).toContain('CHECK=5')
+    expect(custom).toContain('HANG=30')
+    expect(custom).toContain("DUMP='/tmp/dumps'")
+    const clamped = buildGuardianScript({ ...base, checkSeconds: 20, hangSeconds: 5 })
+    expect(clamped).toContain('HANG=20')
   })
 
   it('路径里的单引号仍能拼成合法的 shell 字面量', () => {
@@ -91,9 +133,10 @@ describe('mac-guardian', () => {
       appPath: "/Users/o'brien/Pilot.app",
       plistPath: "/Users/o'brien/Library/LaunchAgents/l.plist",
       uid: 501,
+      heartbeatPath: "/Users/o'brien/Library/Application Support/Pilot/logs/event-loop-heartbeat",
     })
-    expect(script).toContain("if [ -d '/Users/o'\\''brien/Pilot.app' ]")
-    expect(script).toContain("/bin/rm -f '/Users/o'\\''brien/Library/LaunchAgents/l.plist'")
+    expect(script).toContain("APP='/Users/o'\\''brien/Pilot.app'")
+    expect(script).toContain("PLIST='/Users/o'\\''brien/Library/LaunchAgents/l.plist'")
   })
 
   it('路径里的 XML 特殊字符被转义', () => {
@@ -102,6 +145,7 @@ describe('mac-guardian', () => {
       appPath: '/Users/a&b/Pilot.app',
       logPath: '/tmp/<out>.log',
       errPath: '/tmp/x.log',
+      heartbeatPath: '/tmp/hb',
     })
     expect(plist).toContain('/Users/a&amp;b/Pilot.app')
     expect(plist).toContain('/tmp/&lt;out&gt;.log')

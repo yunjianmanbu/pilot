@@ -14,6 +14,7 @@ import type {
 } from '../../shared/types'
 import { reversePeerViews } from '../companion/reverse-peers'
 import { openRemoteDesktopWindow } from '../remote-desktop-window'
+import { devOnlyPluginsEnabled } from '../plugins/dev-only-gate'
 import { enrollNodeToController } from '../remote/remote-enroll-client'
 import {
   normalizeCreatedSession,
@@ -165,7 +166,16 @@ export function registerRemoteIpc(ctx: IpcContext): void {
   // 桌面端把远程桌面开成独立 BrowserWindow（可最小化、不挡主界面）；这个入口
   // 只负责开窗并回 true。网页版（`pilot serve`）在 browser-bridge 里把它覆盖修为
   // 返回 false，主界面据此退回页内浮层。
+  //
+  // 远程桌面插件只在开发版发放（见 `plugins/dev-only-gate`）：产品化版这里拒绝，
+  // 即使渲染层入口已经收起，也不让任何调用路径开出远程桌面窗口。
+  const requireRemoteDesktop = (): void => {
+    if (!devOnlyPluginsEnabled()) {
+      throw new Error('远程桌面插件只在开发版开放，当前版本不提供')
+    }
+  }
   ctx.handle('pilot:remote-desktop-open', (id: string): boolean => {
+    requireRemoteDesktop()
     const hostId = typeof id === 'string' ? id : ''
     const host = service()
       .list()
@@ -179,15 +189,21 @@ export function registerRemoteIpc(ctx: IpcContext): void {
     })
     return true
   })
-  ctx.handle('pilot:remote-desktop-status', (id: string) => service().remoteDesktopStatus(id))
+  ctx.handle('pilot:remote-desktop-status', (id: string) => {
+    requireRemoteDesktop()
+    return service().remoteDesktopStatus(id)
+  })
   ctx.handle(
     'pilot:remote-desktop-screen',
-    (id: string, options?: { maxWidth?: number; quality?: number }) =>
-      service().remoteDesktopScreen(id, options),
+    (id: string, options?: { maxWidth?: number; quality?: number }) => {
+      requireRemoteDesktop()
+      return service().remoteDesktopScreen(id, options)
+    },
   )
-  ctx.handle('pilot:remote-desktop-input', (id: string, event: RemoteDesktopInputEvent) =>
-    service().remoteDesktopInput(id, event),
-  )
+  ctx.handle('pilot:remote-desktop-input', (id: string, event: RemoteDesktopInputEvent) => {
+    requireRemoteDesktop()
+    return service().remoteDesktopInput(id, event)
+  })
 
   /**
    * 在远程电脑上建一条会话。新建之后界面要立刻能选中它，所以不能只转回一个

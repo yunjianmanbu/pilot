@@ -396,6 +396,204 @@ describe('plugin isolation', () => {
   })
 })
 
+describe('resident plugin upgrades', () => {
+  /** 一个常驻插件：plugin.request 直接把部署时写进源码的版本号回给宿主。 */
+  async function installResidentPlugin(root: string, version: string): Promise<string> {
+    const dir = join(root, '.pilot', 'plugins', 'demo-resident')
+    await mkdir(dir, { recursive: true })
+    await writeFile(
+      join(dir, 'plugin.json'),
+      JSON.stringify({
+        id: 'demo-resident',
+        name: '常驻演示',
+        version: 1,
+        api: PLUGIN_API_VERSION,
+        runtime: 'node',
+        entry: 'index.mjs',
+        resident: true,
+        permissions: [],
+        settings: [{ key: 'label', label: '标签', type: 'text' }],
+        routes: [{ method: 'GET', path: 'version', auth: 'public' }],
+      }),
+    )
+    await writeFile(
+      join(dir, 'index.mjs'),
+      [
+        `const VERSION = ${JSON.stringify(version)}`,
+        'let LABEL = ""',
+        'const reply = (id, result) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\\n`)',
+        'let buffer = ""',
+        'process.stdin.setEncoding("utf8")',
+        'process.stdin.on("data", (chunk) => {',
+        '  buffer += chunk',
+        '  let index = buffer.indexOf("\\n")',
+        '  while (index >= 0) {',
+        '    const line = buffer.slice(0, index).trim()',
+        '    buffer = buffer.slice(index + 1)',
+        '    if (line) handle(line)',
+        '    index = buffer.indexOf("\\n")',
+        '  }',
+        '})',
+        'function handle(line) {',
+        '  const message = JSON.parse(line)',
+        '  if (message.method === "plugin.activate") {',
+        '    const config = (message.params && message.params.config) || {}',
+        '    LABEL = String(config.label == null ? "" : config.label)',
+        '    return reply(message.id, { ok: true, version: VERSION })',
+        '  }',
+        '  if (message.method === "plugin.request") return reply(message.id, { status: 200, body: { version: VERSION, label: LABEL } })',
+        '  if (message.method === "plugin.session") return reply(message.id, null)',
+        '  return reply(message.id, { ok: true })',
+        '}',
+        'process.stdin.on("end", () => process.exit(0))',
+      ].join('\n'),
+    )
+    return dir
+  }
+
+  async function versionOf(host: PluginHost): Promise<string> {
+    const answer = (await host.request('demo-resident', {
+      route: { method: 'GET', path: 'version' },
+      session: null,
+      body: null,
+      query: {},
+    })) as { body?: { version?: string } }
+    return String(answer.body?.version ?? '')
+  }
+
+  it('reload 发现入口文件被换过，停掉旧进程并拉起新代码', async () => {
+    const root = await tempRoot()
+    const dir = await installResidentPlugin(root, 'v1')
+    const host = makeHost({ root })
+    await host.setGrant('demo-resident', { enabled: true, permissions: [] })
+    await host.activate('demo-resident')
+    expect(await versionOf(host)).toBe('v1')
+
+    // 入口文件换成新版本（内置插件同步 / 用户升级都走这条路），时间往前拨一点避免 FAT 秒级粒度相同。
+    await installResidentPlugin(root, 'v2')
+    const stamp = new Date(Date.now() + 2000)
+    const { utimes } = await import('node:fs/promises')
+    await utimes(join(dir, 'index.mjs'), stamp, stamp)
+
+    await host.reload()
+    // 重启是异步的：等到新进程报出 v2 或超时失败。
+    let seen = ''
+    for (let i = 0; i < 100; i++) {
+      try {
+        seen = await versionOf(host)
+        if (seen === 'v2') break
+      } catch {
+        // 进程正在换，可能是 transient 的连接错误
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    expect(seen).toBe('v2')
+  })
+
+  it('reload 发现保存的配置变了，重启常驻插件让新配置生效', async () => {
+    const root = await tempRoot()
+    await installResidentPlugin(root, 'v1')
+    const host = makeHost({ root })
+    await host.setGrant('demo-resident', {
+      enabled: true,
+      permissions: [],
+      config: { label: '旧标签' },
+    })
+    await host.activate('demo-resident')
+    const labelOf = async (): Promise<string> => {
+      const answer = (await host.request('demo-resident', {
+        route: { method: 'GET', path: 'version' },
+        session: null,
+        body: null,
+        query: {},
+      })) as { body?: { label?: string } }
+      return String(answer.body?.label ?? '')
+    }
+    expect(await labelOf()).toBe('旧标签')
+    const runtimeOf = () =>
+      (
+        host as unknown as {
+          runtimes: Map<string, { child: { pid?: number } | null } | undefined>
+        }
+      ).runtimes.get('demo-resident')
+    const pidBefore = runtimeOf()?.child?.pid
+
+    // 插件页点「保存」走的是 setPluginConfig 写 grants.json 再 reload：
+    // 不经过 host.setConfig，所以配置变化必须由 reload 自己发现并重启进程。
+    const grants = join(root, '.pilot', 'plugins', 'grants.json')
+    await writeFile(
+      grants,
+      JSON.stringify({
+        'demo-resident': { enabled: true, permissions: [], config: { label: '新标签' } },
+      }),
+    )
+    await host.reload()
+    let seen = ''
+    let pidAfter = pidBefore
+    for (let i = 0; i < 100; i++) {
+      try {
+        seen = await labelOf()
+        pidAfter = runtimeOf()?.child?.pid
+        if (seen === '新标签') break
+      } catch {
+        // 进程正在换，可能是 transient 的连接错误
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    expect(seen).toBe('新标签')
+    expect(pidAfter).not.toBe(pidBefore)
+  })
+
+  it('reload 时入口文件没变就不重启常驻插件', async () => {
+    const root = await tempRoot()
+    await installResidentPlugin(root, 'v1')
+    const host = makeHost({ root })
+    await host.setGrant('demo-resident', { enabled: true, permissions: [] })
+    await host.activate('demo-resident')
+    const before = await host.status()
+    expect(before.plugins.find((item) => item.id === 'demo-resident')?.state).toBe('ready')
+    const pidBefore = (host as unknown as { runtimes: Map<string, { child: { pid?: number } | null }> }).runtimes.get('demo-resident')?.child?.pid
+
+    await host.reload()
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    const pidAfter = (host as unknown as { runtimes: Map<string, { child: { pid?: number } | null }> }).runtimes.get('demo-resident')?.child?.pid
+    expect(pidAfter).toBe(pidBefore)
+    expect(await versionOf(host)).toBe('v1')
+  })
+
+  it('常驻插件进程被外部杀掉后会自己拉回来，不用等 reload', async () => {
+    const root = await tempRoot()
+    await installResidentPlugin(root, 'v1')
+    const host = makeHost({ root })
+    await host.setGrant('demo-resident', { enabled: true, permissions: [] })
+    await host.activate('demo-resident')
+    expect(await versionOf(host)).toBe('v1')
+    const runtimeOf = () =>
+      (host as unknown as { runtimes: Map<string, { child: { pid?: number } | null } | undefined> }).runtimes.get(
+        'demo-resident',
+      )
+    const pidBefore = runtimeOf()?.child?.pid
+    expect(typeof pidBefore).toBe('number')
+
+    // 模拟崩溃 / 被任务管理器结束：进程自己没了，宿主此前只能等下一轮 reload 才发现。
+    process.kill(pidBefore as number)
+    let pidAfter: number | undefined
+    let state = 'stopped'
+    for (let i = 0; i < 80; i++) {
+      // 第一次退避是 2 秒：轮询到新进程起来并握手完成，或超时。
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      pidAfter = runtimeOf()?.child?.pid
+      state = (await host.status()).plugins.find((item) => item.id === 'demo-resident')?.state ?? 'stopped'
+      if (state === 'ready' && pidAfter !== undefined && pidAfter !== pidBefore) break
+    }
+    expect(typeof pidAfter).toBe('number')
+    expect(pidAfter).not.toBe(pidBefore)
+    expect(state).toBe('ready')
+    expect(await versionOf(host)).toBe('v1')
+    await host.stopAll()
+  })
+})
+
 describe('plugin routes over real HTTP', () => {
   let server: Server | null = null
 

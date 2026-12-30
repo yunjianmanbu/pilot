@@ -19,6 +19,7 @@ import type { RunOptions } from './args'
 import { applyModelEnv } from './env'
 import { applyDataDir, defaultUserHomeDir } from './paths'
 import { ensurePilotHome } from '../main/pilot-home'
+import { stopSharedPluginHosts } from '../main/plugins/shared'
 
 /** Exit codes are part of the CLI contract; keep them stable. */
 export const RUN_EXIT = {
@@ -299,6 +300,10 @@ export async function runOnce(options: RunOptions): Promise<number> {
       })
     }
     await engine.runner.shutdown().catch(() => undefined)
+    // 插件宿主是这个进程拉起来的：`resident: true` 的常驻插件（内网穿透）有自己的
+    // 子进程和到中继的长连接，不显式收尾的话 `pilot run` 打印完结果后子进程仍挂着
+    // （CLI 里 host 不会随窗口关闭而停），桌面端走 `main/index.ts` 的退出路径收它。
+    await stopSharedPluginHosts().catch(() => undefined)
     // A checkpoint watcher and the scheduler timer outlive a run by design (the
     // desktop window keeps them for the whole session), but this process is
     // about to exit: an open `FSWatcher` keeps the event loop alive and the

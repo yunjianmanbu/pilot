@@ -600,6 +600,56 @@ button.queue-content {
   margin-top: 9px;
 }
 
+/* ── Model wait dock（模型静默提醒） ───────────────────────────────────── */
+
+.model-wait-card {
+  width: 100%;
+  max-width: 1032px;
+  margin: 0 auto 8px;
+  border: 1px solid color-mix(in srgb, var(--amber) 34%, var(--border));
+  border-radius: 12px;
+  background: linear-gradient(180deg, var(--amber-soft), var(--panel));
+  padding: 10px 12px;
+  box-shadow: var(--shadow-soft);
+  animation: rise 0.2s ease;
+}
+
+.model-wait-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.model-wait-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 0 4px var(--amber-soft);
+  animation: pulse 1.4s ease-in-out infinite;
+  flex: none;
+}
+
+.model-wait-title {
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 650;
+  color: var(--text);
+}
+
+.model-wait-countdown {
+  margin-left: auto;
+  font-size: calc(11px * var(--font-scale));
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.model-wait-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 7px;
+  margin-top: 9px;
+}
+
 /* ── Modals ────────────────────────────────────────────────────────────── */
 
 .modal-backdrop {

@@ -8,7 +8,7 @@ import {
   resealLegacySecret,
   secretStorageAvailable,
 } from './local-secret'
-import { mkdir, cp, readdir, realpath, stat } from 'node:fs/promises'
+import { mkdir, cp, readdir, realpath, rmdir, stat } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { normalizeModelTag } from '../shared/model-label'
@@ -19,7 +19,7 @@ import { resolveLocale, AppLocale } from '../shared/i18n'
 import type { ApiKeyState, ApprovalMode, BatchItem, BatchPlan, BatchPlanInput, ChangeComment, ChangeCommentSide, EvolutionCycle, EvolutionPolicy, EvolutionPolicyVersion, EvolutionState, JudgeProvider, JudgeProviderInput, MemoryCategory, MemoryEntry, ModelResource, ModelResourceInput, ModelSettingsView, MessageSearchFilter, MessageSearchHit, GlobalSynthesisReport, ProfileEvidence, ProfileExplanation, ProfileReview, ProfileStrategy, ProfileVersion, QualityCandidate, QualityState, QuickCommand, QuickCommandInput, ReviewReport, ReviewScope, RunFeedback, RunRecord, ScheduleKind, ScheduledTask, ScheduledTaskGroup, ScheduledTaskInput, Session, SessionKind, SessionSummary, SettingsUpdate, SettingsView, StoredMessage, TodoGroup, TodoItem, TodoPriority, WorkspaceDetail, WorkspaceSummary } from '../shared/types'
 import { normalizeTodoPriority } from '../shared/todos'
 import { appendBatchPlan, buildBatchPlan } from '../shared/batches'
-import type { FavoriteFile, FavoriteFileInput } from '../shared/types'
+import type { FavoriteFile, FavoriteFileInput, ObserverRecord, ObserverScope } from '../shared/types'
 import type { RemoteDispatchOutcome } from '../shared/types'
 import { evolutionPolicyKey } from '../shared/evolution'
 import { sanitizeCandidate, sanitizeQualityState } from '../shared/quality'
@@ -71,6 +71,11 @@ import {
   CHANGE_COMMENT_LIMIT,
   CHANGE_COMMENT_LINE_LIMIT,
   CHANGE_COMMENT_TEXT_LIMIT,
+  OBSERVER_RECORD_LIMIT,
+  OBSERVER_RECORD_QUESTION_LIMIT,
+  OBSERVER_RECORD_ANSWER_LIMIT,
+  OBSERVER_RECORD_MODEL_LIMIT,
+  OBSERVER_RECORD_RUN_LIMIT,
   sanitizeSession,
   sanitizeStoredMessage,
   cleanTimeOfDay,
@@ -307,6 +312,8 @@ export class Store {
     // 名额（上限 200），列表里还留一条点不开的条目。放在当前工作区修正之前，
     // 指向已删候选树的当前工作区才会落回剩下那一个。
     await this.pruneVanishedEvolveWorktrees()
+    // 同理：没有会话认领的空任务目录（老版本删会话不删目录留下的）也不该留在磁盘上。
+    await this.pruneOrphanTaskFolders()
     if (
       !this.state.activeWorkspace ||
       !this.state.workspaces.some((workspace) => workspace.path === this.state.activeWorkspace)
@@ -530,6 +537,9 @@ export class Store {
             // 界面上的「第 3/8 批」会退回「还没有分批计划」，自动推进也接不上。
             ...(parsed.batches ? { batches: parsed.batches } : {}),
             ...(parsed.changeComments ? { changeComments: parsed.changeComments } : {}),
+            // 观察记录同样是正文键：读侧漏掉它，重启后该轮下方的「观察记录」
+            // 入口与观察者对话会一起消失。
+            ...(parsed.observerRecords ? { observerRecords: parsed.observerRecords } : {}),
             ...(parsed.memoryIds ? { memoryIds: parsed.memoryIds } : {}),
           }
           ref.messagesOnDisk = parsed.messages.length
@@ -2047,6 +2057,10 @@ export class Store {
     const parent = this.workspaceRecord(parentPath)
     // 任务目录里的任务不再往下套一层子目录。
     if (!parent || parent.parentPath) return parentPath
+    // 只对默认工作区生效：用户自己添加 / 导入的项目工作区本来就按项目记账，
+    // 任务直接落在它下面，不再套一层 TASK-* 子目录。
+    const defaultPath = this.defaultWorkspacePath()
+    if (!defaultPath || parent.path !== defaultPath) return parentPath
     const label = taskFolderLabel(title)
     const folder = label
       ? `TASK-${taskFolderStamp(new Date())}-${label}`
@@ -2098,7 +2112,105 @@ export class Store {
     return gone
   }
 
-  /** 只改工作区的显示名：不动路径，也不碰磁盘。 */
+  /**
+   * 会话删掉后收掉它独占的任务目录（TASK-*）。
+   *
+   * 判据：这个目录带 `parentPath`（是任务目录而非用户自己加的工作区）、
+   * 已没有别的会话指向它、而且里面一个文件都没有。三条任一不成立就不动：
+   * 用户往任务目录里放了东西，宁留一个没人认领的目录也不删他的文件。
+   */
+  private async releaseTaskFolder(sessionWorkspacePath: string): Promise<boolean> {
+    const key = workspacePathKey(sessionWorkspacePath)
+    const record = this.state.workspaces.find(
+      (workspace) => workspacePathKey(workspace.path) === key,
+    )
+    if (!record?.parentPath) return false
+    if (
+      this.state.sessions.some(
+        (session) => workspacePathKey(session.workspacePath) === key,
+      )
+    ) {
+      return false
+    }
+    const entries = await readdir(record.path).catch(() => null)
+    if (!entries || entries.length > 0) return false
+    await rmdir(record.path).catch(() => undefined)
+    this.runsLoaded.delete(record.path)
+    await this.runsStorage().remove(record.path)
+    this.state.workspaces = this.state.workspaces.filter(
+      (workspace) => workspace !== record,
+    )
+    if (this.state.activeWorkspace === record.path) {
+      this.state.activeWorkspace = record.parentPath
+    }
+    return true
+  }
+
+  /**
+   * 收掉没有会话认领的空任务目录（TASK-YYYYMMDD-HHMMSS*）。
+   *
+   * 老版本的 deleteSession 不删目录，磁盘上能积出几十个点不开的空文件夹。
+   * 判据三重：没有任何会话的 workspacePath 指向它、确实是个空目录、要么
+   * 是登记在案的任务目录、要么名字就是 `taskDirectoryFor` 生成的那一种。
+   * 非空的（用户在里面放了文件）、或被会话认领的一个都不动。
+   */
+  async pruneOrphanTaskFolders(): Promise<string[]> {
+    const used = new Set(
+      this.state.sessions.map((session) => workspacePathKey(session.workspacePath)),
+    )
+    const removed: string[] = []
+    const registeredOrphans = this.state.workspaces.filter(
+      (workspace) =>
+        workspace.parentPath && !used.has(workspacePathKey(workspace.path)),
+    )
+    for (const record of registeredOrphans) {
+      const entries = await readdir(record.path).catch(() => null)
+      if (!entries) {
+        // 目录已经不在了：只摘登记。
+        removed.push(record.path)
+        continue
+      }
+      if (entries.length > 0) continue
+      await rmdir(record.path).catch(() => undefined)
+      removed.push(record.path)
+    }
+    for (const record of this.state.workspaces) {
+      if (!record.parentPath) continue
+      if (used.has(workspacePathKey(record.path))) continue
+      if (existsSync(record.path)) continue
+      // 摘登记前同样清掉它的外置运行记录，与 removeWorkspace 同一口径。
+      this.runsLoaded.delete(record.path)
+      await this.runsStorage().remove(record.path)
+    }
+    const dropped = new Set(removed.map((path) => workspacePathKey(path)))
+    this.state.workspaces = this.state.workspaces.filter((workspace) => {
+      if (!workspace.parentPath) return true
+      const key = workspacePathKey(workspace.path)
+      return used.has(key) || !dropped.has(key)
+    })
+    if (
+      this.state.activeWorkspace &&
+      dropped.has(workspacePathKey(this.state.activeWorkspace))
+    ) {
+      this.state.activeWorkspace = this.state.workspaces[0]?.path ?? null
+    }
+    // 磁盘上没登记过的空任务目录（更老的版本留下的）：只认我们自己生成的名字。
+    for (const root of this.state.workspaces.filter((workspace) => !workspace.parentPath)) {
+      const entries = await readdir(root.path, { withFileTypes: true }).catch(() => [])
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !TASK_FOLDER_NAME.test(entry.name)) continue
+        const target = join(root.path, entry.name)
+        const key = workspacePathKey(target)
+        if (used.has(key) || dropped.has(key)) continue
+        const inside = await readdir(target).catch(() => null)
+        if (!inside || inside.length > 0) continue
+        await rmdir(target).catch(() => undefined)
+        if (!existsSync(target)) removed.push(target)
+      }
+    }
+    return removed
+  }
+
   async renameWorkspace(pathInput: string, nameInput: string): Promise<WorkspaceSummary> {
     const name = String(nameInput ?? '').trim().slice(0, 120)
     if (!name) throw new Error('工作区名称不能为空')
@@ -2389,6 +2501,10 @@ export class Store {
       // 行级评论是分片正文键之一：这里不带上，`session()` 的调用方重启后
       // 就看不到评论（`changeComments()` 是另一条读路径，只有面板在用）。
       changeComments: [...(session.changeComments ?? [])],
+      // 观察记录也走分片正文键：这里带上，渲染层才能在该轮下方画入口。
+      ...(session.observerRecords?.length
+        ? { observerRecords: [...session.observerRecords] }
+        : {}),
       ...(session.memoryIds?.length ? { memoryIds: [...session.memoryIds] } : {}),
       ...(session.summary ? { summary: session.summary } : {}),
     }
@@ -2413,6 +2529,7 @@ export class Store {
       todos: head?.todos ?? [],
       batches: head?.batches ?? null,
       changeComments: [...(head?.changeComments ?? [])],
+      ...(head?.observerRecords?.length ? { observerRecords: [...head.observerRecords] } : {}),
       ...(head?.memoryIds?.length ? { memoryIds: [...head.memoryIds] } : {}),
     })
     try {
@@ -2442,6 +2559,46 @@ export class Store {
       return { messages: parsed?.messages ?? [], atStart: true }
     }
     return storage.readMessagesTailSync(id, sanitizeStoredMessage, wants)
+  }
+
+  /**
+   * 正文是否已经在内存里。分页/跳转先问它：已加载就照旧用内存里的会话，未加载的
+   * 会话改从转写文件尾部或流式读一页，不为了点一下搜索命中把整份转写 hydrate 进来。
+   */
+  bodyLoaded(id: string): boolean {
+    const entry = this.state.sessions.find((item) => item.id === id)
+    return Boolean(entry && this.bodies.get(entry)?.loaded)
+  }
+
+  /**
+   * 逐条把转写交给 `visit`：正文已在内存就用内存（不读盘），否则异步流式读文件。
+   * `visit` 返回 false 即停止。返回 false 表示会话不存在。
+   */
+  async streamMessages(
+    id: string,
+    visit: (message: StoredMessage) => boolean | void,
+  ): Promise<boolean> {
+    const entry = this.state.sessions.find((item) => item.id === id)
+    if (!entry) return false
+    if (this.bodies.get(entry)?.loaded) {
+      for (const message of entry.messages) {
+        if (visit(message) === false) break
+      }
+      return true
+    }
+    const storage = this.storage()
+    const outcome = await storage.streamMessages(id, (raw) => {
+      const message = sanitizeStoredMessage(raw)
+      return message ? visit(message) : undefined
+    })
+    if (outcome !== 'missing') return true
+    // 旧布局：转写还内嵌在分片里，只能整段读（与 tailMessages 一致）。
+    const parsed = sanitizeSession(storage.readSessionSync(id))
+    if (!parsed) return false
+    for (const message of parsed.messages) {
+      if (visit(message) === false) break
+    }
+    return true
   }
 
   /**
@@ -2682,11 +2839,15 @@ export class Store {
   }
 
   async deleteSession(id: string): Promise<void> {
+    const removed = this.state.sessions.find((session) => session.id === id)
     this.state.sessions = this.state.sessions.filter((session) => session.id !== id)
     this.state.scheduled = this.state.scheduled.filter((task) => task.sessionId !== id)
     if (this.state.activeSession === id) {
       this.state.activeSession = this.sessions(this.state.activeWorkspace ?? '')[0]?.id ?? null
     }
+    // 任务目录是「每个会话一个」的：会话删了，它独占的空目录跟着收掉，
+    // 否则删十个会话就剩下十个点不开的空文件夹。
+    if (removed) await this.releaseTaskFolder(removed.workspacePath)
     await this.save()
     this.notifySessionsDropped([id])
   }
@@ -2888,6 +3049,53 @@ export class Store {
   }
 
   /** 本会话已有的行级评论，最近的在前。 */
+  /**
+   * 记下一条观察者问答：锚定到提问时所属的那一轮运行，存进会话分片。
+   * 只动 `observerRecords`，不改消息、队列与待办，不打断正在跑的那一轮。
+   */
+  async recordObserverQa(
+    sessionId: string,
+    input: {
+      question: string
+      answer: string
+      model: string
+      scope: ObserverScope
+      askedAt?: string
+      runId?: string | null
+    },
+  ): Promise<ObserverRecord> {
+    const session = this.state.sessions.find((entry) => entry.id === sessionId)
+    if (!session) throw new Error('Session not found')
+    const question = input.question.trim().slice(0, OBSERVER_RECORD_QUESTION_LIMIT)
+    const answer = input.answer.trim().slice(0, OBSERVER_RECORD_ANSWER_LIMIT)
+    if (!question || !answer) throw new Error('观察记录缺少问题或回答')
+    const record: ObserverRecord = {
+      id: randomUUID(),
+      runId: (input.runId ?? '').slice(0, OBSERVER_RECORD_RUN_LIMIT),
+      question,
+      answer,
+      model: input.model.slice(0, OBSERVER_RECORD_MODEL_LIMIT),
+      askedAt: input.askedAt ?? now(),
+      scope:
+        input.scope === 'session' || input.scope === 'workspace' ? input.scope : 'run',
+    }
+    // 最近的在前（与行级评论一致）；超出上限丢最早的。
+    session.observerRecords = [record, ...(session.observerRecords ?? [])].slice(
+      0,
+      OBSERVER_RECORD_LIMIT,
+    )
+    session.updatedAt = now()
+    await this.save()
+    return record
+  }
+
+  /** 本会话的观察记录，最近的在前。 */
+  observerRecords(sessionId: string): ObserverRecord[] {
+    const session = this.state.sessions.find((entry) => entry.id === sessionId)
+    if (!session) throw new Error('Session not found')
+    return session.observerRecords ?? []
+  }
+
   changeComments(sessionId: string): ChangeComment[] {
     const session = this.state.sessions.find((entry) => entry.id === sessionId)
     if (!session) throw new Error('Session not found')
@@ -4786,6 +4994,9 @@ async function countTree(root: string): Promise<number> {
   }
   return total
 }
+
+/** 任务目录名：`TASK-YYYYMMDD-HHMMSS`，带标题时后面再接 `-标题`。 */
+const TASK_FOLDER_NAME = /^TASK-\d{8}-\d{6}(?:-.*)?$/
 
 /** 任务目录的时间戳：精确到秒，同一分钟内连续新建也不会撞名。 */
 function taskFolderStamp(at: Date): string {

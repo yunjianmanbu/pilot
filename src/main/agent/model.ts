@@ -410,6 +410,7 @@ async function consumeSse(
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break
+      request.onActivity?.()
       buffer += decoder.decode(value, { stream: true })
       if (mode === 'unknown') {
         const head = buffer.replace(/^\s+/, '')

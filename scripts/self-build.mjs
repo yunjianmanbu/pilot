@@ -113,6 +113,8 @@ if (!flags.has('--skip-install')) {
 run('测试', 'pnpm', ['test'])
 run('构建', 'pnpm', ['build:all'])
 run('准备内置源码', 'node', ['scripts/prepare-self-source.mjs'])
+// 实验版跟开发版一样发放全部内置插件（含只开发版发放的内网穿透与远程桌面）。
+run('准备内置插件副本', 'node', ['scripts/prepare-builtin-plugins.mjs'])
 run('打包便携版', 'pnpm', [
   'exec',
   'electron-builder',

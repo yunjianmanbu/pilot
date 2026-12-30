@@ -13,7 +13,6 @@ import { registerCompanionIpc } from './companion'
 import { registerRemoteIpc } from './remote'
 import { registerEvolveIpc } from './evolve'
 import { registerExportIpc } from './export'
-import { registerGlobalLibraryIpc } from './global-resources'
 import { registerObserverIpc } from './observer'
 import { registerPackIpc } from './pack'
 import { registerPersonalIpc } from './personal'
@@ -26,7 +25,6 @@ import { registerWorkIpc } from './work'
 export function registerAllIpc(ctx: IpcContext = createIpcContext()): IpcContext {
   registerSessionIpc(ctx)
   registerObserverIpc(ctx)
-  registerGlobalLibraryIpc(ctx)
   registerWorkIpc(ctx)
   registerSettingsIpc(ctx)
   registerCompanionIpc(ctx)

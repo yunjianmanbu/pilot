@@ -19,7 +19,9 @@ import {
   tokenProof,
 } from '../companion/crypto'
 import { PUBLIC_KEY_RE } from '../companion/constants'
+import { relayDeviceInfo } from '../companion/device-info'
 import type { RunEvent } from '../../shared/types'
+import { relayLaneUrl, type RelayLane } from '../../shared/relay'
 import type { RemotePairingTarget } from './remote-pairing'
 
 const CONNECT_TIMEOUT_MS = 15_000
@@ -37,6 +39,31 @@ const DEFAULT_HEARTBEAT_MS = 25_000
 const DEFAULT_HEARTBEAT_MISS_LIMIT = 3
 const CLOSE_GRACE_MS = 1_000
 const PROTOCOL_VERSION = 2
+/**
+ * 在第一条中继通道（`/desktop`）上等被控端握手的时间。
+ *
+ * 正常握手只要一个往返；这里短等是为了让只在旧房间通道上有房间的老被控端
+ * （如 pilot serve 0.1.72）尽快落到回退那一步，而不是先让人白等满 20 秒。
+ */
+const DESKTOP_LANE_HANDSHAKE_MS = 6_000
+
+/**
+ * 「换一条通道再试一次」才有意义的失败：中继那一层没连上，或者房间建好了却
+ * 没有电脑回话。新版被控端在 `/desktop` 与旧房间通道上各开一份同号房间，
+ * 旧版只在旧的房间通道（`/connector`）上开、旧版中继器也没有 `/desktop`，
+ * 这两种情况都会落在这里。
+ *
+ * 电脑回了话却拒绝（令牌不对、版本过旧）不属于这一类：换通道一样被拒。
+ */
+class LaneUnavailableError extends Error {}
+
+function laneUnavailable(error: unknown): Error {
+  return new LaneUnavailableError(error instanceof Error ? error.message : String(error))
+}
+
+function isLaneUnavailable(error: unknown): boolean {
+  return error instanceof LaneUnavailableError
+}
 
 type Frame = Record<string, unknown>
 
@@ -103,17 +130,30 @@ class RelayPhoneChannel {
    */
   private relayed = true
 
-  constructor(timing: { heartbeatMs?: number; heartbeatMissLimit?: number } = {}) {
+  /** 走哪条中继通道：`desktop` 是远程桌面的隔离通道，`relay` 是旧的房间通道。 */
+  private readonly lane: RelayLane
+
+  constructor(
+    timing: { heartbeatMs?: number; heartbeatMissLimit?: number } = {},
+    lane: RelayLane = 'desktop',
+  ) {
     this.heartbeatMs = timing.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
     this.heartbeatMissLimit = timing.heartbeatMissLimit ?? DEFAULT_HEARTBEAT_MISS_LIMIT
+    this.lane = lane
   }
 
-  /** 连上中继并完成 `relay.hello`，返回时房间已经就绪。 */
+  /**
+   * 连上中继并完成 `relay.hello`，返回时房间已经就绪。
+   *
+   * 默认走 `/desktop`；`relay` 是旧版被控端与旧版中继器上唯一存在的房间
+   * 通道，只在回退时用（见 `RemotePilotLink.connectRelay()`）。
+   */
   static async open(
     target: RemotePairingTarget,
     timing: { heartbeatMs?: number; heartbeatMissLimit?: number } = {},
+    lane: RelayLane = 'desktop',
   ): Promise<RelayPhoneChannel> {
-    const channel = new RelayPhoneChannel(timing)
+    const channel = new RelayPhoneChannel(timing, lane)
     await channel.connect(target)
     return channel
   }
@@ -123,8 +163,13 @@ class RelayPhoneChannel {
     // 那种接入码里的 `r` 就是被控端自己的 `/ws`。这条路上不存在中继那一层，
     // 所以不握手 `relay.hello`、不等 `relay.ready`、也不包 `relay.frame`。
     this.relayed = Boolean(target.room && target.roomKey)
+    // 远程桌面不借手机的房间通道：走中继器的 /desktop 通道，被控端在那边
+    // 有一份同房间号的双生房间（companion/handlers/pairing.ts 的 ensureRelayRoom）。
+    // 回退时改用旧房间通道（`lane === 'relay'`）：旧版被控端只在那里开房间。
+    const laneUrl = this.relayed ? relayLaneUrl(target.relayUrl, this.lane) : ''
+    const socketUrl = laneUrl || target.relayUrl
     return new Promise<void>((resolve, reject) => {
-      const socket = new WebSocket(target.relayUrl)
+      const socket = new WebSocket(socketUrl)
       this.socket = socket
       let settled = false
       const settle = (error?: Error): void => {
@@ -166,6 +211,8 @@ class RelayPhoneChannel {
             room: target.room,
             key: target.roomKey,
             protocol: 1,
+            // 中继控制台里「谁在控制这台电脑」靠它区分机型与客户端版本。
+            device: relayDeviceInfo(),
             ...(target.access ? { access: target.access } : {}),
           }),
         )
@@ -418,13 +465,38 @@ async function completeRemotePairing(
   options: { name?: string },
   codeJoin: { code: string; password: string } | null,
 ): Promise<RemoteCredentials> {
+  // 先走 `/desktop`；旧版被控端只在旧房间通道上有房间，换通道再配一次。
+  try {
+    return await attemptRemotePairing(target, options, codeJoin, 'desktop')
+  } catch (error) {
+    if (!isLaneUnavailable(error)) throw error
+    return attemptRemotePairing(target, options, codeJoin, 'relay')
+  }
+}
+
+/** 在一条中继通道上走完配对；两条通道之间只有房间所在的通道不同。 */
+async function attemptRemotePairing(
+  target: RemotePairingTarget,
+  options: { name?: string },
+  codeJoin: { code: string; password: string } | null,
+  lane: RelayLane,
+): Promise<RemoteCredentials> {
   const keyPair = createKeyPair()
   const phoneId = randomSecret(12)
-  const channel = await RelayPhoneChannel.open(target)
+  let channel: RelayPhoneChannel
   try {
+    channel = await RelayPhoneChannel.open(target, {}, lane)
+  } catch (error) {
+    throw laneUnavailable(error)
+  }
+  try {
+    const firstHandshakeMs =
+      lane === 'desktop' && target.room && target.roomKey
+        ? DESKTOP_LANE_HANDSHAKE_MS
+        : HANDSHAKE_TIMEOUT_MS
     const result = channel.waitFor(
       (frame) => frame['type'] === 'pair.accepted' || frame['type'] === 'pair.rejected',
-      HANDSHAKE_TIMEOUT_MS,
+      firstHandshakeMs,
       '等待电脑完成配对超时',
     )
     channel.sendBusiness({
@@ -437,7 +509,10 @@ async function completeRemotePairing(
       protocol: PROTOCOL_VERSION,
     })
     // B 端校验通过后直接回 pair.accepted，不再有等待桌面确认的 pair.pending 帧。
-    const frame = await result
+    // 等不到回应：房间里没有电脑，旧版被控端在另一条通道上。
+    const frame = await result.catch((error: unknown) => {
+      throw laneUnavailable(error)
+    })
     if (frame['type'] === 'pair.rejected') {
       throw new Error(
         typeof frame['reason'] === 'string' ? frame['reason'] : '电脑拒绝了这次配对',
@@ -588,7 +663,7 @@ export class RemotePilotLink {
           throw new Error(`局域网直连失败：${lanMessage}`)
         }
         try {
-          await this.openChannel(relayTarget, timing, 'relay')
+          await this.connectRelay(relayTarget, timing)
           return
         } catch (relayError) {
           const relayMessage =
@@ -597,15 +672,49 @@ export class RemotePilotLink {
         }
       }
     }
-    await this.openChannel(relayTarget, timing, 'relay')
+    await this.connectRelay(relayTarget, timing)
+  }
+
+  /**
+   * 走中继连上电脑：先试 `/desktop`，不行就换回旧房间通道再试一次。
+   *
+   * 新版被控端在两条通道上各开一份同号房间，所以新对端第一次就能握上；
+   * 旧版被控端（例如 pilot serve 0.1.72）与旧版中继器只有旧的房间通道，
+   * `/desktop` 这一跳要么连不上、要么房间建好了却没人回话——换回去就能连。
+   * 电脑回了话却拒绝（令牌不对、版本过旧）时不换通道。
+   */
+  private async connectRelay(
+    relayTarget: RemotePairingTarget,
+    timing: { heartbeatMs?: number; heartbeatMissLimit?: number },
+  ): Promise<void> {
+    try {
+      await this.openChannel(relayTarget, timing, 'relay', 'desktop')
+    } catch (error) {
+      if (!isLaneUnavailable(error)) throw error
+      const desktopMessage = error instanceof Error ? error.message : String(error)
+      try {
+        await this.openChannel(relayTarget, timing, 'relay', 'relay')
+      } catch (legacyError) {
+        const legacyMessage =
+          legacyError instanceof Error ? legacyError.message : String(legacyError)
+        throw new Error(`远程桌面通道失败（${desktopMessage}），旧房间通道也失败（${legacyMessage}）`)
+      }
+    }
   }
 
   private async openChannel(
     target: RemotePairingTarget,
     timing: { heartbeatMs?: number; heartbeatMissLimit?: number },
     transport: RemoteTransport,
+    lane: RelayLane = 'desktop',
   ): Promise<void> {
-    const channel = await RelayPhoneChannel.open(target, timing)
+    let channel: RelayPhoneChannel
+    try {
+      channel = await RelayPhoneChannel.open(target, timing, lane)
+    } catch (error) {
+      // 中继这一层就没连上（旧版中继器没有 `/desktop`）：可以换回旧通道再试。
+      throw laneUnavailable(error)
+    }
     this.channel = channel
     channel.onFrame((frame) => this.handleFrame(frame))
     try {
@@ -614,7 +723,9 @@ export class RemotePilotLink {
           frame['type'] === 'hello.challenge' ||
           frame['type'] === 'hello.legacy' ||
           frame['type'] === 'error',
-        HANDSHAKE_TIMEOUT_MS,
+        transport === 'relay' && lane === 'desktop'
+          ? DESKTOP_LANE_HANDSHAKE_MS
+          : HANDSHAKE_TIMEOUT_MS,
         '等待电脑握手超时',
       )
       channel.sendBusiness({
@@ -624,7 +735,10 @@ export class RemotePilotLink {
         phoneId: this.credentials.phoneId,
         protocol: PROTOCOL_VERSION,
       })
-      const challenge = await challengePromise
+      const challenge = await challengePromise.catch((error: unknown) => {
+        // 房间里没有电脑回话：旧版被控端只在另一条通道上有房间。
+        throw laneUnavailable(error)
+      })
       if (challenge['type'] === 'error') {
         throw new Error(this.errorText(challenge, '电脑拒绝了这次连接'))
       }

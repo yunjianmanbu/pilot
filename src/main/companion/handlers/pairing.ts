@@ -2,7 +2,7 @@
 // 由 server.ts 的同名方法机械搬出：方法体逐字保留，this 换成 host 参数。
 import QRCode from 'qrcode'
 import type { CompanionPairRequest, CompanionPairing } from '../../../shared/types'
-import { splitRelayUrl } from '../../../shared/relay'
+import { splitRelayUrl, relayLaneUrl } from '../../../shared/relay'
 import { createKeyPair, randomId, randomLookup, randomSecret } from '../crypto'
 import { RelayHostChannel, type RelayChannelState } from '../relay'
 import {
@@ -289,7 +289,28 @@ export function ensureRelayRoom(
   key: string,
 ): void {
   const url = server.relayUrl()
-  if (!url || !room || !key || server.relayRooms.has(room)) return
+  if (!url || !room || !key) return
+  openRelayRoom(server, room, key, url, 'relay')
+  // 远程桌面不借手机的房间通道：同一个房间在 /desktop 上再开一份双生房间，
+  // 被控端的远程桌面连接（remote-client.ts）走那条通道进来。
+  openRelayRoom(server, room, key, relayLaneUrl(url, 'desktop'), 'desktop')
+}
+
+/** 两条通道在 relayRooms 里各用各的 key，避免同号房间互相覆盖。 */
+function relayRoomKey(lane: 'relay' | 'desktop', room: string): string {
+  return lane === 'desktop' ? `desktop:${room}` : room
+}
+
+function openRelayRoom(
+  server: CompanionServer,
+  room: string,
+  key: string,
+  url: string,
+  lane: 'relay' | 'desktop',
+): void {
+  if (!url) return
+  const storeKey = relayRoomKey(lane, room)
+  if (server.relayRooms.has(storeKey)) return
   const sockets = new Map<string, RelaySocket>()
   let channel: RelayHostChannel
   channel = new RelayHostChannel(
@@ -317,7 +338,7 @@ export function ensureRelayRoom(
     },
     server.relayAccess(),
   )
-  server.relayRooms.set(room, { channel, sockets })
+  server.relayRooms.set(storeKey, { channel, sockets, lane, room })
   channel.start()
 }
 
@@ -339,23 +360,36 @@ export function closeRelayRoom(
   server: CompanionServer,
   room: string,
 ): void {
-  const state = server.relayRooms.get(room)
-  if (!state) return
-  server.relayRooms.delete(room)
-  // This is an explicit room shutdown (companion disabled or relay address
-  // changed), so tell phones immediately instead of waiting for the relay's
-  // host grace period.
-  for (const socket of state.sockets.values()) socket.close(1000, 'room closed')
-  state.sockets.clear()
-  state.channel.stop()
+  // 同一个房间在两条通道上各有一份，关的时候两个都关。
+  const keys = [...server.relayRooms.entries()]
+    .filter(([storeKey, state]) => state.room === room || storeKey === room)
+    .map(([storeKey]) => storeKey)
+  if (keys.length === 0) return
+  for (const key of keys) {
+    const state = server.relayRooms.get(key)
+    if (!state) continue
+    server.relayRooms.delete(key)
+    // This is an explicit room shutdown (companion disabled or relay address
+    // changed), so tell phones immediately instead of waiting for the relay's
+    // host grace period.
+    for (const socket of state.sockets.values()) socket.close(1000, 'room closed')
+    state.sockets.clear()
+    state.channel.stop()
+  }
   server.emitStatus()
 }
 
 export function stopRelay(
   server: CompanionServer,
 ): void {
-  for (const room of [...server.relayRooms.keys()]) server.closeRelayRoom(room)
-  server.relayRooms.clear()
+  for (const state of [...server.relayRooms.values()]) {
+    if (state.room) server.closeRelayRoom(state.room)
+  }
+  // 兜底：没记 room 的条目直接摘掉对应通道。
+  for (const [key, state] of [...server.relayRooms.entries()]) {
+    server.relayRooms.delete(key)
+    state.channel.stop()
+  }
   server.relayError = null
 }
 

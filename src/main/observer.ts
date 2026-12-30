@@ -110,7 +110,7 @@ function stepLine(step: ObserverStep): string {
   return target ? `${step.name} ${target}` : step.name
 }
 
-function latestRunId(messages: StoredMessage[]): string | null {
+export function latestRunId(messages: StoredMessage[]): string | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const runId = messages[index]?.runId
     if (runId) return runId

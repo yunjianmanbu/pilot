@@ -80,6 +80,128 @@ export function dialoguePage(session: Session, before?: string, limit?: number):
   }
 }
 
+/** A dialogue window that brings nothing: the store has no dialogue to show. */
+function emptyDialoguePage(session: Session): SessionPage {
+  return {
+    session: {
+      ...session,
+      messages: [],
+      messageCount: session.messages.length,
+    },
+    hasMore: false,
+    hasNewer: false,
+  }
+}
+
+/** One page over `[start, end)`: dialogue only, its runs summarized. */
+function dialogueWindow(
+  session: Session,
+  start: number,
+  end: number,
+  anchorId?: string,
+): SessionPage {
+  const messages = session.messages
+  const slice = messages.slice(start, end)
+  const processes = processesIn(messages, start, end)
+  return {
+    session: {
+      ...session,
+      messages: slice.filter(isDialogueMessage),
+      messageCount: messages.length,
+    },
+    hasMore: messages.slice(0, start).some(isDialogueMessage),
+    hasNewer: messages.slice(end).some(isDialogueMessage),
+    ...(anchorId ? { anchorId } : {}),
+    ...(processes.length > 0 ? { processes } : {}),
+  }
+}
+
+/**
+ * 以某条消息为锚的一页正文：搜索命中直接跳到它附近，而不是把整条转写拉进窗口。
+ *
+ * 窗口在锚点前后各取一半（合计 `limit` 条正文），执行步骤只作为 `processes` 摘要
+ * 带出来，不把工具输出塞进页面。命中落在执行步骤上时，`anchorId` 指回它前面那条
+ * 正文：界面滚到那条上，步骤本身仍由占位框按需展开。
+ */
+export function dialoguePageAround(
+  session: Session,
+  messageId: string,
+  limit?: number,
+): SessionPage {
+  const safeLimit = pageLimit(limit)
+  const messages = session.messages
+  const hit = messages.findIndex((message) => message.id === messageId)
+  if (hit < 0) return dialoguePage(session, undefined, safeLimit)
+  if (!messages.some(isDialogueMessage)) return emptyDialoguePage(session)
+
+  let anchor = hit
+  if (!isDialogueMessage(messages[anchor]!)) {
+    let back = hit - 1
+    while (back >= 0 && !isDialogueMessage(messages[back]!)) back -= 1
+    if (back >= 0) {
+      anchor = back
+    } else {
+      let forward = hit + 1
+      while (forward < messages.length && !isDialogueMessage(messages[forward]!)) forward += 1
+      if (forward < messages.length) anchor = forward
+    }
+  }
+
+  const half = Math.floor(safeLimit / 2)
+  let start = anchor
+  let before = 0
+  for (let index = anchor - 1; index >= 0 && before < half; index -= 1) {
+    if (!isDialogueMessage(messages[index]!)) continue
+    before += 1
+    start = index
+  }
+
+  let count = 0
+  let end = start
+  for (let index = start; index < messages.length && count < safeLimit; index += 1) {
+    if (!isDialogueMessage(messages[index]!)) continue
+    count += 1
+    end = index + 1
+  }
+  // 别把最后一轮的执行步骤甩在页外：它们属于这一页末尾那条正文。
+  while (end < messages.length && !isDialogueMessage(messages[end]!)) end += 1
+
+  return dialogueWindow(session, start, end, messages[anchor]!.id)
+}
+
+/**
+ * 承接已加载窗口之后的一页正文（「加载更新消息」）。`after` 是窗口里最后一条
+ * 消息；页面从它之后的第一条正文开始，边界同样不切在 run 中间（步骤随其前一条
+ * 正文走，作为 `processes` 摘要回来）。
+ */
+export function dialoguePageAfter(
+  session: Session,
+  after: string,
+  limit?: number,
+): SessionPage {
+  const safeLimit = pageLimit(limit)
+  const messages = session.messages
+  const at = messages.findIndex((message) => message.id === after)
+  if (at < 0) return dialoguePage(session, undefined, safeLimit)
+
+  let start = at + 1
+  while (start < messages.length && !isDialogueMessage(messages[start]!)) start += 1
+  if (start >= messages.length) {
+    return { ...dialogueWindow(session, messages.length, messages.length), hasNewer: false }
+  }
+
+  let collected = 0
+  let end = start
+  for (let index = start; index < messages.length && collected < safeLimit; index += 1) {
+    if (!isDialogueMessage(messages[index]!)) continue
+    collected += 1
+    end = index + 1
+  }
+  while (end < messages.length && !isDialogueMessage(messages[end]!)) end += 1
+
+  return dialogueWindow(session, start, end)
+}
+
 /**
  * 「读到哪儿算够一页」的停机条件，给从转写文件尾部倒着读的调用方用。
  *
@@ -146,19 +268,26 @@ export function processesIn(
       }
       out.push(current)
     }
-    if (message.role === 'assistant') {
-      const calls = message.toolCalls?.length ?? 0
-      current.toolCount += calls
-      current.stepCount +=
-        calls + (message.reasoning?.trim() ? 1 : 0) + (message.content.trim() ? 1 : 0)
-    } else if (message.role === 'tool') {
+    if (message.role === 'assistant' || message.role === 'tool') {
       // Tool calls are counted on the calling turn; a result only adds a step
       // and, when it failed, the failure marker the placeholder shows.
-      current.stepCount += 1
-      if (message.isError) current.failed += 1
+      addStep(current, message)
     }
   }
   return out
+}
+
+/** 一条执行步骤计入它所在 run 的摘要（内存分页与流式分页共用同一份计数）。 */
+function addStep(summary: SessionProcessSummary, message: StoredMessage): void {
+  if (message.role === 'assistant') {
+    const calls = message.toolCalls?.length ?? 0
+    summary.toolCount += calls
+    summary.stepCount +=
+      calls + (message.reasoning?.trim() ? 1 : 0) + (message.content.trim() ? 1 : 0)
+  } else if (message.role === 'tool') {
+    summary.stepCount += 1
+    if (message.isError) summary.failed += 1
+  }
 }
 
 /**
@@ -284,7 +413,252 @@ export function runMessages(
   runId: string,
   limit = 600,
 ): StoredMessage[] {
-  const safeLimit = Math.max(1, Math.min(2_000, Math.round(limit) || 600))
-  const found = messages.filter((message) => message.runId === runId)
+  return capRunMessages(messages.filter((message) => message.runId === runId), limit)
+}
+
+/** 一轮执行最多交出多少条步骤（`runMessages` 的收口，流式读盘时也用同一套）。 */
+export function capRunMessages(found: StoredMessage[], limit?: number): StoredMessage[] {
+  const safeLimit = Math.max(1, Math.min(2_000, Math.round(limit ?? 600) || 600))
   return found.length > safeLimit ? found.slice(-safeLimit) : found
+}
+
+/**
+ * 一页正文窗口的流式收集器。
+ *
+ * 为什么要它：未加载的会话不能为了「跳转到一条搜索命中」就把整份转写 hydrate 进主进程
+ * ——247 MB 的会话同步读盘 + parse 实测约 2 s，期间主进程整个卡住，用户点一下搜索
+ * 结果就像卡死。这里把转写逐条喂进来（异步读盘），只留当前窗口那几十条正文和每个
+ * run 的计数，收够一页就让调用方停止读文件。
+ *
+ * 结果与对整份会话调用 `dialoguePageAround` / `dialoguePageAfter` 一致。
+ */
+export class DialogueStreamWindow {
+  private readonly safeLimit: number
+  private readonly half: number
+  /** 窗口起点已定（得到锚点之后），后续正文按页收。 */
+  private anchored = false
+  /** 目标消息（搜索命中 / `after` 锚点）已在流里出现过。 */
+  private hitSeen = false
+  /** 命中的是执行步骤、前面又没有正文：等后面第一条正文当锚点。 */
+  private pendingAnchor = false
+  private anchorId: string | undefined
+  /** 锚点之前最近的正文（最多 half + 1 条，多的一条用来判断 hasMore）。 */
+  private recent: StoredMessage[] = []
+  /** recent 溢出过：窗口之前确实还有更早的正文。 */
+  private overflow = false
+  private moreBefore = false
+  private window: StoredMessage[] = []
+  /** 窗口开始之前出现过的正文条数（`after` 模式的 hasMore）。 */
+  private dialoguesBefore = 0
+  private hasNewer = false
+  private done = false
+  private readonly runs: SessionProcessSummary[] = []
+  private current: SessionProcessSummary | null = null
+  private lastDialogueId: string | undefined
+
+  constructor(
+    private readonly mode: 'around' | 'after',
+    private readonly target: string,
+    limit?: number,
+  ) {
+    this.safeLimit = pageLimit(limit)
+    this.half = Math.floor(this.safeLimit / 2)
+  }
+
+  /** 喂一条消息；返回 false 表示这一页已经收够，调用方可以停止读文件。 */
+  visit(message: StoredMessage): boolean {
+    if (this.done) return false
+    const dialogue = isDialogueMessage(message)
+    if (this.mode === 'around') this.visitAround(message, dialogue)
+    else this.visitAfter(message, dialogue)
+    if (dialogue) {
+      this.lastDialogueId = message.id
+      this.current = null
+    } else {
+      this.tally(message)
+    }
+    return !this.done
+  }
+
+  private visitAround(message: StoredMessage, dialogue: boolean): void {
+    if (!this.anchored) {
+      if (!this.hitSeen && message.id === this.target) {
+        this.hitSeen = true
+        if (dialogue) {
+          const before = this.half > 0 ? this.recent.slice(-this.half) : []
+          this.anchorId = message.id
+          this.window = [...before, message]
+          this.moreBefore = this.overflow || this.recent.length > this.half
+        } else if (this.recent.length > 0) {
+          // 命中是执行步骤：锚点取它前面那条正文，步骤本身仍由占位框按需展开。
+          this.anchorId = this.recent[this.recent.length - 1]!.id
+          this.window = [...this.recent]
+          this.moreBefore = this.overflow
+        } else {
+          // 命中前面没有正文：退一步取它后面第一条正文。
+          this.pendingAnchor = true
+          return
+        }
+        this.anchored = true
+        return
+      }
+      if (!dialogue) return
+      if (this.pendingAnchor) {
+        this.pendingAnchor = false
+        this.anchored = true
+        this.anchorId = message.id
+        this.window = [message]
+        this.moreBefore = false
+        return
+      }
+      if (this.hitSeen) return
+      this.recent.push(message)
+      if (this.recent.length > this.half + 1) {
+        this.recent.shift()
+        this.overflow = true
+      }
+      return
+    }
+    if (!dialogue) return
+    if (this.window.length < this.safeLimit) this.window.push(message)
+    else {
+      // 这一页已经收满，后面还有正文：界面显示「加载更新消息」。
+      this.hasNewer = true
+      this.done = true
+    }
+  }
+
+  private visitAfter(message: StoredMessage, dialogue: boolean): void {
+    if (!this.hitSeen) {
+      if (message.id === this.target) {
+        this.hitSeen = true
+        this.anchored = true
+        if (dialogue) this.dialoguesBefore += 1
+        return
+      }
+      if (dialogue) this.dialoguesBefore += 1
+      return
+    }
+    if (!dialogue) return
+    if (this.window.length < this.safeLimit) this.window.push(message)
+    else {
+      this.hasNewer = true
+      this.done = true
+    }
+  }
+
+  private tally(message: StoredMessage): void {
+    const runId = message.runId
+    if (!runId) return
+    if (!this.current || this.current.runId !== runId) {
+      this.current = {
+        runId,
+        stepCount: 0,
+        toolCount: 0,
+        failed: 0,
+        ...(this.lastDialogueId ? { afterId: this.lastDialogueId } : {}),
+      }
+      this.runs.push(this.current)
+    }
+    addStep(this.current, message)
+  }
+
+  /**
+   * 拼出这一页。目标消息没在转写里出现过（已被删掉、传错了 id）时返回 null，
+   * 让调用方退回最新一页正文。
+   */
+  page(head: Session): SessionPage | null {
+    if (!this.hitSeen) return null
+    if (this.pendingAnchor) {
+      // 命中前后都没有正文：会话里没有可展示的对话。
+      return {
+        session: { ...head, messages: [], messageCount: head.messageCount },
+        hasMore: false,
+        hasNewer: false,
+      }
+    }
+    const messages = this.window
+    const ids = new Set(messages.map((message) => message.id))
+    // 只有跟在窗口内正文后面的 run 才算这一页的执行步骤，与 processesIn 同一口径。
+    const processes = this.runs.filter((run) => run.afterId && ids.has(run.afterId))
+    return {
+      session: { ...head, messages, messageCount: head.messageCount },
+      hasMore: this.mode === 'around' ? this.moreBefore : this.dialoguesBefore > 0,
+      hasNewer: this.hasNewer,
+      ...(this.anchorId ? { anchorId: this.anchorId } : {}),
+      ...(processes.length > 0 ? { processes } : {}),
+    }
+  }
+}
+
+/** 以某条消息为锚的流式正文窗口（搜索命中跳转用，等价于 `dialoguePageAround`）。 */
+export function dialogueAroundStream(messageId: string, limit?: number): DialogueStreamWindow {
+  return new DialogueStreamWindow('around', messageId, limit)
+}
+
+/** 承接某条消息之后的一页正文，流式版（等价于 `dialoguePageAfter`）。 */
+export function dialogueAfterStream(after: string, limit?: number): DialogueStreamWindow {
+  return new DialogueStreamWindow('after', after, limit)
+}
+
+/** `diskTailPage` 要的最小存储面：能从文件尾部倒着读够就停。 */
+export interface TailTranscriptSource {
+  tailMessages(
+    id: string,
+    wants: (messages: StoredMessage[]) => boolean,
+  ): { messages: StoredMessage[]; atStart: boolean } | null
+}
+
+/**
+ * 尾部原始消息（含执行步骤）够一页的停机条件。
+ *
+ * 与 `dialogueWindowWants` 同一套思路但数的是全部消息：多要一条，窗口里算出来的
+ * `hasMore` 与整份会话口径一致。带 `before` 时先要找到那条消息，再在它前面数够。
+ */
+function rawWindowWants(limit: number, before?: string): (messages: StoredMessage[]) => boolean {
+  const need = pageLimit(limit) + 1
+  return (messages) => {
+    if (!before) return messages.length >= need
+    let bound = -1
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index]!.id === before) {
+        bound = index
+        break
+      }
+    }
+    return bound >= need
+  }
+}
+
+/**
+ * 未加载会话的「尾部一页」：只从转写文件尾部倒着读到够一页，不把整份转写
+ * hydrate 进内存（同步读 + parse 一份 247 MB 的转写要卡住主进程约 2 秒）。
+ *
+ * 返回的页与对整份会话调用 `dialoguePage` / `sessionPage` 一致；只是没读到文件
+ * 头时 `hasMore` 一定为 true，`messageCount` 用索引里记的总条数。
+ */
+export function diskTailPage(
+  source: TailTranscriptSource,
+  head: Session,
+  limit: number | undefined,
+  dialogue: boolean,
+  before?: string,
+): SessionPage | null {
+  const safeLimit = pageLimit(limit)
+  const window = dialogue
+    ? source.tailMessages(head.id, dialogueWindowWants(safeLimit, before))
+    : source.tailMessages(head.id, rawWindowWants(safeLimit, before))
+  if (!window) return null
+  const full: Session = { ...head, messages: window.messages }
+  const page = dialogue
+    ? dialoguePage(full, before, safeLimit)
+    : sessionPage(full, before, safeLimit)
+  return {
+    ...page,
+    hasMore: window.atStart ? page.hasMore : true,
+    session: {
+      ...page.session,
+      messageCount: window.atStart ? window.messages.length : head.messageCount,
+    },
+  }
 }

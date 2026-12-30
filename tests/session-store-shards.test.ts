@@ -22,7 +22,16 @@ vi.mock('electron', () => ({
 }))
 
 import { Store } from '../src/main/store'
-import { dialoguePage, dialogueWindowWants } from '../src/main/session-page'
+import {
+  dialogueAfterStream,
+  dialogueAroundStream,
+  dialoguePage,
+  dialoguePageAfter,
+  dialoguePageAround,
+  dialogueWindowWants,
+  diskTailPage,
+  sessionPage,
+} from '../src/main/session-page'
 import { getSession } from '../src/main/companion/handlers/views'
 import type { CompanionServer } from '../src/main/companion/server'
 import type { StoredMessage } from '../src/shared/types'
@@ -595,6 +604,66 @@ describe('phone tail reads', () => {
     expect(fromTail.session.messageCount).toBe(hydrated.session.messageCount)
     expect(fromTail.session.todos).toEqual(hydrated.session.todos)
     expect(fromTail.session.queue).toEqual(hydrated.session.queue)
+  })
+
+  it('jumps to a search hit by streaming the transcript without hydrating it', async () => {
+    const { store, workspacePath } = await setup()
+    const session = await store.createSession(workspacePath)
+    const all = [...[1, 2, 3, 4, 5, 6].flatMap(bigTurn), ...pendingSteps()]
+    await store.addMessages(session.id, all)
+    await store.flush()
+
+    const loaded = new Store()
+    await loaded.load()
+    const hydrated = loaded.session(session.id)!
+    const expected = dialoguePageAround(hydrated, 'u4', 4)
+
+    // 未加载的会话：点一下搜索命中不能为了它把整份转写 hydrate 进主进程。
+    const cold = new Store()
+    await cold.load()
+    expect(cold.bodyLoaded(session.id)).toBe(false)
+    const head = cold.sessionHead(session.id)!
+    const cursor = dialogueAroundStream('u4', 4)
+    await cold.streamMessages(session.id, (message) => cursor.visit(message))
+    const page = cursor.page(head)!
+    expect(page.session.messages.map((row) => row.id)).toEqual(
+      expected.session.messages.map((row) => row.id),
+    )
+    expect(page.hasMore).toBe(expected.hasMore)
+    expect(page.hasNewer).toBe(expected.hasNewer)
+    expect(page.anchorId).toBe(expected.anchorId)
+    expect(page.processes).toEqual(expected.processes)
+    expect(page.session.messageCount).toBe(expected.session.messageCount)
+    expect(page.session.todos).toEqual(hydrated.todos)
+    // 流式读盘不算「加载」：主进程仍然没把整份转写放进内存。
+    expect(cold.bodyLoaded(session.id)).toBe(false)
+
+    // 打开会话的首屏：从文件尾部倒着读一页，与整份会话分页一致。
+    const tailCold = new Store()
+    await tailCold.load()
+    const tail = diskTailPage(tailCold, tailCold.sessionHead(session.id)!, 4, false)!
+    const full = sessionPage(hydrated, undefined, 4)
+    expect(tail.session.messages.map((row) => row.id)).toEqual(
+      full.session.messages.map((row) => row.id),
+    )
+    expect(tail.hasMore).toBe(full.hasMore)
+    expect(tail.session.messageCount).toBe(full.session.messageCount)
+    expect(tailCold.bodyLoaded(session.id)).toBe(false)
+
+    // 「加载更新消息」也流式往后读一页。
+    const last = page.session.messages[page.session.messages.length - 1]!.id
+    const newerCold = new Store()
+    await newerCold.load()
+    const newerCursor = dialogueAfterStream(last, 4)
+    await newerCold.streamMessages(session.id, (message) => newerCursor.visit(message))
+    const newer = newerCursor.page(newerCold.sessionHead(session.id)!)!
+    const expectedNewer = dialoguePageAfter(hydrated, last, 4)
+    expect(newer.session.messages.map((row) => row.id)).toEqual(
+      expectedNewer.session.messages.map((row) => row.id),
+    )
+    expect(newer.hasNewer).toBe(expectedNewer.hasNewer)
+    expect(newer.hasMore).toBe(expectedNewer.hasMore)
+    expect(newerCold.bodyLoaded(session.id)).toBe(false)
   })
 
   it('walks the transcript backwards across chunk boundaries without splitting lines', async () => {

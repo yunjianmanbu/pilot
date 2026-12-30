@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -27,7 +28,7 @@ import type {
   WorkspaceSummary,
 } from '../../../shared/types'
 import { artifactsFromCalls, collectArtifactsByRun } from '../../../shared/artifacts'
-import { ChevronIcon, InfoIcon, PilotMark } from '../icons'
+import { ChevronIcon, EyeIcon, InfoIcon, PilotMark } from '../icons'
 import { buildTranscript, liveAnswerText, liveProcess, processParts, withPendingProcesses, type LiveRun } from '../ui'
 import { nextFollow } from '../scroll-follow'
 import { motionScrollBehavior, prefersReducedMotion } from '../a11y/reduced-motion'
@@ -42,6 +43,7 @@ import { SelectionTodoMenu, type SelectionMenuState } from './SelectionTodoMenu'
 import { normalizeSelectionText } from '../selection'
 import { t } from '../i18n'
 import { ApprovalDock } from './chat/approval'
+import { ModelWaitDock, type ModelWaitNotice } from './chat/model-wait'
 import { Composer } from './chat/composer'
 import {
   persistComposerPanels,
@@ -73,6 +75,9 @@ export interface ChatViewProps {
   running: boolean
   hasEarlier: boolean
   loadingEarlier: boolean
+  /** Window opened around a search hit still has newer dialogue below it. */
+  hasNewer: boolean
+  loadingNewer: boolean
   contextUsage: TranscriptUsage | null
   /** 界面模式：日常不展示上下文用量这类运行细节。 */
   uiMode: UiMode
@@ -80,6 +85,7 @@ export interface ChatViewProps {
   /** A prompt inserted by another panel; `key` makes repeated seeds distinct. */
   composerSeed: { key: number; text: string } | null
   onLoadEarlier: () => Promise<boolean>
+  onLoadNewer: () => Promise<boolean>
   /** Execution runs the loaded pages skipped; each expands into its own steps. */
   pendingProcesses: SessionProcessSummary[]
   onLoadProcess: (runId: string) => Promise<boolean>
@@ -105,6 +111,10 @@ export interface ChatViewProps {
   onRetry: () => void
   continuing: boolean
   onDecideApproval: (callId: string, approved: boolean, remember: boolean) => void
+  /** 模型静默提醒：有值时在输入框上方显示「继续等待 / 终止任务」。 */
+  modelWait?: ModelWaitNotice | null
+  onModelWaitContinue?: () => void
+  onModelWaitTerminate?: () => void
   /** Switch the active session's execution mode (not available in review sessions). */
   onChangeApprovalMode?: (mode: ApprovalMode) => void
   onRemoveQueue: (taskId: string) => void
@@ -153,10 +163,33 @@ export interface ChatViewProps {
   onOpenArtifacts: () => void
   /** 正文里的本机路径被点中：打开任务资源的文件分类并落到那个目录。 */
   onOpenPath?: (raw: string) => void
+  /** 点开某一轮下方的「观察记录」：打开观察者面板并恢复那一轮的对话。 */
+  onOpenObserverRecord?: (runId: string) => void
 }
 
 /** 打开中的步骤弹框：由聊天视图持有，跨过一轮的实时框 → 历史块的替换。 */
 type OpenStep = StepView
+
+/**
+ * 一轮运行下方的「观察记录」入口：点它打开观察者面板，恢复那一轮问过的对话。
+ * 只列出计数，不展开回答——回答仍留在面板里，下面的回复不会被挤开。
+ */
+function ObserverRecordRow({ count, onOpen }: { count: number; onOpen: () => void }) {
+  return (
+    <div className="observer-record-row">
+      <button
+        type="button"
+        className="observer-record-entry"
+        onClick={onOpen}
+        title={t("查看这一轮的观察记录")}
+      >
+        <EyeIcon width={13} height={13} aria-hidden="true" />
+        {t("观察记录")}
+        <span className="observer-record-count">{count}</span>
+      </button>
+    </div>
+  )
+}
 
 export function ChatView({
   workspace,
@@ -165,6 +198,9 @@ export function ChatView({
   live,
   runs,
   approvals,
+  modelWait,
+  onModelWaitContinue,
+  onModelWaitTerminate,
   runError,
   hasKey,
   keyState,
@@ -172,11 +208,14 @@ export function ChatView({
   running,
   hasEarlier,
   loadingEarlier,
+  hasNewer,
+  loadingNewer,
   contextUsage,
   uiMode,
   focusMessageId,
   composerSeed,
   onLoadEarlier,
+  onLoadNewer,
   pendingProcesses,
   onLoadProcess,
   runningProcesses,
@@ -217,6 +256,7 @@ export function ChatView({
   onOpenArtifact,
   onOpenArtifacts,
   onOpenPath,
+  onOpenObserverRecord,
   scheduleSeed,
   onScheduleSeedUsed,
   onConvertTodoToSchedule,
@@ -336,6 +376,22 @@ export function ChatView({
       ),
     [live],
   )
+  /** 观察记录按所属运行分组计数：那一轮的助手回答下方显示「观察记录」入口。 */
+  const observerRecordsByRun = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const record of session?.observerRecords ?? []) {
+      counts.set(record.runId, (counts.get(record.runId) ?? 0) + 1)
+    }
+    return counts
+  }, [session?.observerRecords])
+  /** 转写里已经有助手回答的运行：那一轮的入口挂在回答下方，实时区域不再重复画。 */
+  const answeredRunIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const message of transcript) {
+      if (message.kind === 'assistant' && message.runId) ids.add(message.runId)
+    }
+    return ids
+  }, [transcript])
   const filesForRun = useCallback(
     (runId: string | undefined): SessionArtifact[] => {
       if (!runId) return []
@@ -630,6 +686,12 @@ export function ChatView({
     })
   }
 
+  // 追加在下面的正文不动已有位置：新内容接在视口下方，scrollTop 不用调。
+  const loadNewer = () => {
+    if (loadingNewer) return
+    void onLoadNewer()
+  }
+
   // ── 选中正文 → 添加待办 ──────────────────────────────────────────────
   // 鼠标拖选与触摸端滑动选中走同一条路径：拖动过程中浏览器不断触发
   // selectionchange，抬手（pointerup）时选区已经就位，这里再按选区末行
@@ -811,23 +873,34 @@ export function ChatView({
               )
             }
             const files = filesForRun(message.runId)
+            const observerCount = message.runId
+              ? (observerRecordsByRun.get(message.runId) ?? 0)
+              : 0
+            const observerRunId = message.runId ?? ''
             return (
-              <AssistantMessageRow
-                message={message}
-                key={message.id}
-                focused={focusMessageId === message.id}
-                canRegenerate={!running && message.id === lastAssistantId}
-                files={files}
-                onOpenFile={onOpenArtifact}
-                onOpenAll={onOpenArtifacts}
-                {...(message.runId && runsById.has(message.runId)
-                  ? { run: runsById.get(message.runId)! }
-                  : {})}
-                onFeedback={onFeedback}
-                onReflect={onReflect}
-                onRegenerate={onRegenerate}
-                evolutionEnabled={evolutionEnabled}
-              />
+              <Fragment key={message.id}>
+                <AssistantMessageRow
+                  message={message}
+                  focused={focusMessageId === message.id}
+                  canRegenerate={!running && message.id === lastAssistantId}
+                  files={files}
+                  onOpenFile={onOpenArtifact}
+                  onOpenAll={onOpenArtifacts}
+                  {...(message.runId && runsById.has(message.runId)
+                    ? { run: runsById.get(message.runId)! }
+                    : {})}
+                  onFeedback={onFeedback}
+                  onReflect={onReflect}
+                  onRegenerate={onRegenerate}
+                  evolutionEnabled={evolutionEnabled}
+                />
+                {observerCount > 0 ? (
+                  <ObserverRecordRow
+                    count={observerCount}
+                    onOpen={() => onOpenObserverRecord?.(observerRunId)}
+                  />
+                ) : null}
+              </Fragment>
             )
           })}
 
@@ -841,6 +914,33 @@ export function ChatView({
               showReasoning={showReasoning}
             />
           ) : null}
+
+          {(() => {
+            // 还在跑或回答了的那一轮：回答没落下时，入口先挂在实时框 / 会话底部。
+            const liveRunId = live?.runId ?? process?.runId ?? ''
+            const liveCount =
+              liveRunId && !answeredRunIds.has(liveRunId)
+                ? (observerRecordsByRun.get(liveRunId) ?? 0)
+                : 0
+            const looseCount = observerRecordsByRun.get('') ?? 0
+            if (liveCount > 0) {
+              return (
+                <ObserverRecordRow
+                  count={liveCount}
+                  onOpen={() => onOpenObserverRecord?.(liveRunId)}
+                />
+              )
+            }
+            if (looseCount > 0) {
+              return (
+                <ObserverRecordRow
+                  count={looseCount}
+                  onOpen={() => onOpenObserverRecord?.('')}
+                />
+              )
+            }
+            return null
+          })()}
 
           {live?.error && !process ? (
             <div className="run-error-card" role="alert">
@@ -909,6 +1009,22 @@ export function ChatView({
             </div>
           ) : null}
 
+          {hasNewer && !showWelcome ? (
+            <button
+              type="button"
+              className="load-earlier load-newer"
+              onClick={loadNewer}
+              disabled={loadingNewer}
+            >
+              {loadingNewer ? (
+                <i className="spinner" />
+              ) : (
+                <ChevronIcon width={14} height={14} className="rotate-90" />
+              )}
+              {loadingNewer ? t("载入中…") : t("加载更新消息")}
+            </button>
+          ) : null}
+
           <div className="scroll-anchor" />
         </div>
       </div>
@@ -952,6 +1068,13 @@ export function ChatView({
             ? { onSwitchToAuto: () => onChangeApprovalMode('auto') }
             : {})}
         />
+        {modelWait ? (
+          <ModelWaitDock
+            wait={modelWait}
+            onContinue={onModelWaitContinue ?? (() => undefined)}
+            onTerminate={onModelWaitTerminate ?? (() => undefined)}
+          />
+        ) : null}
         {session && !running && (session.paused || session.canContinue) ? (
           <ContinueBar
             session={session}

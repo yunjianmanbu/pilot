@@ -1,5 +1,5 @@
 /**
- * 批次 5：左下角入口页 A（待办 / 会话记录 / 链接 / 文档 / 收藏 / 记忆）。
+ * 批次 5：左下角入口页 A（待办 / 会话记录 / 收藏 / 记忆）。
  *
  * 静态渲染真实组件（不挂载浏览器 API，useEffect 不执行），断言统一骨架确实
  * 落到了用户看得见的地方：页头 + 工具栏 + 统一搜索框 + 空态里的下一步操作。
@@ -11,7 +11,6 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { AllTodosPanel } from '../src/renderer/src/components/AllTodosPanel'
 import { FavoritesPanel } from '../src/renderer/src/components/FavoritesPanel'
-import { GlobalLibraryPanel } from '../src/renderer/src/components/GlobalLibraryPanel'
 import { KnowledgePanel } from '../src/renderer/src/components/KnowledgePanel'
 import { MemoryPanel } from '../src/renderer/src/components/MemoryPanel'
 import { setLocale, t } from '../src/renderer/src/i18n'
@@ -26,7 +25,6 @@ const read = (...parts: string[]) => readFileSync(path.join(root, ...parts), 'ut
 const components = {
   todos: read('src', 'renderer', 'src', 'components', 'AllTodosPanel.tsx'),
   knowledge: read('src', 'renderer', 'src', 'components', 'KnowledgePanel.tsx'),
-  library: read('src', 'renderer', 'src', 'components', 'GlobalLibraryPanel.tsx'),
   favorites: read('src', 'renderer', 'src', 'components', 'FavoritesPanel.tsx'),
   memory: read('src', 'renderer', 'src', 'components', 'MemoryPanel.tsx'),
 }
@@ -103,7 +101,7 @@ describe('左下角入口页 A：统一骨架', () => {
     expect(html).toContain('提交前跑 typecheck')
   })
 
-  it('会话记录与链接/文档页：搜索框同时带 unified-search', () => {
+  it('会话记录页：搜索框同时带 unified-search（链接与文档两页已移除）', () => {
     const knowledge = renderToStaticMarkup(
       <KnowledgePanel
         workspaces={[workspace]}
@@ -123,19 +121,6 @@ describe('左下角入口页 A：统一骨架', () => {
     expect(knowledge).toContain('unified-page')
     expect(knowledge).toContain('unified-search')
     expect(knowledge).toContain('knowledge-search')
-
-    for (const mode of ['links', 'documents'] as const) {
-      const html = renderToStaticMarkup(
-        <GlobalLibraryPanel
-          mode={mode}
-          workspaces={[workspace]}
-          onOpenSession={() => {}}
-          onError={() => {}}
-        />,
-      )
-      expect(html, `${mode} 缺 unified-page`).toContain('unified-page')
-      expect(html, `${mode} 缺 unified-search`).toContain('unified-search')
-    }
   })
 })
 

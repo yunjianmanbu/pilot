@@ -340,30 +340,6 @@ button.header-title:hover {
   font-variant-numeric: tabular-nums;
 }
 
-.topbar-model {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 9px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--faint);
-  font-family: var(--mono);
-  font-size: calc(11px * var(--font-scale));
-  white-space: nowrap;
-}
-
-.topbar-model:hover {
-  background: var(--hover);
-  color: var(--muted);
-}
-
-/* 状态文字用界面字体：这里只写「已连接」，不走等宽字体。 */
-.topbar-model-state {
-  font-family: inherit;
-}
-
 .topbar-icon {
   display: grid;
   place-items: center;

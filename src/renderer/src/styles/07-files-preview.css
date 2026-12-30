@@ -2046,10 +2046,6 @@
     padding: 8px calc(22px + var(--scrollbar-slot)) 16px 22px;
   }
 
-  .topbar-model {
-    display: none;
-  }
-
   .key-hint {
     display: none;
   }
@@ -2322,6 +2318,7 @@
   .stream-caret,
   .typing-dots i,
   .approval-pulse,
+  .model-wait-pulse,
   .is-spinning,
   .doc-spinner,
   .loop-stage.active .loop-stage-dot,

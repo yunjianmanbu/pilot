@@ -1,6 +1,7 @@
 import { appendFile, mkdir, readdir, readFile, rename, unlink } from 'node:fs/promises'
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs'
+import { closeSync, createReadStream, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { createInterface } from 'node:readline'
 import type { Session } from '../shared/types'
 import { writeFileAtomic } from './atomic-write'
 import { searchableText } from './search'
@@ -334,6 +335,51 @@ export class SessionStorage {
     } finally {
       closeSync(fd)
     }
+  }
+
+  /**
+   * 异步逐行读转写文件，`visit` 返回 false 就停。
+   *
+   * 同步的 `readMessagesSync` 会把整份转写一次读进内存再逐行 parse：247 MB 的会话
+   * 实测读盘 1.4 s + parse 0.55 s，期间 Electron 主进程整个卡住，界面上「点一下搜索
+   * 命中」就像卡死。这里按块异步读、每行交给调用方决定留不留，主进程的事件循环始终
+   * 能喘气，内存也只留调用方要的那几条。
+   *
+   * 返回 'missing'（没有转写文件）、'stopped'（visit 叫停）、'done'（读到文件尾）。
+   */
+  async streamMessages(
+    id: string,
+    visit: (raw: unknown) => boolean | void,
+  ): Promise<'missing' | 'stopped' | 'done'> {
+    if (!existsSync(this.messagesPath(id))) return 'missing'
+    const lines = createInterface({
+      input: createReadStream(this.messagesPath(id), {
+        encoding: 'utf8',
+        highWaterMark: 1024 * 1024,
+      }),
+      crlfDelay: Infinity,
+    })
+    let stopped = false
+    try {
+      for await (const line of lines) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        let raw: unknown
+        try {
+          raw = JSON.parse(trimmed)
+        } catch {
+          // 崩溃留下的半行：前面已经读到的消息依然有效。
+          continue
+        }
+        if (visit(raw) === false) {
+          stopped = true
+          break
+        }
+      }
+    } finally {
+      lines.close()
+    }
+    return stopped ? 'stopped' : 'done'
   }
 
   /**

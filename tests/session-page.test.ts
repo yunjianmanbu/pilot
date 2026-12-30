@@ -2,11 +2,16 @@ import { describe, expect, it } from 'vitest'
 import type { Session, StoredMessage } from '../src/shared/types'
 import {
   alignTailStart,
+  dialogueAfterStream,
+  dialogueAroundStream,
   dialoguePage,
+  dialoguePageAfter,
+  dialoguePageAround,
   isDialogueMessage,
   runMessages,
   sessionPage,
   TAIL_RUN_LIMIT,
+  type DialogueStreamWindow,
 } from '../src/main/session-page'
 import {
   buildTranscript,
@@ -513,5 +518,95 @@ describe('returning to a conversation the reader already expanded', () => {
     // Both runs hang off one question; the one written first stays first even
     // though its cache entry is newer.
     expect(restored.map((message) => message.id)).toEqual(['u1', 'c1', 'c2', 'a1'])
+  })
+})
+
+describe('streaming page reads', () => {
+  // 点一下搜索命中不能把整份转写同步读进主进程：流式收集器只留窗口里的正文，
+  // 结果必须与对全文调用 dialoguePageAround / dialoguePageAfter 完全一致。
+  function transcript(): StoredMessage[] {
+    const rows: StoredMessage[] = []
+    for (let index = 1; index <= 5; index += 1) rows.push(...turn(index))
+    // 最后一轮只有步骤、还没回答：尾部步骤要跟着最后一条正文留在页里。
+    rows.push(call('c6', 'run-6'), result('t6', 'run-6'))
+    return rows
+  }
+
+  function feed(pages: DialogueStreamWindow, rows: StoredMessage[], head: Session) {
+    let visits = 0
+    for (const row of rows) {
+      visits += 1
+      if (pages.visit(row) === false) break
+    }
+    return { page: pages.page(head), visits }
+  }
+
+  it('matches the in-memory window around every message and page size', () => {
+    const rows = transcript()
+    const session = sessionOf(rows)
+    for (const limit of [1, 2, 3, 4, 7, 12, 300]) {
+      for (const row of rows) {
+        const streamed = feed(dialogueAroundStream(row.id, limit), rows, session).page
+        const expected = dialoguePageAround(session, row.id, limit)
+        expect(streamed?.session.messages.map((message) => message.id)).toEqual(
+          expected.session.messages.map((message) => message.id),
+        )
+        expect(streamed?.hasMore).toBe(expected.hasMore)
+        expect(streamed?.hasNewer).toBe(expected.hasNewer)
+        expect(streamed?.anchorId).toBe(expected.anchorId)
+        expect(streamed?.processes).toEqual(expected.processes)
+        expect(streamed?.session.messageCount).toBe(expected.session.messageCount)
+      }
+    }
+  })
+
+  it('matches the in-memory forward page for every anchor and page size', () => {
+    const rows = transcript()
+    const session = sessionOf(rows)
+    for (const limit of [1, 2, 3, 5, 9, 300]) {
+      for (const row of rows) {
+        const streamed = feed(dialogueAfterStream(row.id, limit), rows, session).page
+        const expected = dialoguePageAfter(session, row.id, limit)
+        expect(streamed?.session.messages.map((message) => message.id)).toEqual(
+          expected.session.messages.map((message) => message.id),
+        )
+        expect(streamed?.hasMore).toBe(expected.hasMore)
+        expect(streamed?.hasNewer).toBe(expected.hasNewer)
+        expect(streamed?.processes).toEqual(expected.processes)
+      }
+    }
+  })
+
+  it('stops reading as soon as the page is full', () => {
+    const rows = transcript()
+    const session = sessionOf(rows)
+    const { page, visits } = feed(dialogueAroundStream('a1', 3), rows, session)
+    expect(page?.session.messages.map((message) => message.id)).toEqual(['u1', 'a1', 'u2'])
+    expect(visits).toBeLessThan(rows.length)
+  })
+
+  it('falls back to the first dialogue after a step hit when nothing came before', () => {
+    const rows = [call('c0', 'run-0'), result('t0', 'run-0'), ...turn(1)]
+    const session = sessionOf(rows)
+    const streamed = feed(dialogueAroundStream('t0', 3), rows, session).page
+    const expected = dialoguePageAround(session, 't0', 3)
+    expect(streamed?.session.messages.map((message) => message.id)).toEqual(['u1', 'a1'])
+    expect(streamed?.anchorId).toBe(expected.anchorId)
+    expect(streamed?.hasMore).toBe(expected.hasMore)
+    expect(streamed?.processes).toEqual(expected.processes)
+  })
+
+  it('returns an empty page for a session that has no dialogue at all', () => {
+    const rows = [call('c0', 'run-0'), result('t0', 'run-0')]
+    const streamed = feed(dialogueAroundStream('t0', 3), rows, sessionOf(rows)).page
+    expect(streamed).toMatchObject({ hasMore: false, hasNewer: false })
+    expect(streamed?.session.messages).toEqual([])
+  })
+
+  it('returns null when the hit is gone so the caller can fall back to the tail', () => {
+    const rows = transcript()
+    const session = sessionOf(rows)
+    expect(feed(dialogueAroundStream('missing', 4), rows, session).page).toBeNull()
+    expect(feed(dialogueAfterStream('missing', 4), rows, session).page).toBeNull()
   })
 })

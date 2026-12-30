@@ -1,0 +1,4 @@
+{
+  "note": "只在开发版（Pilot Dev / 从源码运行）发放与加载的内置插件 id。产品化版不打包、不展示、不可安装、不加载这几个插件；scripts/prepare-builtin-plugins.mjs 与 src/main/plugins/dev-only-gate.ts 都读这一份清单。",
+  "plugins": ["port-forward", "remote-desktop"]
+}

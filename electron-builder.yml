@@ -26,10 +26,13 @@ asarUnpack:
 # stays untouched. Listed explicitly so node_modules and build output never
 # end up inside the payload.
 extraResources:
-  # Ready-to-use plugins (worklog / healthcheck / snippet). Copied into a
-  # workspace only when the user clicks install on the plugins page, then
-  # signed with the workspace key — nothing is auto-enabled.
-  - from: builtin-plugins
+  # Ready-to-use plugins. Copied into the workspace only when the user clicks
+  # install on the plugins page, then signed with the workspace key — nothing
+  # is auto-enabled. The directory is prepared by
+  # `scripts/prepare-builtin-plugins.mjs`: dev builds get all of them, product
+  # builds drop the dev-only ones (port-forward / remote-desktop, listed in
+  # src/shared/dev-only-plugins.json) so the installer never carries them.
+  - from: build/builtin-plugins
     to: builtin-plugins
   # 内置小程序（独立业务）：装到 <workspace>/.pilot/apps/<id>，与插件分开展示。
   - from: builtin-apps

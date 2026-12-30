@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { WebSocket } from 'ws'
+import { relayDeviceInfo } from './device-info'
 
 /**
  * Outbound host channel to the Pilot cloud connector.
@@ -204,6 +205,8 @@ export class RelayHostChannel {
             key: this.key,
             protocol: PROTOCOL_VERSION,
             hostInstance: HOST_INSTANCE_ID,
+            // 中继控制台靠它显示这台电脑的机型与客户端版本（可选字段）。
+            device: relayDeviceInfo(),
             ...(this.access ? { access: this.access } : {}),
           }),
         )

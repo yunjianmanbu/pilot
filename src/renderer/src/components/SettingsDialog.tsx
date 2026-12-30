@@ -49,6 +49,7 @@ import type {
 } from "../settings-sections";
 import { settingsNavTarget } from "../settings-nav-keys";
 import { AppearanceSettings } from "./AppearanceSettings";
+import { FeedbackPanel } from "./FeedbackPanel";
 import { UserProfilePanel } from "./UserProfilePanel";
 import { CheckpointScopeSummary } from "./CheckpointScopeSummary";
 import type { EvolutionTab } from "./EvolutionHub";
@@ -180,6 +181,7 @@ export type SettingsFocus =
 
 export function SettingsDialog({
   settings,
+  version,
   workspacePath,
   onClose,
   onSaved,
@@ -197,6 +199,8 @@ export function SettingsDialog({
   workspaceCandidates = [],
 }: {
   settings: SettingsView;
+  /** 客户端版本号：只有「问题反馈」分节报告环境时写进磁盘行。 */
+  version: string;
   /** Active workspace; only decides which volume the environment panel measures. */
   workspacePath?: string | null;
   onClose: () => void;
@@ -1332,7 +1336,7 @@ export function SettingsDialog({
                   onChange={setTaskFolderMode}
                   label={t("每个任务一个文件夹")}
                   description={t(
-                    "开启后每次新建任务都在默认工作区下建一个 TASK-日期时间 目录，文件、回退点与会话都落在里面，多个任务互不干扰。关着时所有任务共用默认工作区（系统默认工作区下默认开启）。",
+                    "开启后，在默认工作区新建任务时会建一个 TASK-日期时间 目录，文件、回退点与会话都落在里面，多个任务互不干扰；自己添加的工作区不受影响，始终共用目录本身。关着时默认工作区下也共用目录（系统默认工作区下默认开启）。",
                   )}
                 />
               </div>
@@ -2226,7 +2230,7 @@ export function SettingsDialog({
               <div className="settings-subhead">
                 <strong>{t("桌面通知")}</strong>
                 <span>
-                  {t("任务完成不弹通知：侧栏该会话挂「已完成待查看」，顶部还有一条「N 个任务已完成」。")}
+                  {t("任务完成不弹通知：侧栏该会话挂「已完成待查看」。")}
                 </span>
               </div>
               <div className="toggle-list">
@@ -2284,6 +2288,23 @@ export function SettingsDialog({
               }}
             >
               <SuperPilotSettings />
+            </section>
+
+            <section
+              className="settings-section settings-section-embedded unified-section"
+              hidden={activeSection !== "feedback"}
+              ref={(element) => {
+                sectionRefs.current.feedback = element;
+              }}
+            >
+              {/* 只有真正切到这一节才挂表单：打开设置页本身不应该读一次环境信息。 */}
+              {activeSection === "feedback" ? (
+                <FeedbackPanel
+                  version={version}
+                  workspacePath={workspacePath}
+                  onError={onError}
+                />
+              ) : null}
             </section>
 
             {error ? (

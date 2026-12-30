@@ -58,6 +58,34 @@ describe('model streaming', () => {
     expect(response.reasoning).toBe('thinking')
   })
 
+  it('reports every arriving chunk as activity even without text or reasoning deltas', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        sseResponse([
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"apply_patch","arguments":"{\\"path\\":"a.txt"}"}}]}}]}\n\n',
+          'data: [DONE]\n\n',
+        ]),
+      ),
+    )
+    const onTextDelta = vi.fn()
+    const onReasoningDelta = vi.fn()
+    let activity = 0
+    await client().complete({
+      messages: [{ role: 'user', content: 'write a file' }],
+      tools: [],
+      onTextDelta,
+      onReasoningDelta,
+      onActivity: () => {
+        activity += 1
+      },
+    })
+    expect(onTextDelta).not.toHaveBeenCalled()
+    expect(onReasoningDelta).not.toHaveBeenCalled()
+    // 两个数据块各算一次活动：长工具参数流也要能让静默看守重新计时。
+    expect(activity).toBe(2)
+  })
+
   it('accepts the reasoning alias used by some providers', async () => {
     vi.stubGlobal(
       'fetch',

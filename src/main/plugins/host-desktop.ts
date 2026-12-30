@@ -17,6 +17,7 @@ import { MAC_FLAG_COMMAND, MAC_INPUT_SCRIPT, planMacInput } from './host-desktop
 import { captureViaSessionProxy, inputViaSessionProxy, sessionProxyStatus } from './mac-session-proxy'
 import { frameFingerprint, nextEncodeStep, planCapture, type CapturePlan, type EncodeStep } from './host-desktop-frame'
 import { diffTileIndexes, planTileGrid, tileRect, type TileGrid } from '../../shared/remote-desktop-tiles'
+import { SCREEN_LOCKED_MARKER } from '../../shared/remote-desktop-lock'
 import type { RemoteDesktopTile, RemoteDesktopTiles } from '../../shared/types'
 
 /**
@@ -61,6 +62,11 @@ export async function captureHostScreen(request: PluginScreenRequest): Promise<P
   // macOS 上再走一次系统自带的 screencapture 兜底，两条都拿不到才报诊断提示。
   const thumbnail = await captureThumbnail(display.id, plan)
   if (!thumbnail) throw new Error(await captureFailureMessage())
+  // 锁屏时画面由登录窗口会话代理给出（proxyFrameActive）说明输入也能走同一条路；画面来自用户
+  // 会话而屏幕锁着，说明那台电脑没装代理——这份锁屏画面能看不能点，要让控制端知道。
+  const lockState = (await screenLockedCached())
+    ? { locked: true, lockedInput: proxyFrameActive }
+    : {}
   const size = thumbnail.getSize()
   const pixels = thumbnail.toBitmap()
   const frameId = frameFingerprint(pixels, `${size.width}x${size.height}@${plan.quality}`)
@@ -74,6 +80,7 @@ export async function captureHostScreen(request: PluginScreenRequest): Promise<P
       screenHeight,
       scaleFactor,
       frameId,
+      ...lockState,
       unchanged: true,
     }
   }
@@ -100,6 +107,7 @@ export async function captureHostScreen(request: PluginScreenRequest): Promise<P
       screenHeight,
       scaleFactor,
       frameId,
+      ...lockState,
       unchanged: false,
       tiles,
     }
@@ -123,6 +131,7 @@ export async function captureHostScreen(request: PluginScreenRequest): Promise<P
     screenHeight,
     scaleFactor,
     frameId,
+    ...lockState,
     unchanged: false,
   }
 }
@@ -189,11 +198,41 @@ function encodeWithinBudget(
 let proxyFrameActive = false
 
 /**
+ * 锁屏判定的缓存时长。
+ *
+ * `ioreg` 每次都要起一个子进程，而鼠标移动每秒能来几十条；锁屏状态不会在几十毫秒里
+ * 变来变去，所以缓存两秒。解锁后最多两秒内会被当成还锁着，点一下就恢复。
+ */
+const LOCK_STATE_TTL_MS = 2_000
+let lockStateCache: { at: number; locked: boolean } | null = null
+
+/** 带缓存地读锁屏状态；非 macOS 恒为 false，不起子进程。 */
+async function screenLockedCached(): Promise<boolean> {
+  if (process.platform !== 'darwin') return false
+  const now = Date.now()
+  if (lockStateCache && now - lockStateCache.at < LOCK_STATE_TTL_MS) return lockStateCache.locked
+  const locked = await screenLockedNow()
+  lockStateCache = { at: now, locked }
+  return locked
+}
+
+/**
  * 抓一帧主屏：先 desktopCapturer；macOS 上拿不到源时依次退两步——系统自带的
  * screencapture，以及「登录窗口会话代理」（同一份 Pilot 可执行文件带 `--session-proxy`
  * 在登录窗口会话里起的实例，锁屏时只有它拿得到画面）。都拿不到返回 null，由调用方给出诊断提示。
  */
 async function captureThumbnail(displayId: number, plan: CapturePlan): Promise<Electron.NativeImage | null> {
+  // 锁屏时画面与输入都只能走登录窗口会话代理：有的 macOS 版本上 desktopCapturer 仍能
+  // 截到锁屏画面，但用户会话里的 CGEvent 进不了登录窗口——那份画面能看不能点。所以锁屏
+  // 时先问代理：代理给了画面，输入也就跟着走代理（proxyFrameActive）。
+  const locked = await screenLockedCached()
+  if (locked) {
+    const proxied = await captureMacScreenViaProxy(plan.targetWidth, plan.quality)
+    if (proxied) {
+      proxyFrameActive = true
+      return proxied
+    }
+  }
   try {
     const sources = await desktopCapturer.getSources({
       types: ['screen'],
@@ -214,10 +253,12 @@ async function captureThumbnail(displayId: number, plan: CapturePlan): Promise<E
     proxyFrameActive = false
     return direct
   }
-  const proxied = await captureMacScreenViaProxy(plan.targetWidth, plan.quality)
-  if (proxied) {
-    proxyFrameActive = true
-    return proxied
+  if (!locked) {
+    const proxied = await captureMacScreenViaProxy(plan.targetWidth, plan.quality)
+    if (proxied) {
+      proxyFrameActive = true
+      return proxied
+    }
   }
   return null
 }
@@ -255,6 +296,19 @@ async function captureMacScreen(targetWidth: number): Promise<Electron.NativeIma
     return null
   } finally {
     await rm(file, { force: true }).catch(() => undefined)
+  }
+}
+
+/**
+ * macOS 的「辅助功能」授权：没有它，JXA 的 CGEventPost 会被系统静默丢弃（不报错、点击没反应），
+ * 所以注入前先问一次。非 macOS 或读不到时按「有授权」处理，不拦本来能用的注入。
+ */
+function accessibilityTrusted(): boolean {
+  if (process.platform !== 'darwin') return true
+  try {
+    return systemPreferences.isTrustedAccessibilityClient(false)
+  } catch {
+    return true
   }
 }
 
@@ -531,21 +585,34 @@ export function sendKeysFor(key: string): string {
 
 async function injectMac(event: PluginInputEvent): Promise<{ ok: boolean }> {
   const plan = planMacInput(event)
-  if (plan.kind === 'paste') {
-    if (proxyFrameActive) {
-      throw new Error('锁屏或登录窗口里输入不了中文等无法直接映射键码的文字：请只用英文、数字和符号，或到那台电脑前解锁')
-    }
-    return pasteViaClipboard(plan.text)
-  }
   // 画面是登录窗口会话代理给的：按键与鼠标也得从那个会话注入，用户会话的 CGEvent 进不了登录窗口。
   if (proxyFrameActive) {
+    if (plan.kind === 'paste') {
+      throw new Error('锁屏或登录窗口里输入不了中文等无法直接映射键码的文字：请只用英文、数字和符号，或到那台电脑前解锁')
+    }
     try {
       await inputViaSessionProxy(plan as unknown as Record<string, unknown>)
       return { ok: true }
     } catch {
-      // 代理刚退（比如正好解锁了，launchd 换回 Aqua 实例）：退回 JXA。
+      // 代理刚退（比如正好解锁了，launchd 换回 Aqua 实例）：退回 JXA；锁屏状态别用缓存，现读一次。
+      lockStateCache = null
     }
   }
+  // 锁屏 / 停在登录窗口时，用户会话的 CGEvent 送不进 loginwindow：与其把点击丢进空处、
+  // 控制端只看到「点了没反应」，不如把原因抛回去，由控制端显示在窗口里。
+  if (await screenLockedCached()) {
+    throw new Error(
+      `被控电脑的${SCREEN_LOCKED_MARKER}，鼠标键盘进不去：请先在那台电脑上解锁（或在系统设置里关闭自动锁屏）；` +
+        '要支持锁屏时远程操作，请在那台 mac 上打开「手机连接」→「本机权限与授权」，在「登录窗口会话代理」那一行点「安装会话代理」',
+    )
+  }
+  if (!accessibilityTrusted()) {
+    throw new Error(
+      '被控 mac 还没给 Pilot 授予「辅助功能」权限，鼠标键盘会被系统丢弃：' +
+        '请在那台 mac 打开「系统设置」→「隐私与安全性」→「辅助功能」，把 Pilot 打开',
+    )
+  }
+  if (plan.kind === 'paste') return pasteViaClipboard(plan.text)
   const result = await runProcess('osascript', [
     '-l',
     'JavaScript',

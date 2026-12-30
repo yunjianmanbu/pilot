@@ -8,7 +8,7 @@
  *
  * 与 persist-roundtrip 同样两头下注：磁盘上必须能读到，新 Store 必须能回显。
  */
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -230,6 +230,34 @@ describe('默认工作区', () => {
     expect((await reopened.createSession('')).workspacePath).toBe(parent)
   })
 
+  it('用户自己添加的工作区不建任务目录：开关开着也共用目录本身', async () => {
+    const seeded = join(root, 'Documents', 'Pilot')
+    const own = join(root, 'manbu-email-workspace')
+    await mkdir(own, { recursive: true })
+    const store = new Store()
+    await store.load()
+    const parent = (await store.ensureDefaultWorkspace(seeded))!
+    const added = await store.addWorkspace(own)
+    // 系统默认工作区下开关默认开着，但只对默认工作区生效。
+    expect(store.settingsView().taskFolderMode).toBe(true)
+
+    const task = await store.createSession(added.path, { title: '开发邮箱' })
+    expect(task.workspacePath).toBe(added.path)
+    // 自己添加的目录根里没有多出 TASK-*，也没有登记子工作区。
+    expect((await readdir(added.path)).filter((name) => name.startsWith('TASK-'))).toEqual([])
+    expect(store.workspaces().some((entry) => entry.parentPath === added.path)).toBe(false)
+    // 默认工作区下仍然每个任务一个文件夹。
+    const inDefault = await store.createSession('', { title: '整理资料' })
+    expect(inDefault.workspacePath.startsWith(`${parent}`)).toBe(true)
+    expect(inDefault.workspacePath).not.toBe(parent)
+
+    const reopened = await restart()
+    expect((await reopened.createSession(added.path, { title: '重启后' })).workspacePath).toBe(
+      added.path,
+    )
+    expect((await readdir(added.path)).filter((name) => name.startsWith('TASK-'))).toEqual([])
+  })
+
   it('旧版存下的 taskFolderMode:false 没有「亲手改过」标记时，系统默认工作区下升级后仍默认勾选', async () => {
     const seeded = join(root, 'Documents', 'Pilot')
     const store = new Store()
@@ -381,5 +409,71 @@ describe('默认工作区', () => {
     expect(reopened.settings().defaultWorkspacePath).toBe(seeded)
     expect(reopened.settings().taskFolderMode).toBe(true)
     expect(reopened.defaultWorkspacePath()).toBe(seeded)
+  })
+
+  it('删会话时收掉它独占的空 TASK 目录与登记，重启后也不会再出现', async () => {
+    const seeded = join(root, 'Documents', 'Pilot')
+    const store = new Store()
+    await store.load()
+    const parent = (await store.ensureDefaultWorkspace(seeded))!
+    const task = await store.createSession(parent, { title: '整理资料' })
+    expect(task.workspacePath).not.toBe(parent)
+    expect(store.workspaces().some((w) => w.path === task.workspacePath)).toBe(true)
+
+    await store.deleteSession(task.id)
+
+    // 磁盘上是真删了，不是只把登记抹掉。
+    await expect(stat(task.workspacePath)).rejects.toThrow()
+    expect(store.workspaces().some((w) => w.path === task.workspacePath)).toBe(false)
+    expect(JSON.parse(await coreText()).workspaces.some((w: { path: string }) => w.path === task.workspacePath)).toBe(false)
+    const reopened = await restart()
+    expect(reopened.workspaces().some((w) => w.path === task.workspacePath)).toBe(false)
+  })
+
+  it('任务目录里有用户文件时删会话不删目录，文件原样保留', async () => {
+    const seeded = join(root, 'Documents', 'Pilot')
+    const store = new Store()
+    await store.load()
+    const parent = (await store.ensureDefaultWorkspace(seeded))!
+    const task = await store.createSession(parent)
+    await writeFile(join(task.workspacePath, 'notes.md'), 'keep me', 'utf8')
+
+    await store.deleteSession(task.id)
+
+    expect(await readFile(join(task.workspacePath, 'notes.md'), 'utf8')).toBe('keep me')
+    expect(store.workspaces().some((w) => w.path === task.workspacePath)).toBe(true)
+  })
+
+  it('启动时收掉无会话认领的空 TASK 目录，有会话的和非空的不动', async () => {
+    const seeded = join(root, 'Documents', 'Pilot')
+    const store = new Store()
+    await store.load()
+    const parent = (await store.ensureDefaultWorkspace(seeded))!
+    const live = await store.createSession(parent, { title: '在用的会话' })
+
+    // 老版本留下三种东西：登记过但已经没有会话的空目录、没登记的空目录、
+    // 没登记但里面写了文件的目录。会话记录真的从盘上没了再重启，模拟旧状态。
+    const legacy = await store.createSession(parent, { title: '早就删掉的会话' })
+    await rm(join(userDataDir, 'sessions', `${legacy.id}.json`), { force: true })
+    await rm(join(userDataDir, 'sessions', `${legacy.id}.messages.jsonl`), { force: true })
+    await rm(join(userDataDir, 'sessions', 'sessions.index.json'), { force: true })
+    const bare = join(parent, 'TASK-20261225-010039')
+    const kept = join(parent, 'TASK-20261225-010040')
+    await mkdir(bare, { recursive: true })
+    await mkdir(kept, { recursive: true })
+    await writeFile(join(kept, 'draft.md'), 'user file', 'utf8')
+    await writeFile(join(parent, 'TASK-20260101-000000-diary.md'), 'not a dir', 'utf8')
+
+    const reopened = await restart()
+
+    // 登记过的那份：目录与登记一起没了。
+    await expect(stat(legacy.workspacePath)).rejects.toThrow()
+    expect(reopened.workspaces().some((w) => w.path === legacy.workspacePath)).toBe(false)
+    // 没登记的空目录也没了；有文件的目录和文件本身都还在。
+    await expect(stat(bare)).rejects.toThrow()
+    expect((await stat(join(kept, 'draft.md'))).isFile()).toBe(true)
+    // 有会话认领的目录不动（哪怕它是空的）。
+    expect((await stat(live.workspacePath)).isDirectory()).toBe(true)
+    expect(reopened.workspaces().some((w) => w.path === live.workspacePath)).toBe(true)
   })
 })

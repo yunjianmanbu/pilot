@@ -172,21 +172,28 @@ describe('移除工作区', () => {
 
   it('移除工作区会连带丢掉它下面的任务目录与会话', async () => {
     const parent = join(root, 'parent')
+    const other = join(root, 'other')
     await mkdir(parent, { recursive: true })
+    await mkdir(other, { recursive: true })
     const store = new Store()
     await store.load()
     const parentRec = await store.addWorkspace(parent)
+    const otherRec = await store.addWorkspace(other)
+    // 「每个任务一个文件夹」只对默认工作区生效，而默认工作区本身不可移除：
+    // 先让任务目录长在 parent 下面，再把默认位置挪走。
+    await store.updateSettings({ defaultWorkspacePath: parentRec.path })
     await store.updateSettings({ taskFolderMode: true })
     const task = await store.createSession(parentRec.path, { title: '整理资料' })
     expect(task.workspacePath).not.toBe(parentRec.path)
 
+    await store.updateSettings({ defaultWorkspacePath: otherRec.path })
     await store.removeWorkspace(parentRec.path)
 
-    expect(store.workspaces()).toHaveLength(0)
+    expect(store.workspaces().map((workspace) => workspace.path)).toEqual([otherRec.path])
     expect(store.session(task.id)).toBeNull()
     const reopened = await restart()
     expect(reopened.session(task.id)).toBeNull()
-    expect(reopened.workspaces()).toHaveLength(0)
+    expect(reopened.workspaces().map((workspace) => workspace.path)).toEqual([otherRec.path])
     // 任务目录仍在磁盘上：移除只清 Pilot 的本地数据。
     expect(await realpath(task.workspacePath).catch(() => null)).toBeTruthy()
   })

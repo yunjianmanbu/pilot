@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   loadWorkspaceEntries,
@@ -31,6 +31,13 @@ import {
 /** Anything larger than this from a plugin pipe means the plugin is broken. */
 const MAX_STDOUT_BYTES = 2 * 1024 * 1024
 const ACTIVATE_TIMEOUT_MS = 15_000
+/**
+ * 常驻插件（隧道、远程桌面）是进程常活的：它自己退出（崩溃、被外部杀掉、系统回收）
+ * 就等于服务中断。宿主按这张表退避着把它拉回来，不必等下一次 reload 或重开会话。
+ */
+const RESIDENT_RESTART_BACKOFF_MS = [2_000, 5_000, 10_000, 30_000, 60_000]
+/** 拉起来后活过这么久才算稳定，之后再次退出时退避表从头算。 */
+const RESIDENT_STABLE_MS = 60_000
 const GRANTS_FILE = 'grants.json'
 /** Env entries matching this are never handed to plugin processes. */
 const SECRET_ENV_PATTERN = /(api[_-]?key|secret|token|password|credential)/i
@@ -176,6 +183,10 @@ export interface PluginScreenResult {
   unchanged?: boolean
   /** 分块增量：只含变化了的块，此时 `dataUrl` 为空。 */
   tiles?: RemoteDesktopTiles
+  /** true：被控端屏幕此刻锁着（锁屏 / 登录窗口）。控制端据此给锁屏解锁入口与提醒。 */
+  locked?: boolean
+  /** 锁屏时远程输入送不送得进登录窗口（登录窗口会话代理在接管）；只有 `locked` 为 true 时有意义。 */
+  lockedInput?: boolean
 }
 
 export type PluginScreenHandler = (request: PluginScreenRequest) => Promise<PluginScreenResult>
@@ -251,6 +262,28 @@ interface PluginRuntime {
   calls: number[]
   totalCalls: number
   lastError: string | null
+  /** 拉起时入口文件的 size+mtime；常驻插件靠它判断磁盘上的代码是否已换过。 */
+  entryStamp: string
+  /** 进程拿到的那份 grant.config 的指纹；保存配置后靠它判断要不要重启换新配置。 */
+  activatedConfig: string
+  /** 最近一次激活成功的时刻，用来判断这次崩溃算不算「起来了又马上挂」。 */
+  readyAt: number
+}
+
+/** grant.config 的稳定指纹：键排序后序列化，键的顺序不同不算变化。 */
+function configSignature(config: Record<string, unknown> | undefined): string {
+  const entries = Object.entries(config ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return JSON.stringify(entries)
+}
+
+/** 入口文件的 size+mtimeMs 快照；读不到时返回空串（调用方按「不变」处理）。 */
+async function entryStampOf(entry: string): Promise<string> {
+  try {
+    const info = await stat(entry)
+    return `${info.size}:${Math.round(info.mtimeMs)}`
+  } catch {
+    return ''
+  }
 }
 
 /**
@@ -310,6 +343,12 @@ export class PluginHost {
   private kinds = new Map<string, WorkspacePluginKind>()
   private invalid: { id: string; error: string }[] = []
   private runtimes = new Map<string, PluginRuntime>()
+  /**
+   * 正在握手的激活请求。常驻插件在启用时后台拉起，几乎同时又会有人来问
+   * 状态 / 调路由，不同步就是对同一个 id 起两个进程，后写的那个把前一个挤出
+   * 注册表，`ensureReady` 就会看到「did not start」。
+   */
+  private starting = new Map<string, Promise<PluginStatus>>()
   private grants: PluginGrants = {}
   private signatures = new Map<string, PluginSignature>()
   private policy: SignaturePolicy = DEFAULT_SIGNATURE_POLICY
@@ -317,6 +356,9 @@ export class PluginHost {
   private sequence = 0
   /** One timer set per plugin: rebuilt whenever grants or manifests change. */
   private schedules = new Map<string, NodeJS.Timeout[]>()
+  /** 常驻插件崩溃后的自动拉起计时器，以及当前处在退避表的第几格。 */
+  private restarts = new Map<string, NodeJS.Timeout>()
+  private restartAttempts = new Map<string, number>()
   /** Pending KV writes per plugin, so two rapid `host.store.set` calls serialize. */
   private storeWrites = new Map<string, Promise<void>>()
 
@@ -366,7 +408,11 @@ export class PluginHost {
     for (const id of [...this.runtimes.keys()]) {
       if (!this.manifests.has(id) || !this.grantFor(id).enabled) await this.deactivate(id)
     }
+    for (const id of [...this.restarts.keys()]) {
+      if (!this.manifests.has(id) || !this.grantFor(id).enabled) this.cancelRestart(id)
+    }
     this.restartSchedules()
+    this.startResident()
   }
 
   /** Trust anchors this workspace accepts, plus the active policy. */
@@ -435,6 +481,7 @@ export class PluginHost {
     await writeFile(join(dir, GRANTS_FILE), `${JSON.stringify(this.grants, null, 2)}\n`, 'utf8')
     if (!grant.enabled) await this.deactivate(id)
     this.restartSchedules()
+    if (grant.enabled) this.startResident()
   }
 
   /** Current grant for `id` (enabled flag, permissions and config values). */
@@ -464,12 +511,14 @@ export class PluginHost {
       }
     }
     const current = this.grantFor(id)
+    // 先停掉旧进程再写授权：setGrant 里的 startResident 看到旧进程还在跑，
+    // 就不会用新配置拉起它，结果保存后还得手动停用/启用一次才生效。
+    const running = Boolean(this.runtimes.get(id))
+    if (running) await this.deactivate(id)
     await this.setGrant(id, { ...current, config: next })
     // Restart so the new values reach the plugin process now, not next reboot.
-    if (this.runtimes.get(id)?.ready) {
-      await this.deactivate(id)
-      await this.activate(id)
-    }
+    // （setGrant 已经为常驻插件后台拉起，这里的 activate 会并到同一个启动上。）
+    if (running) await this.activate(id)
     return this.grantFor(id)
   }
 
@@ -544,6 +593,18 @@ export class PluginHost {
 
   /** Start the plugin process and complete its activation handshake. */
   async activate(id: string): Promise<PluginStatus> {
+    const pending = this.starting.get(id)
+    if (pending) return pending
+    const task = this.startPlugin(id)
+    this.starting.set(id, task)
+    try {
+      return await task
+    } finally {
+      if (this.starting.get(id) === task) this.starting.delete(id)
+    }
+  }
+
+  private async startPlugin(id: string): Promise<PluginStatus> {
     const manifest = await this.manifest(id)
     const existing = this.runtimes.get(id)
     if (existing?.ready) return this.statusOf(manifest)
@@ -573,6 +634,7 @@ export class PluginHost {
     const stateDir = join(this.stateRoot(), manifest.id)
     await mkdir(stateDir, { recursive: true })
     const entry = join(dir, manifest.entry)
+    const entryStamp = await entryStampOf(entry)
     const child = spawn(this.options.nodePath ?? process.execPath, [entry], {
       cwd: dir,
       env: this.childEnv(manifest, stateDir),
@@ -589,6 +651,9 @@ export class PluginHost {
       calls: [],
       totalCalls: 0,
       lastError: null,
+      entryStamp,
+      activatedConfig: configSignature(grant.config),
+      readyAt: 0,
     }
     this.runtimes.set(id, runtime)
     child.stdout.setEncoding('utf8')
@@ -597,10 +662,14 @@ export class PluginHost {
     child.stderr.on('data', () => {
       // Plugin stderr is diagnostic only; the last error surfaces in status().
     })
-    child.on('error', (error) => this.fail(runtime, error.message))
+    child.on('error', (error) => {
+      this.fail(runtime, error.message)
+      this.scheduleRestart(manifest, runtime)
+    })
     child.on('exit', (code, signal) => {
       const reason = signal ? `signal ${signal}` : `code ${String(code)}`
       this.fail(runtime, `plugin process exited (${reason})`)
+      this.scheduleRestart(manifest, runtime)
     })
     try {
       await this.invoke(runtime, 'plugin.activate', {
@@ -621,6 +690,7 @@ export class PluginHost {
         stateDir,
       }, ACTIVATE_TIMEOUT_MS)
       runtime.ready = true
+      runtime.readyAt = Date.now()
     } catch (error) {
       this.fail(runtime, error instanceof Error ? error.message : String(error))
       throw error instanceof PluginError ? error : new PluginError(String(error), 502)
@@ -655,6 +725,7 @@ export class PluginHost {
   }
 
   async deactivate(id: string): Promise<void> {
+    this.cancelRestart(id)
     const runtime = this.runtimes.get(id)
     if (!runtime) return
     this.runtimes.delete(id)
@@ -662,9 +733,41 @@ export class PluginHost {
   }
 
   async stopAll(): Promise<void> {
+    for (const id of [...this.restarts.keys()]) this.cancelRestart(id)
     const runtimes = [...this.runtimes.values()]
     this.runtimes.clear()
     for (const runtime of runtimes) this.shutdown(runtime, 'host stopping')
+  }
+
+  /**
+   * 常驻插件进程退出后按退避表重新拉起。只在它仍属于当前注册表、仍被启用时拉：
+   * 主动停用、宿主关闭、重新加载时的重启都会先把 runtime 从注册表里摘掉，这里自然跳过。
+   */
+  private scheduleRestart(manifest: PluginManifest, runtime: PluginRuntime): void {
+    if (!manifest.resident) return
+    if (this.runtimes.get(manifest.id) !== runtime) return
+    if (!this.grantFor(manifest.id).enabled) return
+    if (this.restarts.has(manifest.id)) return
+    const stable = runtime.readyAt > 0 && Date.now() - runtime.readyAt >= RESIDENT_STABLE_MS
+    const attempt = stable ? 0 : (this.restartAttempts.get(manifest.id) ?? 0)
+    const delay = RESIDENT_RESTART_BACKOFF_MS[Math.min(attempt, RESIDENT_RESTART_BACKOFF_MS.length - 1)]
+    this.restartAttempts.set(manifest.id, attempt + 1)
+    const timer = setTimeout(() => {
+      this.restarts.delete(manifest.id)
+      if (this.runtimes.get(manifest.id) !== runtime) return
+      if (!this.manifests.has(manifest.id) || !this.grantFor(manifest.id).enabled) return
+      if (this.runtimes.get(manifest.id)?.ready) return
+      void this.activate(manifest.id).catch(() => undefined)
+    }, delay)
+    timer.unref?.()
+    this.restarts.set(manifest.id, timer)
+  }
+
+  private cancelRestart(id: string): void {
+    const timer = this.restarts.get(id)
+    if (timer) clearTimeout(timer)
+    this.restarts.delete(id)
+    this.restartAttempts.delete(id)
   }
 
   private shutdown(runtime: PluginRuntime, reason: string): void {
@@ -923,6 +1026,46 @@ export class PluginHost {
     const scheduled = manifest.triggers.filter((trigger) => trigger.event === 'schedule')
     for (const trigger of scheduled) await this.fireSchedule(id, trigger, { manual: true })
     return scheduled.length
+  }
+
+  /**
+   * Start enabled `resident: true` plugins right away.
+   *
+   * Everything else is lazy (first request / first tool call wakes it), which is
+   * wrong for a tunnel: the plugin process owns the outbound connection, so it
+   * has to be running before anyone asks for its status. Failures stay in the
+   * runtime's state/lastError, so a broken plugin cannot make reload() throw.
+   */
+  private startResident(): void {
+    for (const manifest of this.manifests.values()) {
+      if (!manifest.resident) continue
+      if (!this.grantFor(manifest.id).enabled) continue
+      if (this.runtimes.get(manifest.id)?.ready) {
+        void this.restartIfStale(manifest, this.runtimes.get(manifest.id)!).catch(() => undefined)
+        continue
+      }
+      void this.activate(manifest.id).catch(() => undefined)
+    }
+  }
+
+  /**
+   * 常驻插件是进程常活的：`reload()` 只重读清单和授权，不会让它换代码，
+   * 也不会把新的 `config` 递进去。这里补上两样判断，命中任何一样就停掉旧进程再拉起：
+   * - 入口文件被覆盖（内置插件同步、升级）→ 新代码生效；
+   * - `grants.json` 里的配置变了（插件页点保存走 reload）→ 新配置生效，
+   *   不必再手动停用/启用一次。
+   */
+  private async restartIfStale(manifest: PluginManifest, runtime: PluginRuntime): Promise<void> {
+    const configChanged = runtime.activatedConfig !== configSignature(this.grantFor(manifest.id).config)
+    let entryChanged = false
+    if (runtime.entryStamp) {
+      const stamp = await entryStampOf(join(runtime.dir, manifest.entry))
+      entryChanged = Boolean(stamp) && stamp !== runtime.entryStamp
+    }
+    if (!configChanged && !entryChanged) return
+    if (this.runtimes.get(manifest.id) !== runtime) return
+    await this.deactivate(manifest.id)
+    await this.activate(manifest.id)
   }
 
   /** (Re)build the timer set behind `schedule` triggers. Idempotent. */

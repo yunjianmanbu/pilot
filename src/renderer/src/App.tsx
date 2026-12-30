@@ -9,6 +9,7 @@ import type {
   MessageDelivery,
   MessageOptions,
   MessageSearchHit,
+  ObserverRecord,
   QualityState,
   RemoteEnrollSelfResult,
   RemoteHostView,
@@ -54,6 +55,7 @@ import { ChangeReviewPanel } from "./components/ChangeReviewPanel";
 import { BrowserAccountsPanel } from "./components/BrowserAccountsPanel";
 import { SessionAccountBar } from "./components/SessionAccountBar";
 import { ChatView } from "./components/ChatView";
+import type { ModelWaitNotice } from "./components/chat/model-wait";
 import { RemoteChatView } from "./components/RemoteChatView";
 import { RemotePairDialog } from "./components/RemotePairDialog";
 import { RemoteDesktopDialog } from "./components/RemoteDesktopDialog";
@@ -91,7 +93,6 @@ import {
 } from "./components/SkillsPanel";
 import { AllTodosPanel } from "./components/AllTodosPanel";
 import { AllScheduledPanel } from "./components/AllScheduledPanel";
-import { GlobalLibraryPanel } from "./components/GlobalLibraryPanel";
 import { KnowledgePanel } from "./components/KnowledgePanel";
 import { MemoryPanel } from "./components/MemoryPanel";
 import { ModelPanel } from "./components/ModelPanel";
@@ -103,7 +104,6 @@ import { RunTrailDialog } from "./components/RunTrailDialog";
 import { SessionReportDialog } from "./components/SessionReportDialog";
 import { SelectMenu } from "./components/SelectMenu";
 import type { ResourceTab } from "./session-resources";
-import { FeedbackDialog } from "./components/FeedbackDialog";
 import {
   SettingsDialog,
   type SettingsFocus,
@@ -373,6 +373,10 @@ export function App() {
   const [reportOpen, setReportOpen] = useState(false);
   const [activeRuns, setActiveRuns] = useState<Record<string, boolean>>({});
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  /** 模型调用静默提醒：按会话记最近一次，收到新的运行事件或用户选择后清掉。 */
+  const [modelWaits, setModelWaits] = useState<
+    Record<string, ModelWaitNotice>
+  >({});
   const [runErrors, setRunErrors] = useState<Record<string, string>>({});
   const [notices, setNotices] = useState<NoticeEntry[]>([]);
   const [noticesOpen, setNoticesOpen] = useState(false);
@@ -408,7 +412,6 @@ export function App() {
     boolean | null
   >(null);
   const [onboardingRunning, setOnboardingRunning] = useState(false);
-  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [settingsFocus, setSettingsFocus] = useState<SettingsFocus>(null);
 
   /**
@@ -492,6 +495,16 @@ export function App() {
     text: string;
   } | null>(null);
   const [sessionHasMore, setSessionHasMore] = useState(false);
+  /**
+   * 以搜索命中为锚的窗口后面还有正文：底部给一个「加载更新消息」。
+   * 记着是哪个会话的窗口，切走或换成最新一页就不会把旧会话的状态带过来。
+   */
+  const [sessionNewer, setSessionNewer] = useState<{
+    sessionId: string;
+    hasNewer: boolean;
+  }>({ sessionId: "", hasNewer: false });
+  const sessionHasNewer =
+    sessionNewer.hasNewer && session?.id === sessionNewer.sessionId;
   /** Runs whose steps a dialogue page left out; each loads when its box opens. */
   const [pendingProcesses, setPendingProcesses] = useState<
     SessionProcessSummary[]
@@ -525,6 +538,7 @@ export function App() {
     [runningProcesses, sessions, activeWorkspace, session],
   );
   const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [loadingNewer, setLoadingNewer] = useState(false);
   const [continuing, setContinuing] = useState(false);
   const [companionOpen, setCompanionOpen] = useState(false);
   /** A phone waiting for this window to allow or reject the connection. */
@@ -560,10 +574,11 @@ export function App() {
     workspacePath?: string
     /** 打开时预选的范围；从工作区打开固定停在「整个工作区」。 */
     scope?: "run" | "session" | "workspace"
+    /** 从某一轮下方的「观察记录」入口或续接上一次对话打开时带上：那一轮运行的 id。 */
+    runId?: string
+    /** 打开时恢复到问答列表里的观察记录（那一轮已经问过的问答，按时间正序）。 */
+    records?: ObserverRecord[]
   } | null>(null);
-  const openObserver = useCallback((sessionId: string, title: string) => {
-    setObserver({ sessionId, title });
-  }, []);
   /** 工作区右键「问答」：观察者以整个工作区为范围打开，不切当前会话。 */
   const openWorkspaceObserver = useCallback(
     (workspace: { path: string; name: string }) => {
@@ -629,6 +644,10 @@ export function App() {
    */
   const loadedRuns = useRef(new Map<string, Map<string, CachedRun>>());
   const sessionHasMoreRef = useRef(false);
+  const sessionNewerRef = useRef<{ sessionId: string; hasNewer: boolean }>({
+    sessionId: "",
+    hasNewer: false,
+  });
   const sessionSeq = useRef<Record<string, number>>({});
   const detailSeq = useRef(0);
   const sessionsSeq = useRef<Record<string, number>>({});
@@ -650,6 +669,72 @@ export function App() {
     sessionRef.current = session;
   }, [session]);
 
+  /**
+   * 从会话的观察记录里挑出某一轮的问答，按提问先后排好给面板恢复对话。
+   * runId 省略时取最近一条记录所属的那一轮（落盘时最近的在前）。
+   */
+  const observerRecordsForRun = useCallback(
+    (target: Session | null, runId?: string): ObserverRecord[] => {
+      const all = target?.observerRecords ?? [];
+      if (all.length === 0) return [];
+      const anchor = runId ?? all[0]?.runId ?? '';
+      return all
+        .filter((record) => record.runId === anchor)
+        .sort((left, right) => left.askedAt.localeCompare(right.askedAt));
+    },
+    [],
+  );
+  /** 侧栏、小卡通入口：开面板时续上最近一轮问过的对话，关掉再开不丢。 */
+  const openObserver = useCallback(
+    (sessionId: string, title: string) => {
+      const current = sessionRef.current;
+      const records =
+        current && current.id === sessionId ? observerRecordsForRun(current) : [];
+      const last = records[records.length - 1];
+      setObserver({
+        sessionId,
+        title,
+        ...(records.length > 0 ? { runId: records[0]?.runId ?? '', records } : {}),
+        ...(last ? { scope: last.scope } : {}),
+      });
+    },
+    [observerRecordsForRun],
+  );
+  /** 点开某一轮下方的「观察记录」：恢复那一轮的观察者对话，不切当前会话。 */
+  const openObserverRecord = useCallback(
+    (sessionId: string, title: string, runId: string) => {
+      const current = sessionRef.current;
+      const records =
+        current && current.id === sessionId ? observerRecordsForRun(current, runId) : [];
+      const last = records[records.length - 1];
+      setObserver({
+        sessionId,
+        title,
+        runId,
+        records,
+        ...(last ? { scope: last.scope } : {}),
+      });
+    },
+    [observerRecordsForRun],
+  );
+  /** 观察者问答落盘后立刻并进当前会话：该轮下方的「观察记录」入口不用刷新就出现。 */
+  const onObserverRecorded = useCallback(
+    (sessionId: string) => (record: ObserverRecord) => {
+      setSession((previous) =>
+        previous && previous.id === sessionId
+          ? {
+              ...previous,
+              observerRecords: [
+                record,
+                ...(previous.observerRecords ?? []).filter((item) => item.id !== record.id),
+              ],
+            }
+          : previous,
+      );
+    },
+    [],
+  );
+
   useEffect(() => {
     if (session) lastSessionRef.current = session;
   }, [session]);
@@ -662,6 +747,14 @@ export function App() {
     sessionHasMoreRef.current = value;
     setSessionHasMore(value);
   }, []);
+
+  const setSessionHasNewerFor = useCallback(
+    (sessionId: string, hasNewer: boolean) => {
+      sessionNewerRef.current = { sessionId, hasNewer };
+      setSessionNewer({ sessionId, hasNewer });
+    },
+    [],
+  );
 
   /**
    * 界面上唯一的提示出口：只写铃铛历史，不弹任何浮层。
@@ -706,11 +799,17 @@ export function App() {
   );
 
   /**
+   * 远程桌面插件只在开发版发放：产品化版不给出入口（即使对端是开发版、已就绪）。
+   */
+  const remoteDesktopOpen = buildChannel === "dev";
+
+  /**
    * 右键「远程桌面」：桌面端让主进程开一个可最小化的独立窗口（不挡主界面）；
    * 只有网页版（开不了应用窗口，桥返回 false）才退回主界面里的浮层。
    */
   const openRemoteDesktopWindow = useCallback(
     async (host: RemoteHostView) => {
+      if (!remoteDesktopOpen) return;
       try {
         if (await window.pilot.openRemoteDesktop(host.id)) return;
       } catch (reason: unknown) {
@@ -719,7 +818,7 @@ export function App() {
       }
       setRemoteDesktopHost(host);
     },
-    [showError],
+    [remoteDesktopOpen, showError],
   );
 
   /**
@@ -968,6 +1067,8 @@ export function App() {
           if (next) {
             setSession({ ...next, messages });
             if (!sameSession) setSessionHasMoreBoth(page?.hasMore ?? false);
+            // 最新一页已经到会话末尾，没有「更新消息」可加载。
+            setSessionHasNewerFor(sessionId, false);
           } else {
             setSession(null);
             setSessionHasMoreBoth(page?.hasMore ?? false);
@@ -1022,7 +1123,7 @@ export function App() {
         return null;
       }
     },
-    [setSessionHasMoreBoth, showError],
+    [setSessionHasMoreBoth, setSessionHasNewerFor, showError],
   );
 
   const loadEarlier = useCallback(async (): Promise<boolean> => {
@@ -1079,6 +1180,61 @@ export function App() {
       setLoadingEarlier(false);
     }
   }, [loadingEarlier, notify, setSessionHasMoreBoth]);
+
+  /**
+   * 承接以搜索命中为锚的窗口：把窗口之后的一页正文接在下面。
+   * 和 loadEarlier 同构，只是方向相反，锚点是窗口里最后一条消息。
+   */
+  const loadNewer = useCallback(async (): Promise<boolean> => {
+    const current = sessionRef.current;
+    if (!current || loadingNewer) return false;
+    const known = sessionNewerRef.current;
+    if (known.sessionId !== current.id || !known.hasNewer) return false;
+    const last = current.messages[current.messages.length - 1];
+    if (!last) return false;
+    setLoadingNewer(true);
+    try {
+      const page: SessionPage | null = await window.pilot.getSessionPage(
+        current.id,
+        undefined,
+        EARLIER_DIALOGUE_LIMIT,
+        { dialogue: true, after: last.id },
+      );
+      if (!page) return false;
+      const current_ = sessionRef.current;
+      if (!current_ || current_.id !== current.id) return false;
+      const existing = new Set(current_.messages.map((message) => message.id));
+      const newer = page.session.messages.filter(
+        (message) => !existing.has(message.id),
+      );
+      if (newer.length === 0) {
+        setSessionHasNewerFor(current.id, false);
+        return false;
+      }
+      const merged = [...current_.messages, ...newer];
+      const cachedRuns = loadedRuns.current.get(current.id);
+      const restored =
+        cachedRuns && cachedRuns.size > 0
+          ? restoreCachedRuns(merged, cachedRuns)
+          : merged;
+      setSession({ ...current_, messages: restored });
+      const loadedRunIds = runsWithSteps(restored);
+      setPendingProcesses((previous) =>
+        mergePendingProcesses(
+          previous,
+          processPlaceholders(page.processes ?? [], restored),
+          loadedRunIds,
+        ),
+      );
+      setSessionHasNewerFor(current.id, page.hasNewer ?? false);
+      return true;
+    } catch (caught) {
+      notify(errorMessage(caught), "error");
+      return false;
+    } finally {
+      setLoadingNewer(false);
+    }
+  }, [loadingNewer, notify, setSessionHasNewerFor]);
 
   /** Load one run's execution steps when its placeholder expands. */
   const loadProcess = useCallback(
@@ -1309,6 +1465,7 @@ export function App() {
       setLiveRuns({});
       setActiveRuns({});
       setApprovals([]);
+      setModelWaits({});
       setRunErrors({});
       setSessionLoading(Boolean(data.activeSession));
       setFocusMessageId(null);
@@ -1517,9 +1674,23 @@ export function App() {
         }
       }
       switch (event.type) {
+        case "model.waiting": {
+          const sessionId = event.sessionId;
+          setModelWaits((previous) => ({
+            ...previous,
+            [sessionId]: {
+              runId: event.runId,
+              waitedMs: event.waitedMs,
+              intervalMs: event.intervalMs,
+              promptedAt: Date.now(),
+            },
+          }));
+          return;
+        }
         case "run.started": {
           const sessionId = event.sessionId;
           setActiveRuns((previous) => ({ ...previous, [sessionId]: true }));
+          setModelWaits((previous) => omit(previous, sessionId));
           setRunErrors((previous) => omit(previous, sessionId));
           setLiveRuns((previous) => ({
             ...previous,
@@ -1797,6 +1968,7 @@ export function App() {
             }
             const next = await loadSession(sessionId);
             setLiveRuns((previous) => omit(previous, sessionId));
+            setModelWaits((previous) => omit(previous, sessionId));
             setRunErrors((previous) => omit(previous, sessionId));
             const workspacePath =
               next?.workspacePath ?? activeWorkspaceRef.current;
@@ -1830,6 +2002,7 @@ export function App() {
             await markUnreadRef.current?.(sessionId, "failed");
             const next = await loadSession(sessionId);
             setLiveRuns((previous) => omit(previous, sessionId));
+            setModelWaits((previous) => omit(previous, sessionId));
             const workspacePath =
               next?.workspacePath ?? activeWorkspaceRef.current;
             if (workspacePath) {
@@ -3568,6 +3741,25 @@ export function App() {
     }
   }, [notify]);
 
+  /** 「继续等待」或 20 秒无操作：收起本次提醒，静默满下一个阈值会再提醒。 */
+  const dismissModelWait = useCallback(() => {
+    const sessionId = activeSessionRef.current;
+    if (!sessionId) return;
+    setModelWaits((previous) => omit(previous, sessionId));
+  }, []);
+
+  /** 「终止任务」：用户明确点了，不再二次确认，直接中止本轮。 */
+  const terminateModelWait = useCallback(async () => {
+    const sessionId = activeSessionRef.current;
+    if (!sessionId) return;
+    setModelWaits((previous) => omit(previous, sessionId));
+    try {
+      await window.pilot.cancelRun(sessionId);
+    } catch (error) {
+      notify(errorMessage(error), "error");
+    }
+  }, [notify]);
+
   const pauseRun = useCallback(async () => {
     const sessionId = activeSessionRef.current;
     if (!sessionId) return;
@@ -3700,7 +3892,11 @@ export function App() {
   }, [loadSession, notify]);
 
   const revealSession = useCallback(
-    async (target: Session, messageId?: string): Promise<void> => {
+    async (
+      target: Session,
+      messageId?: string,
+      page?: SessionPage | null,
+    ): Promise<void> => {
       setView("chat");
       setReviewReportOpen(false);
       const root = workspaceRootOf(target);
@@ -3724,21 +3920,51 @@ export function App() {
       activeSessionRef.current = target.id;
       setActiveSessionId(target.id);
       setSessionLoading(true);
-      setFocusMessageId(messageId ?? null);
-      // Search hits and notifications may point outside the newest page, so
-      // load the full transcript before scrolling to the target message.
-      setSession(target);
-      setSessionHasMoreBoth(false);
+      // 搜索命中带回来的是一段正文窗口（`page`），不是整条转写：只把这一页放进
+      // 窗口，跳过的执行步骤由占位框按需展开。没有窗口时才把整份会话摆上来。
+      setFocusMessageId(page?.anchorId ?? messageId ?? null);
+      if (page) {
+        const cachedRuns = loadedRuns.current.get(target.id);
+        const messages =
+          cachedRuns && cachedRuns.size > 0
+            ? restoreCachedRuns(target.messages, cachedRuns)
+            : target.messages;
+        setSession({ ...target, messages });
+        setPendingProcesses(
+          mergePendingProcesses(
+            [],
+            processPlaceholders(page.processes ?? [], messages),
+            runsWithSteps(messages),
+          ),
+        );
+        setSessionHasMoreBoth(page.hasMore);
+        setSessionHasNewerFor(target.id, page.hasNewer ?? false);
+      } else {
+        setSession(target);
+        setSessionHasMoreBoth(false);
+        setSessionHasNewerFor(target.id, false);
+      }
       setSessionLoading(false);
-      setSessions((previous) =>
-        previous.some((entry) => entry.id === target.id)
-          ? previous.map((entry) =>
-              entry.id === target.id ? summaryOf(target) : entry,
-            )
-          : [summaryOf(target), ...previous],
-      );
+      setSessions((previous) => {
+        const summary = summaryOf(target);
+        const existing = previous.find((entry) => entry.id === target.id);
+        // 窗口里只有命中附近那几页正文：条数沿用已有的会话摘要（没有摘要时用会话
+        // 自己的消息总数），别把窗口条数当成整条会话的计数。
+        const next: SessionSummary = existing
+          ? {
+              ...summary,
+              messageCount: existing.messageCount,
+              instructionCount: existing.instructionCount,
+            }
+          : page
+            ? { ...summary, messageCount: page.session.messageCount }
+            : summary;
+        return existing
+          ? previous.map((entry) => (entry.id === target.id ? next : entry))
+          : [next, ...previous];
+      });
     },
-    [loadDetail, setSessionHasMoreBoth],
+    [loadDetail, setSessionHasMoreBoth, setSessionHasNewerFor],
   );
 
   useEffect(
@@ -3746,11 +3972,22 @@ export function App() {
       window.pilot.onFocusSession((sessionId) => {
         void (async () => {
           try {
-            const target =
-              sessionRef.current?.id === sessionId
-                ? sessionRef.current
-                : await window.pilot.getSession(sessionId);
-            if (target) await revealSession(target);
+            // 同样是「从外面跳进一个会话」：只取最新一页正文，不把整条转写
+            // （含几十 MB 工具输出）拉进渲染进程，否则大1 会话点一下就卡死。
+            let target: Session | null = null;
+            let page: SessionPage | null = null;
+            if (sessionRef.current?.id === sessionId) {
+              target = sessionRef.current;
+            } else {
+              page = await window.pilot.getSessionPage(
+                sessionId,
+                undefined,
+                SESSION_PAGE_SIZE,
+                { dialogue: true },
+              );
+              target = page?.session ?? null;
+            }
+            if (target) await revealSession(target, undefined, page);
           } catch (error) {
             notify(errorMessage(error), "error");
           }
@@ -3763,14 +4000,17 @@ export function App() {
     (sessionId: string, messageId: string) => {
       void (async () => {
         try {
-          const current = sessionRef.current;
-          const target =
-            current?.id === sessionId &&
-            current.messages.some((message) => message.id === messageId)
-              ? current
-              : await window.pilot.getSession(sessionId);
+          // 只取命中附近的一页正文（没有工具输出）。旧做法 getSession 会先把整条
+          // 转写拉进渲染进程再渲染，大1 会话（含几十 MB 工具输出）点一下就卡死。
+          const page = await window.pilot.getSessionAround(
+            sessionId,
+            messageId,
+            SESSION_PAGE_SIZE,
+            { dialogue: true },
+          );
+          const target = page?.session ?? null;
           if (!target) throw new Error(t("会话不存在，可能已被删除"));
-          await revealSession(target, messageId);
+          await revealSession(target, messageId, page);
         } catch (error) {
           notify(errorMessage(error), "error");
         }
@@ -4907,14 +5147,6 @@ export function App() {
         run: () => openUpdates(),
       },
       {
-        id: "feedback",
-        title: t("问题反馈"),
-        group: act,
-        keywords: ["feedback", "bug", "issue"],
-        icon: <FeedbackIcon width={16} height={16} />,
-        run: () => setFeedbackOpen(true),
-      },
-      {
         id: "export-pack",
         title: t("导出工作区包"),
         group: act,
@@ -4953,20 +5185,6 @@ export function App() {
         "knowledge",
         <BookOpenIcon width={16} height={16} />,
         ["knowledge", "search", "library"],
-      ),
-      viewCommand(
-        "view-links",
-        t("链接"),
-        "links",
-        <LinkIcon width={16} height={16} />,
-        ["link", "url"],
-      ),
-      viewCommand(
-        "view-documents",
-        t("文档"),
-        "documents",
-        <FilesIcon width={16} height={16} />,
-        ["document", "office", "file"],
       ),
       viewCommand(
         "view-memory",
@@ -5120,6 +5338,9 @@ export function App() {
   const activeApprovals = approvals.filter(
     (entry) => entry.sessionId === activeSessionId,
   );
+  const activeModelWait = activeSessionId
+    ? modelWaits[activeSessionId]
+    : undefined;
   const activeRunError = activeSessionId
     ? runErrors[activeSessionId]
     : undefined;
@@ -5408,7 +5629,6 @@ export function App() {
           sessions={sessions}
           activeSession={activeSessionId}
           view={view}
-          feedbackOpen={feedbackOpen}
           version={version}
           update={update}
           updateOpen={updateOpen}
@@ -5418,13 +5638,11 @@ export function App() {
           todoCount={sessions.reduce((sum, entry) => sum + entry.todoCount, 0)}
           scheduledCount={scheduledCount}
           onSelectSession={selectSession}
-          onOpenUnreadSession={(target) => openSessionById(target.id)}
           onDeleteSession={(target) => void deleteSession(target)}
           onObserveSession={(target) => openObserver(target.id, target.title)}
           onAskWorkspace={openWorkspaceObserver}
           onOpenSearchHit={openSearchHit}
           onView={setView}
-          onOpenFeedback={() => setFeedbackOpen(true)}
           onOpenUpdate={openUpdates}
           onCloseUpdate={closeUpdates}
           onCheckUpdate={checkForUpdates}
@@ -5450,7 +5668,11 @@ export function App() {
           onDisconnectRemote={(hostId) => void disconnectRemoteHost(hostId)}
           onRemoveRemote={(host) => void removeRemoteHost(host)}
           onSetRemoteReverse={(hostId, enabled) => void setRemoteReverse(hostId, enabled)}
-          onOpenRemoteDesktop={(host) => void openRemoteDesktopWindow(host)}
+          onOpenRemoteDesktop={
+            remoteDesktopOpen
+              ? (host) => void openRemoteDesktopWindow(host)
+              : undefined
+          }
           onSelectRemoteSession={selectRemoteSession}
           onDeleteRemoteSession={(hostId, target) => void deleteRemoteSession(hostId, target)}
         />
@@ -5533,11 +5755,7 @@ export function App() {
                               ? t("全部定时任务")
                               : view === "knowledge"
                                 ? t("全局会话")
-                                : view === "links"
-                                  ? t("全局链接")
-                                  : view === "documents"
-                                    ? t("全局文档")
-                                    : view === "favorites"
+                                : view === "favorites"
                                       ? t("收藏")
                                       : view === "plugins"
                                       ? t("插件")
@@ -5586,25 +5804,6 @@ export function App() {
                     maxListWidth={320}
                   />
                 ) : null}
-
-                {/* 模型服务状态：只说连没连，模型名称由左边的下拉负责。点它落到
-                    「模型」页而不是设置弹框：API Key、模型列表、测速都在那一页，
-                    设置弹框里没有密钥输入框。先关弹框，否则旧弹框会盖在新页面上。 */}
-                <button
-                  type="button"
-                  className="topbar-model"
-                  onClick={openKeyEntry}
-                  title={
-                    settings?.hasKey
-                      ? t("模型服务已连接 · 点击打开模型配置")
-                      : t("尚未配置 API Key · 点击打开模型配置")
-                  }
-                >
-                  <span className={`key-dot${settings?.hasKey ? " ok" : ""}`} />
-                  <span className="topbar-model-state">
-                    {settings?.hasKey ? t("已连接") : t("未连接")}
-                  </span>
-                </button>
 
                 {update.status === "available" ||
                 update.status === "downloading" ||
@@ -5724,6 +5923,9 @@ export function App() {
                   live={live}
                   runs={detail?.runs ?? []}
                   approvals={activeApprovals}
+                  modelWait={activeModelWait}
+                  onModelWaitContinue={dismissModelWait}
+                  onModelWaitTerminate={() => void terminateModelWait()}
                   runError={activeRunError}
                   hasKey={settings?.hasKey ?? false}
                   showReasoning={settings?.showReasoning ?? false}
@@ -5753,6 +5955,9 @@ export function App() {
                   focusMessageId={focusMessageId}
                   composerSeed={composerSeed}
                   onLoadEarlier={loadEarlier}
+                  hasNewer={sessionHasNewer}
+                  loadingNewer={loadingNewer}
+                  onLoadNewer={loadNewer}
                   pendingProcesses={pendingProcesses}
                   onLoadProcess={loadProcess}
                   runningProcesses={visibleProcesses}
@@ -5801,6 +6006,11 @@ export function App() {
                   onOpenArtifact={openArtifact}
                   onOpenArtifacts={openArtifacts}
                   onOpenPath={openLocalPath}
+                  onOpenObserverRecord={(runId) => {
+                    if (stagedSession) {
+                      openObserverRecord(stagedSession.id, stagedSession.title, runId);
+                    }
+                  }}
                 />
               </div>
             )
@@ -5818,13 +6028,6 @@ export function App() {
               onOpenHit={openSearchHit}
               onOpenMessage={openMessage}
               onOpenSession={(target) => openSessionById(target.id)}
-              onError={showError}
-            />
-          ) : view === "links" || view === "documents" ? (
-            <GlobalLibraryPanel
-              mode={view === "links" ? "links" : "documents"}
-              workspaces={workspaces}
-              onOpenSession={openSessionById}
               onError={showError}
             />
           ) : view === "favorites" ? (
@@ -5929,7 +6132,11 @@ export function App() {
               onOpenSshTerminal={(hostId) =>
                 void openRemoteSshTerminal(hostId)
               }
-              onOpenDesktop={(host) => void openRemoteDesktopWindow(host)}
+              onOpenDesktop={
+                remoteDesktopOpen
+                  ? (host) => void openRemoteDesktopWindow(host)
+                  : undefined
+              }
               onRunSshFix={(hostId, fix) => void runRemoteSshFix(hostId, fix)}
               onRename={renameRemoteHostEntry}
               onStopSession={(hostId, sessionId) => {
@@ -6023,6 +6230,9 @@ export function App() {
             title={observer.title}
             workspacePath={observer.workspacePath}
             initialScope={observer.scope}
+            initialRecords={observer.records}
+            restoreKey={observer.runId ?? "latest"}
+            onRecorded={onObserverRecorded(observer.sessionId)}
             onClose={closeObserver}
           />
         </Suspense>
@@ -6139,15 +6349,6 @@ export function App() {
         />
       ) : null}
 
-      {feedbackOpen ? (
-        <FeedbackDialog
-          version={version}
-          workspacePath={workspace?.path ?? null}
-          onClose={() => setFeedbackOpen(false)}
-          onError={showError}
-        />
-      ) : null}
-
       {remoteDesktopHost ? (
         <RemoteDesktopDialog
           host={remoteDesktopHost}
@@ -6185,6 +6386,7 @@ export function App() {
       {settingsOpen && settings ? (
         <SettingsDialog
           settings={settings}
+          version={version}
           workspacePath={workspace?.path ?? null}
           focusSection={settingsFocus}
           userProfileRevision={userProfileRevision}

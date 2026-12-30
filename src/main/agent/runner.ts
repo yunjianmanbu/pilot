@@ -63,7 +63,12 @@ import { autonomyAuditEntry } from '../app-audit'
 import { writeAppLog } from '../app-state'
 import { shellInterpreterLabel } from '../shell'
 import { listDirectoryTree, resolveExisting } from '../workspace'
-import { MAX_QUEUED_IMAGE_CHARS, sanitizeImages, sanitizeReferences } from './attachments'
+import {
+  MAX_QUEUED_IMAGE_CHARS,
+  QUEUED_IMAGE_LIMIT_MESSAGE,
+  sanitizeImages,
+  sanitizeReferences,
+} from './attachments'
 import { createDeltaCoalescer, type DeltaCoalescer } from './delta-buffer'
 import {
   CLASSIFIER_TRANSCRIPT_WINDOW,
@@ -1691,7 +1696,7 @@ export class AgentRunner {
       )
       const added = images.reduce((sum, image) => sum + image.length, 0)
       if (queuedChars + added > MAX_QUEUED_IMAGE_CHARS) {
-        throw new Error('排队中的图片太多，请等当前任务结束后再添加图片')
+        throw new Error(QUEUED_IMAGE_LIMIT_MESSAGE)
       }
     }
     const queue = session.queue.map((item) => {
@@ -1804,8 +1809,8 @@ export class AgentRunner {
   /**
    * 追加一条排队任务。
    *
-   * 附件随队列项持久化，所以这里要把图片总量搂在 `MAX_QUEUED_IMAGE_CHARS` 以内：
-   * 会话 JSON 整份进手机端中继包，几条满额图片的排队消息就能把它撑破。
+   * 附件随队列项持久化，所以这里要把图片总量搂在 `MAX_QUEUED_IMAGE_CHARS` 以内，
+   * 别让二十条满额图一起写进会话 JSON；手机端那一帧由 `phoneSafeQueue` 再收一次。
    */
   private async enqueue(
     sessionId: string,
@@ -1822,7 +1827,7 @@ export class AgentRunner {
     )
     const addedChars = images.reduce((sum, image) => sum + image.length, 0)
     if (queuedChars + addedChars > MAX_QUEUED_IMAGE_CHARS) {
-      throw new Error('排队中的图片太多，请等当前任务结束后再添加图片')
+      throw new Error(QUEUED_IMAGE_LIMIT_MESSAGE)
     }
     const task: QueuedTask = {
       id: randomUUID(),
@@ -2225,6 +2230,10 @@ export class AgentRunner {
         })
       }
       const referenceRoots = review ? [] : sessionReferenceRoots(session)
+      // 「参照」是用户在输入框里亲手选的工作区：选它就已经是授权，本会话里再访问它
+      // 不需要补一张授权卡片。并进跨区授权根（workspace-grant.ts 那条通道）。
+      const referenceGrantRoots = referenceRoots.map((root) => root.path)
+      const sessionCrossRoots = (): string[] => [...grantRoots(sessionId), ...referenceGrantRoots]
       // 学习探索是显式开关（默认关）：关闭时学习类工具根本不出现，
       // 工具列表本身就是“已关”的证据。它只影响学习类工具，不影响任务会话联网。
       const learning = review ? null : resolveLearningPolicy(settings)
@@ -2471,7 +2480,7 @@ export class AgentRunner {
               forceThinkingLocale: this.store.thinkingLocaleForced(),
               plan: analysisRun || planToolsOff ? null : session.plan,
               // 用户在本会话里授权的跨区工作区：不告诉模型，它会以为能力不存在而直接报错。
-              crossWorkspaceRoots: review ? [] : grantRoots(sessionId),
+              crossWorkspaceRoots: review ? [] : sessionCrossRoots(),
               // Only the analysis rules (read-only, ~20 tool calls) are gated:
               // sending them on a change request was telling the model not to
               // edit files while the user asked for an edit.
@@ -2636,7 +2645,7 @@ export class AgentRunner {
           this.store.workspaces().map((entry) => ({ path: entry.path, name: entry.name ?? entry.path })),
         // 用户在本会话里授权的跨区工作区；每次现取，他刚说的那句授权对
         // 下一次工具调用就生效（见 `workspace-grant.ts`）。
-        crossWorkspaceRoots: () => grantRoots(sessionId),
+        crossWorkspaceRoots: () => sessionCrossRoots(),
         // Pilot 自己的操作面（改名、切会话、搜索、主题、通知、包导入）。
         // 只读评审会话不给：那里的写操作会绕过「不改代码」的约束。
         ...(review
@@ -4055,6 +4064,14 @@ export class AgentRunner {
           level: event.level,
           message: event.message,
           ...(event.desktopOnly ? { desktopOnly: true } : {}),
+        })
+        return
+      case 'model.waiting':
+        this.emit({
+          ...base,
+          type: 'model.waiting',
+          waitedMs: event.waitedMs,
+          intervalMs: event.intervalMs,
         })
         return
       case 'usage':

@@ -6,7 +6,16 @@ import { writeFile, stat } from 'node:fs/promises'
 import { collectSessionArtifacts } from '../agent/artifacts'
 import { collectSessionLinks } from '../../shared/session-links'
 import { buildSessionReport } from '../agent/session-report'
-import { dialoguePage, runMessages } from '../session-page'
+import {
+  capRunMessages,
+  dialogueAfterStream,
+  dialogueAroundStream,
+  dialoguePage,
+  dialoguePageAfter,
+  dialoguePageAround,
+  diskTailPage,
+  runMessages,
+} from '../session-page'
 import { isDocumentWindowContents, openDocumentWindow, switchDocumentTab, closeDocumentTab, documentTabsFor } from '../document-window'
 import { previewRootFor } from '../preview-root'
 import { setUnreadCount } from '../unread-badge'
@@ -86,23 +95,49 @@ export function registerSessionIpc(ctx: IpcContext): void {
 
   ctx.handle(
     'pilot:session-page',
-    (
+    async (
       sessionId: string,
       before?: string,
       limit?: number,
       options?: SessionPageOptions,
-    ): SessionPage | null => {
+    ): Promise<SessionPage | null> => {
+      // 未加载过的会话直接从转写文件读一页（尾部倒着读、或从 `after` 往后流式读）：
+      // `ctx.store.session()` 会把整份转写同步读进内存，247 MB 的会话要卡住主进程
+      // 约 2 秒，点会话、翻页、跳搜索命中都会跟着「卡死」。
+      if (!ctx.store.bodyLoaded(sessionId)) {
+        const head = ctx.store.sessionHead(sessionId)
+        if (!head) return null
+        if (options?.after) {
+          const cursor = dialogueAfterStream(options.after, limit)
+          await ctx.store.streamMessages(sessionId, (message) => cursor.visit(message))
+          return cursor.page(head) ?? diskTailPage(ctx.store, head, limit, true)
+        }
+        return diskTailPage(ctx.store, head, limit, Boolean(options?.dialogue), before)
+      }
       const session = ctx.store.session(sessionId)
       if (!session) return null
       // A dialogue page leaves execution steps out; the reader loads a run on
       // demand instead of dragging every old tool call into the window.
+      if (options?.after) return dialoguePageAfter(session, options.after, limit)
       return options?.dialogue ? dialoguePage(session, before, limit) : ctx.sessionPage(session, before, limit)
     },
   )
 
   ctx.handle(
     'pilot:session-process',
-    (sessionId: string, runId: string, limit?: number): StoredMessage[] => {
+    async (sessionId: string, runId: string, limit?: number): Promise<StoredMessage[]> => {
+      // 未加载的会话从磁盘流式挑出这一轮：展开一条旧执行步骤不该把整份转写拉进内存。
+      if (!ctx.store.bodyLoaded(sessionId)) {
+        if (!ctx.store.sessionHead(sessionId)) return []
+        const found: StoredMessage[] = []
+        await ctx.store.streamMessages(sessionId, (message) => {
+          if (message.runId !== runId) return
+          found.push(message)
+          // 只留最后 2000 条：一轮再长，capRunMessages 也只要尾部那几百条。
+          if (found.length > 2_000) found.shift()
+        })
+        return capRunMessages(found, limit)
+      }
       const session = ctx.store.session(sessionId)
       if (!session) return []
       return runMessages(session.messages, runId, limit)
@@ -111,9 +146,29 @@ export function registerSessionIpc(ctx: IpcContext): void {
 
   ctx.handle(
     'pilot:session-around',
-    (sessionId: string, messageId: string, limit?: number): SessionPage | null => {
+    async (
+      sessionId: string,
+      messageId: string,
+      limit?: number,
+      options?: SessionPageOptions,
+    ): Promise<SessionPage | null> => {
+      // 搜索命中跳转：未加载的会话异步逐行读转写，只留命中附近一页正文（含每轮的
+      // 执行步骤摘要）。把整份转写 hydrate 进主进程会同步卡住约 2 秒，这就是用户
+      // 点一下搜索结果整个界面卡死的根因。
+      if (options?.dialogue && !ctx.store.bodyLoaded(sessionId)) {
+        const head = ctx.store.sessionHead(sessionId)
+        if (!head) return null
+        const cursor = dialogueAroundStream(messageId, limit)
+        await ctx.store.streamMessages(sessionId, (message) => cursor.visit(message))
+        // 命中已经不在转写里（被改/删过）：退回最新一页正文。
+        return cursor.page(head) ?? diskTailPage(ctx.store, head, limit, true)
+      }
       const session = ctx.store.session(sessionId)
-      return session ? ctx.sessionPageAround(session, messageId, limit) : null
+      if (!session) return null
+      // 搜索命中跳转用正文窗口：不把整条转写（含工具输出）拉进渲染进程。
+      return options?.dialogue
+        ? dialoguePageAround(session, messageId, limit)
+        : ctx.sessionPageAround(session, messageId, limit)
     },
   )
 

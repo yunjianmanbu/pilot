@@ -23,6 +23,10 @@ import { DEV_APP_ID, PRODUCTION_APP_ID, type BuildChannel } from '../shared/buil
 
 export const GUARDIAN_LABEL_SUFFIX = 'guardian'
 export const GUARDIAN_THROTTLE_SECONDS = 10
+/** 守护多久检查一次主进程事件循环心跳（秒）。 */
+export const GUARDIAN_CHECK_SECONDS = 15
+/** 心跳超过这么久没刷新就判定主进程卡死（秒）：是正常抖动与真实卡死的分界。 */
+export const GUARDIAN_HANG_SECONDS = 90
 
 export function guardianLabelFor(channel: BuildChannel): string {
   return channel === 'dev'
@@ -69,6 +73,14 @@ export interface GuardianPlistOptions {
   plistPath?: string
   /** launchctl 的 gui 域 uid；不传用当前进程 uid。 */
   uid?: number
+  /** 主进程事件循环心跳文件路径；守护据此判断卡死并重启。 */
+  heartbeatPath: string
+  /** 心跳检查间隔（秒），默认 {@link GUARDIAN_CHECK_SECONDS}。 */
+  checkSeconds?: number
+  /** 心跳过期多久判定卡死（秒），默认 {@link GUARDIAN_HANG_SECONDS}。 */
+  hangSeconds?: number
+  /** 卡死现场（sample 文本）落盘目录，默认心跳文件所在目录。 */
+  dumpDir?: string
 }
 
 function currentUid(): number {
@@ -81,24 +93,71 @@ function shellQuote(value: string): string {
 }
 
 /**
- * 守护的实际执行体：`open -W -a <app>` 每次被 launchd 拉起时，先确认 .app 还在。
- * 应用被卸载（移进废纸篓）后目录不存在，就删掉 plist 并 bootout 自己——
- * 卸载时应用进程已经不在，before-quit 来不及清理，只能由这里兜底。
+ * 守护的实际执行体：常驻循环里 `open -W -a <app>` 等应用退出，退出后再拉起；
+ * 同时盯主进程的事件循环心跳——应用还活着但心跳过期（主线程被同步调用堵死、
+ * 事件循环再也转不动）时，先 `sample` 抓一份现场，再 `kill -9` 让循环重新拉起。
+ *
+ * 为什么需要这一条：`open -W` 只在应用「退出」时返回，进程活着却卡死的场景里
+ * launchd 的 KeepAlive 永远不会触发，被控端就一直连不上。
+ * 心跳文件不存在时不做任何判断——旧版本不写心跳，不会因此被误杀。
+ * 应用被卸载（移进废纸篓）后 .app 目录不存在，删掉 plist 并 bootout 自己。
  */
 export function buildGuardianScript(options: {
   label: string
   appPath: string
   plistPath: string
   uid: number
+  heartbeatPath: string
+  checkSeconds?: number
+  hangSeconds?: number
+  dumpDir?: string
 }): string {
   const app = shellQuote(options.appPath)
   const plist = shellQuote(options.plistPath)
   const target = shellQuote(`gui/${options.uid}/${options.label}`)
+  const heartbeat = shellQuote(options.heartbeatPath)
+  const dump = shellQuote(options.dumpDir ?? dirname(options.heartbeatPath))
+  const check = Math.max(1, Math.round(options.checkSeconds ?? GUARDIAN_CHECK_SECONDS))
+  const hang = Math.max(check, Math.round(options.hangSeconds ?? GUARDIAN_HANG_SECONDS))
   return [
-    `if [ -d ${app} ]; then exec /usr/bin/open -W -a ${app}; fi`,
-    `/bin/rm -f ${plist}`,
-    `/bin/launchctl bootout ${target} >/dev/null 2>&1`,
-    `/bin/sleep 2`,
+    `APP=${app}`,
+    `PLIST=${plist}`,
+    `TARGET=${target}`,
+    `HEARTBEAT=${heartbeat}`,
+    `DUMP=${dump}`,
+    `CHECK=${check}`,
+    `HANG=${hang}`,
+    `while :; do`,
+    `  if [ ! -d "$APP" ]; then`,
+    `    /bin/rm -f "$PLIST"`,
+    `    /bin/launchctl bootout "$TARGET" >/dev/null 2>&1`,
+    `    /bin/sleep 2`,
+    `    exit 0`,
+    `  fi`,
+    `  /usr/bin/open -W -a "$APP" &`,
+    `  WAITER=$!`,
+    `  while /bin/kill -0 "$WAITER" 2>/dev/null; do`,
+    `    /bin/sleep "$CHECK"`,
+    `    /bin/kill -0 "$WAITER" 2>/dev/null || break`,
+    `    [ -f "$HEARTBEAT" ] || continue`,
+    `    STALE=$(( $(/bin/date +%s) - $(/usr/bin/stat -f %m "$HEARTBEAT" 2>/dev/null || /bin/date +%s) ))`,
+    `    [ "$STALE" -ge "$HANG" ] || continue`,
+    `    PID=''`,
+    `    for CANDIDATE in $(/usr/bin/pgrep -f "$APP/Contents/MacOS/" 2>/dev/null); do`,
+    `      case "$(/bin/ps -ww -o command= -p "$CANDIDATE" 2>/dev/null)" in`,
+    `        "$APP/Contents/MacOS/"*) PID="$CANDIDATE"; break ;;`,
+    `      esac`,
+    `    done`,
+    `    [ -n "$PID" ] || break`,
+    `    echo "guardian: 主进程事件循环 $STALE 秒无心跳（pid $PID），采样后重启"`,
+    `    /bin/mkdir -p "$DUMP" 2>/dev/null`,
+    `    /usr/bin/sample "$PID" 1 -file "$DUMP/hang-$(/bin/date +%Y%m%d-%H%M%S).txt" >/dev/null 2>&1`,
+    `    /bin/kill -9 "$PID" 2>/dev/null`,
+    `    break`,
+    `  done`,
+    `  wait "$WAITER" 2>/dev/null`,
+    `  /bin/sleep 2`,
+    `done`,
   ].join('\n')
 }
 
@@ -116,6 +175,10 @@ export function buildGuardianPlist(options: GuardianPlistOptions): string {
     appPath: options.appPath,
     plistPath,
     uid,
+    heartbeatPath: options.heartbeatPath,
+    checkSeconds: options.checkSeconds,
+    hangSeconds: options.hangSeconds,
+    dumpDir: options.dumpDir,
   })
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -162,6 +225,8 @@ export interface EnsureMacGuardianOptions {
   channel: BuildChannel
   /** 应用启动时 `app.getAppPath()` 的值（打包后以 app.asar 结尾）。 */
   appPath: string
+  /** 主进程事件循环心跳文件（调用方用 `app.getPath('userData')/logs` 拼出来）。 */
+  heartbeatPath: string
   platform?: NodeJS.Platform
   isPackaged?: boolean
   home?: string
@@ -193,6 +258,7 @@ export function ensureMacGuardian(options: EnsureMacGuardianOptions): boolean {
         errPath: logs.err,
         plistPath,
         uid: options.uid ?? currentUid(),
+        heartbeatPath: options.heartbeatPath,
       }),
       'utf8',
     )

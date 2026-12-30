@@ -4,13 +4,15 @@
 // 两边传入的只是「哪一套数据面」（store + 此刻还在等用户确认的调用），
 // 取材料、选模型、报错文案都在这里，避免两条传输各写一遍后慢慢走散。
 //
-// 两条通道都不往会话里写任何东西：简报只读存储里的会话，问答只把简报和
-// 用户的问题发给模型、把回答返回给面板，主会话的队列与消息一条都不动。
+// 简报只读存储里的会话；问答只把简报和用户的问题发给模型，再把回答返回给面板，
+// 并落一条观察记录（`session.observerRecords`）锚定到当时那一轮运行，供会话页
+// 恢复对话。主会话的队列与消息一条都不动，记录也不喂给模型。
 import type { Store } from './store'
 import { DeepSeekClient } from './agent/model'
 import {
   buildObserverBrief,
   buildObserverContext,
+  latestRunId,
   observerPrompt,
   OBSERVER_SYSTEM_PROMPT,
   type ObserverContext,
@@ -19,6 +21,7 @@ import type {
   ApprovalRequest,
   ObserverAnswer,
   ObserverBrief,
+  ObserverRecord,
   ObserverScope,
   Session,
 } from '../shared/types'
@@ -124,7 +127,7 @@ export async function readObserverBrief(
   }
 }
 
-/** 就着简报回答一个问题；回答不写入会话。 */
+/** 就着简报回答一个问题；回答不进会话消息，只存一条观察记录。 */
 export async function askObserver(
   deps: ObserverDeps,
   input: { sessionId?: unknown; question?: unknown; scope?: unknown; workspacePath?: unknown },
@@ -144,13 +147,8 @@ export async function askObserver(
   // 观察者模型：模型页单独指定过就用它，没指定时跟随会话模型。
   const target = deps.store.observerModelTarget(session.id)
   if (!target) throw new Error('还没有可用的模型 API Key，请先在「模型」页配置')
-  const context = contextFor(
-    deps.store,
-    session,
-    normalizeObserverScope(input.scope),
-    anchor.path,
-    deps.pending(),
-  )
+  const scope = normalizeObserverScope(input.scope)
+  const context = contextFor(deps.store, session, scope, anchor.path, deps.pending())
   const client = new DeepSeekClient({
     apiKey: target.apiKey,
     baseUrl: target.baseUrl,
@@ -172,7 +170,17 @@ export async function askObserver(
     })
     const answer = response.content.trim()
     if (!answer) throw new Error('观察者没有返回内容，请再问一次')
-    return { answer, model: target.model, askedAt: new Date().toISOString() }
+    const askedAt = new Date().toISOString()
+    // 锚定到提问时这一轮会话最新的一次运行：会话页在那一轮下方显示「观察记录」入口。
+    const record = await deps.store.recordObserverQa(session.id, {
+      question: text,
+      answer,
+      model: target.model,
+      scope,
+      askedAt,
+      runId: latestRunId(session.messages) ?? '',
+    })
+    return { answer, model: target.model, askedAt, record }
   } finally {
     clearTimeout(timer)
   }

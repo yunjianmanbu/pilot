@@ -197,6 +197,17 @@ export async function reloadSharedPluginHosts(): Promise<void> {
 }
 
 /**
+ * 启动时预热用户插件宿主：`reload()` 会装上 `schedule` 定时器，并把清单里标了
+ * `resident: true` 的常驻插件直接拉起（内网穿透插件靠它一启动就连中继，
+ * 不用等第一次有人来问状态）。拿不到宿主根时什么都不做。
+ */
+export async function warmSharedUserPluginHost(workspacePath = ''): Promise<void> {
+  const host = sharedUserPluginHost(workspacePath)
+  if (!host) return
+  await host.reload().catch(() => undefined)
+}
+
+/**
  * Tools the agent would be offered right now, in catalog shape.
  *
  * Reads manifests and grants only (`toolDescriptors` never spawns), so the

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseProcessEnv, PROCESS_LIMIT, ProcessManager } from '../src/main/agent/processes'
@@ -20,6 +21,21 @@ function manager(): ProcessManager {
 }
 
 const stayAlive = "console.log('ready at http://127.0.0.1:65535'); setInterval(() => {}, 1000)"
+
+/** 在 127.0.0.1 上占住一个端口（port 0 表示由系统分配），返回实际端口与关闭器。 */
+async function bindPort(port: number): Promise<{ port: number; close: () => Promise<void> }> {
+  const server = createServer()
+  await new Promise<void>((resolvePromise, reject) => {
+    server.once('error', reject)
+    server.listen({ port, host: '127.0.0.1' }, () => resolvePromise())
+  })
+  const address = server.address()
+  const bound = typeof address === 'object' && address ? address.port : port
+  return {
+    port: bound,
+    close: () => new Promise<void>((resolvePromise) => server.close(() => resolvePromise())),
+  }
+}
 
 afterEach(async () => {
   await Promise.all(managers.splice(0).map((item) => item.stopAll()))
@@ -299,6 +315,54 @@ describe('ProcessManager', () => {
       processes.start(root, { command: 'node', args: ['-e', stayAlive], waitMs: 100 }),
     ).rejects.toThrow(/shutting down/)
   }, 20_000)
+
+  /**
+   * 端口预检：探活只看 HTTP 有没有响应，不核对响应来自谁。9333 被上一会话残留的
+   * 无头 Edge 占着时，新拉起的可见 Edge 起不来却被报 ready，模型随后驱动的都是
+   * 无头实例（会话 ddc8c7cf / run 33fbe4b7）。端口已被监听时拉起前就拒绝。
+   */
+  it('refuses a probe port that already has a listener instead of reporting ready from it', async () => {
+    const root = await makeRoot()
+    const processes = manager()
+    const listener = await bindPort(0)
+    try {
+      await expect(
+        processes.start(root, { command: 'node', args: ['-e', stayAlive], port: listener.port, waitMs: 500 }),
+      ).rejects.toThrow(new RegExp(`Port ${listener.port} already has a listener`))
+      await expect(
+        processes.start(root, {
+          command: 'node',
+          args: ['-e', stayAlive],
+          readyUrl: `http://127.0.0.1:${listener.port}/`,
+          waitMs: 500,
+        }),
+      ).rejects.toThrow(/already has a listener/)
+      // 拒绝发生在 spawn 之前：既没有起子进程，也没有留下 proc 记录。
+      expect(processes.summaries()).toEqual([])
+    } finally {
+      await listener.close()
+    }
+  })
+
+  it('starts normally when the probe port is free and reports ready from the new child', async () => {
+    const root = await makeRoot()
+    const processes = manager()
+    const slot = await bindPort(0)
+    const free = slot.port
+    await slot.close()
+    const started = await processes.start(root, {
+      command: 'node',
+      args: [
+        '-e',
+        `require('node:http').createServer((request, response) => response.end('ok')).listen(${free}, '127.0.0.1')`,
+      ],
+      port: free,
+      waitMs: 6_000,
+    })
+    expect(started.ok).toBe(true)
+    expect(started.metadata?.['ready']).toBe(true)
+    await processes.stopAll()
+  }, 15_000)
 
   it('validates environment variable names and values', () => {    expect(parseProcessEnv({ A: '1', B: 2 })).toEqual({ A: '1', B: '2' })
     expect(() => parseProcessEnv({ 'bad-name': 'x' })).toThrow(/Invalid environment variable name/)

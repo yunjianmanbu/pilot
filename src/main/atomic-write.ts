@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname } from 'node:path'
 
 /**
@@ -16,7 +16,11 @@ import { basename, dirname } from 'node:path'
  *
  * 1. 临时文件名带 pid 与随机后缀，同一路径的并发写不再撞同一个名字；
  * 2. rename 遇到 EPERM / EACCES / EBUSY / EEXIST 时退避重试（10/20/30/40 ms，最多 5 次）；
- * 3. 失败时清理自己那份临时文件，并把 errno 翻成能照着做的中文提示（仍带 code）。
+ * 3. 失败时清理自己那份临时文件，并把 errno 翻成能照着做的中文提示（仍带 code）；
+ * 4. 句柄被长期占着（一个没退出的 grep 子孙、杀软、索引）时 rename 永远过不去，
+ *    但目标文件本身通常还允许原地写（2026-12-29 实测：同日 14:27 `grep -o` 在
+ *    3.5MB 单行 JSON 上回溯爆炸成为孤儿，rename 报 EPERM 而 writeFile 成功）。
+ *    这时退化成原地覆写，不让一轮任务因为一句统计命令整轮判失败。
  */
 
 const RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'EEXIST'])
@@ -33,6 +37,10 @@ export interface AtomicWriteOptions {
   renameFn?: (from: string, to: string) => Promise<void>
   /** 测试注入：替换等待。 */
   sleepFn?: (ms: number) => Promise<void>
+  /** rename 重试全部失败后是否退化为原地覆写，默认 true。 */
+  fallbackInPlace?: boolean
+  /** 测试注入：替换原地覆写。 */
+  writeInPlaceFn?: (target: string, body: string) => Promise<void>
 }
 
 export function atomicTempPath(target: string): string {
@@ -60,6 +68,9 @@ export async function writeFileAtomic(
   const baseDelay = Math.max(0, options.retryDelayMs ?? ATOMIC_WRITE_RETRY_DELAY_MS)
   const doRename = options.renameFn ?? rename
   const sleep = options.sleepFn ?? defaultSleep
+  const writeInPlace =
+    options.writeInPlaceFn ??
+    ((file: string, data: string) => writeFile(file, data, { encoding: 'utf8', mode: options.mode }))
   const temp = atomicTempPath(target)
   await mkdir(dirname(target), { recursive: true })
   try {
@@ -71,6 +82,17 @@ export async function writeFileAtomic(
       } catch (error) {
         const code = errorCode(error)
         if (attempt >= attempts || !RETRY_CODES.has(code)) {
+          if (RETRY_CODES.has(code) && options.fallbackInPlace !== false) {
+            // 原地覆写会先截断，万一写到一半失败，旧内容得能写回去。
+            const previous = await readFile(target, 'utf8').catch(() => null)
+            try {
+              await writeInPlace(target, body)
+              return
+            } catch {
+              if (previous !== null) await writeInPlace(target, previous).catch(() => undefined)
+              // 原地写也不行：继续走原来的报错，保留「抛错 = 没写成」的约定。
+            }
+          }
           const err = new Error(
             `无法写入 ${basename(target)}：文件正被其他程序占用或只读（${code || '未知错误'}），` +
               `已尝试 ${attempt} 次。请关闭打开它的程序（杀毒/同步/备份）后重试`,

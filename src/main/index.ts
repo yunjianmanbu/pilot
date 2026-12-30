@@ -17,13 +17,14 @@ import { mkdir, stat } from "node:fs/promises";
 import { hostname, release } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { appIconPath } from "./app-icon";
+import { setRelayAppVersion } from "./companion/device-info";
 import { AppRestartScheduler } from "./app-restart";
 import { closeAllAppWindows } from "./app-window";
 import { stopAppPreview } from "./app-preview";
 import { applyLoginItemEnabled } from "./login-item";
 import { ensureMacGuardian, removeMacGuardian } from "./mac-guardian";
 import { runSessionProxyMode } from "./session-proxy-mode";
-import { stopSharedPluginHosts, reloadSharedPluginHosts } from "./plugins/shared";
+import { stopSharedPluginHosts, reloadSharedPluginHosts, warmSharedUserPluginHost } from "./plugins/shared";
 import { createStartupFallback } from "./startup-fallback";
 import { registerDevExitGuard } from "./dev-instance-guard";
 import {
@@ -211,8 +212,9 @@ import {
   processProductName,
 } from "./build-info";
 import { setEvolutionEnabled } from "./evolution-gate";
+import { setDevOnlyPluginsEnabled } from "./plugins/dev-only-gate";
 import { BackgroundScheduler } from "./background";
-import { LagMonitor } from "./runtime-health";
+import { EVENT_LOOP_HEARTBEAT_FILE, LagMonitor } from "./runtime-health";
 import { RemoteService } from "./remote/remote-service";
 import { runRemoteSshAuto } from "./remote/remote-ssh";
 import { scheduleCheckpointMaintenance } from "./checkpoint-maintenance";
@@ -261,6 +263,8 @@ const userDataOverride = process.env["PILOT_USER_DATA_DIR"];
  */
 const buildChannel = processBuildChannel();
 if (buildChannel === "dev") app.setName(processProductName());
+// 中继控制台的每条连接都显示客户端版本；版本号在 app ready 前就可用。
+setRelayAppVersion(app.getVersion());
 
 /**
  * 自进化只在开发版开放。产品化版从这里开始就把闸门关上：设置里的进化页、
@@ -269,6 +273,13 @@ if (buildChannel === "dev") app.setName(processProductName());
  */
 const evolution = processEvolutionEnabled();
 setEvolutionEnabled(evolution);
+
+/**
+ * 内网穿透、远程桌面这两个内置插件只在开发版发放与加载：产品化版这里关闸，
+ * 内置列表不展示、装不上，共享的 `~/.pilot/plugins` 里开发版装过的同名副本
+ * 也不列出、不加载（见 `plugins/dev-only-gate`）。
+ */
+setDevOnlyPluginsEnabled(buildChannel === "dev");
 
 if (userDataOverride) {
   app.setPath(
@@ -508,6 +519,8 @@ app
         channel: buildChannel,
         appPath: app.getAppPath(),
         isPackaged: app.isPackaged,
+        // 守护盯着这份心跳：主进程卡死时能采样并重启，不再「活着但永远连不上」。
+        heartbeatPath: join(app.getPath("userData"), "logs", EVENT_LOOP_HEARTBEAT_FILE),
       })
     ) {
       log({ area: "startup", event: "mac-guardian-installed", detail: { channel: buildChannel } });
@@ -668,7 +681,10 @@ app
       isBusy: () => Boolean(appState.store?.anyRunning()),
       log: (entry) => log(entry),
     });
-    appState.lagMonitor = new LagMonitor({ log: (entry) => log(entry) });
+    appState.lagMonitor = new LagMonitor({
+      log: (entry) => log(entry),
+      heartbeatPath: join(app.getPath("userData"), "logs", EVENT_LOOP_HEARTBEAT_FILE),
+    });
     appState.lagMonitor.start();
     scheduleCheckpointMaintenance();
     appState.appLog = createAppLog({
@@ -1317,6 +1333,9 @@ app
     // Capture Git Bash's login environment while the window loads so the first
     // shell command does not pay for /etc/profile and ~/.bashrc.
     warmShellProfile();
+    // 常驻插件（清单里 `resident: true`，目前是内网穿透）要随应用启动就连出去，
+    // 不能等第一次有人调用它才拉起进程；顺带把 `schedule` 定时器装上。
+    void warmSharedUserPluginHost().catch(() => undefined);
     // 进化页要等自身源码解析（若干 git 子进程，Windows 上约 3 s）才能渲染个人分支。
     // 窗口加载时先把它跑起来，用户点进来时通常已经就绪。
     if (evolution) {

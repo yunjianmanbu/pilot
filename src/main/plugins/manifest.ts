@@ -1,6 +1,8 @@
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { isAbsolute, join, normalize } from 'node:path'
 import type { PluginRequirementKind } from '../../shared/types'
+import { isDevOnlyPlugin } from '../../shared/dev-only-plugins'
+import { devOnlyPluginsEnabled } from './dev-only-gate'
 
 export type { PluginRequirementKind } from '../../shared/types'
 
@@ -162,6 +164,12 @@ export interface PluginManifest {
   runtime: 'node'
   entry: string
   description: string
+  /**
+   * Optional: start this plugin the moment it is enabled and keep its process
+   * alive between requests. A tunnel (port-forward) is useless if it only
+   * dials out when someone happens to ask for its status.
+   */
+  resident: boolean
   /** Capabilities the plugin declares it needs; surfaced before enabling it. */
   permissions: string[]
   /** `session` makes this plugin the authentication provider for the others. */
@@ -534,6 +542,9 @@ export function parsePluginManifest(raw: unknown, expectedId?: string): PluginMa
     keys.add(key)
   }
   const limits = record.limits === undefined ? {} : asRecord(record.limits, 'limits')
+  if (record.resident !== undefined && typeof record.resident !== 'boolean') {
+    throw new PluginManifestError('resident must be true or false')
+  }
   const tools = parseTools(record.tools, parsedRoutes)
   return {
     id,
@@ -543,6 +554,7 @@ export function parsePluginManifest(raw: unknown, expectedId?: string): PluginMa
     runtime: 'node',
     entry: parseEntry(record.entry),
     description: typeof record.description === 'string' ? record.description.slice(0, 400) : '',
+    resident: record.resident === true,
     permissions: parsePermissions(record.permissions, 'permissions'),
     provides,
     roles: parseRoles(record.roles),
@@ -599,8 +611,10 @@ async function scanPluginDir(
   } catch {
     return []
   }
+  const includeDevOnly = kind === 'app' || devOnlyPluginsEnabled()
   const dirs = entries
     .filter((entry) => entry.isDirectory() && ID_PATTERN.test(entry.name))
+    .filter((entry) => includeDevOnly || !isDevOnlyPlugin(entry.name))
     .sort((a, b) => a.name.localeCompare(b.name))
     .slice(0, kind === 'app' ? MAX_APPS : MAX_PLUGINS)
   const plugins: DiscoveredPlugin[] = []

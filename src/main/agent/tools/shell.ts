@@ -66,7 +66,7 @@ export const shellTools: AgentToolDefinition[] = [
 {
     name: START_PROCESS,
     description:
-      'Start a long-lived program in the workspace (dev server, watcher, Electron shell, app preview) and keep it running. The process lives as long as Pilot, not as long as this turn: finishing, pausing, failing or being interrupted does not stop it, and up to 8 such processes may run at once across the whole Pilot. Pass readyPattern (regex matched against output), readyUrl, or port (localhost HTTP probe) to wait until the app is actually serving. Pass env for extra environment variables: use it to give an app a test database or to launch a second Pilot with its own PILOT_USER_DATA_DIR. Pilot always removes its own PILOT_API_KEY from the child environment. The user sees every running process in the bar above the chat and can close one by hand; when that happens you are told before your next step or at the start of the next turn. When you add --remote-debugging-port to a Chromium/Electron app, app_targets and app_control can then inspect and drive it. Use run_command for one-shot commands; do not use this for tests or builds. Returns a processId used by read_process_output and stop_process.',
+      'Start a long-lived program in the workspace (dev server, watcher, Electron shell, app preview) and keep it running. The process lives as long as Pilot, not as long as this turn: finishing, pausing, failing or being interrupted does not stop it, and up to 8 such processes may run at once across the whole Pilot. Pass readyPattern (regex matched against output), readyUrl, or port (localhost HTTP probe) to wait until the app is actually serving; a probe port that already has a listener is refused before launch (the probe would otherwise report ready from the old process). Pass env for extra environment variables: use it to give an app a test database or to launch a second Pilot with its own PILOT_USER_DATA_DIR. Pilot always removes its own PILOT_API_KEY from the child environment. The user sees every running process in the bar above the chat and can close one by hand; when that happens you are told before your next step or at the start of the next turn. When you add --remote-debugging-port to a Chromium/Electron app, app_targets and app_control can then inspect and drive it. Use run_command for one-shot commands; do not use this for tests or builds. Returns a processId used by read_process_output and stop_process.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -80,9 +80,12 @@ export const shellTools: AgentToolDefinition[] = [
         },
         readyUrl: {
           type: 'string',
-          description: 'Localhost http(s) URL to probe until it responds.',
+          description: 'Localhost http(s) URL to probe until it responds. Refused before launch when its port already has a listener.'
         },
-        port: { type: 'number', description: 'Localhost port to probe until it accepts HTTP.' },
+        port: {
+          type: 'number',
+          description: 'Localhost port to probe until it accepts HTTP. Refused before launch when the port already has a listener.',
+        },
         waitMs: {
           type: 'number',
           description: 'How long to wait for readiness or an early crash, 0-20000. Default 4200 when a signal is given.',

@@ -184,10 +184,6 @@ export const en: Record<string, string> = {
   "任务已暂停": "Task paused",
   "任务已暂停，可继续": "Task paused; can resume",
   "任务已暂停，可随时从断点继续。": "Task paused; resume anytime from the checkpoint.",
-  "{v1} 个任务已完成，点开查看": "{v1} finished; open to review",
-  "{v1} 个任务执行失败，点开查看": "{v1} failed; open to review",
-  "{v1} 个任务已完成、{v2} 个失败，点开查看": "{v1} finished, {v2} failed; open to review",
-  "跳到最早那个待查看的会话": "Jump to the oldest unread session",
   "这一轮已完成，点开查看结果": "This round finished; open to see the result",
   "这一轮以失败结束，点开查看原因": "This round failed; open to see why",
   "已完成待查看": "Finished · unread",
@@ -325,6 +321,7 @@ export const en: Record<string, string> = {
   "刷新": "Refresh",
   "加载中…": "Loading…",
   "加载更早消息": "Load earlier messages",
+  "加载更新消息": "Load newer messages",
   "单次输出上限": "Max output tokens",
   "立即执行": "Run now",
   "立即开始这条排队任务": "Start this queued task now",
@@ -613,6 +610,7 @@ export const en: Record<string, string> = {
   "已回退。检查工作区状态后继续任务。":
     "Rolled back. Check the workspace before continuing.",
   "已复制": "Copied",
+  "再写一条": "Write another",
   "已把选中内容加入待办。": "Selection added to todos.",
   "选中内容": "Selected text",
   "选中后生成一套能直接用的应用；想改字段就让 Agent 在这个目录上改。":
@@ -1171,8 +1169,8 @@ export const en: Record<string, string> = {
     "Text only; buttons and spacing stay the same. Standard is the original size.",
   "任务完成、运行失败或等待审批时提醒你；桌面通知与邮件通知都在这里。":
     "Get a reminder when a run finishes, fails or waits for approval; desktop and email notifications both live here.",
-  "任务完成不弹通知：侧栏该会话挂「已完成待查看」，顶部还有一条「N 个任务已完成」。":
-    "Finished runs never pop up: the session row gets a “done, not seen” badge and a line at the top counts them.",
+  "任务完成不弹通知：侧栏该会话挂「已完成待查看」。":
+    "Finished runs never pop up: the session row gets a “done, not seen” badge.",
   "界面语言": "Interface language",
   "的窗口为": " has a context window of",
   "目录别名": "Directory alias",
@@ -1397,6 +1395,7 @@ export const en: Record<string, string> = {
   "运行项目测试，定位并修复所有失败项":
     "Run the project tests, find and fix every failure",
   "返回": "Back",
+  "返回已安装": "Back to installed",
   "三步开始使用 Pilot": "Get started in three steps",
   "跳过引导": "Skip tour",
   "配置 API Key": "Set an API key",
@@ -1455,8 +1454,8 @@ export const en: Record<string, string> = {
   "这次回答有帮助": "This answer was helpful",
   "进化": "Evolution",
   "进化草稿": "Evolution draft",
-  "适用于 Ubuntu / Debian 云服务器。填写域名与邮箱后复制命令，在服务器上以 root 执行；脚本会安装 Node.js、中继器、systemd 与 nginx，并申请 HTTPS 证书。":
-    "For Ubuntu / Debian cloud servers. Enter the domain and email, copy the command and run it as root; the script installs Node.js, the relay, systemd and nginx, and obtains an HTTPS certificate.",
+  "适用于 Ubuntu / Debian 云服务器。填写域名与邮箱后复制命令，在服务器上以 root 执行；脚本会安装 Node.js、中继器与 systemd，中继器自己申请并加载 HTTPS 证书（不需要 nginx）。":
+    "For Ubuntu / Debian cloud servers. Enter the domain and email, copy the command and run it as root; the script installs Node.js, the relay and systemd, and the relay obtains and loads the HTTPS certificate itself (no nginx needed).",
   "选择一个会话后，这里会列出 Pilot 写入或修改过的文件。":
     "Select a session to list files Pilot wrote or modified.",
   "选择一个工作区后，Pilot 会为它维护独立的项目记忆。":
@@ -2601,7 +2600,13 @@ export const en: Record<string, string> = {
   "签名密钥": "Signing key",
   "身份提供者": "Session provider",
   "重新签名": "Re-sign",
-  "信任的签名密钥": "Trusted signing keys",
+  "高级：插件签名密钥": "Advanced: plugin signing keys",
+  "这一页只管「{v1}」：启用、设置、签名与目录都在这里。":
+    "This page is just for “{v1}”: enable, settings, signing and the folder are all here.",
+  "点一个插件进入它自己的管理页：启用、设置、签名与目录都在那一页。":
+    "Click a plugin to open its own page: enable, settings, signing and the folder live there.",
+  "平时不用管：插件用一把密钥签名，文件被改过就会标出来。只有别人给了你一套签好名的插件、同时给了你一把公钥时，才需要把公钥贴到下面。":
+    "You normally don't need this: each plugin is signed with a key, and changes to its files are flagged. Only paste a public key here when someone hands you a signed plugin together with its public key.",
   "签名了 {v1}": "Signs {v1}",
   "当前没有插件使用它": "No plugin uses it yet",
   "智能体工具": "Agent tools",
@@ -2664,8 +2669,8 @@ export const en: Record<string, string> = {
   "选择插件创建目录": "Choose the plugin folder",
   "已在 {v1} 生成插件「{v2}」，共 {v3} 个文件。":
     "Created “{v2}” in {v1} with {v3} files.",
-  "已安装并启用授权流程。回到「已安装」标签勾选启用。":
-    "Installed and enabled for the permission flow. Open the Installed tab and tick it on.",
+  "已安装，它的管理页已打开；点「启用」就能用。":
+    "Installed — its page is open; press Enable to start using it.",
   "已安装 {v1}，并用本机密钥签名、加入信任库。":
     "Installed {v1}, signed it with this machine's key and trusted that key.",
   "已用本机密钥签名，并把公钥加入信任库。":
@@ -2712,8 +2717,8 @@ export const en: Record<string, string> = {
   "已写入插件「{v1}」，共 {v2} 个文件；{v3}":
     "Wrote plugin “{v1}” ({v2} files); {v3}",
   "已启用，可以直接调用它声明的路由。": "it is enabled and its routes are callable.",
-  "尚未启用，到「已安装」标签勾选启用。":
-    "it is not enabled yet — enable it on the Installed tab.",
+  "尚未启用，它的管理页已打开；点「启用」就能用。":
+    "it is not enabled yet — its page is open, press Enable to start using it.",
   "插件装在用户主目录的 {v1} 下，所有工作区共用一份；打开这个页面仍需要一个工作区。":
     "Plugins live in {v1} under your home folder and every workspace shares them; opening this page still needs a workspace.",
   "选择一个工作区后，这里会显示可安装的插件市场、已安装插件和插件助手。":
@@ -2728,8 +2733,8 @@ export const en: Record<string, string> = {
     "No keys trusted yet. Unsigned plugins still run locally, but their badge reads “Unsigned”.",
   "可直接使用的内置插件": "Ready-to-use bundled plugins",
   "一键安装": "Install",
-  "已安装内置插件 {v1}，到「已安装」里勾选启用就能用。":
-    "Installed bundled plugin “{v1}” — enable it on the Installed tab to start using it.",
+  "已安装内置插件 {v1}，它的管理页已打开；点「启用」就能用。":
+    "Installed bundled plugin “{v1}” — its page is open, press Enable to start using it.",
   "{v1} 但还差 {v2} 项本机依赖：{v3}":
     "{v1} But {v2} local requirement(s) are still missing: {v3}",
   "内置插件随应用发布，装了就能用：安装后可用本机密钥签名、加入信任库，不需要联网也不需要自己写代码。":
@@ -2946,10 +2951,6 @@ export const en: Record<string, string> = {
   "最急": "Urgent",
   "默认": "Default",
   "可以等": "Can wait",
-  "模型服务已连接 · 点击打开模型配置":
-    "Model service connected · click to open model settings",
-  "尚未配置 API Key · 点击打开模型配置":
-    "API key not set · click to open model settings",
   "已连接": "Connected",
   "对方也在忙：运行 {v1} 个会话、排队 {v2} 条":
     "That machine is busy too: {v1} sessions running, {v2} messages queued",
@@ -3673,50 +3674,11 @@ export const en: Record<string, string> = {
   "正在导入…": "Importing…",
   "选择导出包并导入": "Choose a package and import",
   "工作区已导入。": "Workspace imported.",
-  "全局链接": "Global links",
-  "全局资源": "Global resources",
   "会话检索": "Session search",
-  "全局文档": "Global documents",
   "链接": "Links",
-  "文档": "Documents",
   "全局会话：所有会话的提问与回复，可按项目、会话筛选":
     "All sessions: every question and answer across sessions, filterable by project and session",
-  "全局链接：所有会话里出现过的网址":
-    "Global links: every URL that appeared in any session",
-  "全局文档：所有会话产出的办公文档与 Markdown 报告，不含代码与脚本":
-    "Global documents: office files and Markdown reports sessions produced, excluding code and scripts",
-  "所有会话里出现过的网址，按项目与会话筛选后可直接打开。":
-    "Every URL that appeared in a session, filterable by project and session and openable right here.",
-  "所有会话产出的办公文档与 Markdown 报告，不含代码与脚本。":
-    "Office files and Markdown reports sessions produced; code and scripts are excluded.",
-  "搜索网址、域名或上下文": "Search URL, host or context",
-  "搜索文件名、路径或类型": "Search file name, path or type",
-  "搜索链接": "Search links",
-  "搜索文档": "Search documents",
-  "按项目筛选": "Filter by project",
-  "全部项目": "All projects",
-  "按会话筛选": "Filter by session",
   "全部会话": "All sessions",
-  "匹配 {v1} / 共 {v2} 条": "Matched {v1} of {v2}",
-  "共 {v1} 条": "{v1} in total",
-  "正在汇总…": "Collecting…",
-  "没有匹配的条目": "Nothing matched",
-  "换一个关键词，或把项目与会话筛选放宽。":
-    "Try another keyword, or loosen the project and session filters.",
-  "会话里出现过的网址会汇总到这里。": "URLs mentioned in sessions show up here.",
-  "会话写出过的 Word、Excel、PowerPoint、PDF 与 Markdown 会汇总到这里。":
-    "Word, Excel, PowerPoint, PDF and Markdown files sessions wrote show up here.",
-  "条链接": "links",
-  "份文档": "files",
-  "在浏览器打开": "Open in browser",
-  "预览": "Preview",
-  "用本机办公软件打开；预览排版不对时用它兜底":
-    "Open with the office app on this machine; use it when the preview layout is off",
-  "本机应用": "Local app",
-  "链接来自会话正文，同一个会话里重复提到的网址只列一次。":
-    "Links come from session text; a URL mentioned twice in one session is listed once.",
-  "文档来自会话里成功的 write/edit 调用，按扩展名收录；代码、脚本与数据文件不在其中。":
-    "Documents come from successful write/edit calls in sessions and are collected by extension; code, scripts and data files are excluded.",
   "命令面板": "Command palette",
   "搜索命令：新建任务、设置、切换视图…":
     "Search commands: new task, settings, switch view…",
@@ -4329,8 +4291,8 @@ export const en: Record<string, string> = {
   "或者直接从已有工作区里选": "Or pick one of your existing workspaces below",
   "之后新建任务会落在 {v1}。": "New tasks will now go to {v1}.",
   "每个任务一个文件夹": "One folder per task",
-  "开启后每次新建任务都在默认工作区下建一个 TASK-日期时间 目录，文件、回退点与会话都落在里面，多个任务互不干扰。关着时所有任务共用默认工作区（系统默认工作区下默认开启）。":
-    "When on, each new task gets its own TASK-<date-time> directory under the default workspace holding its files, checkpoints and sessions, so tasks never interfere. When off, every task shares the default workspace (on by default under the system default workspace).",
+  "开启后，在默认工作区新建任务时会建一个 TASK-日期时间 目录，文件、回退点与会话都落在里面，多个任务互不干扰；自己添加的工作区不受影响，始终共用目录本身。关着时默认工作区下也共用目录（系统默认工作区下默认开启）。":
+    "When on, each new task in the default workspace gets its own TASK-<date-time> directory holding its files, checkpoints and sessions, so tasks never interfere; workspaces you added yourself are unaffected and always share the workspace folder itself. When off, the default workspace shares it too (on by default under the system default workspace).",
   "打开别的本地文件夹作为工作区": "Open another local folder as the workspace",
   "已把「{v1}」绑定到链接。": "Bound “{v1}” to a link.",
   "已解除「{v1}」的链接绑定。": "Removed the link binding for “{v1}”.",
@@ -4574,6 +4536,9 @@ export const en: Record<string, string> = {
   "重新检查": "Check again",
   "正在取第一帧画面…": "Fetching the first frame…",
   "拉取画面失败：{reason}": "Failed to fetch a frame: {reason}",
+  "远程操作没有生效：{reason}": "The remote action did not take effect: {reason}",
+  "被控电脑的屏幕已锁定，远程鼠标键盘送不进锁屏界面：请先在那台电脑上解锁；要在锁屏下远程操作，在那台 mac 的「本机权限与授权」里给「登录窗口会话代理」点「安装会话代理」。":
+    "The controlled computer's screen is locked, so remote mouse and keyboard input cannot reach the lock screen: unlock that computer first. To work while it is locked, click \"Install session agent\" under \"Login-window session proxy\" in \"Local permissions & authorization\" on that Mac.",
   "锁屏密码": "Screen lock password",
   "发送密码解锁": "Send password and unlock",
   "正在解锁…": "Unlocking…",
@@ -4694,6 +4659,8 @@ export const en: Record<string, string> = {
   "查看简报": "View brief",
   "关闭观察者面板": "Close observer panel",
   "收起观察者面板": "Collapse observer panel",
+  "观察记录": "Observer notes",
+  "查看这一轮的观察记录": "View the observer notes for this run",
   "正在读取任务简报…": "Loading the task brief…",
   "问观察者": "Ask the observer",
   "回答只引用材料，不会进入主会话": "Answers only cite the material and never enter the main session",
@@ -4731,6 +4698,95 @@ export const en: Record<string, string> = {
   "关闭查找（Esc）": "Close find (Esc)",
   "转换说明：降级 {v1} 处 · 未带入 {v2} 处（无损保留 {v3} 处）": "Conversion notes: {v1} degraded · {v2} not carried over ({v3} lossless)",
   "降级": "Degraded",
-  "未带入": "Not carried over"
+  "未带入": "Not carried over",
+  "穿透状态": "Tunnel status",
+  "已连上中继器": "Connected to the relay",
+  "未连上中继器": "Not connected to the relay",
+  "正在连接中继器": "Connecting to the relay",
+  "断开，正在重连": "Disconnected, reconnecting",
+  "未启动": "Not started",
+  "独立通道": "Dedicated channel",
+  "默认通道": "Default channel",
+  "{v1} 条活动连接": "{v1} active streams",
+  "已授权": "Approved",
+  "本机端口无服务": "No local service",
+  "待授权": "Pending approval",
+  "已撤销": "Revoked",
+  "未就绪": "Not ready",
+  "重新连接中继器": "Reconnect to the relay",
+  "新端口第一次连接是「待授权」，到中继器控制台 /console 的「内网穿透通道」页签点一次「授权」才会放行。":
+    "A new port starts as pending; approve it once in the Tunnel tab of the relay console at /console before traffic is let through.",
+  "TCP 明文": "Plain TCP",
+  "TCP + TLS（https://）": "TCP + TLS (https://)",
+  "TCP 明文（http://）": "Plain TCP (http://)",
+  "TCP + TLS 端口默认用中继器自动生成的自签名证书，浏览器首次打开会提示证书不受信任，继续访问即可；用自签证书时可在中继器的启动环境里设 TUNNEL_PUBLIC_HOST 填你自己的公网域名，证书的 SAN 会自动带上它。想让浏览器直接信任，在中继器的启动环境里设 TUNNEL_TLS_CERT_FILE 与 TUNNEL_TLS_KEY_FILE 指向用你自己域名签发的 PEM 证书和私钥，重启中继器生效。":
+    "TCP + TLS ports use a self-signed certificate generated by the relay; the first browser visit warns that it is untrusted, continue to proceed. When using the self-signed certificate, set TUNNEL_PUBLIC_HOST in the relay's startup environment to your own public domain and the certificate SAN will include it. To make browsers trust it directly, point TUNNEL_TLS_CERT_FILE and TUNNEL_TLS_KEY_FILE at a PEM certificate and key issued for your own domain in the relay's startup environment and restart the relay.",
+  "已保存「{v1}」的设置并重新连接": "Saved the settings for \"{v1}\" and reconnected",
+  "公网端口需为 1-65535 的整数": "Public port must be a whole number between 1 and 65535",
+  "公网端口 {v1} 重复": "Public port {v1} is used twice",
+  "本机端口需为 1-65535 的整数": "Local port must be a whole number between 1 and 65535",
+  "本机主机名不合法": "Local host name is not valid",
+  "复制失败，请手动复制地址": "Copy failed; select the address and copy it manually",
+  "插件已停用": "Plugin is disabled",
+  "立即刷新一次状态": "Refresh the status now",
+  "立刻断开并重连所有穿透通道": "Drop every tunnel channel and reconnect now",
+  "端口映射": "Port mappings",
+  "{v1} 个端口": "{v1} port(s)",
+  "{v1} 个待授权": "{v1} awaiting approval",
+  "添加端口": "Add port",
+  "公网端口": "Public port",
+  "本机主机": "Local host",
+  "本机端口": "Local port",
+  "通道": "Channel",
+  "还缺公网端口": "Missing the public port",
+  "还缺本机端口": "Missing the local port",
+  "{v1} 个已授权": "{v1} approved",
+  "还没填中继器地址": "No relay address yet",
+  "未保存": "Unsaved",
+  "收起连接设置": "Collapse connection settings",
+  "展开连接设置": "Expand connection settings",
+  "把每个端口的公网地址各占一行复制到剪贴板":
+    "Copy each port's public address on its own line to the clipboard",
+  "已复制 {v1} 个地址": "Copied {v1} address(es)",
+  "复制全部地址": "Copy all addresses",
+  "已删除端口 {v1}": "Removed port {v1}",
+  "撤销删除": "Undo removal",
+  "保存后从外网打开 {v1} 就能访问本机服务。":
+    "After saving, open {v1} from outside to reach the local service.",
+  "先在上面的「连接设置」里填好中继器地址。":
+    "Fill in the relay address under Connection settings above first.",
+  "有 {v1} 行还没填完": "{v1} rows are still incomplete",
+  "保存后生效": "Applies after saving",
+  "未注册": "Not registered",
+  "删除这个端口": "Remove this port",
+  "点击复制穿透地址": "Click to copy the tunnel address",
+  "还没有端口：点「添加端口」，填上公网端口和本机端口（例如 公网 21081 → 本机 3000）就行。":
+    "No ports yet: click \"Add port\" and fill in the public and local port (for example public 21081 -> local 3000).",
+  "连接设置": "Connection",
+  "开启 https": "Enable HTTPS",
+  "留空即 127.0.0.1；填别的 IP 可转发局域网内另一台机器":
+    "Leave empty for 127.0.0.1; enter another IP to forward to a different machine on the LAN",
+  "每个端口可分别选 TCP 明文或 TCP + TLS；不选时跟随全局「开启 https」开关。SSH、数据库这类裸 TCP 服务选「TCP 明文」后直连同一个公网端口即可。":
+    "Each port can pick Plain TCP or TCP + TLS on its own; leave it alone to follow the global Enable HTTPS switch. Raw TCP services such as SSH or databases connect straight to the same public port once set to Plain TCP.",
+  "这个端口单独指定 {v1}；选「跟随全局」可改回随全局开关":
+    "This port is set to {v1} on its own; choose Follow global to follow the global switch again",
+  "跟随全局（{v1}）；点开可只改这一个端口的协议":
+    "Follows global ({v1}); open to set the protocol for just this port",
+  "勾选后端口默认以 https:// 提供：中继器在那个公网端口上终结 TLS，证书自动生成并复用自签名证书。不勾选就是明文 TCP 转发：SSH、数据库这类裸 TCP 服务也走同一个公网端口，不用额外装别的协议。单个端口可在端口表里单独改协议。证书和访问域名都用你自己部署的中继器与域名。":
+    "Ports default to https:// once this is on: the relay terminates TLS on that public port and generates a self-signed certificate that is then reused. Leave it off for plain TCP forwarding: raw TCP services such as SSH or databases go through the same public port with no extra protocol. A single port can still change its protocol in the port table. Both the certificate and the access domain come from the relay you deployed and the domain you chose.",
+  "正在保存…": "Saving…",
+  "保存并应用": "Save and apply",
+  "丢弃修改": "Discard changes",
+  "有 {v1} 行需要先修正": "{v1} rows need fixing first",
+  "有未保存的修改；保存后插件会重启并重新连接中继器。":
+    "Unsaved changes; saving restarts the plugin and reconnects it to the relay.",
+  "保存后插件会重启并重新连接中继器；已保存的设置立即生效。":
+    "Saving restarts the plugin and reconnects it to the relay; saved settings take effect right away.",
+  "模型长时间没有返回": "The model has not responded for a while",
+  "模型已经 {v1} 没有返回，仍在等待":
+    "No response from the model for {v1}, still waiting",
+  "{v1} 秒后自动继续等待": "Keeping waiting automatically in {v1}s",
+  "继续等待": "Keep waiting",
+  "终止任务": "Stop task"
 
 }

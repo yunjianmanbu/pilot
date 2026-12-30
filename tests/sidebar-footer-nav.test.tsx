@@ -181,8 +181,12 @@ describe('footer nav: 方向键直接选中，且选中只有一格', () => {
     expect(SOURCE).toMatch(/if \(!keyboardMoveRef\.current\) return[\s\S]{0,200}el\.focus\(\)/)
   })
 
-  it('反馈弹框打开时把底栏选中独占给「反馈」', () => {
-    expect(SOURCE).toContain("soleFooterActive(footerNav, feedbackOpen ? 'feedback' : null)")
+  it('底栏不再有反馈、链接、文档三个入口', () => {
+    // 反馈已搬进设置；链接与文档两页彻底移除，底栏直接就是视图入口。
+    expect(SOURCE).toContain('<FooterNav items={footerNav} />')
+    expect(SOURCE).not.toContain("key: 'feedback'")
+    expect(SOURCE).not.toContain("key: 'links'")
+    expect(SOURCE).not.toContain("key: 'documents'")
   })
 
   it('底栏选中态不叠焦点环（实心高亮即焦点指示）', () => {

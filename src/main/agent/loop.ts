@@ -35,11 +35,13 @@ import type {
   LoopOptions,
   LoopResult,
   LoopStatus,
+  ModelRequest,
   ModelResponse,
   ToolPolicyDecision,
   ToolPolicyResult,
 } from './loop/types'
 import { MAX_USAGE_SAMPLES } from './loop/types'
+import { MODEL_IDLE_REMINDER_MS, startModelIdleWatch } from './model-idle'
 import { isReadOnlyShellCommand } from './permissions'
 import { unparsedArguments, argumentsParseError, looksTruncatedJson } from './tool-arguments'
 import { toolRisk } from './tools/risk'
@@ -515,6 +517,36 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   const emit = options.emit ?? (() => undefined)
   const signal = options.signal
   const toolSignal = signal ?? new AbortController().signal
+  // 模型静默提醒：调用模型期间没有任何增量回来，就每静默满一个阈值发一次
+  // `model.waiting`，界面据此让用户选择继续等待或终止。工具执行阶段不算静默。
+  const idleReminderMs = options.modelIdleReminderMs ?? MODEL_IDLE_REMINDER_MS
+  const callModel = async (request: ModelRequest): Promise<ModelResponse> => {
+    const watch = startModelIdleWatch({
+      intervalMs: idleReminderMs,
+      onIdle: ({ waitedMs, intervalMs }) => {
+        if (signal?.aborted) return
+        void emit({ type: 'model.waiting', waitedMs, intervalMs })
+      },
+    })
+    try {
+      return await options.model.complete({
+        ...request,
+        onTextDelta: async (delta) => {
+          watch.touch()
+          await request.onTextDelta?.(delta)
+        },
+        onReasoningDelta: async (delta) => {
+          watch.touch()
+          await request.onReasoningDelta?.(delta)
+        },
+        // 任何字节到达都算「上游还在说话」：长工具参数增量、SSE 心跳不会走
+        // 文本/思考增量回调，只看那两者会把正常的慢流误报成静默。
+        onActivity: () => watch.touch(),
+      })
+    } finally {
+      watch.stop()
+    }
+  }
   const tools = new Map(options.tools.map((tool) => [tool.name, tool]))
   let toolDefs = options.tools
   const maxContextTokens = Math.max(0, options.maxContextTokens ?? 0)
@@ -2270,7 +2302,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       let stepModelMs = 0
       let response: ModelResponse
       try {
-        response = await options.model.complete({
+        response = await callModel({
           messages: requestMessages,
           tools: toolDefs,
           signal,
@@ -2887,7 +2919,7 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
       await emit({ type: 'message.started' })
       const startedAt = Date.now()
       try {
-        const response = await options.model.complete({
+        const response = await callModel({
           messages: withLanguageReminder(messages, options.languageReminder),
           tools: [],
           signal,

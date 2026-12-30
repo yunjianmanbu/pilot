@@ -16,7 +16,7 @@ import { isLocaleSetting, LocaleSetting } from '../shared/i18n'
 import { isFontSizePreference, isThemeMode, isUiMode } from '../shared/theme'
 import { normalizeTodoPriority } from '../shared/todos'
 import { sanitizeBatchPlan } from '../shared/batches'
-import type { ApprovalMode, BatchPlan, ChangeComment, CheckpointGranularity, CheckpointScope, EvolutionCycle, EvolutionPolicy, EvolutionPolicyVersion, EvolutionStage, JudgeProviderInput, MemoryCategory, MemoryEntry, ModelResourceInput, PermissionRules, Plan, GlobalSynthesisReport, ProfileEvidence, ProfileExplanation, ProfileReview, ProfileVersion, QualityPublishTarget, QualityState, QuickCommand, ReviewEvidenceRef, ReviewFinding, ReviewReport, ReviewScope, ReviewScores, ReviewSessionScope, RunRecord, SandboxMode, ScheduleKind, ScheduledRunEntry, ScheduledTask, SelfSourceMode, Session, SessionKind, ShellInterpreter, RemoteDispatchOutcome, StoredMessage, TestCaptchaMode, ThemeMode, FontSizePreference, UiMode } from '../shared/types'
+import type { ApprovalMode, BatchPlan, ChangeComment, CheckpointGranularity, CheckpointScope, EvolutionCycle, EvolutionPolicy, EvolutionPolicyVersion, EvolutionStage, JudgeProviderInput, MemoryCategory, MemoryEntry, ModelResourceInput, ObserverRecord, PermissionRules, Plan, GlobalSynthesisReport, ProfileEvidence, ProfileExplanation, ProfileReview, ProfileVersion, QualityPublishTarget, QualityState, QuickCommand, ReviewEvidenceRef, ReviewFinding, ReviewReport, ReviewScope, ReviewScores, ReviewSessionScope, RunRecord, SandboxMode, ScheduleKind, ScheduledRunEntry, ScheduledTask, SelfSourceMode, Session, SessionKind, ShellInterpreter, RemoteDispatchOutcome, StoredMessage, TestCaptchaMode, ThemeMode, FontSizePreference, UiMode } from '../shared/types'
 import type { FavoriteFile } from '../shared/types'
 import { DEFAULT_CONTEXT_TOKENS, DEFAULT_OUTPUT_TOKENS, SETTING_CONTEXT_MAX, SETTING_CONTEXT_MIN, SETTING_OUTPUT_MAX, SETTING_OUTPUT_MIN } from '../shared/modelLimits'
 import { normalizeRelayUrl } from '../shared/relay'
@@ -1599,6 +1599,56 @@ export function normalizeChangePath(value: unknown): string {
  * 读侧白名单：行级评论必须与写入端同样严格，否则一条手改过的分片就能把任意
  * 结构塞进界面（路径越界、任意 side、超长正文）。
  */
+/** 观察记录的上限：超出丢最早的，免得分片无限长大。 */
+export const OBSERVER_RECORD_LIMIT = 100
+export const OBSERVER_RECORD_QUESTION_LIMIT = 500
+export const OBSERVER_RECORD_ANSWER_LIMIT = 8_000
+export const OBSERVER_RECORD_MODEL_LIMIT = 120
+export const OBSERVER_RECORD_RUN_LIMIT = 120
+
+/**
+ * 读侧白名单：观察记录是分片里的正文键，只写不读等于重启后「观察记录」入口
+ * 和观察者对话一起消失。字段不全或类型不对的条目直接丢掉。
+ */
+export function sanitizeObserverRecords(value: unknown): ObserverRecord[] {
+  if (!Array.isArray(value)) return []
+  const out: ObserverRecord[] = []
+  const seen = new Set<string>()
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object') continue
+    const record = entry as Record<string, unknown>
+    const question = typeof record['question'] === 'string' ? record['question'].trim() : ''
+    const answer = typeof record['answer'] === 'string' ? record['answer'].trim() : ''
+    if (!question || !answer) continue
+    const id =
+      typeof record['id'] === 'string' && record['id'].trim()
+        ? record['id'].trim().slice(0, 120)
+        : randomUUID()
+    if (seen.has(id)) continue
+    seen.add(id)
+    out.push({
+      id,
+      runId:
+        typeof record['runId'] === 'string'
+          ? record['runId'].slice(0, OBSERVER_RECORD_RUN_LIMIT)
+          : '',
+      question: question.slice(0, OBSERVER_RECORD_QUESTION_LIMIT),
+      answer: answer.slice(0, OBSERVER_RECORD_ANSWER_LIMIT),
+      model:
+        typeof record['model'] === 'string'
+          ? record['model'].slice(0, OBSERVER_RECORD_MODEL_LIMIT)
+          : '',
+      askedAt: typeof record['askedAt'] === 'string' ? record['askedAt'] : now(),
+      scope:
+        record['scope'] === 'session' || record['scope'] === 'workspace'
+          ? record['scope']
+          : 'run',
+    })
+    if (out.length >= OBSERVER_RECORD_LIMIT) break
+  }
+  return out
+}
+
 export function sanitizeChangeComments(value: unknown): ChangeComment[] {
   if (!Array.isArray(value)) return []
   const out: ChangeComment[] = []
@@ -1864,6 +1914,7 @@ export function sanitizeSession(value: unknown): Session | null {
   const rawQueue = Array.isArray(record['queue']) ? record['queue'] : []
   const rawTodos = Array.isArray(record['todos']) ? record['todos'] : []
   const changeComments = sanitizeChangeComments(record['changeComments'])
+  const observerRecords = sanitizeObserverRecords(record['observerRecords'])
   const bodyAbsent =
     !Array.isArray(record['messages']) &&
     !Array.isArray(record['queue']) &&
@@ -1995,6 +2046,8 @@ export function sanitizeSession(value: unknown): Session | null {
     plan: sanitizePlan(planRaw),
     // 行级评论与 todos 同样是分片里的正文，只写不读等于重启后评论全丢。
     ...(changeComments.length > 0 ? { changeComments } : {}),
+    // 观察记录同理：漏掉这一项，重启后「观察记录」入口和观察者对话都不见了。
+    ...(observerRecords.length > 0 ? { observerRecords } : {}),
     ...(Array.isArray(record['memoryIds'])
       ? {
           memoryIds: record['memoryIds']
@@ -2913,7 +2966,7 @@ export function validShellInterpreter(value: unknown): ShellInterpreter | null {
 export const CONTEXT_SUMMARY_MAX_CHARS = 4_000
 
 /** Fields kept in the per-session shard and hydrated on demand (never in the index). */
-export const BODY_KEYS = ['messages', 'queue', 'todos', 'batches', 'changeComments', 'memoryIds'] as const
+export const BODY_KEYS = ['messages', 'queue', 'todos', 'batches', 'changeComments', 'memoryIds', 'observerRecords'] as const
 export const SEARCH_INDEX_MIN_INTERVAL_MS = 5_000
 
 export interface SessionBodyRef {

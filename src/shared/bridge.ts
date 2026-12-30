@@ -31,6 +31,7 @@ import type {
   ReviewSessionInput,
   ResourceRef,
   RunEvent,
+  SessionPageOptions,
   SettingsUpdate,
   SelfSourceSettings,
   SkillSaveInput,
@@ -324,7 +325,7 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
       sessionId: string,
       before?: string,
       limit?: number,
-      options?: { dialogue?: boolean },
+      options?: SessionPageOptions,
     ) => invoke('pilot:session-page', sessionId, before, limit, options),
     getSessionProcess: (sessionId: string, runId: string, limit?: number) =>
       invoke('pilot:session-process', sessionId, runId, limit),
@@ -336,16 +337,18 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
       scope?: ObserverScope,
       workspacePath?: string,
     ) => invoke('pilot:observer-ask', sessionId, question, scope, workspacePath),
-    getSessionAround: (sessionId: string, messageId: string, limit?: number) =>
-      invoke('pilot:session-around', sessionId, messageId, limit),
+    getSessionAround: (
+      sessionId: string,
+      messageId: string,
+      limit?: number,
+      options?: SessionPageOptions,
+    ) => invoke('pilot:session-around', sessionId, messageId, limit, options),
     searchMessages: (query: string, limit?: number, filter?: MessageSearchFilter) =>
       invoke('pilot:search', query, limit, filter),
     knowledgePairs: (sessionId: string, query?: string, limit?: number) => {
       return invoke('pilot:knowledge-pairs', sessionId, query, limit)
     },
     sessionLinks: (sessionId: string) => invoke('pilot:session-links', sessionId),
-    allSessionLinks: () => invoke('pilot:session-links-all'),
-    allSessionDocuments: () => invoke('pilot:session-documents-all'),
     toolsCatalog: (sessionId: string) => invoke('pilot:tools-catalog', sessionId),
     toolsCatalogForWorkspace: (workspacePath: string) =>
       invoke('pilot:tools-catalog-workspace', workspacePath),
@@ -610,6 +613,8 @@ export function createBridge(rpc: BridgeRpc): PilotBridge {
 
     plugins: {
       overview: (workspace: string) => invoke('pilot:plugins-overview', workspace),
+      callRoute: (workspace: string, id: string, method: 'GET' | 'POST', route: string) =>
+        invoke('pilot:plugin-route', workspace, id, method, route),
       create: (input) => invoke('pilot:plugin-create', input),
       install: (workspace: string, input) =>
         invoke('pilot:plugin-install', workspace, input),

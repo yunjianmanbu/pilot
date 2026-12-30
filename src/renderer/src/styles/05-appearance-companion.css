@@ -1563,6 +1563,28 @@
   color: var(--text-soft);
 }
 
+/* 反馈搬进设置分节后没有弹窗壳：表单直接铺在分节里，块间隔沿用 --mk-gap，
+   底部那行（打开反馈文件夹 + 按钮组）沿用弹窗里的左右排布。 */
+.feedback-panel .feedback-body {
+  flex: none;
+  overflow: visible;
+  padding: 0;
+  gap: var(--mk-gap, 14px);
+}
+
+.feedback-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.feedback-actions-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 @media (max-width: 640px) {
   .feedback-kinds {
     grid-template-columns: 1fr;

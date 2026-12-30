@@ -143,6 +143,7 @@ export function getSession(
     hasNewer = Boolean(before)
   }
   const messages = host.phoneSafeMessages(slice)
+  const queue = phoneSafeQueue(session.queue)
   const workspace = store
     .workspaces()
     .find((entry) => entry.path === (session.parentWorkspacePath || session.workspacePath))
@@ -150,6 +151,7 @@ export function getSession(
     session: {
       ...session,
       messages,
+      queue,
       running: host.options.runner.isRunning(session.id),
       messageCount,
       queueCount: session.queue.length,
@@ -217,6 +219,34 @@ export function withTailSteps(
   if (tail.length === 0) return rows
   const capped = tail.length > FIRST_PAGE_TAIL_LIMIT ? tail.slice(-FIRST_PAGE_TAIL_LIMIT) : tail
   return [...rows, ...tailWithinBudget(capped)]
+}
+
+/**
+ * 排队项上的图片预算（手机侧）。
+ *
+ * 电脑端排队里现在能放十张满额图，而 `session` 这一帧同时带着正文页、尾部步骤
+ * （各自已有预算）和整条队列：中继单帧 1 MiB 是硬上限，越过去是整帧被丢、手机
+ * 只看到「刷新会话失败」，比少几张缩略图严重得多。所以从队首往后留，预算用完的
+ * 排队项只带文字（脚本、待办、位置都不受影响，手机端也只是少画几张缩略图）。
+ * 队首是下一条要跑的任务，优先保住它的图。
+ */
+export const PHONE_QUEUE_IMAGE_CHARS = 120_000
+
+export function phoneSafeQueue<T extends { images?: string[] }>(
+  queue: T[],
+  budget = PHONE_QUEUE_IMAGE_CHARS,
+): T[] {
+  let used = 0
+  return queue.map((task) => {
+    const images = task.images
+    if (!images || images.length === 0) return task
+    const size = images.reduce((total, url) => total + url.length, 0)
+    if (used + size <= budget) {
+      used += size
+      return task
+    }
+    return { ...task, images: [] }
+  })
 }
 
 export function phoneSafeMessages(

@@ -1,0 +1,81 @@
+{
+  "id": "port-forward",
+  "name": "内网穿透",
+  "version": 1,
+  "api": 1,
+  "runtime": "node",
+  "resident": true,
+  "entry": "index.mjs",
+  "description": "扮演 frpc 的角色：把本机端口注册到你自己的 Pilot 中继器上，从中继器的公网端口转发进来，本机不用装任何第三方内网穿透客户端。每个新端口第一次注册都是「待授权」，需要在中继器控制台（/console）点一次「授权」之后中继器才开始监听；授权写在中继器一侧，重启客户端不用重批。",
+  "permissions": [],
+  "provides": null,
+  "roles": [],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "status",
+      "auth": "public",
+      "description": "当前穿透通道与每个端口的连接、授权状态"
+    },
+    {
+      "method": "POST",
+      "path": "reconnect",
+      "auth": "required",
+      "description": "立刻断开并重连所有穿透通道（改完中继器授权后不必等退避计时）"
+    },
+    {
+      "method": "GET",
+      "path": "health",
+      "auth": "public",
+      "description": "存活检查"
+    }
+  ],
+  "tools": [],
+  "settings": [
+    {
+      "key": "relayUrl",
+      "label": "中继器地址",
+      "type": "url",
+      "placeholder": "wss://relay.example.com/connector",
+      "required": true,
+      "description": "你自己部署的 Pilot 中继器地址，域名由你决定：填你服务器自己的域名或 IP。可以只填主机名，路径会自动补成 /connector；http/https 会自动换成 ws/wss。下面拼出的公网访问地址也直接取这里填的域名。"
+    },
+    {
+      "key": "accessKey",
+      "label": "准入码",
+      "type": "password",
+      "placeholder": "id:secret",
+      "description": "中继器开启了 RELAY_ACCESS_KEYS 时必填，与手机连接客户端填的是同一个。中继器没配准入码时留空。"
+    },
+    {
+      "key": "deviceName",
+      "label": "设备名称",
+      "type": "text",
+      "placeholder": "办公室台式机",
+      "description": "显示在中继器控制台的穿透通道列表里，方便分辨是哪台电脑注册的。"
+    },
+    {
+      "key": "clientId",
+      "label": "设备标识",
+      "type": "text",
+      "placeholder": "留空自动生成",
+      "description": "8-80 位字母、数字、下划线或连字符。留空时插件生成一次并保存在本机，重启不变，中继器控制台按它记授权。"
+    },
+    {
+      "key": "ports",
+      "label": "端口映射",
+      "type": "text",
+      "placeholder": "21081=3000, 21082=192.168.1.10:3389@独立",
+      "required": true,
+      "description": "每项「公网端口=本地端口」或「公网端口=本地主机:本地端口」，多项用逗号或分号隔开。中继器在原样搬运 TCP 字节流、不解析 HTTP，所以默认的 http 就是明文 TCP：SSH、数据库、远程桌面这类裸 TCP 服务也直连同一个公网端口。末尾加 @独立 表示给这个端口单开一条独立穿透通道（同一设备一次只能有一个独立端口）；不加则走默认穿透通道。末尾加 @https 或 @http 可以单独指定这个端口的协议（覆盖下面的「开启 https」开关），多个标记用空格隔开，如 21083=22@独立 https。公网端口必须在中继器的 TUNNEL_PORT_RANGE 范围内。"
+    },
+    {
+      "key": "https",
+      "label": "开启 https",
+      "type": "boolean",
+      "description": "勾选后上面的穿透地址以 https:// 提供：中继器在这个公网端口上终结 TLS，证书不用自己准备，首次用到时自动生成并复用一张自签名证书（浏览器首次会提示证书不受信任，继续访问即可）。不勾选就是明文 TCP 转发，SSH、数据库这类裸 TCP 服务也能直接连。想用浏览器信任的证书，在中继器的启动环境里设 TUNNEL_TLS_CERT_FILE 与 TUNNEL_TLS_KEY_FILE 指向你自己域名签发的 PEM 文件；用自签证书时可以在中继器设 TUNNEL_PUBLIC_HOST 填你自己的公网域名，证书的 SAN 会自动带上它。只想给某个端口单独指定，在那一项末尾加 @https 或 @http。"
+    }
+  ],
+  "triggers": [],
+  "limits": { "timeoutMs": 15000, "rateLimitPerMinute": 600 }
+}

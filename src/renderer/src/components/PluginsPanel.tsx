@@ -13,6 +13,7 @@ import type {
 } from '../../../shared/types'
 import {
   CheckIcon,
+  ChevronIcon,
   DownloadIcon,
   FolderIcon,
   PlusIcon,
@@ -26,6 +27,7 @@ import { t } from '../i18n'
 import { SelectMenu } from './SelectMenu'
 import { PluginConfigForm } from './PluginConfigForm'
 import { PluginFacts, triggerLabel } from './PluginFacts'
+import { PortForwardPanel } from './PortForwardPanel'
 
 /**
  * Plugin market and plugin assistant.
@@ -139,6 +141,28 @@ function shortKey(keyId: string | null): string {
   if (!keyId) return '—'
   return keyId.replace(/^ed25519-/, '').slice(0, 8)}
 
+/**
+ * 插件的状态标签：已安装列表的每一行和插件自己的管理页共用一套，
+ * 免得两处各写一份、改了一处另一处还对不上。
+ */
+function PluginChips({ plugin }: { plugin: PluginRecordView }) {
+  const state = plugin.signature?.state ?? 'unsigned'
+  return (
+    <span className="tools-meta">
+      <span className={`tools-chip ${SIGNATURE_TONE[state]}`}>{signatureLabel(state)}</span>
+      <span className={`tools-chip ${plugin.enabled ? 'ok' : 'warn'}`}>
+        {plugin.enabled ? t("已启用") : t("未启用")}
+      </span>
+      <span className="tools-chip">
+        {t("签名密钥")} {shortKey(plugin.signature?.keyId ?? null)}
+      </span>
+      {plugin.providesSession ? (
+        <span className="tools-chip source-workspace">{t("身份提供者")}</span>
+      ) : null}
+    </span>
+  )
+}
+
 export function PluginsPanel({
   workspace,
   onAsk,
@@ -147,7 +171,8 @@ export function PluginsPanel({
   /** 把一句提示词丢进对话：面板里改不动的东西交给模型去改。 */
   onAsk?: (prompt: string) => void
 }) {
-  const [tab, setTab] = useState<Tab>('market')
+  // 进页先看已经装了什么（要装新的再切「市场」）：默认落在「已安装」。
+  const [tab, setTab] = useState<Tab>('installed')
   const [overview, setOverview] = useState<PluginOverview | null>(null)
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState('')
@@ -178,6 +203,11 @@ export function PluginsPanel({
   const [selected, setSelected] = useState<string[]>([])
   /** 资源包的导出 / 导入在做的时候把工具栏按钮置灰。 */
   const [packBusy, setPackBusy] = useState('')
+  /**
+   * 正在管理的插件 id；null 表示停在「已安装」列表。
+   * 每个插件各有自己的一页，不再把全部插件的表单、签名与目录铺成一片。
+   */
+  const [activePluginId, setActivePluginId] = useState<string | null>(null)
 
   const refresh = useCallback(async (): Promise<void> => {
     if (!workspace) {
@@ -229,6 +259,9 @@ export function PluginsPanel({
   const installedCount = data.plugins.length
   const enabledCount = data.plugins.filter((plugin) => plugin.enabled).length
   const trustedCount = data.trustedKeys.length
+  const activePlugin = activePluginId
+    ? (data.plugins.find((plugin) => plugin.id === activePluginId) ?? null)
+    : null
 
   const templateOptions = useMemo(
     () => data.templates.map((item) => ({ value: item.id, label: item.name })),
@@ -287,10 +320,9 @@ export function PluginsPanel({
         publicKey: created.publicKey ?? undefined,
         label: `${pluginName}（本机创建）`,
       })
-      setNotice(
-        installNotice(result, t("已安装并启用授权流程。回到「已安装」标签勾选启用。")),
-      )
+      setNotice(installNotice(result, t("已安装，它的管理页已打开；点「启用」就能用。")))
       setTab('installed')
+      setActivePluginId(result.id)
       await refresh()
     })
   }
@@ -302,6 +334,8 @@ export function PluginsPanel({
       setNotice(
         installNotice(result, t("已安装 {v1}，并用本机密钥签名、加入信任库。", { v1: id })),
       )
+      setTab('installed')
+      setActivePluginId(result.id)
       await refresh()
     })
   }
@@ -318,10 +352,11 @@ export function PluginsPanel({
           result,
           update
             ? t("已更新 {v1} 到当前版本，授权保持不变。", { v1: id })
-            : t("已安装内置插件 {v1}，到「已安装」里勾选启用就能用。", { v1: id }),
+            : t("已安装内置插件 {v1}，它的管理页已打开；点「启用」就能用。", { v1: id }),
         ),
       )
       setTab('installed')
+      setActivePluginId(result.id)
       await refresh()
     })
   }
@@ -347,6 +382,7 @@ export function PluginsPanel({
     if (!window.confirm(t("删除插件「{v1}」及其目录？这个操作不可撤销。", { v1: plugin.name }))) return
     await act(`remove:${plugin.id}`, async () => {
       setOverview(await window.pilot.plugins.remove(workspace.path, plugin.id))
+      setActivePluginId((current) => (current === plugin.id ? null : current))
       setNotice(t("已删除 {v1}。", { v1: plugin.id }))
     })
   }
@@ -522,10 +558,11 @@ export function PluginsPanel({
           v2: String(result.files.length),
           v3: result.enabled
             ? t("已启用，可以直接调用它声明的路由。")
-            : t("尚未启用，到「已安装」标签勾选启用。"),
+            : t("尚未启用，它的管理页已打开；点「启用」就能用。"),
         }),
       )
       setTab('installed')
+      setActivePluginId(result.id)
       await refresh()
     })
   }
@@ -559,6 +596,129 @@ export function PluginsPanel({
     )
   }
 
+  /**
+   * 一个插件自己的管理页：启用、设置、签名与目录都在这一页。
+   *
+   * 以前每张卡片都展开铺在「已安装」里，装到第三个以后表单和签名说明把页面
+   * 拉得很长；现在列表只回答「装了什么、开没开」，管理动作收进这一页。
+   */
+  const pluginDetail = (plugin: PluginRecordView) => (
+    <>
+      <div className="plugins-detail-head">
+        <button
+          type="button"
+          className="icon-text-button"
+          onClick={() => setActivePluginId(null)}
+        >
+          <ChevronIcon width={14} height={14} className="rotate-180" />
+          {t("返回已安装")}
+        </button>
+        <span className="plugins-detail-hint">
+          {t("这一页只管「{v1}」：启用、设置、签名与目录都在这里。", { v1: plugin.name })}
+        </span>
+      </div>
+
+      <article className="tools-card plugins-card">
+        <div className="tools-card-head">
+          <div className="plugins-card-title">
+            <div>
+              <h3>
+                {plugin.name} <span className="plugins-id">{plugin.id}</span>
+              </h3>
+              <PluginChips plugin={plugin} />
+            </div>
+          </div>
+          <div className="tools-actions">
+            <button
+              type="button"
+              className="button ghost"
+              disabled={!onAsk}
+              title={t("把这条插件的目录与清单交给对话，让模型改代码或处理逻辑")}
+              onClick={() =>
+                onAsk?.(
+                  t(
+                    '请帮我修改插件「{v1}」（id {v2}，目录 {v3}）。先读 plugin.json 与入口代码并说明它现在做什么、有哪些路由与权限，然后问我要改什么。先不要改文件，等我确认。',
+                    { v1: plugin.name, v2: plugin.id, v3: plugin.dir },
+                  ),
+                )
+              }
+            >
+              {t("交给对话优化")}
+            </button>
+            <button
+              type="button"
+              className={`button ${plugin.enabled ? 'ghost' : 'primary'}`}
+              disabled={busy === `toggle:${plugin.id}`}
+              onClick={() => void toggle(plugin)}
+            >
+              {plugin.enabled ? t("停用") : t("启用")}
+            </button>
+            <button
+              type="button"
+              className="button ghost"
+              disabled={busy === `sign:${plugin.id}`}
+              onClick={() => void sign(plugin)}
+            >
+              {t("重新签名")}
+            </button>
+            <button
+              type="button"
+              className="button ghost"
+              title={t("打开插件目录")}
+              onClick={() => void window.pilot.plugins.reveal(plugin.dir)}
+            >
+              <FolderIcon width={14} height={14} />
+            </button>
+            <button
+              type="button"
+              className="button danger"
+              disabled={busy === `remove:${plugin.id}`}
+              onClick={() => void remove(plugin)}
+            >
+              <TrashIcon width={14} height={14} />
+            </button>
+          </div>
+        </div>
+        {plugin.description ? <p className="tools-description">{plugin.description}</p> : null}
+        <PluginFacts plugin={plugin} />
+        {plugin.kind === 'plugin' && plugin.id === 'port-forward' ? (
+          <PortForwardPanel
+            key={configSnapshot(plugin)}
+            workspace={workspace?.path ?? ''}
+            plugin={plugin}
+            busy={busy === `config:${plugin.id}`}
+            onSave={(config) =>
+              void act(`config:${plugin.id}`, async () => {
+                setOverview(
+                  await window.pilot.plugins.setConfig(workspace?.path ?? '', plugin.id, config),
+                )
+                setNotice(t("已保存「{v1}」的设置并重新连接", { v1: plugin.name }))
+              })
+            }
+          />
+        ) : (
+          <PluginConfigForm
+            key={configSnapshot(plugin)}
+            plugin={plugin}
+            busy={busy === `config:${plugin.id}`}
+            onSave={(config) =>
+              void act(`config:${plugin.id}`, async () => {
+                setOverview(
+                  await window.pilot.plugins.setConfig(workspace?.path ?? '', plugin.id, config),
+                )
+                setNotice(t("已保存 {v1} 的设置", { v1: plugin.name }))
+              })
+            }
+          />
+        )}
+        {plugin.signature ? (
+          <div className="plugins-signature">{plugin.signature.detail}</div>
+        ) : null}
+        <div className="plugins-dir">{plugin.dir}</div>
+      </article>
+    </>
+  )
+
   return (
     <div className="page panel-page plugins-page unified-page">
       <div className="page-head">
@@ -591,6 +751,22 @@ export function PluginsPanel({
       </div>
 
       <div className="plugins-tabs" role="tablist" aria-label={t("插件视图")}>
+        {/* 「已安装」排第一：进页先看已经装了什么，要装新的再往右切「市场」。 */}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'installed'}
+          className={`plugins-tab${tab === 'installed' ? ' is-active' : ''}`}
+          onClick={() => {
+            // 点「已安装」回到插件列表；从安装流程打开的管理页才停在单个插件上。
+            setActivePluginId(null)
+            setTab('installed')
+          }}
+        >
+          <WrenchIcon width={15} height={15} />
+          {t("已安装")}
+          {installedCount > 0 ? <span className="plugins-tab-badge">{installedCount}</span> : null}
+        </button>
         <button
           type="button"
           role="tab"
@@ -600,17 +776,6 @@ export function PluginsPanel({
         >
           <DownloadIcon width={15} height={15} />
           {t("市场")}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'installed'}
-          className={`plugins-tab${tab === 'installed' ? ' is-active' : ''}`}
-          onClick={() => setTab('installed')}
-        >
-          <WrenchIcon width={15} height={15} />
-          {t("已安装")}
-          {installedCount > 0 ? <span className="plugins-tab-badge">{installedCount}</span> : null}
         </button>
         <button
           type="button"
@@ -798,7 +963,11 @@ export function PluginsPanel({
         </section>
       ) : null}
 
-      {tab === 'installed' ? (
+      {tab === 'installed' && activePlugin ? (
+        <section className="plugins-section">{pluginDetail(activePlugin)}</section>
+      ) : null}
+
+      {tab === 'installed' && !activePlugin ? (
         <section className="plugins-section">
           <div className="unified-toolbar plugins-toolbar">
             <div className="plugins-toolbar-field">
@@ -871,123 +1040,66 @@ export function PluginsPanel({
               <span>{t("从「市场」装一个，或用「插件助手」把自己的插件生成到某个目录后导入。")}</span>
             </div>
           ) : (
-            <div className="tools-list">
-              {data.plugins.map((plugin) => {
-                const state = plugin.signature?.state ?? 'unsigned'
-                return (
-                  <article className="tools-card plugins-card" key={plugin.id}>
-                    <div className="tools-card-head">
-                      <div className="plugins-card-title">
-                        <input
-                          type="checkbox"
-                          checked={selected.includes(plugin.id)}
-                          onChange={() => toggleSelect(plugin.id)}
-                          aria-label={t("勾选「{v1}」用于导出", { v1: plugin.name })}
-                          title={t("勾选后「导出」只带这一条")}
-                        />
-                        <div>
-                        <h3>
-                          {plugin.name} <span className="plugins-id">{plugin.id}</span>
-                        </h3>
-                        <div className="tools-meta">
-                          <span className={`tools-chip ${SIGNATURE_TONE[state]}`}>
-                            {signatureLabel(state)}
-                          </span>
-                          <span className={`tools-chip ${plugin.enabled ? 'ok' : 'warn'}`}>
-                            {plugin.enabled ? t("已启用") : t("未启用")}
-                          </span>
-                          <span className="tools-chip">
-                            {t("签名密钥")} {shortKey(plugin.signature?.keyId ?? null)}
-                          </span>
-                          {plugin.providesSession ? (
-                            <span className="tools-chip source-workspace">{t("身份提供者")}</span>
-                          ) : null}
-                        </div>
-                        </div>
-                      </div>
-                      <div className="tools-actions">
-                        <button
-                          type="button"
-                          className="button ghost"
-                          disabled={!onAsk}
-                          title={t("把这条插件的目录与清单交给对话，让模型改代码或处理逻辑")}
-                          onClick={() =>
-                            onAsk?.(
-                              t(
-                                '请帮我修改插件「{v1}」（id {v2}，目录 {v3}）。先读 plugin.json 与入口代码并说明它现在做什么、有哪些路由与权限，然后问我要改什么。先不要改文件，等我确认。',
-                                { v1: plugin.name, v2: plugin.id, v3: plugin.dir },
-                              ),
-                            )
-                          }
-                        >
-                          {t("交给对话优化")}
-                        </button>
-                        <button
-                          type="button"
-                          className={`button ${plugin.enabled ? 'ghost' : 'primary'}`}
-                          disabled={busy === `toggle:${plugin.id}`}
-                          onClick={() => void toggle(plugin)}
-                        >
-                          {plugin.enabled ? t("停用") : t("启用")}
-                        </button>
-                        <button
-                          type="button"
-                          className="button ghost"
-                          disabled={busy === `sign:${plugin.id}`}
-                          onClick={() => void sign(plugin)}
-                        >
-                          {t("重新签名")}
-                        </button>
-                        <button
-                          type="button"
-                          className="button ghost"
-                          onClick={() => void window.pilot.plugins.reveal(plugin.dir)}
-                        >
-                          <FolderIcon width={14} height={14} />
-                        </button>
-                        <button
-                          type="button"
-                          className="button danger"
-                          disabled={busy === `remove:${plugin.id}`}
-                          onClick={() => void remove(plugin)}
-                        >
-                          <TrashIcon width={14} height={14} />
-                        </button>
-                      </div>
-                    </div>
-                    {plugin.description ? (
-                      <p className="tools-description">{plugin.description}</p>
-                    ) : null}
-                    <PluginFacts plugin={plugin} />
-                    <PluginConfigForm
-                      key={configSnapshot(plugin)}
-                      plugin={plugin}
-                      busy={busy === `config:${plugin.id}`}
-                      onSave={(config) =>
-                        void act(`config:${plugin.id}`, async () => {
-                          setOverview(
-                            await window.pilot.plugins.setConfig(
-                              workspace?.path ?? '',
-                              plugin.id,
-                              config,
-                            ),
-                          )
-                          setNotice(t("已保存 {v1} 的设置", { v1: plugin.name }))
-                        })
+            <>
+              <div className="plugins-grid plugins-installed-grid">
+                {data.plugins.map((plugin) => (
+                  <article
+                    className="plugins-card plugins-installed-card"
+                    key={plugin.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setActivePluginId(plugin.id)}
+                    onKeyDown={(event) => {
+                      // 卡片里的勾选框自己处理按键，别把空格/回车当成「进入管理页」。
+                      if (event.target !== event.currentTarget) return
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        setActivePluginId(plugin.id)
                       }
-                    />
-                    {plugin.signature ? (
-                      <div className="plugins-signature">{plugin.signature.detail}</div>
+                    }}
+                  >
+                    <div className="plugins-installed-head">
+                      <div className="plugins-card-title">
+                        <label
+                          className="plugins-installed-check"
+                          title={t("勾选后「导出」只带这一条")}
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selected.includes(plugin.id)}
+                            onChange={() => toggleSelect(plugin.id)}
+                            aria-label={t("勾选「{v1}」用于导出", { v1: plugin.name })}
+                          />
+                        </label>
+                        <h3>
+                          {plugin.name}
+                          <span className="plugins-id">{plugin.id}</span>
+                        </h3>
+                      </div>
+                      <ChevronIcon width={15} height={15} className="plugins-row-chevron" />
+                    </div>
+                    <PluginChips plugin={plugin} />
+                    {plugin.description ? (
+                      <p className="plugins-summary">{plugin.description}</p>
                     ) : null}
-                    <div className="plugins-dir">{plugin.dir}</div>
                   </article>
-                )
-              })}
-            </div>
+                ))}
+              </div>
+              <p className="plugins-list-hint">
+                {t("点一个插件进入它自己的管理页：启用、设置、签名与目录都在那一页。")}
+              </p>
+            </>
           )}
 
-          <div className="plugins-keys">
-            <h3>{t("信任的签名密钥")}</h3>
+          <details className="plugins-fold plugins-keys">
+            <summary>
+              {t("高级：插件签名密钥")}
+              {data.trustedKeys.length > 0 ? `（${data.trustedKeys.length}）` : ''}
+            </summary>
+            <p className="plugins-fold-note">
+              {t("平时不用管：插件用一把密钥签名，文件被改过就会标出来。只有别人给了你一套签好名的插件、同时给了你一把公钥时，才需要把公钥贴到下面。")}
+            </p>
             {data.trustedKeys.length === 0 ? (
               <p className="plugins-keys-empty">
                 {t("还没有信任任何密钥。未签名的插件在本机可以运行，但状态会显示为「未签名」。")}
@@ -1047,7 +1159,7 @@ export function PluginsPanel({
                 {t("信任这个公钥")}
               </button>
             </div>
-          </div>
+          </details>
         </section>
       ) : null}
 

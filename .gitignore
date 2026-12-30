@@ -11,6 +11,7 @@ coverage/
 build/self-source-package.json
 build/self-source-git.json
 build/self-source/
+build/builtin-plugins/
 .selfdev-build/
 release-selfdev/
 

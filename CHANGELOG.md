@@ -9,6 +9,17 @@ Chinese version: [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows [Semantic Versioning](https://semver.org/).
 
+## [2.9.0] - 2026-12-30
+
+2.9.0 moves documents from plain text to a model: document_model creates and exports Word, Excel and PPT document models in the conversation, the preview drawer renders whole pages from the same layout the exporter uses (A4 pages, slides, worksheets), and exported .docx / .xlsx / .pptx files are checked cell by cell and page by page against Microsoft 365, keeping row heights, column widths, merged cells, frozen panes, font sizes, bullets, tables and speaker notes. The plugin panel is rebuilt as one page per plugin holding enable, settings, signing and folder; the built-in plugins healthcheck, snippet lookup and worklog ship with the product build; feedback joins the settings page. write_file and apply_patch run in parallel on different files, read_file reads directories, heavy tools load on demand, and memory injection has a character budget. Specialists are removed, the MCP client and self-written dynamic tools are gone, extensions narrow to skills, plugins, apps and workspace hooks, and the desktop app has 43 built-in tools. Windows, macOS (arm64 / x64) and Linux (x64 / arm64) share version 2.9.0; the macOS build is signed with Developer ID and notarized by Apple and opens with a double-click.
+
+- document_model supports create / export; Word, Excel and PPT preview from the same source as the export
+- Exports are calibrated against the real Office suite for row heights, widths, merges, frozen panes, font sizes and notes
+- Plugin panel is one page per plugin: enable, settings, signing and folder all live there
+- Built-in plugins healthcheck, snippet lookup and worklog ship with the product build; feedback joins settings
+- write_file / apply_patch run in parallel on different files; read_file reads a directory
+- Specialists, MCP and self-written tools removed; 43 built-in tools on the desktop
+
 ## [2.8.0] - 2026-12-22
 
 2.8.0 closes the two gaps you feel most: the desktop controller renders a remote session from the same event stream the phone uses instead of refetching the whole history every 2.5 seconds, with polling only as a fallback when events stop and the last 8 remote sessions cached in memory so switching back shows content at once; read_file reads the text layer of PDFs directly (up to 32MB and 200 pages); the model panel shows the GLM Coding Plan five-hour and weekly remaining quota with reset times; the browser account entry at the bottom left just brings the window up instead of binding the account to the current session; one folder per task now follows the default workspace type; new structured ask_user questions, async subagents, background pre-summarization and prompt-cache breakpoints; selected states use a solid accent colour and the title bar right padding follows the real width of the window buttons. Windows, macOS (arm64 / x64) and Linux (x64 / arm64) share version 2.8.0 in this release; the macOS build is signed with Developer ID and notarized by Apple and opens with a double-click.

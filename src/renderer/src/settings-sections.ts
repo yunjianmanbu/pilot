@@ -21,6 +21,7 @@ export type SettingsSectionId =
   | 'logs'
   | 'prompts'
   | 'super'
+  | 'feedback'
 
 /**
  * 索引的三大块。十二项平铺时「工作区」和「运行日志」长得一样重，找东西只能
@@ -55,6 +56,8 @@ export const SETTING_SECTIONS: SettingSection[] = [
   { id: 'logs', label: t('运行日志'), group: '服务与记录' },
   { id: 'prompts', label: t('提示词'), group: '服务与记录' },
   { id: 'super', label: t('超级 Pilot'), group: '服务与记录' },
+  // 反馈原先在左下角底栏单独弹窗；现搬进设置，与十二项同一套分节骨架。
+  { id: 'feedback', label: t('问题反馈'), group: '服务与记录' },
 ]
 
 /**
@@ -62,12 +65,12 @@ export const SETTING_SECTIONS: SettingSection[] = [
  *
  * 收起的八项（运行参数 / 测试与工具 / 权限与沙箱 / 进化 / 网页服务 / 运行日志 /
  * 提示词 / 超级 Pilot）都是「配一次就不动」或「出问题才看」的面板；普通用户
- * 只看外观、画像、改工作区、开通知。白名单比黑名单安全：新加的设置项默认不
+ * 只看外观、画像、改工作区、开通知、报问题。白名单比黑名单安全：新加的设置项默认不
  * 出现，不会因为漏了一行就把没打磨过的面板塞给日常用户。
  */
 export const DAILY_SECTION_IDS: ReadonlySet<SettingsSectionId> = new Set<
   SettingsSectionId
->(['appearance', 'profile', 'workspace', 'notify'])
+>(['appearance', 'profile', 'workspace', 'notify', 'feedback'])
 
 /**
  * 设置左侧索引。产品版不提供「进化」：索引项、分节、页签都不出现，否则点进去

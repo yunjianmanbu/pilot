@@ -2,6 +2,8 @@ import { existsSync, statSync } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { PluginBuiltinItem } from '../../shared/types'
+import { isDevOnlyPlugin } from '../../shared/dev-only-plugins'
+import { devOnlyPluginsEnabled } from './dev-only-gate'
 import { electronAppInfo } from '../electron-paths'
 import { parsePluginManifest, PLUGIN_MANIFEST_FILE, type PluginManifest } from './manifest'
 import { readAppSpec } from './app-spec'
@@ -117,9 +119,13 @@ export async function listBuiltinPluginSources(
   const root = await findBuiltinPluginsRoot(roots, bundle)
   if (!root) return { root: null, entries: [] }
   const dir = root
+  // 只对插件目录（不是 `builtin-apps`）过滤仅开发版发放的插件；产品化版本来也不含
+  // 它们的目录，这里兜住「把开发版目录直接指给产品版进程」的情况。
+  const includeDevOnly = bundle !== BUILTIN_PLUGINS_DIR || devOnlyPluginsEnabled()
   const names = (await readdir(dir, { withFileTypes: true }))
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
     .map((entry) => entry.name)
+    .filter((name) => includeDevOnly || !isDevOnlyPlugin(name))
     .sort()
     .slice(0, MAX_BUILTIN_PLUGINS)
 

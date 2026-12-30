@@ -234,6 +234,10 @@ export interface ClientConnection {
 export interface RelayRoom {
   channel: RelayHostChannel
   sockets: Map<string, RelaySocket>
+  /** 所在通道：`relay` 是手机房间通道，`desktop` 是远程桌面通道的双生房间。 */
+  lane?: 'relay' | 'desktop'
+  /** 逻辑房间号（relayRooms 的 key 在 desktop 通道上带前缀）。 */
+  room?: string
 }
 
 export interface PendingUpload {

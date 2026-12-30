@@ -248,6 +248,36 @@ describe('落库回环：磁盘字节 + 重启回显', () => {
     expect((await restart()).changeComments(sessionId)).toEqual([])
   })
 
+  it('观察记录：锚定到那一轮运行，重启后仍能恢复对话', async () => {
+    const { store, sessionId } = await open()
+    const record = await store.recordObserverQa(sessionId, {
+      question: '现在卡在哪？',
+      answer: '在等 build 完成，下一步会跑测试。',
+      model: 'deepseek-v3',
+      scope: 'run',
+      runId: 'run-42',
+    })
+    await store.flush()
+
+    // 真的写进分片，而不是只改了内存
+    expect(await readDisk(join('sessions', `${sessionId}.json`))).toContain('现在卡在哪')
+
+    const after = await restart()
+    expect(after.observerRecords(sessionId)).toHaveLength(1)
+    expect(after.observerRecords(sessionId)[0]).toMatchObject({
+      id: record.id,
+      runId: 'run-42',
+      question: '现在卡在哪？',
+      answer: '在等 build 完成，下一步会跑测试。',
+      model: 'deepseek-v3',
+      scope: 'run',
+    })
+    // 渲染层拿到的是 session()：它也得带上，否则那一轮下方没有「观察记录」入口
+    expect(after.session(sessionId)?.observerRecords?.[0]?.id).toBe(record.id)
+    // 观察记录不是消息：不往会话正文里塞
+    expect(after.session(sessionId)?.messages ?? []).toEqual([])
+  })
+
   it('定时任务：cron 与 nextRunAt 落在 core，重启后调度器仍能看到它', async () => {
     const { store, sessionId } = await open()
     const task = await store.addScheduledTask(sessionId, {

@@ -133,9 +133,9 @@ export function selectKillTargets(
  * 读一张系统进程快照。拿不到时返回 `null`（没有 PowerShell、WMI 不可用、
  * 机器太忙），调用方据此只杀根进程。
  */
-export function snapshotProcesses(): Promise<ProcessNode[] | null> {
+export function snapshotProcesses(fresh = false): Promise<ProcessNode[] | null> {
   if (snapshotInFlight) return snapshotInFlight
-  if (snapshotCache && Date.now() - snapshotCache.at < 1_000) {
+  if (!fresh && snapshotCache && Date.now() - snapshotCache.at < 1_000) {
     return Promise.resolve(snapshotCache.nodes)
   }
   const pending = readSnapshot()
@@ -212,17 +212,22 @@ export function killWindowsTree(rootPid: number): Promise<void> {
   // 根进程一定属于这条命令，且不带 `/T` 不会波及用户开着的 Office 窗口。
   // 先杀它：快照要 2s，让它等着会让工具调用一直挂在这儿。
   spawnTaskkill(['/pid', String(rootPid), '/F'])
-  return snapshotProcesses().then((nodes) => {
-    if (!nodes) return
-    const { batches, spared } = windowsKillArgs(rootPid, nodes)
-    if (spared.length > 0) {
-      // 用户正开着的 Office 窗口：留着，它不属于这条命令的生命周期。
-      console.warn(
-        `[command] 保留用户应用 ${spared.map((node) => `${node.name}(${node.pid})`).join(' ')}`,
-      )
-    }
-    for (const args of batches.slice(1)) spawnTaskkill(args)
-  })
+  // 杀进程树必须拿最新快照：1 秒缓存里那份可能是这条命令的子进程还没起之前读的，
+  // 用陈旧快照会漏掉子孙（例如 grep），孤儿会一直占着它正在读的文件句柄。
+  // 第一次读失败（机器忙、PowerShell 被挤掉）再试一次。
+  return snapshotProcesses(true)
+    .then((nodes) => nodes ?? snapshotProcesses(true))
+    .then((nodes) => {
+      if (!nodes) return
+      const { batches, spared } = windowsKillArgs(rootPid, nodes)
+      if (spared.length > 0) {
+        // 用户正开着的 Office 窗口：留着，它不属于这条命令的生命周期。
+        console.warn(
+          `[command] 保留用户应用 ${spared.map((node) => `${node.name}(${node.pid})`).join(' ')}`,
+        )
+      }
+      for (const args of batches.slice(1)) spawnTaskkill(args)
+    })
 }
 
 function spawnTaskkill(args: string[]): void {

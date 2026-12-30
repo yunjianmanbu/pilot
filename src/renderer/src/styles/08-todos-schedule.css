@@ -911,6 +911,11 @@
   cursor: default;
 }
 
+/* 窗口末尾的「加载更新消息」：接在正文下方，上面留一点呼吸。 */
+.load-newer {
+  margin: 12px auto 4px;
+}
+
 .approval-countdown {
   margin-left: auto;
   padding: 2px 7px;

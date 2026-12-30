@@ -54,6 +54,8 @@ function renderPanel(
   } | null = null,
   reversePeers: RemoteReversePeer[] = [],
   phones: CompanionPhone[] = [],
+  /** 产品化版不传 onOpenDesktop（App.tsx 只在开发版传），用来验远程桌面入口收起。 */
+  desktop = true,
 ): string {
   return renderToStaticMarkup(
     <RemotePilotsPanel
@@ -69,7 +71,7 @@ function renderPanel(
       onRemove={() => {}}
       onSetReverse={() => {}}
       onOpenSshTerminal={() => {}}
-      onOpenDesktop={() => {}}
+      {...(desktop ? { onOpenDesktop: () => {} } : {})}
       onRename={async () => true}
       sshNotice={sshNotice}
       onSelectSession={() => {}}
@@ -155,6 +157,14 @@ describe('RemotePilotsPanel：远程 Pilot 管理面板', () => {
     const offline = renderPanel([host({ state: 'idle' })], {}, null)
     expect(offline).toContain('先连上这台机器再打开远程桌面')
     expect(offline).toMatch(/disabled=""[^>]*title="先连上这台机器再打开远程桌面"/)
+  })
+
+  it('没给 onOpenDesktop 时整条「远程桌面」入口不渲染（产品化版用这个收起入口）', () => {
+    const html = renderPanel([host({ state: 'online' })], {}, null, null, [], [], false)
+    expect(html).not.toContain('远程桌面')
+    // 其它操作不受影响，列表照常出来。
+    expect(html).toContain('打开 SSH 终端')
+    expect(html).toContain('断开连接')
   })
 
   it('每台机器都能改名：标题旁有铅笔按钮，离线时也可用', () => {

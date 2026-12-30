@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { LagMonitor } from '../src/main/runtime-health'
 
@@ -37,6 +40,32 @@ describe('LagMonitor：区分「模型慢」与「主进程被堵住」', () => 
     monitor.tick(250)
     monitor.tick(20_000)
     expect(entries[0]!.level).toBe('error')
+  })
+
+  it('主线程活着时按间隔刷新心跳文件，外部守护据此判断卡死', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pilot-heartbeat-'))
+    try {
+      const heartbeatPath = join(dir, 'logs', 'event-loop-heartbeat')
+      let now = 5_000
+      const monitor = new LagMonitor({
+        intervalMs: 250,
+        heartbeatPath,
+        heartbeatEveryMs: 1_000,
+        now: () => now,
+      })
+      monitor.start()
+      monitor.stop()
+      // 启动即写一次：上一次运行留下的旧文件不会在刚起来时被当成过期心跳。
+      expect(readFileSync(heartbeatPath, 'utf8')).toBe('5000\n')
+      now = 5_500
+      monitor.tick(now)
+      expect(readFileSync(heartbeatPath, 'utf8')).toBe('5000\n')
+      now = 6_200
+      monitor.tick(now)
+      expect(readFileSync(heartbeatPath, 'utf8')).toBe('6200\n')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('阻塞采样只保留最近 N 条，长期运行不会无限增长', () => {

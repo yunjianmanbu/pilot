@@ -580,6 +580,12 @@ if (!flags.has('--skip-build')) {
   console.log('\n⏭ 跳过构建，复用现有 out/')
 }
 
+// 内置插件副本每次都重写（开发版全量，含内网穿透与远程桌面）：上一轮若打的是产品包，
+// build/builtin-plugins 里会是剔除过 dev-only 的那份，不能直接拿来装进开发包。
+await run('准备内置插件副本', 'node', ['scripts/prepare-builtin-plugins.mjs'], {
+  watchPaths: [join(clientDir, 'build')],
+})
+
 // 身份全用 -c 覆盖，不改 electron-builder.yml：同一份配置既能出产品包也能出 dev 包，
 // 也就不存在「改完忘改回来，产品包带上 dev 身份」的路径。
 const config = [

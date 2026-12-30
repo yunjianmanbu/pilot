@@ -17,14 +17,31 @@ import { MAX_IMAGE_DATA_URL_CHARS } from '../../shared/uploads'
 // 必须和主进程同一个数，否则同一条消息在网页端能发、桌面端不能发。
 export { MAX_IMAGE_DATA_URL_CHARS }
 
+/** 排队里最多放多少张满额图（预算口径见下）。 */
+export const MAX_QUEUED_IMAGES = 10
+
 /**
  * 排队中的图片总预算。
  *
- * 会话 JSON 整份进手机端的中继包（512 KB 上限），排队项也会跟着它走。单条
- * 消息已经限制在 `MAX_IMAGE_DATA_URL_CHARS` 以内，队列多了就必须再加一道总量
- * 闸门，否则几条满额图片的排队消息就能把整份会话撑出预算。
+ * 这道闸门原本按「会话 JSON 整份进手机端 512 KB 中继包」定成三张满额图
+ * （360_000）。两条前提都变了：中继信封上限是 5 MB，手机侧真正的限制是单帧
+ * 1 MiB，而排队项上的图片由 `companion/handlers/views.ts` 的 `phoneSafeQueue`
+ * 单独收口。结果 360_000 卡住的只有电脑端自己：每条排队消息带一张 110 KB 的
+ * 截图，第三条之后就抛「排队中的图片太多」，用户看到的像是「排队只能放三条」，
+ * 而文字本身并没有任何数量限制。
+ *
+ * 按满额图条数放开到 `MAX_QUEUED_IMAGES` 张（实测一张 110 KB 的截图约 10 张），
+ * 仍然挡住「二十条满额图（`MAX_QUEUE_ITEMS`）一起写进会话 JSON」这种极端情况。
  */
-export const MAX_QUEUED_IMAGE_CHARS = MAX_IMAGE_DATA_URL_CHARS * 3
+export const MAX_QUEUED_IMAGE_CHARS = MAX_IMAGE_DATA_URL_CHARS * MAX_QUEUED_IMAGES
+
+/**
+ * 排队图片到顶时的拒绝理由。说清上限和两条出路：之前的「图片太多，请等当前任务
+ * 结束后再添加」只给了用户一个只能等的答案，而实际上不带图发文字、或把一条排队
+ * 任务转成待办都能立刻腾出位置。
+ */
+export const QUEUED_IMAGE_LIMIT_MESSAGE =
+  `排队里的图片已经放满（约 ${MAX_QUEUED_IMAGES} 张满额图）：可以去掉图片只发文字，或把一条排队任务转成待办腾出位置。`
 
 export const MAX_IMAGES = 3
 export const MAX_TOTAL_IMAGE_CHARS = 360_000

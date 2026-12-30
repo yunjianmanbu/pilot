@@ -11,7 +11,7 @@ import path from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { AppsPanel } from '../src/renderer/src/components/AppsPanel'
-import { FeedbackDialog } from '../src/renderer/src/components/FeedbackDialog'
+import { FeedbackPanel } from '../src/renderer/src/components/FeedbackPanel'
 import { ModelPanel } from '../src/renderer/src/components/ModelPanel'
 import { PluginsPanel } from '../src/renderer/src/components/PluginsPanel'
 import { setLocale } from '../src/renderer/src/i18n'
@@ -27,7 +27,7 @@ const sources = {
   plugins: read('src', 'renderer', 'src', 'components', 'PluginsPanel.tsx'),
   apps: read('src', 'renderer', 'src', 'components', 'AppsPanel.tsx'),
   models: read('src', 'renderer', 'src', 'components', 'ModelPanel.tsx'),
-  feedback: read('src', 'renderer', 'src', 'components', 'FeedbackDialog.tsx'),
+  feedback: read('src', 'renderer', 'src', 'components', 'FeedbackPanel.tsx'),
 }
 const unifiedCss = read('src', 'renderer', 'src', 'styles', '17-unified-pages.css')
 const spec = read('..', 'docs', 'ui-unification-spec.md')
@@ -126,17 +126,17 @@ describe('左下角入口页 C：统一骨架', () => {
     expect(code).not.toContain('settings-error')
   })
 
-  it('反馈弹窗：保持在弹窗内，类型选中态与表单结构不变', () => {
+  it('反馈分节：铺在设置里，没有弹窗壳，类型选中态与表单结构不变', () => {
     const html = renderToStaticMarkup(
-      <FeedbackDialog version="1.0.0" onClose={() => {}} onError={() => {}} />,
+      <FeedbackPanel version="1.0.0" onError={() => {}} />,
     )
-    expect(html).toContain('modal-body feedback-body')
+    expect(html).toContain('feedback-panel')
     expect(html).toContain('feedback-kinds')
     expect(html).toContain('提交反馈')
-    expect(html).toContain('取消')
+    expect(html).not.toContain('modal-body')
   })
 
-  it('反馈弹窗：错误行用公共 unified-error，不再用 settings-error', () => {
+  it('反馈分节：错误行用公共 unified-error，不再用 settings-error', () => {
     const code = codeOf(sources.feedback)
     expect(code).toContain('unified-error')
     expect(code).not.toContain('settings-error')

@@ -1,7 +1,7 @@
 // 观察者面板的只读通道：简报快照，以及按简报回答问题。
 //
-// 两条通道都不往会话里写任何东西：简报只读存储里的会话，问答只把简报和
-// 用户的问题发给模型、把回答返回给面板，主会话的队列与消息一条都不动。
+// 简报只读存储里的会话；问答把简报和用户的问题发给模型、把回答返回给面板，并落
+// 一条观察记录（`session.observerRecords`）。主会话的队列与消息一条都不动。
 // 取材料与报错的实际逻辑在 `observer-service.ts`，手机伴生（companion）共用同一份。
 import type { IpcContext } from '../ipc-context'
 import { askObserver, readObserverBrief, type ObserverDeps } from '../observer-service'

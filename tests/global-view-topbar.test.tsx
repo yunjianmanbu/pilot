@@ -5,7 +5,7 @@ import { hidesSessionTopbar, type MainView } from '../src/renderer/src/ui'
 
 /**
  * 左下角入口打开的每一页（待办 / 定时 / 记忆 / 工具 / 插件 / 模型 / 偏好，以及
- * 知识 / 链接 / 办公文档）要独占右侧区域：
+ * 知识页）要独占右侧区域：
  * 会话顶栏里那排控件（工作区、会话标题、会话模型、执行模式、会话操作）说的都是
  * 当前这一轮会话，对这些页面没有意义，顶栏一在，页面就被顶下去 55px、列表少显示
  * 一整行。
@@ -23,8 +23,6 @@ const ALL_VIEWS: MainView[] = [
   'models',
   'plugins',
   'knowledge',
-  'links',
-  'documents',
 ]
 
 describe('hidesSessionTopbar', () => {
@@ -42,8 +40,6 @@ describe('hidesSessionTopbar', () => {
       'models',
       'plugins',
       'knowledge',
-      'links',
-      'documents',
     ] as MainView[]) {
       expect(hidesSessionTopbar(view), view).toBe(true)
     }

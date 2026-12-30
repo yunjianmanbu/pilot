@@ -197,6 +197,8 @@ describe('workspace remembers the chosen session model', () => {
 
   it('remembers on the main workspace even when tasks live in their own folder', async () => {
     const { store, workspace } = await setup()
+    // 「每个任务一个文件夹」只对默认工作区生效：先把这个工作区设成默认工作区。
+    await store.updateSettings({ defaultWorkspacePath: workspace })
     await store.updateSettings({ taskFolderMode: true })
     const task = await store.createSession(workspace)
     // 任务会话落在 TASK-* 子目录里，但记忆必须写回主工作区。

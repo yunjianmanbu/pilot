@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   ObserverAnswer,
   ObserverBrief,
+  ObserverRecord,
   ObserverScope,
   ObserverSignal,
   ObserverStep,
@@ -391,6 +392,15 @@ export interface ObserverPanelProps {
   workspacePath?: string
   /** 打开时预先选中的问答范围；不传则按旧默认「最新任务」。 */
   initialScope?: ObserverScope
+  /**
+   * 打开时恢复的观察记录（某轮运行下已经问过的问答），顺序不限，
+   * 面板按 askedAt 正序排好当作已有对话。
+   */
+  initialRecords?: ObserverRecord[]
+  /** 恢复用的锚点：换一条记录重开面板时，即使会话没变也要重置问答列表。 */
+  restoreKey?: string
+  /** 一条问答落盘成功后回调，会话页据此立刻在该轮下方显示「观察记录」入口。 */
+  onRecorded?: (record: ObserverRecord) => void
 }
 
 export function ObserverPanel({
@@ -399,7 +409,13 @@ export function ObserverPanel({
   onClose,
   workspacePath,
   initialScope,
+  initialRecords,
+  restoreKey,
+  onRecorded,
 }: ObserverPanelProps) {
+  // 恢复用的记录只在重置那一刻读一次：每次渲染都变化的新数组不该触发重置。
+  const seedRef = useRef<ObserverRecord[]>(initialRecords ?? [])
+  seedRef.current = initialRecords ?? []
   const defaultScope = (): ObserverScope =>
     initialScope ?? (workspacePath ? 'workspace' : 'run')
   const [brief, setBrief] = useState<ObserverBrief | null>(null)
@@ -453,14 +469,25 @@ export function ObserverPanel({
     setBrief(null)
     setLoadError('')
     setQuestion('')
-    setAsked([])
+    // 从「观察记录」入口或续接上一次对话打开时，把已问过的问答放回列表里。
+    setAsked(
+      [...seedRef.current]
+        .sort((left, right) => left.askedAt.localeCompare(right.askedAt))
+        .map((record) => ({
+          id: record.id,
+          question: record.question,
+          pending: false,
+          answer: record.answer,
+          model: record.model,
+        })),
+    )
     setRefreshedAt(null)
     setBriefOpen(false)
     setScope(initialScope ?? (workspacePath ? 'workspace' : 'run'))
     return () => {
       aliveRef.current = false
     }
-  }, [sessionId, workspacePath, initialScope])
+  }, [sessionId, workspacePath, initialScope, restoreKey])
 
   /**
    * 切换问答范围：旧范围的问答列表作废（它们依据的是另一份材料）；
@@ -514,6 +541,7 @@ export function ObserverPanel({
           scope,
           workspacePath,
         )
+        if (answer.record) onRecorded?.(answer.record)
         if (!aliveRef.current) return
         setAsked((previous) =>
           previous.map((item) =>
@@ -531,7 +559,7 @@ export function ObserverPanel({
         )
       }
     },
-    [sessionId, scope, workspacePath],
+    [sessionId, scope, workspacePath, onRecorded],
   )
 
   const startedMs = brief?.startedAt ? Date.parse(brief.startedAt) : Number.NaN

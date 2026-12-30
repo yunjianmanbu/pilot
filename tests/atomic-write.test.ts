@@ -76,9 +76,54 @@ describe('writeFileAtomic', () => {
           throw errno('EPERM')
         },
         sleepFn: async () => undefined,
+        fallbackInPlace: false,
       }),
     ).rejects.toThrow(/pilot-core\.json.*EPERM.*已尝试 5 次/)
     expect(calls).toBe(5)
+    expect(await readFile(target, 'utf8')).toBe('old')
+    expect(await readdir(dir)).toEqual(['pilot-core.json'])
+  })
+
+  it('falls back to an in-place write when rename stays EPERM (2026-12-29 grep handle case)', async () => {
+    const dir = await tempDir()
+    const target = join(dir, 'pilot-core.json')
+    await writeFile(target, 'old')
+    let calls = 0
+    let inPlace = 0
+    await writeFileAtomic(target, 'new', {
+      renameFn: async () => {
+        calls += 1
+        throw errno('EPERM')
+      },
+      sleepFn: async () => undefined,
+      writeInPlaceFn: async (file, body) => {
+        inPlace += 1
+        await writeFile(file, body)
+      },
+    })
+    expect(calls).toBe(5)
+    expect(inPlace).toBe(1)
+    expect(await readFile(target, 'utf8')).toBe('new')
+    expect(await readdir(dir)).toEqual(['pilot-core.json'])
+  })
+
+  it('still rejects when the in-place fallback fails too, and restores the old body', async () => {
+    const dir = await tempDir()
+    const target = join(dir, 'pilot-core.json')
+    await writeFile(target, 'old')
+    await expect(
+      writeFileAtomic(target, 'new', {
+        renameFn: async () => {
+          throw errno('EPERM')
+        },
+        sleepFn: async () => undefined,
+        writeInPlaceFn: async (file, body) => {
+          // 先抄一半：目标已被截断，这回写回滚必须把旧内容写回去。
+          await writeFile(file, body)
+          if (body === 'new') throw errno('EACCES')
+        },
+      }),
+    ).rejects.toThrow(/pilot-core\.json.*EPERM.*已尝试 5 次/)
     expect(await readFile(target, 'utf8')).toBe('old')
     expect(await readdir(dir)).toEqual(['pilot-core.json'])
   })

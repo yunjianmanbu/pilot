@@ -1758,44 +1758,6 @@ html[data-host='desktop'] {
   box-shadow: inset 2px 0 0 var(--sidebar-accent);
 }
 
-/* 侧栏顶部的「N 个任务已完成，点开查看」。手机端同位置的 unread-summary：
-   会话多了以后跑完的那条常常不在首屏，所以条数要单独说一句。 */
-.unread-summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  margin: 2px 0 6px;
-  padding: 6px 9px;
-  border: 1px solid var(--sidebar-accent-soft);
-  border-radius: 8px;
-  background: var(--sidebar-accent-soft);
-  color: var(--sidebar-accent);
-  font-size: calc(11.5px * var(--font-scale));
-  text-align: left;
-  cursor: pointer;
-}
-
-.unread-summary:hover {
-  border-color: var(--sidebar-accent);
-}
-
-.unread-summary-dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--sidebar-accent);
-}
-
-.unread-summary-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
 .session-main {
   flex: 1;
   min-width: 0;

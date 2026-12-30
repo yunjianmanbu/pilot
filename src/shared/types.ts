@@ -864,24 +864,6 @@ export interface SessionDocument {
   tool: string;
 }
 
-/** 「全部链接」按会话分组：一个会话一组，没有链接的会话不返回。 */
-export interface SessionLinkGroup {
-  sessionId: string;
-  sessionTitle: string;
-  workspacePath: string;
-  sessionUpdatedAt: string;
-  links: SessionLink[];
-}
-
-/** 「全部文档」按会话分组，形状与 {@link TodoGroup} 一致。 */
-export interface SessionDocumentGroup {
-  sessionId: string;
-  sessionTitle: string;
-  workspacePath: string;
-  sessionUpdatedAt: string;
-  documents: SessionDocument[];
-}
-
 /** Where a tool in the session catalog comes from. */
 export type ToolCatalogSource =
   "builtin" | "control" | "plugin";
@@ -1330,6 +1312,11 @@ export interface SessionPage {
   /** Set when the page was centered on an older message and newer messages exist. */
   hasNewer?: boolean;
   /**
+   * 以某条消息为锚的正文窗口里，界面该滚到的那条正文：命中本身是正文时就是它，
+   * 命中落在执行步骤上时是它前面那条正文（步骤仍由占位框按需展开）。
+   */
+  anchorId?: string;
+  /**
    * Set by a dialogue-only page: the execution runs it left out, so the reader
    * can load one run's steps by expanding its box instead of paging everything.
    */
@@ -1340,6 +1327,11 @@ export interface SessionPage {
 export interface SessionPageOptions {
   /** Page on dialogue messages only; execution runs come back as summaries. */
   dialogue?: boolean;
+  /**
+   * Dialogue-only: start the page right after this message instead of ending
+   * before it, so the reader can keep going down from a window they jumped into.
+   */
+  after?: string;
 }
 
 /**
@@ -1448,11 +1440,30 @@ export interface ObserverSignal {
   label?: string;
 }
 
-/** 观察者回答问题后返回的一次答复；不写入会话。 */
+/** 观察者回答问题后返回的一次答复；正文不进会话消息，只留一条观察记录。 */
 export interface ObserverAnswer {
   answer: string;
   model: string;
   askedAt: string;
+  /** 这次问答落盘成的观察记录；锚定到提问时最新的一轮运行。 */
+  record?: ObserverRecord;
+}
+
+/**
+ * 一条观察者问答记录：锚定到它所观察的那一轮运行。
+ * 存在会话分片的 `observerRecords` 里，不进消息列表、不发给模型，
+ * 会话页据此在该轮下方显示「观察记录」入口并恢复当时的对话。
+ */
+export interface ObserverRecord {
+  id: string;
+  /** 记录锚定的那一轮运行；会话还没有运行过时为空串。 */
+  runId: string;
+  question: string;
+  answer: string;
+  model: string;
+  askedAt: string;
+  /** 提问时面板选的问答范围，恢复对话时一并还原。 */
+  scope: ObserverScope;
 }
 
 /** One run's execution steps that a page did not load. */
@@ -1600,6 +1611,11 @@ export interface Session extends SessionSummary {
    * the session shard (a body key), never in the sidebar index.
    */
   changeComments?: ChangeComment[];
+  /**
+   * 观察者问答记录，落在会话分片里（body key）。每条锚定到一轮运行，
+   * 会话页在那一轮下方显示「观察记录」入口；不进 messages，也不喂给模型。
+   */
+  observerRecords?: ObserverRecord[];
   /**
    * Last model-written compaction summary of this session. It is the only
    * compact form of the turns a run folded away, so the next run re-injects it
@@ -3290,6 +3306,10 @@ export interface RemoteDesktopFrame {
   unchanged?: boolean;
   /** 分块增量：有它时 `dataUrl` 为空，控制端把变化块叠在上一帧上。 */
   tiles?: RemoteDesktopTiles;
+  /** true：被控端屏幕此刻锁着（锁屏 / 登录窗口）。 */
+  locked?: boolean;
+  /** 锁屏时远程输入送不送得进登录窗口（登录窗口会话代理在接管）；只有 `locked` 为 true 时有意义。 */
+  lockedInput?: boolean;
 }
 
 /** 一次鼠标/键盘事件；坐标是被控端逻辑屏幕坐标。 */
@@ -3683,6 +3703,14 @@ export type RunEvent =
       mode: ApprovalMode;
     }
   | { type: "step.started"; sessionId: string; runId: string; step: number; limit?: number }
+  | {
+      /** 模型调用静默已满一个提醒间隔；界面据此弹出「继续等待 / 终止任务」。 */
+      type: "model.waiting";
+      sessionId: string;
+      runId: string;
+      waitedMs: number;
+      intervalMs: number;
+    }
   | { type: "message.started"; sessionId: string; runId: string }
   | { type: "message.delta"; sessionId: string; runId: string; text: string }
   | { type: "reasoning.delta"; sessionId: string; runId: string; text: string }
@@ -4632,6 +4660,7 @@ export interface PilotBridge {
     sessionId: string,
     messageId: string,
     limit?: number,
+    options?: SessionPageOptions,
   ): Promise<SessionPage | null>;
   getSessionTranscript(sessionId: string): Promise<string>;
   /** 最新一轮运行的人读报告；这一轮还没有 run 记录时为 null。 */
@@ -4655,13 +4684,6 @@ export interface PilotBridge {
   ): Promise<KnowledgePairsResult>;
   /** External links this session mentions, newest first, from its transcript. */
   sessionLinks(sessionId: string): Promise<SessionLink[]>;
-  /**
-   * 所有会话的链接汇总，左下角「全局链接」用一次调用取全量。
-   * 逐会话调用 `sessionLinks` 会在会话多时打上百次 IPC。
-   */
-  allSessionLinks(): Promise<SessionLinkGroup[]>;
-  /** 所有会话产出的办公文档（Word / Excel / PowerPoint / PDF），同样一次取全量。 */
-  allSessionDocuments(): Promise<SessionDocumentGroup[]>;
   /** Tools a run in this workspace could be offered, from every source. */
   toolsCatalog(sessionId: string): Promise<ToolCatalogEntry[]>;
   /** 同一个工具箱，但按工作区汇总所有会话的调用次数（左下角「工具」用）。 */
@@ -5128,6 +5150,16 @@ export interface PilotBridge {
   /** Plugin market and plugin assistant (external `.pilot/plugins`). */
   plugins: {
     overview(workspace: string): Promise<PluginOverview>;
+    /**
+     * 调一个插件自己声明的 HTTP 路由，给界面上的状态面板取数据。
+     * 只放行清单里声明过的路由，未授予的权限不放行。
+     */
+    callRoute(
+      workspace: string,
+      id: string,
+      method: 'GET' | 'POST',
+      route: string,
+    ): Promise<unknown>;
     /** Write a scaffolded plugin into a directory the user picked. */
     create(input: PluginCreateInput): Promise<PluginCreateResult>;
     install(

@@ -11,6 +11,7 @@ import {
   syncBuiltinPlugins,
 } from '../src/main/plugins/studio'
 import { listBuiltinPlugins } from '../src/main/plugins/builtin'
+import { setDevOnlyPluginsEnabled } from '../src/main/plugins/dev-only-gate'
 import { loadPluginManifests } from '../src/main/plugins/manifest'
 import { PluginHost } from '../src/main/plugins/runtime'
 import { pluginHostOptions } from '../src/main/plugins/shared'
@@ -72,12 +73,18 @@ describe('bundled plugin catalog', () => {
     const items = await listBuiltinPlugins({ roots })
     const byId = new Map(items.map((item) => [item.id, item]))
     // 插件只放客户端扩展；账本那种独立业务在应用包里，不混进这一条。
-    expect([...byId.keys()].sort()).toEqual(['healthcheck', 'remote-desktop', 'snippet', 'worklog'])
+    expect([...byId.keys()].sort()).toEqual([
+      'healthcheck',
+      'port-forward',
+      'remote-desktop',
+      'snippet',
+      'worklog',
+    ])
     for (const item of items) {
       expect(item.error).toBeNull()
       expect(item.version).toBeGreaterThan(0)
-      // 远程桌面插件只给宿主路由（抓屏 / 输入），没有 agent 工具。
-      if (item.id === 'remote-desktop') expect(item.tools).toEqual([])
+      // 远程桌面与内网穿透插件只给宿主路由（抓屏 / 输入、穿透通道），没有 agent 工具。
+      if (item.id === 'remote-desktop' || item.id === 'port-forward') expect(item.tools).toEqual([])
       else expect(item.tools.length).toBeGreaterThan(0)
       expect(item.settings.length).toBeGreaterThan(0)
       expect(item.installed).toBe(false)
@@ -329,4 +336,50 @@ describe('schedule triggers', () => {
     },
     20_000,
   )
+})
+
+/**
+ * 内网穿透（port-forward）与远程桌面（remote-desktop）只在开发版发放：产品化版
+ * 内置列表不出现、装不上，同一个 `~/.pilot/plugins` 里开发版装过的副本也不列出。
+ * 名单在 `src/shared/dev-only-plugins.json`，打包时 `prepare-builtin-plugins.mjs --product`
+ * 还会把这两个目录从安装包里剔掉；这里验的是进程内那一层闸门。
+ */
+describe('dev-only plugins stay out of the product build', () => {
+  const DEV_ONLY = ['port-forward', 'remote-desktop']
+
+  afterEach(() => {
+    // 闸门是模块级单例，用例失败也必须恢复，否则后面所有用例都会少两个插件。
+    setDevOnlyPluginsEnabled(true)
+  })
+
+  it('drops the dev-only plugins from the catalog and refuses to install them', async () => {
+    setDevOnlyPluginsEnabled(false)
+
+    const ids = (await listBuiltinPlugins({ roots })).map((item) => item.id)
+    for (const id of DEV_ONLY) expect(ids).not.toContain(id)
+    expect(ids).toContain('worklog')
+
+    const workspace = await tempWorkspace()
+    await expect(installBuiltinPlugin(workspace, 'port-forward', { roots })).rejects.toThrow(
+      /没有内置插件/,
+    )
+    await expect(installBuiltinPlugin(workspace, 'remote-desktop', { roots })).rejects.toThrow(
+      /没有内置插件/,
+    )
+  })
+
+  it('hides a dev-only plugin already installed into the shared plugin directory', async () => {
+    const workspace = await tempWorkspace()
+    await installBuiltinPlugin(workspace, 'port-forward', { roots })
+    await installBuiltinPlugin(workspace, 'remote-desktop', { roots })
+    const installed = pluginScopeRoot(workspace)
+    expect((await loadPluginManifests(installed)).map((entry) => entry.id)).toEqual(
+      expect.arrayContaining(DEV_ONLY),
+    )
+
+    setDevOnlyPluginsEnabled(false)
+
+    const visible = (await loadPluginManifests(installed)).map((entry) => entry.id)
+    for (const id of DEV_ONLY) expect(visible).not.toContain(id)
+  })
 })

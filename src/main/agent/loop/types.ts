@@ -23,6 +23,11 @@ export interface ModelRequest {
   temperature?: number
   onTextDelta?: (delta: string) => void | Promise<void>
   onReasoningDelta?: (delta: string) => void | Promise<void>
+  /**
+   * 流里又到了任意字节（含工具参数增量、注释心跳）：只用来证明上游还活着，
+   * 不改变任何解析结果。静默看守（`model-idle.ts`）据此重新计时。
+   */
+  onActivity?: () => void
 }
 
 /**
@@ -117,6 +122,12 @@ export type LoopEvent =
     }
   | { type: 'tool.result'; call: ToolCall; result: ToolResult }
   | { type: 'context.compacted'; droppedMessages: number; compactedResults: number; estimatedTokens: number }
+  | {
+      /** 模型调用已静默这么久；界面据此让用户选择继续等待或终止。 */
+      type: 'model.waiting'
+      waitedMs: number
+      intervalMs: number
+    }
   | { type: 'usage'; usage: AgentUsage }
   | {
       type: 'notice'
@@ -140,6 +151,8 @@ export interface LoopOptions {
   keepRecentToolResults?: number
   maxToolOutputChars?: number
   temperature?: number
+  /** 模型调用静默多久发一次 `model.waiting` 提醒（默认 120 秒，0 关闭）。 */
+  modelIdleReminderMs?: number
   /**
    * One-line language rule re-stated in the newest user message before every
    * model call (see `withLanguageReminder`). The same rule already sits at the

@@ -281,6 +281,9 @@ export function RemoteDesktopView({
   const [frame, setFrame] = useState<RemoteDesktopFrame | null>(null)
   const [frameError, setFrameError] = useState('')
   const [frameAttempt, setFrameAttempt] = useState(0)
+  // 输入送不到被控端时的原因（锁屏、缺辅助功能授权……）：以前这些失败被静默吞掉，
+  // 控制端只看到「点了没反应」。现在把原因写在窗口里。
+  const [inputError, setInputError] = useState('')
   const [paused, setPaused] = useState(false)
   const [hidden, setHidden] = useState(false)
   const [typed, setTyped] = useState('')
@@ -536,9 +539,16 @@ export function RemoteDesktopView({
   }, [host.id, ready, paused, hidden, frameAttempt, quality, needWidth, kick])
 
   const sendInput = useCallback(
-    (event: RemoteDesktopInputEvent) => {
-      void window.pilot.remoteDesktopInput(host.id, event).catch(() => undefined)
-    },
+    (event: RemoteDesktopInputEvent): Promise<void> =>
+      window.pilot
+        .remoteDesktopInput(host.id, event)
+        .then(() => {
+          setInputError((prev) => (prev === '' ? prev : ''))
+        })
+        .catch((error: unknown) => {
+          const message = stripIpcWrapper(error instanceof Error ? error.message : String(error))
+          setInputError((prev) => (prev === message ? prev : message))
+        }),
     [host.id],
   )
 
@@ -562,7 +572,7 @@ export function RemoteDesktopView({
     stageRef.current?.focus()
     const point = pointOf(event)
     if (!point) return
-    sendInput({
+    void sendInput({
       action: 'click',
       x: point.x,
       y: point.y,
@@ -578,14 +588,14 @@ export function RemoteDesktopView({
     const point = pointOf(event)
     if (!point) return
     moveAtRef.current = now
-    sendInput({ action: 'move', x: point.x, y: point.y })
+    void sendInput({ action: 'move', x: point.x, y: point.y })
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     const key = keyTextOf(event)
     if (!key) return
     event.preventDefault()
-    sendInput({ action: 'key', key })
+    void sendInput({ action: 'key', key })
   }
 
   // 滚轮：触控板一次滑动会连发几十个 wheel，按 40ms 合并成一个请求再发。
@@ -601,9 +611,7 @@ export function RemoteDesktopView({
       state.dx = 0
       state.dy = 0
       if (dx === 0 && dy === 0) return
-      void window.pilot
-        .remoteDesktopInput(host.id, { action: 'wheel', x, y, deltaX: dx, deltaY: dy })
-        .catch(() => undefined)
+      void sendInput({ action: 'wheel', x, y, deltaX: dx, deltaY: dy })
       // 滚完立刻补一帧，不等下一个轮询间隔。
       window.setTimeout(() => setKick((value) => value + 1), 40)
     }
@@ -638,34 +646,81 @@ export function RemoteDesktopView({
       state.dx = 0
       state.dy = 0
     }
-  }, [ready, host.id])
+  }, [ready, host.id, sendInput])
 
   const sendTyped = (): void => {
     if (!typed) return
-    sendInput({ action: 'type', text: typed })
+    void sendInput({ action: 'type', text: typed })
     setTyped('')
     stageRef.current?.focus()
   }
 
-  /** 抓屏失败的原因是不是锁屏：只有锁屏才给输入锁屏密码的入口。 */
-  const lockedNow = isScreenLockedFailure(frameError)
+  /**
+   * 是不是停在锁屏界面：两种迹象——抓屏失败的原因里带锁屏字样；或抓屏成功但对端说屏幕锁着
+   * （有的 macOS 版本上 desktopCapturer 能截到锁屏画面，光看 frameError 发现不了）。
+   */
+  const lockedNow = isScreenLockedFailure(frameError) || frame?.locked === true
+  /** 锁屏画面由登录窗口会话代理给出（lockedInput）才算能操作；没装代理时画面能看不能点。 */
+  const unlockReady = frame?.locked === true && frame?.lockedInput === true
 
   /**
-   * 锁屏解锁：密码按现有输入注入逐字敲进被控端，停一下再回车。发完立刻清空输入框，
-   * 密码不在窗口里多留；解锁后主动拉一帧，不等自动重试的退避间隔。
+   * 锁屏解锁：密码按现有输入注入逐字敲进被控端，等这一串敲完、停一下再回车。发完立刻清空
+   * 输入框，密码不在窗口里多留；解锁后主动拉一帧，不等自动重试的退避间隔。
+   *
+   * 回车必须等「敲密码」那条请求回来再发：两次输入各自是一次往返，经中继时先后不保证，
+   * 固定延时会在密码还没敲完就按下回车（对端远的时候尤其），看起来就是「密码输不进去」。
    */
-  const sendUnlock = (): void => {
+  const sendUnlock = async (): Promise<void> => {
     if (unlocking || !unlockPassword) return
     const password = unlockPassword
     setUnlockPassword('')
     setUnlocking(true)
-    sendInput({ action: 'type', text: password })
+    await sendInput({ action: 'type', text: password })
     window.setTimeout(() => {
-      sendInput({ action: 'key', key: 'enter' })
+      void sendInput({ action: 'key', key: 'enter' })
       setUnlocking(false)
       setFrameAttempt((value) => value + 1)
     }, UNLOCK_ENTER_DELAY_MS)
   }
+
+  const unlockBox = unlockReady ? (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+      <input
+        type="password"
+        value={unlockPassword}
+        disabled={unlocking}
+        autoComplete="off"
+        aria-label={t('锁屏密码')}
+        placeholder={t('锁屏密码')}
+        style={{
+          width: 170,
+          padding: '4px 8px',
+          borderRadius: 6,
+          border: '1px solid rgba(255, 255, 255, 0.18)',
+          background: 'transparent',
+          color: 'inherit',
+          fontSize: 13,
+        }}
+        onChange={(event) => setUnlockPassword(event.target.value)}
+        onKeyDown={(event) => {
+          // 输入框在舞台里面，按键不能冒泡成「远程按键」。
+          event.stopPropagation()
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            void sendUnlock()
+          }
+        }}
+      />
+      <button
+        type="button"
+        style={BUTTON_STYLE}
+        disabled={unlocking || !unlockPassword}
+        onClick={() => void sendUnlock()}
+      >
+        {unlocking ? t('正在解锁…') : t('发送密码解锁')}
+      </button>
+    </div>
+  ) : null
 
   return (
     <div
@@ -821,47 +876,52 @@ export function RemoteDesktopView({
                 >
                   {t('重试')}
                 </button>
-                {lockedNow ? (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <input
-                      type="password"
-                      value={unlockPassword}
-                      disabled={unlocking}
-                      autoComplete="off"
-                      aria-label={t('锁屏密码')}
-                      placeholder={t('锁屏密码')}
-                      style={{
-                        width: 170,
-                        padding: '4px 8px',
-                        borderRadius: 6,
-                        border: '1px solid rgba(255, 255, 255, 0.18)',
-                        background: 'transparent',
-                        color: 'inherit',
-                        fontSize: 13,
-                      }}
-                      onChange={(event) => setUnlockPassword(event.target.value)}
-                      onKeyDown={(event) => {
-                        // 输入框在舞台里面，按键不能冒泡成「远程按键」。
-                        event.stopPropagation()
-                        if (event.key === 'Enter') {
-                          event.preventDefault()
-                          sendUnlock()
-                        }
-                      }}
-                    />
-                    <button
-                      type="button"
-                      style={BUTTON_STYLE}
-                      disabled={unlocking || !unlockPassword}
-                      onClick={sendUnlock}
-                    >
-                      {unlocking ? t('正在解锁…') : t('发送密码解锁')}
-                    </button>
-                  </div>
-                ) : null}
+                {unlockBox}
               </div>
             ) : null}
           </div>
+          {lockedNow && !unlockReady ? (
+            <div
+              role="status"
+              className="remote-desktop-lock-note"
+              style={{
+                padding: '6px 14px',
+                fontSize: 12,
+                color: '#f0b429',
+                borderTop: '1px solid var(--line, #3a3a3c)',
+              }}
+            >
+              {t('被控电脑的屏幕已锁定，远程鼠标键盘送不进锁屏界面：请先在那台电脑上解锁；要在锁屏下远程操作，在那台 mac 的「本机权限与授权」里给「登录窗口会话代理」点「安装会话代理」。')}
+            </div>
+          ) : null}
+          {lockedNow && unlockReady && !frameError ? (
+            <div
+              className="remote-desktop-unlock"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '6px 14px',
+                borderTop: '1px solid var(--line, #3a3a3c)',
+              }}
+            >
+              {unlockBox}
+            </div>
+          ) : null}
+          {inputError ? (
+            <div
+              role="alert"
+              className="remote-desktop-input-error"
+              style={{
+                padding: '6px 14px',
+                fontSize: 12,
+                color: '#ff6b6b',
+                borderTop: '1px solid var(--line, #3a3a3c)',
+              }}
+            >
+              {t('远程操作没有生效：{reason}', { reason: inputError })}
+            </div>
+          ) : null}
           <div
             className="remote-desktop-foot"
             style={{

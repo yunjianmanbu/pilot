@@ -393,6 +393,25 @@ describe.skipIf(!CONNECTOR)('remote pilot link over the relay', () => {
     expect(link.connected).toBe(false)
   }, 40_000)
 
+  it('被控端只在旧房间通道上有房间（旧版 pilot serve）时，控制端换回旧通道仍能配对并连上', async () => {
+    const { url: relayUrl } = await startConnector()
+    const host = await createHostServer(relayUrl)
+    const pairing = await host.createPairing()
+    const target = parseRemotePairingText(pairing.url)
+    // 新版被控端在 /desktop 与旧房间通道上各开一份同号房间；把 /desktop 上的
+    // 那份停掉，剩下的正是旧版被控端（如 pilot serve 0.1.72）的形状。
+    expect(stopDesktopLaneRooms(host)).toBeGreaterThan(0)
+    // 本机测试里局域网地址可达，去掉它才走中继。
+    delete target.lanHint
+    const credentials = await pairRemoteDesktop(target)
+    const link = new RemotePilotLink(credentials)
+    cleanups.push(() => link.close())
+    await link.connect()
+    expect(link.connected).toBe(true)
+    const listed = (await link.request('sessions.list')) as { sessions: unknown[] }
+    expect(listed.sessions).toHaveLength(1)
+  }, 60_000)
+
   it('配对令牌错误时握手被拒，A 端拿到可读原因', async () => {
     const { url: relayUrl } = await startConnector()
     const host = await createHostServer(relayUrl)
@@ -405,6 +424,18 @@ describe.skipIf(!CONNECTOR)('remote pilot link over the relay', () => {
     await expect(link.connect()).rejects.toThrow()
     expect(link.connected).toBe(false)
   }, 40_000)
+
+  /** 停掉 `/desktop` 通道上的双生房间，只留旧房间通道——旧版被控端的形状。 */
+  function stopDesktopLaneRooms(host: CompanionServer): number {
+    let dropped = 0
+    for (const [key, room] of [...host.relayRooms.entries()]) {
+      if (room.lane !== 'desktop') continue
+      host.relayRooms.delete(key)
+      room.channel.stop()
+      dropped += 1
+    }
+    return dropped
+  }
 
   async function waitHostRoom(host: CompanionServer, room: string): Promise<void> {
     for (let attempt = 0; attempt < 100; attempt += 1) {

@@ -12,7 +12,7 @@ import {
  * 「日常 / 专业」两种界面模式只改一件事：设置左侧露出多少项。
  *
  * 这三条断言是这层的全部契约：
- * 1. 日常只有四项（外观、画像、工作区、通知），专业保持全量；
+ * 1. 日常只有五项（外观、画像、工作区、通知、问题反馈），专业保持全量；
  * 2. 白名单里的 id 必须真的存在于索引里——写错一个字母只会静默少一项，
  *    界面上看不出来，只有这里会报；
  * 3. 分组标题跟着过滤后的结果生成，日常模式下不能出现空的分组。
@@ -22,27 +22,28 @@ import {
 const ids = (list: Array<{ id: string }>) => list.map((entry) => entry.id)
 
 describe('界面模式：设置左侧露出多少项', () => {
-  it('日常模式只露出外观、画像、工作区、通知四项', () => {
+  it('日常模式只露出外观、画像、工作区、通知、问题反馈五项', () => {
     expect(ids(settingSections(true, 'daily'))).toEqual([
       'appearance',
       'profile',
       'workspace',
       'notify',
+      'feedback',
     ])
   })
 
-  it('专业模式是全量十二项，顺序与索引一致', () => {
+  it('专业模式是全量十三项，顺序与索引一致', () => {
     expect(ids(settingSections(true, 'pro'))).toEqual(ids(SETTING_SECTIONS))
-    expect(settingSections(true, 'pro')).toHaveLength(12)
+    expect(settingSections(true, 'pro')).toHaveLength(13)
   })
 
   it('产品版（无进化）在两种模式下都不出现「进化」那一项', () => {
     for (const mode of ['daily', 'pro'] as const) {
       expect(ids(settingSections(false, mode))).not.toContain('evolution')
     }
-    // 专业 12 项去掉进化是 11 项，日常本来就没有它，仍是 4 项。
-    expect(settingSections(false, 'pro')).toHaveLength(11)
-    expect(settingSections(false, 'daily')).toHaveLength(4)
+    // 专业 13 项去掉进化是 12 项，日常本来就没有它，仍是 5 项。
+    expect(settingSections(false, 'pro')).toHaveLength(12)
+    expect(settingSections(false, 'daily')).toHaveLength(5)
   })
 
   it('日常白名单里的每一项都必须真的存在于索引里', () => {
@@ -66,7 +67,7 @@ describe('分组标题跟着过滤结果走', () => {
       'profile',
       'workspace',
     ])
-    expect(groups[1]!.items.map((entry) => entry.id)).toEqual(['notify'])
+    expect(groups[1]!.items.map((entry) => entry.id)).toEqual(['notify', 'feedback'])
     for (const group of groups) expect(group.items.length).toBeGreaterThan(0)
   })
 
@@ -77,7 +78,7 @@ describe('分组标题跟着过滤结果走', () => {
       '运行与权限',
       '服务与记录',
     ])
-    expect(groups.reduce((sum, group) => sum + group.items.length, 0)).toBe(12)
+    expect(groups.reduce((sum, group) => sum + group.items.length, 0)).toBe(13)
   })
 })
 

@@ -1,11 +1,19 @@
-import { describe, expect, it } from 'vitest'
+import { execFile, spawn } from 'node:child_process'
+import { describe, expect, it, vi } from 'vitest'
 import {
   PROTECTED_APP_NAMES,
+  killWindowsTree,
   parseProcessList,
   selectKillTargets,
+  snapshotProcesses,
   windowsKillArgs,
   type ProcessNode,
 } from '../src/main/workspace/process-tree'
+
+vi.mock('node:child_process', () => ({
+  execFile: vi.fn(),
+  spawn: vi.fn(() => ({ on: () => undefined })),
+}))
 
 const node = (pid: number, parentPid: number, name: string): ProcessNode => ({
   pid,
@@ -101,5 +109,35 @@ describe('windowsKillArgs', () => {
       ['/pid', '60', '/F'],
       ['/pid', '61', '/F'],
     ])
+  })
+})
+
+describe('snapshotProcesses', () => {
+  it('reuses a fresh snapshot but a kill path reads a new one', async () => {
+    const execMock = vi.mocked(execFile)
+    const spawnMock = vi.mocked(spawn)
+    execMock.mockReset()
+    spawnMock.mockReset()
+    spawnMock.mockReturnValue({ on: () => undefined } as never)
+    execMock.mockImplementation(((...args: unknown[]) => {
+      const cb = args[3] as (error: Error | null, stdout: string) => void
+      cb(null, '100,1,node.exe\n101,100,bash.exe\n')
+      return { on: () => undefined }
+    }) as never)
+
+    const first = await snapshotProcesses()
+    expect(first?.map((entry) => entry.pid)).toEqual([100, 101])
+    expect(execMock).toHaveBeenCalledTimes(1)
+
+    // 1 秒缓存内再读：不重复起 PowerShell。
+    await snapshotProcesses()
+    expect(execMock).toHaveBeenCalledTimes(1)
+
+    // 杀进程树必须拿最新快照：旧缓存里没有这条命令刚起的子孙（grep 孤儿就因此漏杀）。
+    await killWindowsTree(100)
+    expect(execMock).toHaveBeenCalledTimes(2)
+    const spawnedArgs = spawnMock.mock.calls.map((call) => call[1] as string[])
+    expect(spawnedArgs.some((args) => args.includes('101'))).toBe(true)
+    expect(spawnedArgs.flat()).not.toContain('/T')
   })
 })
