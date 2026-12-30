@@ -231,25 +231,25 @@ One code base publishes three version numbers. The dev build keeps its own count
 | --- | --- | --- | --- |
 | **Dev** (Pilot Dev) | local self-testing, installed next to the product build | own counter, last number **+ 1**, plus a build stamp: `1.10.10-dev.202612031642` | `pilot/release-dev*` only — never on the site, in a Release, or in auto-update |
 | **Product** (Pilot) | regular users | the dev number with `-dev.<stamp>` stripped: `1.10.10` | installers on the [download page](https://pilot.medpilot.cc/#download) and in GitHub / Gitee Releases |
-| **Open source** | people reading or building the source | product minor **− 2**, patch follows the product build: `1.8.10` | the source in this repository (`version` in `package.json`) |
+| **Open source** | people reading or building the source | product minor **− 1**, patch follows the product build: `1.9.10` | the source in this repository (`version` in `package.json`) |
 
 Three rules:
 
 1. **The dev build counts on its own.** The counter is `lastDev` in `dev-version.json` (next to `package.json`); each build adds one to the last number and writes it back **only after the package succeeds**, so a failed build never burns a number. `1.10.9` is followed by `1.10.10` — no jumps when the product number moves, and the product build can never catch up to it.
 2. **The product build is the dev build you just tested.** `node pilot/scripts/promote-dev-version.mjs --from-dev` strips `-dev.<stamp>` from `lastDev` and writes that number into `package.json`, so "what I tested" and "what I shipped" are the same string and the two lines never need manual alignment.
-3. **The open-source build trails the product build by two major versions** (minor − 2), with the patch following the product build. What you can read here is the source and the capabilities of two minors before the current product build; for the newest capabilities, use the installer from the site.
+3. **The open-source build trails the product build by one major version** (minor − 1), with the patch following the product build. What you can read here is the source and the capabilities of one minor before the current product build; for the newest capabilities, use the installer from the site.
 
-"Major version" and "iteration" here both mean **one generation of product features**, and both land in the middle number (minor); the leading number (major) stays `1`, so this is not a semver-style jump to `2.0.0`. The same commit therefore carries:
+"Major version" and "iteration" here both mean **one generation of product features**, and both land in the middle number (minor); the leading number (major) does not take part in that rule. The same commit therefore carries:
 
 | Same code | Version | Reading it |
 | --- | --- | --- |
 | Dev | `1.10.10-dev.202612031642` | counter increment, unrelated by formula to the product number |
 | Product | `1.10.10` | the dev number with `-dev.<stamp>` stripped |
-| Open source | `1.8.10` | minor = 8 = product 10 − **2** (open source still trails the product build by two major versions) |
+| Open source | `1.9.10` | minor = 9 = product 10 − **1** (open source still trails the product build by one major version) |
 
-In short: the product build *is* the dev build you last tested; only the open-source line is still derived by subtracting 2.
+In short: the product build *is* the dev build you last tested; only the open-source line is still derived by subtracting 1.
 
-The rule is code, not just prose: the dev counter and the promotion live in `scripts/lib/open-source-version.mjs` (`pilot/scripts/lib/` in the main workspace) as `DEV_VERSION_FILE_NAME`, `nextDevVersion` and `productVersionFromDev`, with the counter read/write isolated in `dev-version-counter.mjs` so packaging, promotion and verification share one implementation; the open-source gap lives in `MIN_MINOR_GAP_BY_REPO` (2 for the desktop client; 0 for the phone app and the relay, whose source *is* their product). Repo splitting, the GitHub / Gitee pushes and Release publishing all read those rules, so an open-source version that is not two minors behind fails loudly instead of shipping quietly; versions already published (`EXEMPT_OPEN_VERSIONS`) are not retroactively changed.
+The rule is code, not just prose: the dev counter and the promotion live in `scripts/lib/open-source-version.mjs` (`pilot/scripts/lib/` in the main workspace) as `DEV_VERSION_FILE_NAME`, `nextDevVersion` and `productVersionFromDev`, with the counter read/write isolated in `dev-version-counter.mjs` so packaging, promotion and verification share one implementation; the open-source gap lives in `MIN_MINOR_GAP_BY_REPO` (1 for the desktop client; 0 for the phone app and the relay, whose source *is* their product). Repo splitting, the GitHub / Gitee pushes and Release publishing all read those rules, so an open-source version that is not one minor behind fails loudly instead of shipping quietly; versions already published (`EXEMPT_OPEN_VERSIONS`) are not retroactively changed.
 
 Commit `dev-version.json` **together with `package.json`**: it is the only source of the next dev number, and without it a fresh clone falls back to the old formula (product minor + 2) and skips numbers.
 

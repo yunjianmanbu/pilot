@@ -207,25 +207,25 @@ tests/          vitest 套件（Agent 循环、工作区牢笼、审批、主题
 | --- | --- | --- | --- |
 | **开发版**（Pilot Dev） | 本机自测，与产品版同机并存 | 独立计数器末位 **+1**，并带出包时间戳：`1.10.10-dev.202612031642` | 只在 `pilot/release-dev*`，不进官网、不进 Release、不参与在线更新 |
 | **产品版**（Pilot） | 普通用户 | 取开发版号去掉 `-dev.<时间戳>`：`1.10.10` | [官网下载](https://pilot.medpilot.cc/#download)与 GitHub / Gitee Release 上的安装包 |
-| **开源版** | 读源码、自己构建的人 | 产品 minor **减 2**、patch 跟随产品版：`1.8.10` | GitHub / Gitee 上的源码（本仓 `package.json` 的 `version`） |
+| **开源版** | 读源码、自己构建的人 | 产品 minor **减 1**、patch 跟随产品版：`1.9.10` | GitHub / Gitee 上的源码（本仓 `package.json` 的 `version`） |
 
 规则只有三条：
 
 1. **开发版独立自增**。计数器是 `dev-version.json` 的 `lastDev`（与 `package.json` 同级），每次出包取它末位 +1，**出包成功后才写回**（打包失败不占号）。`1.10.9` 之后就是 `1.10.10`，不会因为产品版号变动而跳号，也不会被产品版追上。
 2. **产品版就是刚测过的那一版**。发版时 `node pilot/scripts/promote-dev-version.mjs --from-dev` 把 `lastDev` 去掉 `-dev.<时间戳>` 写进 `package.json`，于是「测的是哪一版」和「发的是哪一版」是同一个号，不需要人工对齐两条线。
-3. **开源版仍落后产品版两个大版本**（minor − 2），patch 跟随产品版。开源仓能读到的是产品**两个 minor 之前**的源码与能力，想要最新能力就用官网安装包。
+3. **开源版落后产品版一个大版本**（minor − 1），patch 跟随产品版。开源仓能读到的是产品**上一个 minor 之前**的源码与能力，想要最新能力就用官网安装包。
 
-这里的「大版本 / 迭代版本」指**产品的一代功能**，都落在版本号的中间那位（minor），主版本位（major）始终保持 `1`，不是 semver 里那种 `2.0.0` 式的大版本跳跃。所以同一个提交在三条例线上的号是：
+这里的「大版本 / 迭代版本」指**产品的一代功能**，都落在版本号的中间那位（minor），主版本位（major）不参与这条判断。所以同一个提交在三条例线上的号是：
 
 | 同一份代码 | 版本号 | 读法 |
 | --- | --- | --- |
 | 开发版 | `1.10.10-dev.202612031642` | 计数器自增，与产品版号无算式关系 |
 | 产品版 | `1.10.10` | 开发版号去掉 `-dev.<时间戳>` |
-| 开源版 | `1.8.10` | minor = 8 = 产品 10 − **2**（落后产品版两个大版本） |
+| 开源版 | `1.9.10` | minor = 9 = 产品 10 − **1**（落后产品版一个大版本） |
 
-也就是「产品版 = 刚测过的开发版」；只有开源版这一条还靠减 2 反推。
+也就是「产品版 = 刚测过的开发版」；只有开源版这一条还靠减 1 反推。
 
-判据写成代码而不是只写在文档里：开发版计数器与取号在 `scripts/lib/open-source-version.mjs`（主仓里是 `pilot/scripts/lib/`）的 `DEV_VERSION_FILE_NAME`、`nextDevVersion`、`productVersionFromDev`，计数器读写单独在 `dev-version-counter.mjs`（出包、取号、校验三处共用一份实现）；开源落差在 `MIN_MINOR_GAP_BY_REPO`（桌面端 2，手机端与中继器为 0——它们的源码就是产品，不设落差）。拆仓、推送 GitHub / Gitee、发 Release 三处都按这份判定，开源版不足两个 minor 会直接失败，而不是悄悄发出去；已经公开过的历史版本（`EXEMPT_OPEN_VERSIONS`）不追溯。
+判据写成代码而不是只写在文档里：开发版计数器与取号在 `scripts/lib/open-source-version.mjs`（主仓里是 `pilot/scripts/lib/`）的 `DEV_VERSION_FILE_NAME`、`nextDevVersion`、`productVersionFromDev`，计数器读写单独在 `dev-version-counter.mjs`（出包、取号、校验三处共用一份实现）；开源落差在 `MIN_MINOR_GAP_BY_REPO`（桌面端 1，手机端与中继器为 0——它们的源码就是产品，不设落差）。拆仓、推送 GitHub / Gitee、发 Release 三处都按这份判定，开源版不足一个 minor 会直接失败，而不是悄悄发出去；已经公开过的历史版本（`EXEMPT_OPEN_VERSIONS`）不追溯。
 
 `dev-version.json` **要跟 `package.json` 一起提交**：它是「下一个开发版号从哪里来」的唯一依据，不入库时新克隆只能退回旧公式（产品 minor + 2）兜底，会跳号。
 
